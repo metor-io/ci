@@ -1,0 +1,297 @@
+//! Small pieces every page uses: state pills, buttons, links, durations, timestamps and empty
+//! or error states.
+
+use chrono::{DateTime, FixedOffset, TimeDelta, Utc};
+use gpui::{App, Div, ElementId, Hsla, IntoElement, SharedString, Stateful, div, prelude::*, px};
+use metor_ci_types::{Job, JobState};
+use metor_gpui::{CONTROL_HEIGHT, CONTROL_RADIUS, StateTone, Theme, theme};
+
+use crate::app::navigate;
+use crate::platform;
+use crate::route::Route;
+use crate::settings::settings;
+use crate::tone::Tone;
+
+/// A state pill: a dot in the state's color and its label.
+pub fn pill(state: impl Tone, cx: &App) -> Div {
+    tone_pill(state.tone(), state.label(), cx)
+}
+
+/// A pill in `tone` labelled `label`.
+pub fn tone_pill(tone: StateTone, label: impl Into<SharedString>, cx: &App) -> Div {
+    let theme = theme(cx);
+    let color = theme.state_color(tone);
+    div()
+        .flex()
+        .flex_row()
+        .flex_none()
+        .items_center()
+        .gap(px(5.0))
+        .h(px(20.0))
+        .px(px(7.0))
+        .rounded(px(10.0))
+        .bg(Theme::dim(color, 0.14))
+        .border_1()
+        .border_color(Theme::dim(color, 0.35))
+        .text_size(px(11.0))
+        .text_color(theme.text_primary)
+        .child(div().size(px(6.0)).rounded_full().bg(color))
+        .child(label.into())
+}
+
+/// A small dot in `tone`'s color.
+pub fn dot(tone: StateTone, cx: &App) -> Div {
+    div()
+        .size(px(8.0))
+        .flex_none()
+        .rounded_full()
+        .bg(theme(cx).state_color(tone))
+}
+
+/// A text button.
+pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App) -> Stateful<Div> {
+    let theme = theme(cx);
+    let hover = theme.selection_bg;
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .h(px(CONTROL_HEIGHT - 4.0))
+        .px(px(10.0))
+        .rounded(px(CONTROL_RADIUS))
+        .border_1()
+        .border_color(theme.border_primary)
+        .bg(theme.bg_elevated)
+        .text_size(px(12.0))
+        .text_color(theme.text_primary)
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+        .child(label.into())
+}
+
+/// A button for the main action of a form, filled in the active tone.
+pub fn primary_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    cx: &App,
+) -> Stateful<Div> {
+    let color = theme(cx).state_color(StateTone::Active);
+    button(id, label, cx)
+        .bg(Theme::dim(color, 0.25))
+        .border_color(color)
+}
+
+/// A button that does nothing, for an action not available now.
+pub fn disabled_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    cx: &App,
+) -> Stateful<Div> {
+    let theme = theme(cx);
+    let bg = theme.bg_elevated;
+    button(id, label, cx)
+        .cursor_default()
+        .text_color(theme.text_tertiary)
+        .hover(move |s| s.bg(bg))
+}
+
+/// Text that opens `route` when clicked.
+pub fn link(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    route: Route,
+    cx: &App,
+) -> Stateful<Div> {
+    let theme = theme(cx);
+    let color = theme.state_color(StateTone::Active);
+    div()
+        .id(id)
+        .flex_none()
+        .text_color(color)
+        .cursor_pointer()
+        .hover(|s| s.underline())
+        .child(label.into())
+        .on_click(move |_, _, cx| navigate(route.clone(), cx))
+}
+
+/// A centered note for an empty or failed page section.
+pub fn message(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .p(px(24.0))
+        .text_color(theme(cx).text_tertiary)
+        .child(text.into())
+}
+
+/// An error note, tinted as a failure.
+pub fn error_message(text: impl Into<SharedString>, cx: &App) -> Div {
+    message(text, cx).text_color(theme(cx).state_color(StateTone::Failure))
+}
+
+/// A bordered card on the secondary background.
+pub fn card(cx: &App) -> Div {
+    let theme = theme(cx);
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .p(px(12.0))
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(theme.border_primary)
+        .bg(theme.bg_secondary)
+}
+
+/// A small uppercase heading over a block of content.
+pub fn heading(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .text_size(px(11.0))
+        .text_color(theme(cx).text_tertiary)
+        .child(text.into())
+}
+
+/// A label and value on one line, for detail cards.
+pub fn field(label: impl Into<SharedString>, value: impl IntoElement, cx: &App) -> Div {
+    let theme = theme(cx);
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .min_h(px(22.0))
+        .child(
+            div()
+                .w(px(140.0))
+                .flex_none()
+                .text_color(theme.text_tertiary)
+                .child(label.into()),
+        )
+        .child(div().min_w_0().text_color(theme.text_primary).child(value))
+}
+
+/// The color of secondary text, for cells that dim.
+pub fn muted(cx: &App) -> Hsla {
+    theme(cx).text_tertiary
+}
+
+/// A duration as its two largest units: `12s`, `4m 03s`, `1h 02m`, `3d 4h`.
+pub fn format_duration(duration: TimeDelta) -> String {
+    let secs = duration.num_seconds().max(0);
+    let (d, h, m, s) = (secs / 86_400, secs / 3600 % 24, secs / 60 % 60, secs % 60);
+    if d > 0 {
+        format!("{d}d {h}h")
+    } else if h > 0 {
+        format!("{h}h {m:02}m")
+    } else if m > 0 {
+        format!("{m}m {s:02}s")
+    } else {
+        format!("{s}s")
+    }
+}
+
+/// How a timestamp is shown.
+#[derive(Clone, Copy, Debug)]
+pub struct TimeStyle {
+    pub relative: bool,
+    /// The zone absolute times are shown in.
+    pub offset: Option<FixedOffset>,
+}
+
+impl TimeStyle {
+    /// The style the settings ask for.
+    pub fn from_settings(cx: &App) -> Self {
+        let settings = settings(cx);
+        Self {
+            relative: settings.relative_times,
+            offset: (!settings.utc).then(platform::local_offset),
+        }
+    }
+
+    /// `at` as "3m ago" or as a date and time, against `now`.
+    pub fn format(self, at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+        if self.relative {
+            let ago = now - at;
+            if ago < TimeDelta::seconds(5) {
+                "just now".to_string()
+            } else {
+                format!(
+                    "{} ago",
+                    format_duration(ago).split(' ').next().unwrap_or("")
+                )
+            }
+        } else {
+            self.absolute(at)
+        }
+    }
+
+    /// `at` as a date and time, whatever the relative setting.
+    pub fn absolute(self, at: DateTime<Utc>) -> String {
+        match self.offset {
+            Some(offset) => at
+                .with_timezone(&offset)
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string(),
+            None => at.format("%Y-%m-%d %H:%M:%S UTC").to_string(),
+        }
+    }
+}
+
+/// How long `job` has run: until it finished, or until `now` while it runs.
+pub fn job_duration(job: &Job, now: DateTime<Utc>) -> Option<TimeDelta> {
+    let started = job.state.started_at()?;
+    let end = match &job.state {
+        JobState::Running { .. } | JobState::Cancelling { .. } => now,
+        state => state.finished_at()?,
+    };
+    Some(end - started)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn durations_show_two_units() {
+        assert_eq!(format_duration(TimeDelta::seconds(0)), "0s");
+        assert_eq!(format_duration(TimeDelta::seconds(59)), "59s");
+        assert_eq!(format_duration(TimeDelta::seconds(243)), "4m 03s");
+        assert_eq!(format_duration(TimeDelta::seconds(3720)), "1h 02m");
+        assert_eq!(
+            format_duration(TimeDelta::seconds(3 * 86_400 + 4 * 3600)),
+            "3d 4h"
+        );
+        assert_eq!(format_duration(TimeDelta::seconds(-5)), "0s");
+    }
+
+    #[test]
+    fn times_are_relative_or_absolute() {
+        let now = DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+        let relative = TimeStyle {
+            relative: true,
+            offset: None,
+        };
+        assert_eq!(
+            relative.format(now - TimeDelta::seconds(2), now),
+            "just now"
+        );
+        assert_eq!(
+            relative.format(now - TimeDelta::seconds(300), now),
+            "5m ago"
+        );
+        assert_eq!(relative.format(now - TimeDelta::hours(26), now), "1d ago");
+        let utc = TimeStyle {
+            relative: false,
+            offset: None,
+        };
+        assert_eq!(utc.format(now, now), "2027-01-15 08:00:00 UTC");
+        let plus_two = TimeStyle {
+            relative: false,
+            offset: FixedOffset::east_opt(7200),
+        };
+        assert_eq!(plus_two.format(now, now), "2027-01-15 10:00:00");
+    }
+}

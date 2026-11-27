@@ -16,6 +16,16 @@ metor-ci-types = { path = "crates/metor-ci-types" }
 metor-ci-server = { path = "crates/metor-ci-server" }
 metor-ci-auth = { path = "crates/metor-ci-auth" }
 metor-ci-client = { path = "crates/metor-ci-client" }
+# gpui is unpublished since 0.2.2; it comes from metor's Zed fork at the rev metor pins, so the
+# web GUI and metor-gpui share one gpui. Bump `rev` here, in `gpui_platform` and in the patch
+# below, together with metor's workspace.
+gpui = { version = "0.2.2", git = "https://github.com/metor-io/zed", rev = "a8c8a4b4a0086747a9d792792ccf607f53af90c7", features = ["stacker"] }
+# No default features: gpui_web stays single-threaded, so wasm builds need neither nightly nor
+# cross-origin isolation (D65).
+gpui_platform = { git = "https://github.com/metor-io/zed", rev = "a8c8a4b4a0086747a9d792792ccf607f53af90c7", default-features = false }
+# A path dependency until metor-io/metor PR #81 and the `metor-gpui` branch land; it then becomes
+# a git dependency on that rev (D64).
+metor-gpui = { path = "/home/sphw/code/metor/metor-gpui-wt/libs/metor-gpui" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 chrono = { version = "0.4.45", default-features = false, features = ["std", "serde"] }
@@ -58,3 +68,22 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 insta = { version = "1.49", features = ["json"] }
 assert_cmd = "2.2.2"
 tempfile = "3.27"
+smallvec = "1"
+web-time = "1"
+
+# The web GUI bundle (`just web`): small over fast.
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = "debuginfo"
+
+[patch.crates-io]
+# Crates that depend on crates.io `gpui` resolve to the same fork rev as the workspace.
+gpui = { version = "0.2.2", git = "https://github.com/metor-io/zed", rev = "a8c8a4b4a0086747a9d792792ccf607f53af90c7" }
+# Copied from Zed's root `[patch.crates-io]` by way of metor's: Zed's patches don't reach
+# dependents, and gpui's scheduler relies on the async-task fork's API.
+async-task = { git = "https://github.com/zed-industries/async-task.git", rev = "015845a19fc31752c02367567d3b8900a406f9da" }
+calloop = { git = "https://github.com/zed-industries/calloop", rev = "3759371fee14c40066d64777e2a36b6ffcc22590" }
+khronos-egl = { git = "https://github.com/zed-industries/khronos-egl", rev = "42214b36347b108fd9630ca6254b96dde59e04fe" }

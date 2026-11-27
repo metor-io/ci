@@ -1,0 +1,58 @@
+[package]
+name = "metor-ci-web"
+description = "The metor-ci web GUI: a gpui app built for the browser with gpui_web."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "metor-ci-web"
+path = "src/main.rs"
+
+[dependencies]
+metor-ci-types.workspace = true
+metor-ci-client.workspace = true
+metor-gpui.workspace = true
+gpui.workspace = true
+chrono.workspace = true
+futures-util.workspace = true
+futures-channel = "0.3.34"
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+smallvec.workspace = true
+url.workspace = true
+web-time.workspace = true
+
+# The browser seams (history, storage, downloads) and the wasm entry point. Native builds exist
+# for tests only and keep these in memory.
+[target.'cfg(target_family = "wasm")'.dependencies]
+gpui_platform.workspace = true
+js-sys = "0.3.107"
+wasm-bindgen = "0.2.130"
+web-sys = { version = "0.3.107", features = [
+    "Blob",
+    "BlobPropertyBag",
+    "Document",
+    "Element",
+    "History",
+    "HtmlAnchorElement",
+    "HtmlElement",
+    "Location",
+    "PopStateEvent",
+    "Storage",
+    "Url",
+    "Window",
+] }
+
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+metor-ci-server.workspace = true
+metor-ci-auth.workspace = true
+sqlx = { workspace = true, features = ["migrate"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }

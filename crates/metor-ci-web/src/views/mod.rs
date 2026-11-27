@@ -1,0 +1,7 @@
+//! The pages and the pieces they share.
+
+pub mod common;
+pub mod input;
+pub mod jobs;
+pub mod login;
+pub mod sidebar;

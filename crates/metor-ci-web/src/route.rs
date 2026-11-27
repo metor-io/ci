@@ -1,0 +1,392 @@
+//! Pages as URLs (D70): parsing a location into a [`Route`] and rendering it back.
+//!
+//! A location is the path with its query and fragment, as `window.location` splits them:
+//! `/jobs/42/tasks/build#L120`. Rendering a parsed route gives back an equivalent location, so
+//! the URL bar always shows the page.
+
+use std::fmt;
+
+use metor_ci_types::{JobId, JobStateKind, TaskKey};
+use url::form_urlencoded;
+
+/// One page of the app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Route {
+    /// `/jobs`, with its filters in the query.
+    Jobs(JobsFilter),
+    /// `/jobs/{id}` and its tabs.
+    Job(JobRoute),
+    /// `/runners`.
+    Runners,
+    /// `/runners/{name}`.
+    Runner(String),
+    /// `/settings`.
+    Settings,
+    /// Any other path, kept so the page can show it.
+    NotFound(String),
+}
+
+/// The filters of the jobs list, as the URL query `?state=…&name=…&runner=…&parent=…` carries
+/// them (plan 08 §5.1).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct JobsFilter {
+    /// Show only jobs in these states; empty shows every state.
+    pub states: Vec<JobStateKind>,
+    /// An exact job name.
+    pub name: Option<String>,
+    /// The name of the runner that ran the job (`ran_by`, D78).
+    pub runner: Option<String>,
+    /// Show the children of this job instead of root jobs.
+    pub parent: Option<JobId>,
+}
+
+impl JobsFilter {
+    /// Whether no filter is set.
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// A job page: which job, which tab, and on the Tasks tab which task's log is open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JobRoute {
+    pub id: JobId,
+    pub tab: JobTab,
+    /// The expanded task, `/jobs/{id}/tasks/{key}`.
+    pub task: Option<TaskKey>,
+    /// The selected log line, `#L{n}`, counted from 1.
+    pub line: Option<u32>,
+}
+
+impl JobRoute {
+    /// The Tasks tab of job `id`, with nothing expanded.
+    pub fn new(id: JobId) -> Self {
+        Self {
+            id,
+            tab: JobTab::Tasks,
+            task: None,
+            line: None,
+        }
+    }
+
+    /// The same job on `tab`.
+    pub fn with_tab(self, tab: JobTab) -> Self {
+        Self {
+            tab,
+            task: None,
+            line: None,
+            ..self
+        }
+    }
+
+    /// The Tasks tab with `task`'s log expanded.
+    pub fn with_task(self, task: Option<TaskKey>) -> Self {
+        Self {
+            tab: JobTab::Tasks,
+            task,
+            line: None,
+            ..self
+        }
+    }
+}
+
+/// The tabs of a job page (D72).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum JobTab {
+    Tasks,
+    Graph,
+    Timeline,
+    Related,
+}
+
+impl JobTab {
+    /// Every tab, in display order.
+    pub const ALL: [Self; 4] = [Self::Tasks, Self::Graph, Self::Timeline, Self::Related];
+
+    /// The path segment, which is also the label in lowercase.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Tasks => "tasks",
+            Self::Graph => "graph",
+            Self::Timeline => "timeline",
+            Self::Related => "related",
+        }
+    }
+
+    /// The tab's label.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Tasks => "Tasks",
+            Self::Graph => "Graph",
+            Self::Timeline => "Timeline",
+            Self::Related => "Related",
+        }
+    }
+
+    fn from_segment(segment: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|tab| tab.as_str() == segment)
+    }
+}
+
+impl Route {
+    /// The jobs list without filters, where the app starts.
+    pub fn jobs() -> Self {
+        Self::Jobs(JobsFilter::default())
+    }
+
+    /// The browser tab title for this page.
+    pub fn title(&self) -> String {
+        let page = match self {
+            Self::Jobs(_) => "Jobs".to_string(),
+            Self::Job(job) => match &job.task {
+                Some(task) => format!("#{} {}", job.id, task.as_str()),
+                None => format!("#{}", job.id),
+            },
+            Self::Runners => "Runners".to_string(),
+            Self::Runner(name) => name.clone(),
+            Self::Settings => "Settings".to_string(),
+            Self::NotFound(_) => "Not found".to_string(),
+        };
+        format!("{page} · metor-ci")
+    }
+
+    /// The sidebar section the page belongs to.
+    pub fn section(&self) -> Section {
+        match self {
+            Self::Jobs(_) | Self::Job(_) | Self::NotFound(_) => Section::Jobs,
+            Self::Runners | Self::Runner(_) => Section::Runners,
+            Self::Settings => Section::Settings,
+        }
+    }
+}
+
+/// The entries of the sidebar (D70).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Section {
+    Jobs,
+    Runners,
+    Settings,
+}
+
+impl From<&str> for Route {
+    /// Parses a location. Paths that name no page become [`Route::NotFound`].
+    fn from(location: &str) -> Self {
+        let (rest, fragment) = location.split_once('#').unwrap_or((location, ""));
+        let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
+        let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+        let not_found = || Self::NotFound(path.to_string());
+        match segments.as_slice() {
+            [] | ["jobs"] => Self::Jobs(JobsFilter::from_query(query)),
+            ["jobs", id, rest @ ..] => {
+                let Some(id) = parse_id(id) else {
+                    return not_found();
+                };
+                let mut job = JobRoute::new(id);
+                match rest {
+                    [] => {}
+                    [tab] => match JobTab::from_segment(tab) {
+                        Some(tab) => job.tab = tab,
+                        None => return not_found(),
+                    },
+                    ["tasks", key] => match TaskKey::new(*key) {
+                        Ok(key) => {
+                            job.task = Some(key);
+                            job.line = fragment
+                                .strip_prefix('L')
+                                .and_then(|n| n.parse().ok())
+                                .filter(|&n| n > 0);
+                        }
+                        Err(_) => return not_found(),
+                    },
+                    _ => return not_found(),
+                }
+                Self::Job(job)
+            }
+            ["runners"] => Self::Runners,
+            ["runners", name] => Self::Runner((*name).to_string()),
+            ["settings"] => Self::Settings,
+            _ => not_found(),
+        }
+    }
+}
+
+impl fmt::Display for Route {
+    /// Renders the location: path, then query and fragment when there are any.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Jobs(filter) => {
+                f.write_str("/jobs")?;
+                let query = filter.to_query();
+                if !query.is_empty() {
+                    write!(f, "?{query}")?;
+                }
+                Ok(())
+            }
+            Self::Job(job) => {
+                write!(f, "/jobs/{}", job.id)?;
+                match (&job.task, job.tab) {
+                    (Some(task), _) => {
+                        write!(f, "/tasks/{}", task.as_str())?;
+                        if let Some(line) = job.line {
+                            write!(f, "#L{line}")?;
+                        }
+                        Ok(())
+                    }
+                    (None, JobTab::Tasks) => Ok(()),
+                    (None, tab) => write!(f, "/{}", tab.as_str()),
+                }
+            }
+            Self::Runners => f.write_str("/runners"),
+            Self::Runner(name) => write!(f, "/runners/{name}"),
+            Self::Settings => f.write_str("/settings"),
+            Self::NotFound(path) => f.write_str(path),
+        }
+    }
+}
+
+impl JobsFilter {
+    /// Reads the filters from a query string. Unknown keys and unparsable values are ignored.
+    pub fn from_query(query: &str) -> Self {
+        let mut filter = Self::default();
+        for (key, value) in form_urlencoded::parse(query.as_bytes()) {
+            let value = value.trim();
+            if value.is_empty() {
+                continue;
+            }
+            match &*key {
+                "state" => {
+                    filter.states = value.split(',').filter_map(|s| s.parse().ok()).collect()
+                }
+                "name" => filter.name = Some(value.to_string()),
+                "runner" => filter.runner = Some(value.to_string()),
+                "parent" => filter.parent = parse_id(value),
+                _ => {}
+            }
+        }
+        filter
+    }
+
+    /// The query string for these filters, without the leading `?`; empty when none is set.
+    pub fn to_query(&self) -> String {
+        let mut query = form_urlencoded::Serializer::new(String::new());
+        if !self.states.is_empty() {
+            let states: Vec<&str> = self.states.iter().map(|s| s.as_str()).collect();
+            query.append_pair("state", &states.join(","));
+        }
+        if let Some(name) = &self.name {
+            query.append_pair("name", name);
+        }
+        if let Some(runner) = &self.runner {
+            query.append_pair("runner", runner);
+        }
+        if let Some(parent) = self.parent {
+            query.append_pair("parent", &parent.to_string());
+        }
+        query.finish()
+    }
+}
+
+fn parse_id(s: &str) -> Option<JobId> {
+    let s = s.strip_prefix('#').unwrap_or(s);
+    s.parse::<i64>().ok().filter(|&n| n > 0).map(JobId)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(s: &str) -> TaskKey {
+        TaskKey::new(s).unwrap()
+    }
+
+    #[test]
+    fn every_page_round_trips() {
+        for location in [
+            "/jobs",
+            "/jobs?state=running%2Cpending&name=nightly+build&runner=local-1&parent=7",
+            "/jobs/42",
+            "/jobs/42/graph",
+            "/jobs/42/timeline",
+            "/jobs/42/related",
+            "/jobs/42/tasks/build",
+            "/jobs/42/tasks/build#L120",
+            "/runners",
+            "/runners/local-1",
+            "/settings",
+        ] {
+            assert_eq!(Route::from(location).to_string(), location, "{location}");
+        }
+    }
+
+    #[test]
+    fn root_and_trailing_slashes_open_the_jobs_list() {
+        assert_eq!(Route::from("/"), Route::jobs());
+        assert_eq!(Route::from(""), Route::jobs());
+        assert_eq!(Route::from("/jobs/"), Route::jobs());
+        assert_eq!(Route::from("/jobs/42/").to_string(), "/jobs/42");
+    }
+
+    #[test]
+    fn job_routes_carry_tab_task_and_line() {
+        let Route::Job(job) = Route::from("/jobs/42/tasks/unit-tests#L7") else {
+            panic!("not a job route");
+        };
+        assert_eq!(job.id, JobId(42));
+        assert_eq!(job.tab, JobTab::Tasks);
+        assert_eq!(job.task, Some(key("unit-tests")));
+        assert_eq!(job.line, Some(7));
+        // The tasks tab without a task is the job's root path.
+        assert_eq!(Route::from("/jobs/42/tasks").to_string(), "/jobs/42");
+    }
+
+    #[test]
+    fn unknown_paths_are_not_found() {
+        for location in [
+            "/nope",
+            "/jobs/abc",
+            "/jobs/0",
+            "/jobs/42/logs",
+            "/jobs/42/tasks/Bad Key",
+            "/runners/a/b",
+        ] {
+            assert!(
+                matches!(Route::from(location), Route::NotFound(_)),
+                "{location}"
+            );
+        }
+        assert_eq!(Route::from("/nope?x=1").to_string(), "/nope");
+    }
+
+    #[test]
+    fn filters_ignore_junk_and_render_in_a_fixed_order() {
+        let filter = JobsFilter::from_query("parent=x&state=running,bogus&zzz=1&name=&runner=r1");
+        assert_eq!(filter.states, [JobStateKind::Running]);
+        assert_eq!(filter.parent, None);
+        assert_eq!(filter.name, None);
+        assert_eq!(filter.runner.as_deref(), Some("r1"));
+        assert_eq!(filter.to_query(), "state=running&runner=r1");
+        assert!(JobsFilter::from_query("").is_empty());
+    }
+
+    #[test]
+    fn line_fragments_need_a_positive_number() {
+        let line = |loc: &str| match Route::from(loc) {
+            Route::Job(job) => job.line,
+            _ => panic!("not a job route"),
+        };
+        assert_eq!(line("/jobs/1/tasks/a#L0"), None);
+        assert_eq!(line("/jobs/1/tasks/a#Lx"), None);
+        assert_eq!(line("/jobs/1/tasks/a#12"), None);
+        assert_eq!(line("/jobs/1/tasks/a#L3"), Some(3));
+    }
+
+    #[test]
+    fn titles_name_the_page() {
+        assert_eq!(Route::from("/jobs/42").title(), "#42 · metor-ci");
+        assert_eq!(
+            Route::from("/jobs/42/tasks/build").title(),
+            "#42 build · metor-ci"
+        );
+        assert_eq!(Route::Settings.title(), "Settings · metor-ci");
+    }
+}
