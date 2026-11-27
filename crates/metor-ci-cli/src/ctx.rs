@@ -1,4 +1,7 @@
 //! Per-invocation context: resolved settings, the printer and the client.
+//!
+//! Precedence for every setting is flag or environment, then the config file, then the
+//! built-in default; each resolver also reports which of those won, for `config show`.
 
 use std::collections::HashMap;
 use std::io::IsTerminal;
@@ -36,10 +39,12 @@ impl Source {
     }
 }
 
+/// Everything a command needs besides its own arguments.
 pub struct Ctx {
     pub p: Printer,
     pub global: GlobalOpts,
     pub cfg: CliConfig,
+    /// The config file in use, if one was found.
     pub config_path: Option<PathBuf>,
     interactive: bool,
 }
@@ -64,23 +69,22 @@ impl Ctx {
     }
 
     /// The API URL (flag/env, then file, then default) and its source.
-    pub fn api_url(&self) -> Result<(Url, Source)> {
+    pub fn api_url(&self) -> (Url, Source) {
         if let Some(u) = &self.global.api_url {
             // clap fills this from METOR_CI_API_URL too; tell them apart for `config show`.
             let from_env = std::env::var(metor_ci_client::ENV_API_URL)
                 .ok()
                 .and_then(|v| Url::parse(&v).ok())
                 .is_some_and(|v| &v == u);
-            return Ok((u.clone(), if from_env { Source::Env } else { Source::Flag }));
+            return (u.clone(), if from_env { Source::Env } else { Source::Flag });
         }
-        Ok(match &self.cfg.api_url {
+        match &self.cfg.api_url {
             Some(u) => (u.clone(), Source::File),
             None => (
-                Url::parse(config::DEFAULT_API_URL)
-                    .map_err(|e| ConfigError::Invalid(e.to_string()))?,
+                Url::parse(config::DEFAULT_API_URL).expect("the default URL is valid"),
                 Source::Default,
             ),
-        })
+        }
     }
 
     /// Where `save-token` writes and where the token is read from by default.
@@ -113,8 +117,9 @@ impl Ctx {
         Ok(Some((read(path)?, src)).filter(|(t, _)| !t.is_empty()))
     }
 
+    /// A client for the resolved URL and token.
     pub fn client(&self) -> Result<Client> {
-        let mut b = Client::builder(self.api_url()?.0.as_str())
+        let mut b = Client::builder(self.api_url().0.as_str())
             .user_agent(concat!("metor-ci/", env!("CARGO_PKG_VERSION")));
         if let Some((t, _)) = self.token()? {
             b = b.token(t);

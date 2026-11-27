@@ -1,3 +1,5 @@
+//! Result types for `job` commands and their three renderings.
+
 use std::collections::HashMap;
 use std::io::{self, Write};
 
@@ -11,11 +13,13 @@ use crate::style::{self, ACCENT, DIM, MUTED};
 /// Runner names by id, from one cached `runners().list`.
 pub type RunnerNames = HashMap<RunnerId, String>;
 
+/// The result of `job list`: a page of jobs plus runner names for the table.
 pub struct JobList {
     pub jobs: Vec<Object<Job>>,
     pub runners: RunnerNames,
 }
 
+/// The result of `job get`: one job with its tasks.
 pub struct JobView {
     pub job: Object<Job>,
     pub runners: RunnerNames,
@@ -47,7 +51,7 @@ fn task_progress(job: &Object<Job>) -> String {
 }
 
 /// `id state name runner_id created_at`.
-pub fn job_row_raw(j: &Object<Job>) -> String {
+fn job_row_raw(j: &Object<Job>) -> String {
     format!(
         "{}\t{}\t{}\t{}\t{}",
         j.id,
@@ -111,7 +115,7 @@ impl Render for JobList {
 }
 
 /// `os = "linux" ∧ tags ∋ "gpu"`.
-pub fn selector(s: &RunnerSelector) -> String {
+fn selector(s: &RunnerSelector) -> String {
     fn go(s: &RunnerSelector, nested: bool) -> String {
         match s {
             RunnerSelector::Exact { key, value } => format!("{key} = {value}"),
@@ -222,7 +226,7 @@ impl Render for JobView {
                 TaskState::Failed { reason, .. } => Some(style::task_reason(reason)),
                 _ => None,
             };
-            let (started, finished) = style::task_times(&t.state);
+            let (started, finished) = (t.state.started_at(), t.state.finished_at());
             writeln!(
                 w,
                 "{}/{}\t{}\t{}\t{}\t{}",

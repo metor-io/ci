@@ -126,61 +126,67 @@ pub fn parse_selector(s: &str) -> Result<RunnerSelector> {
     })
 }
 
-/// Builds the `CreateJob` for `job run`.
-pub fn build_run(a: &JobRunArgs) -> Result<CreateJob> {
-    let env: BTreeMap<String, String> = a.env.iter().map(|s| parse_kv(s)).collect::<Result<_>>()?;
-    let timeout_secs = a.timeout.map(|d| d.as_secs_f64().ceil().max(1.0) as u64);
-    let key = |k: &str| TaskKey::new(k).map_err(|e| CliError::Usage(e.to_string()));
-    let task = |id: TaskKey, cmds: Vec<String>| CreateTask {
-        id,
-        name: None,
-        env_vars: env.clone(),
-        cmds,
-        depends_on: Vec::new(),
-        timeout_secs,
-        allow_failure: false,
-        state: None,
-    };
-    let mut tasks = Vec::new();
-    let mut main = a.cmds.clone();
-    if !a.command.is_empty() {
-        main.push(
-            shlex::try_join(a.command.iter().map(String::as_str))
-                .map_err(|e| CliError::Usage(format!("cannot quote the command: {e}")))?,
-        );
+/// The `job run` flags as a job: the main task runs every `-c` line, then the `--` command
+/// (shell-quoted into one line); each `--task KEY=SHELL` is a parallel task.
+impl TryFrom<&JobRunArgs> for CreateJob {
+    type Error = CliError;
+
+    fn try_from(a: &JobRunArgs) -> Result<Self> {
+        let env: BTreeMap<String, String> =
+            a.env.iter().map(|s| parse_kv(s)).collect::<Result<_>>()?;
+        let timeout_secs = a.timeout.map(|d| d.as_secs_f64().ceil().max(1.0) as u64);
+        let key = |k: &str| TaskKey::new(k).map_err(|e| CliError::Usage(e.to_string()));
+        let task = |id: TaskKey, cmds: Vec<String>| CreateTask {
+            id,
+            name: None,
+            env_vars: env.clone(),
+            cmds,
+            depends_on: Vec::new(),
+            timeout_secs,
+            allow_failure: false,
+            state: None,
+        };
+        let mut tasks = Vec::new();
+        let mut main = a.cmds.clone();
+        if !a.command.is_empty() {
+            main.push(
+                shlex::try_join(a.command.iter().map(String::as_str))
+                    .map_err(|e| CliError::Usage(format!("cannot quote the command: {e}")))?,
+            );
+        }
+        if !main.is_empty() {
+            tasks.push(task(key(&a.task_key)?, main));
+        }
+        for t in &a.tasks {
+            let (k, cmd) = parse_kv(t)?;
+            tasks.push(task(key(&k)?, vec![cmd]));
+        }
+        if tasks.is_empty() {
+            return Err(CliError::Usage(
+                "nothing to run: pass `-- CMD...`, -c or --task".into(),
+            ));
+        }
+        let mut sels = a
+            .selectors
+            .iter()
+            .map(|s| parse_selector(s))
+            .collect::<Result<Vec<_>>>()?;
+        let runner_selector = match sels.len() {
+            0 => RunnerSelector::default(),
+            1 => sels.remove(0),
+            _ => RunnerSelector::all(sels),
+        };
+        Ok(CreateJob {
+            name: a.name.clone(),
+            tasks,
+            depends_on: a.depends_on.clone(),
+            parent: None,
+            runner_selector,
+            allow_failure: a.allow_failure,
+            queue: None,
+            state: None,
+        })
     }
-    if !main.is_empty() {
-        tasks.push(task(key(&a.task_key)?, main));
-    }
-    for t in &a.tasks {
-        let (k, cmd) = parse_kv(t)?;
-        tasks.push(task(key(&k)?, vec![cmd]));
-    }
-    if tasks.is_empty() {
-        return Err(CliError::Usage(
-            "nothing to run: pass `-- CMD...`, -c or --task".into(),
-        ));
-    }
-    let mut sels = a
-        .selectors
-        .iter()
-        .map(|s| parse_selector(s))
-        .collect::<Result<Vec<_>>>()?;
-    let runner_selector = match sels.len() {
-        0 => RunnerSelector::default(),
-        1 => sels.remove(0),
-        _ => RunnerSelector::all(sels),
-    };
-    Ok(CreateJob {
-        name: a.name.clone(),
-        tasks,
-        depends_on: a.depends_on.clone(),
-        parent: None,
-        runner_selector,
-        allow_failure: a.allow_failure,
-        queue: None,
-        state: None,
-    })
 }
 
 #[cfg(test)]
@@ -322,7 +328,7 @@ timeout_secs = 1800
             command: vec!["cargo".into(), "test".into(), "a b".into()],
             ..Default::default()
         };
-        let spec = build_run(&a).unwrap();
+        let spec = CreateJob::try_from(&a).unwrap();
         let v = serde_json::to_value(&spec).unwrap();
         assert_eq!(
             v,
@@ -341,7 +347,7 @@ timeout_secs = 1800
             task_key: "main".into(),
             ..Default::default()
         };
-        assert_eq!(build_run(&empty).unwrap_err().code(), Code::Usage);
+        assert_eq!(CreateJob::try_from(&empty).unwrap_err().code(), Code::Usage);
     }
 
     #[test]

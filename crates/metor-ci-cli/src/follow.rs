@@ -1,13 +1,16 @@
-//! Following a job: a pure `Follower` and the async driver that feeds it (plan 04 §4.4).
+//! Following a job: a pure [`Follower`] and the async driver that feeds it (plan 04 §4.4).
+//!
+//! [`Follower`] turns job events and log chunks into [`Action`]s without doing I/O, so the
+//! transition rendering is unit-testable. [`follow`] wires it to a watch and the log tails.
 
 use std::collections::{BTreeSet, HashMap};
 use std::pin::Pin;
 
 use futures_util::stream::{self, BoxStream, SelectAll};
-use futures_util::{FutureExt, StreamExt};
+use futures_util::{FutureExt, Stream, StreamExt};
 use metor_ci_client::Client;
 use metor_ci_types::api::{LogChunk, Ref};
-use metor_ci_types::{Event, Job, JobState, Object, RunnerId, TaskKey, TaskState};
+use metor_ci_types::{Event, Job, JobId, JobState, Object, RunnerId, TaskKey, TaskState};
 
 use crate::ctx::Ctx;
 use crate::error::{CliError, Result};
@@ -24,6 +27,7 @@ pub enum JobOutcome {
 }
 
 impl JobOutcome {
+    /// The outcome of a terminal state; `None` while the job is still going.
     pub fn of(s: &JobState) -> Option<Self> {
         Some(match s {
             JobState::Succeeded { .. } => Self::Succeeded,
@@ -34,7 +38,7 @@ impl JobOutcome {
         })
     }
 
-    /// D44.11: 0 ok, 20 failed, 21 cancelled, 22 skipped.
+    /// The process exit code (D44.11): 0 ok, 20 failed, 21 cancelled, 22 skipped.
     pub fn exit_code(self) -> u8 {
         match self {
             Self::Succeeded => 0,
@@ -83,14 +87,21 @@ impl Follower {
         }
     }
 
+    /// The latest version of the job seen.
     pub fn job(&self) -> &Object<Job> {
         &self.job
+    }
+
+    /// Whether the runner `id` already has a name for transition lines.
+    pub fn knows_runner(&self, id: RunnerId) -> bool {
+        self.runners.contains_key(&id)
     }
 
     pub fn set_runner_name(&mut self, id: RunnerId, name: String) {
         self.runners.insert(id, name);
     }
 
+    /// The result once the job is terminal and no tail is open.
     pub fn outcome(&self) -> Option<JobOutcome> {
         self.open
             .is_empty()
@@ -98,6 +109,7 @@ impl Follower {
             .flatten()
     }
 
+    /// Consumes one input; stale events (older than the job held) produce nothing.
     pub fn feed(&mut self, input: Input) -> Vec<Action> {
         match input {
             Input::Chunk(k, c) => vec![Action::Log(k, c)],
@@ -119,6 +131,7 @@ impl Follower {
         }
     }
 
+    /// Status lines for every task and job state that changed between the held job and `new`.
     fn diff(&self, new: &Object<Job>) -> Vec<Action> {
         let c = self.color;
         let mut out = Vec::new();
@@ -128,8 +141,8 @@ impl Follower {
             }
             let key = style::paint(c, style::task_color(t.id.as_str()), t.id.as_str());
             let (icon, st) = style::task_icon(t.state.kind());
-            let dur = match (&old.state, style::task_times(&t.state)) {
-                (TaskState::Running { started_at }, (_, Some(end))) => {
+            let dur = match (&old.state, t.state.finished_at()) {
+                (TaskState::Running { started_at }, Some(end)) => {
                     format!(" ({})", style::duration(end - *started_at))
                 }
                 _ => String::new(),
@@ -166,44 +179,51 @@ impl Follower {
     }
 }
 
-type Inputs = SelectAll<BoxStream<'static, Result<Input>>>;
+/// Every task's log tail merged into one stream. Each item names its task; `Ok(None)` is that
+/// task's `Eof`.
+pub type Tails = SelectAll<BoxStream<'static, (TaskKey, Result<Option<LogChunk>>)>>;
 
-fn tails(client: &Client, job: &Object<Job>) -> Inputs {
+/// Tails the logs of `keys` on `job` from the beginning.
+pub fn tails(client: &Client, job: JobId, keys: impl IntoIterator<Item = TaskKey>) -> Tails {
     let mut all = SelectAll::new();
-    for t in &job.spec.tasks {
-        let k = t.id.clone();
-        let k2 = k.clone();
+    for key in keys {
+        let k = key.clone();
         let s = client
-            .logs(job.id, k.clone())
+            .logs(job, key)
             .tail(None)
-            .map(move |r| {
-                r.map(|c| Input::Chunk(k.clone(), c))
-                    .map_err(CliError::from)
-            })
-            .chain(stream::once(async move { Ok(Input::Eof(k2)) }));
+            .map(|r| r.map(Some).map_err(CliError::from))
+            .chain(stream::once(async { Ok(None) }))
+            .map(move |r| (k.clone(), r));
         all.push(s.boxed());
     }
     all
 }
 
-/// Follows `job` until it is terminal (and, with `logs`, every tail reached `Eof`). Transitions
-/// go to stderr when `transitions` is set; log lines go to stdout.
+/// What [`follow`] shows while it waits.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Mode {
+    /// Tail every task's logs to stdout and wait for each `Eof`.
+    pub logs: bool,
+    /// Print job and task transitions to stderr.
+    pub transitions: bool,
+}
+
+/// Follows `job` until it is terminal (and, with `mode.logs`, every tail reached `Eof`).
 pub async fn follow(
     ctx: &Ctx,
     client: &Client,
     job: Object<Job>,
-    logs: bool,
-    transitions: bool,
+    mode: Mode,
 ) -> Result<(JobOutcome, Object<Job>)> {
     let p = &ctx.p;
-    let mut tails = if logs {
-        tails(client, &job)
+    let keys: Vec<TaskKey> = job.spec.tasks.iter().map(|t| t.id.clone()).collect();
+    let mut tails = if mode.logs {
+        tails(client, job.id, keys.clone())
     } else {
         SelectAll::new()
     };
-    let keys: Vec<TaskKey> = job.spec.tasks.iter().map(|t| t.id.clone()).collect();
     let mut printer = LogPrinter::new(p, &keys, None, Vec::new());
-    let mut f = Follower::new(job, if logs { keys } else { Vec::new() }, p.color_err);
+    let mut f = Follower::new(job, if mode.logs { keys } else { Vec::new() }, p.color_err);
     let mut watch = client.jobs().watch_one(f.job().id, Some(f.job().version));
     let mut stdout = std::io::stdout();
     loop {
@@ -220,20 +240,22 @@ pub async fn follow(
                     Input::Event(Box::new(Event::Update { seq: cur.version, object: cur }))
                 }
             },
-            Some(item) = next_or_pending(&mut tails) => item?,
+            Some((k, item)) = next_or_pending(&mut tails) => match item? {
+                Some(c) => Input::Chunk(k, c),
+                None => Input::Eof(k),
+            },
         };
-        if let Input::Event(ev) = &input
-            && let Some(object) = ev.object()
-            && let Some(r) = object.spec.state.owner()
-            && transitions
-            && !f.runners.contains_key(&r)
+        if mode.transitions
+            && let Input::Event(ev) = &input
+            && let Some(r) = ev.object().and_then(|o| o.spec.state.owner())
+            && !f.knows_runner(r)
             && let Ok(runner) = client.runners().get(Ref::Id(r)).await
         {
             f.set_runner_name(r, runner.name);
         }
         for a in f.feed(input) {
             match a {
-                Action::Status(s) if transitions => eprintln!("{s}"),
+                Action::Status(s) if mode.transitions => eprintln!("{s}"),
                 Action::Status(_) => {}
                 Action::Log(k, c) => printer.chunk(&k, &c, &mut stdout)?,
                 Action::Flush(k) => printer.eof(&k, &mut stdout)?,
@@ -244,9 +266,12 @@ pub async fn follow(
 }
 
 /// `next()` that never resolves on an empty `SelectAll` (which would otherwise yield `None`).
-fn next_or_pending(
-    s: &mut Inputs,
-) -> Pin<Box<dyn std::future::Future<Output = Option<Result<Input>>> + Send + '_>> {
+fn next_or_pending<S: Stream + Unpin + Send>(
+    s: &mut SelectAll<S>,
+) -> Pin<Box<dyn std::future::Future<Output = Option<S::Item>> + Send + '_>>
+where
+    S::Item: Send,
+{
     if s.is_empty() {
         std::future::pending().boxed()
     } else {
@@ -261,17 +286,25 @@ pub async fn ctrl_c() {
     }
 }
 
+/// `#1, #2, #3`.
+pub(crate) fn id_list(ids: &[JobId]) -> String {
+    ids.iter()
+        .map(|i| format!("#{i}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// Runs `fut` until Ctrl-C (D49): then optionally cancels `ids` and returns `Interrupted`.
 pub async fn interruptible<T>(
     client: &Client,
-    ids: &[metor_ci_types::JobId],
+    ids: &[JobId],
     cancel: bool,
     fut: impl std::future::Future<Output = Result<T>>,
 ) -> Result<T> {
     tokio::select! {
         r = fut => r,
         () = ctrl_c() => {
-            let list = ids.iter().map(|i| format!("#{i}")).collect::<Vec<_>>().join(", ");
+            let list = id_list(ids);
             if cancel {
                 for id in ids {
                     client.jobs().cancel(*id).await?;

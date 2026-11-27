@@ -1,4 +1,7 @@
-//! The output layer: format resolution, `Printer` and `Render` (plan 04 §2, §7).
+//! The output layer: format resolution, [`Printer`] and [`Render`] (plan 04 §2, §7).
+//!
+//! Every result type implements [`Render`] once for all three formats; the submodules hold
+//! those impls. [`Printer`] owns the resolved format and color decisions and does the writing.
 
 mod auth;
 mod job;
@@ -16,7 +19,7 @@ use indicatif::{ProgressBar, ProgressStyle};
 use serde::Serialize;
 
 pub use auth::{KeygenOut, MintOut, TokenOut};
-pub use job::{JobCreated, JobList, JobView, job_row_raw};
+pub use job::{JobCreated, JobList, JobView};
 pub use logs::LogPrinter;
 pub use runner::{RunnerList, RunnerView};
 pub use version::VersionOut;
@@ -24,7 +27,7 @@ pub use version::VersionOut;
 use crate::style;
 use crate::{ColorChoice, OutputFormat};
 
-/// Something printable in all three formats. json is always the exact API object.
+/// Something printable in all three formats. `json` is always the exact API object.
 pub trait Render {
     type Json: Serialize + ?Sized;
     fn json(&self) -> &Self::Json;
@@ -36,10 +39,15 @@ pub trait Render {
 #[derive(Clone, Debug)]
 pub struct Printer {
     pub fmt: OutputFormat,
+    /// Whether stdout gets ANSI color (pretty only).
     pub color_out: bool,
+    /// Whether stderr gets ANSI color (pretty only).
     pub color_err: bool,
+    /// Terminal width for tables.
     pub width: u16,
+    /// The instant ages are computed from.
     pub now: DateTime<Utc>,
+    /// Whether stderr is a terminal, which decides if spinners are shown.
     pub tty_err: bool,
 }
 
@@ -48,19 +56,13 @@ impl Printer {
     pub fn detect(explicit: Option<OutputFormat>, color: ColorChoice) -> Self {
         let (out_tty, err_tty) = (io::stdout().is_terminal(), io::stderr().is_terminal());
         let fmt = resolve_format(explicit, out_tty);
-        let no_color = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
-        let on = |tty: bool| match color {
-            ColorChoice::Always => true,
-            ColorChoice::Never => false,
-            ColorChoice::Auto => tty && !no_color,
-        };
         let width = console::Term::stdout()
             .size_checked()
             .map_or(120, |(_, w)| w);
         Self {
             fmt,
-            color_out: fmt == OutputFormat::Pretty && on(out_tty),
-            color_err: fmt == OutputFormat::Pretty && on(err_tty),
+            color_out: fmt == OutputFormat::Pretty && color.enabled(out_tty),
+            color_err: fmt == OutputFormat::Pretty && color.enabled(err_tty),
             width,
             now: Utc::now(),
             tty_err: err_tty,
@@ -81,6 +83,10 @@ impl Printer {
 
     pub fn is_pretty(&self) -> bool {
         self.fmt == OutputFormat::Pretty
+    }
+
+    pub fn is_raw(&self) -> bool {
+        self.fmt == OutputFormat::Raw
     }
 
     pub fn is_json(&self) -> bool {
@@ -111,6 +117,25 @@ impl Printer {
         let mut out = io::stdout().lock();
         writeln!(out, "{s}")?;
         out.flush()
+    }
+
+    /// Writes `v` as one NDJSON line.
+    pub fn json_line<T: Serialize + ?Sized>(&self, v: &T) -> io::Result<()> {
+        self.line(serde_json::to_string(v).map_err(io::Error::other)?)
+    }
+
+    /// Writes one line about `obj`: the object itself as JSON, else `pretty` or `raw`.
+    pub fn object_line<T: Serialize>(
+        &self,
+        obj: &T,
+        pretty: impl Display,
+        raw: impl Display,
+    ) -> io::Result<()> {
+        match self.fmt {
+            OutputFormat::Json => self.json_line(obj),
+            OutputFormat::Pretty => self.line(pretty),
+            OutputFormat::Raw => self.line(raw),
+        }
     }
 
     /// A status line on stderr, pretty only.

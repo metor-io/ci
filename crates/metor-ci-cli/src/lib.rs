@@ -1,4 +1,8 @@
 //! The metor-ci CLI: every command except `serve` and `runner start` (plan 04).
+//!
+//! The binary parses the command tree ([`args`]) and the config file ([`config`]), then calls
+//! [`run`]. Commands resolve settings through a [`Ctx`], print through [`output::Printer`] and
+//! fail with a [`CliError`], which carries both the registry code and the exit code.
 #![forbid(unsafe_code)]
 
 pub mod args;
@@ -22,6 +26,8 @@ pub use config::{CliConfig, ConfigError};
 pub use ctx::Ctx;
 pub use error::{CliError, Result};
 
+/// How results are printed (D43): `pretty` for people, `raw` for shell pipelines, `json` for
+/// the exact API objects.
 #[derive(ValueEnum, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum OutputFormat {
@@ -30,13 +36,37 @@ pub enum OutputFormat {
     Json,
 }
 
+impl OutputFormat {
+    /// The name used on the command line and in the config file.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pretty => "pretty",
+            Self::Raw => "raw",
+            Self::Json => "json",
+        }
+    }
+}
+
+/// When to emit ANSI color.
 #[derive(ValueEnum, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum ColorChoice {
+    /// Color when the stream is a terminal and `NO_COLOR` is unset.
     #[default]
     Auto,
     Always,
     Never,
+}
+
+impl ColorChoice {
+    /// Whether a stream should be colored, given whether it is a terminal.
+    pub fn enabled(self, tty: bool) -> bool {
+        match self {
+            Self::Always => true,
+            Self::Never => false,
+            Self::Auto => tty && !std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()),
+        }
+    }
 }
 
 /// Options shared by every CLI command. There is deliberately no `--token`: it would show up
@@ -61,11 +91,12 @@ pub struct GlobalOpts {
 }
 
 impl GlobalOpts {
-    /// The explicit format: flag/env, then config.
+    /// The format asked for explicitly: flag or env, then the config file.
     pub fn explicit_format(&self, cfg: &CliConfig) -> Option<OutputFormat> {
         self.output.or(cfg.output)
     }
 
+    /// The color choice: flag, then the config file, then `auto`.
     pub fn color_choice(&self, cfg: &CliConfig) -> ColorChoice {
         self.color.or(cfg.color).unwrap_or_default()
     }

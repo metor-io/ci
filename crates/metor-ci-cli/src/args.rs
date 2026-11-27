@@ -1,9 +1,13 @@
 //! The clap command tree (plan 04 §3).
+//!
+//! Doc comments on the clap items below are `--help` text, so they are terse and deliberately
+//! absent where the flag name says it all.
 
 use std::path::PathBuf;
 use std::time::Duration;
 
 use clap::{Args, Subcommand, ValueEnum};
+use metor_ci_types::api::Order;
 use metor_ci_types::{JobId, JobStateKind, LogStream};
 
 /// Top-level CLI commands; the binary flattens these next to `serve` and `runner`.
@@ -49,6 +53,7 @@ pub enum RunnerManageCmd {
     },
 }
 
+// Paging flags shared by `job list` and `runner list`.
 #[derive(Args, Debug, Default)]
 pub struct Paging {
     /// Maximum number of items
@@ -60,6 +65,13 @@ pub struct Paging {
     /// Oldest first
     #[arg(long)]
     pub asc: bool,
+}
+
+impl Paging {
+    /// Newest first unless `--asc`.
+    pub fn order(&self) -> Order {
+        if self.asc { Order::Asc } else { Order::Desc }
+    }
 }
 
 #[derive(Args, Debug)]
@@ -135,10 +147,11 @@ pub struct JobListArgs {
     pub paging: Paging,
 }
 
-/// A `--state` value: one state or a group.
+/// A `--state` value: one state, or the group `active` or `done`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StateArg(pub Vec<JobStateKind>);
 
+/// The clap value parser for [`StateArg`].
 pub fn parse_state(s: &str) -> Result<StateArg, String> {
     use JobStateKind as K;
     Ok(StateArg(match s {
@@ -154,7 +167,7 @@ pub fn parse_state(s: &str) -> Result<StateArg, String> {
     }))
 }
 
-/// Flattens `--state` values; `None` when empty.
+/// Flattens `--state` values into one deduplicated list; `None` when no `--state` was given.
 pub fn states(v: &[StateArg]) -> Option<Vec<JobStateKind>> {
     let mut out: Vec<JobStateKind> = Vec::new();
     for k in v.iter().flat_map(|s| &s.0) {

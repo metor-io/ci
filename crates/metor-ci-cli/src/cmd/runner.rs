@@ -1,8 +1,9 @@
-use futures_util::TryStreamExt;
-use metor_ci_types::Runner;
-use metor_ci_types::api::{Order, PageParams, Ref, RunnerFilter};
+//! `runner` commands other than `start` (plan 04 §5).
 
-use super::{confirm, watch};
+use metor_ci_types::Runner;
+use metor_ci_types::api::{Ref, RunnerFilter};
+
+use super::{confirm, list_page, watch};
 use crate::args::{RunnerListArgs, RunnerManageCmd};
 use crate::ctx::Ctx;
 use crate::error::Result;
@@ -36,26 +37,8 @@ async fn list(ctx: &Ctx, a: RunnerListArgs) -> Result<u8> {
             _ => None,
         },
     };
-    let order = if a.paging.asc {
-        Order::Asc
-    } else {
-        Order::Desc
-    };
     let sp = ctx.p.spinner("listing runners");
-    let runners = if a.paging.all {
-        client
-            .runners()
-            .list_all(filter, order)
-            .try_collect()
-            .await?
-    } else {
-        let page = PageParams {
-            limit: a.paging.limit,
-            after: None,
-            order: Some(order),
-        };
-        client.runners().list(&filter, &page).await?.items
-    };
+    let runners = list_page(&client.runners(), filter, &a.paging).await?;
     drop(sp);
     ctx.p.print(&RunnerList(runners))?;
     Ok(0)
@@ -73,19 +56,13 @@ async fn delete(ctx: &Ctx, refs: &[String], yes: bool) -> Result<u8> {
             continue;
         }
         client.runners().delete_if(&runner).await?;
-        if ctx.p.is_json() {
-            ctx.p
-                .line(serde_json::to_string(&runner).map_err(std::io::Error::other)?)?;
-        } else if ctx.p.is_pretty() {
-            ctx.p.line(format!(
-                " {} deleted runner {} (#{})",
-                ctx.p.out(OK, "✓"),
-                runner.name,
-                runner.id
-            ))?;
-        } else {
-            ctx.p.line(runner.id)?;
-        }
+        let pretty = format!(
+            " {} deleted runner {} (#{})",
+            ctx.p.out(OK, "✓"),
+            runner.name,
+            runner.id
+        );
+        ctx.p.object_line(&runner, pretty, runner.id)?;
     }
     Ok(0)
 }

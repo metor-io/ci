@@ -1,4 +1,7 @@
 //! `job watch` and `runner watch` (plan 04 §4.6, §5).
+//!
+//! Both commands build a stream of [`ListWatchEvent`]s and a [`View`] describing how to show
+//! them, then hand both to [`drive`], which keeps the live set and redraws it.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Write};
@@ -6,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use futures_util::future::BoxFuture;
 use futures_util::stream::BoxStream;
-use futures_util::{FutureExt, StreamExt, TryStreamExt};
+use futures_util::{FutureExt, Stream, StreamExt, TryStreamExt};
 use metor_ci_client::ListWatchEvent;
 use metor_ci_types::api::{JobFilter, Order, Ref, RunnerFilter};
 use metor_ci_types::{Event, Job, JobStateKind, Object, Runner, Spec};
@@ -23,50 +26,50 @@ const LINGER: Duration = Duration::from_secs(30);
 /// Pretty runner lists re-list this often, since heartbeats emit no events.
 const RELIST_TICKS: u32 = 10;
 
-enum Item<T: Spec> {
-    Snapshot(Vec<Object<T>>, i64),
-    Event(Event<T>),
-}
-
-type Items<T> = BoxStream<'static, Result<Item<T>>>;
+type Items<T> = BoxStream<'static, Result<ListWatchEvent<T>>>;
 type Draw<T> = Box<dyn Fn(&Printer, Vec<Object<T>>) -> io::Result<Vec<u8>> + Send + Sync>;
 type ExitFn<T> = fn(&Object<T>) -> Option<u8>;
 type Relist<T> = Box<dyn Fn() -> BoxFuture<'static, Result<Vec<Object<T>>>> + Send + Sync>;
 
+/// How one watch mode shows its objects.
 struct View<T: Spec> {
+    /// The state column of raw rows.
     state: fn(&Object<T>) -> String,
+    /// Renders the pretty view of the live set.
     draw: Draw<T>,
     /// Drop objects for which this holds after [`LINGER`].
     linger: Option<fn(&Object<T>) -> bool>,
     /// Single-object mode: exit with this code once it returns `Some`.
     exit: Option<ExitFn<T>>,
+    /// Pretty mode re-fetches the set with this every [`RELIST_TICKS`] seconds.
     relist: Option<Relist<T>>,
 }
 
 fn from_list_watch<T: Spec>(
-    s: impl futures_util::Stream<Item = metor_ci_client::Result<ListWatchEvent<T>>> + Send + 'static,
+    s: impl Stream<Item = metor_ci_client::Result<ListWatchEvent<T>>> + Send + 'static,
 ) -> Items<T> {
-    s.map_ok(|e| match e {
-        ListWatchEvent::Snapshot { items, as_of } => Item::Snapshot(items, as_of),
-        ListWatchEvent::Event(e) => Item::Event(e),
-    })
-    .map_err(CliError::from)
-    .boxed()
+    s.map_err(CliError::from).boxed()
 }
 
 fn from_events<T: Spec>(
-    s: impl futures_util::Stream<Item = metor_ci_client::Result<Event<T>>> + Send + 'static,
+    s: impl Stream<Item = metor_ci_client::Result<Event<T>>> + Send + 'static,
 ) -> Items<T> {
-    s.map_ok(Item::Event).map_err(CliError::from).boxed()
+    s.map_ok(ListWatchEvent::Event)
+        .map_err(CliError::from)
+        .boxed()
 }
 
-/// A single object followed by its watch.
+/// A single object as a one-item snapshot, followed by its watch.
 fn single<T: Spec>(
     obj: Object<T>,
-    s: impl futures_util::Stream<Item = metor_ci_client::Result<Event<T>>> + Send + 'static,
+    s: impl Stream<Item = metor_ci_client::Result<Event<T>>> + Send + 'static,
 ) -> Items<T> {
-    let v = obj.version;
-    futures_util::stream::once(async move { Ok(Item::Snapshot(vec![obj], v)) })
+    let as_of = obj.version;
+    let snapshot = ListWatchEvent::Snapshot {
+        items: vec![obj],
+        as_of,
+    };
+    futures_util::stream::once(async move { Ok(snapshot) })
         .chain(from_events(s))
         .boxed()
 }
@@ -206,6 +209,7 @@ pub async fn runners(ctx: &Ctx, runner: Option<String>, since: Option<i64>) -> R
     drive(ctx, stream, view).await
 }
 
+/// The `op` column of raw rows.
 fn op<T: Spec>(e: &Event<T>) -> &'static str {
     match e {
         Event::Create { .. } => "create",
@@ -214,12 +218,15 @@ fn op<T: Spec>(e: &Event<T>) -> &'static str {
     }
 }
 
+/// The JSON line for a snapshot; events are printed as themselves.
 #[derive(Serialize)]
 struct SnapshotLine<'a, T: Spec> {
     op: &'static str,
     objects: &'a [Object<T>],
 }
 
+/// Consumes `stream`, keeping the live set and printing it as the format asks: every item as a
+/// line in raw and json, a redrawn view in pretty.
 async fn drive<T: Spec>(ctx: &Ctx, mut stream: Items<T>, view: View<T>) -> Result<u8> {
     let p = &ctx.p;
     let mut items: BTreeMap<i64, (Object<T>, Option<Instant>)> = BTreeMap::new();
@@ -247,30 +254,29 @@ async fn drive<T: Spec>(ctx: &Ctx, mut stream: Items<T>, view: View<T>) -> Resul
             item = stream.next() => {
                 let Some(item) = item else { break };
                 match item? {
-                    Item::Snapshot(objs, as_of) => {
+                    ListWatchEvent::Snapshot { items: objs, as_of } => {
                         seq = Some(as_of);
                         items.clear();
                         if p.is_json() {
-                            p.line(serde_json::to_string(&SnapshotLine { op: "snapshot", objects: &objs })
-                                .map_err(io::Error::other)?)?;
+                            p.json_line(&SnapshotLine { op: "snapshot", objects: &objs })?;
                         }
                         for o in objs {
-                            if !p.is_json() && !p.is_pretty() {
+                            if p.is_raw() {
                                 p.line(raw_row(None, "create", &o))?;
                             }
                             exit = exit.or(view.exit.and_then(|f| f(&o)));
                             upsert(&mut items, o);
                         }
                     }
-                    Item::Event(ev) => {
+                    ListWatchEvent::Event(ev) => {
                         seq = Some(ev.seq());
                         if p.is_json() {
-                            p.line(serde_json::to_string(&ev).map_err(io::Error::other)?)?;
+                            p.json_line(&ev)?;
                         }
                         match &ev {
                             Event::Delete { seq, id } => {
                                 let id: i64 = (*id).into();
-                                if !p.is_json() && !p.is_pretty() {
+                                if p.is_raw() {
                                     p.line(format!("{seq}\tdelete\t{id}\t-\t-"))?;
                                 }
                                 items.remove(&id);
@@ -279,7 +285,7 @@ async fn drive<T: Spec>(ctx: &Ctx, mut stream: Items<T>, view: View<T>) -> Resul
                                 }
                             }
                             Event::Create { seq, object } | Event::Update { seq, object } => {
-                                if !p.is_json() && !p.is_pretty() {
+                                if p.is_raw() {
                                     p.line(raw_row(Some(*seq), op(&ev), object))?;
                                 }
                                 exit = view.exit.and_then(|f| f(object));

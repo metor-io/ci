@@ -1,11 +1,17 @@
+//! Command implementations, one module per noun, plus `version` and `config`.
+
 mod auth;
 mod job;
 pub mod runner;
 mod watch;
 
 use chrono::Utc;
+use futures_util::TryStreamExt;
+use metor_ci_client::Api;
+use metor_ci_types::Object;
+use metor_ci_types::api::{PageParams, Resource};
 
-use crate::args::{Command, ConfigCmd};
+use crate::args::{Command, ConfigCmd, Paging};
 use crate::ctx::{Ctx, Source};
 use crate::error::Result;
 use crate::output::VersionOut;
@@ -25,6 +31,24 @@ pub(crate) fn confirm(ctx: &Ctx, yes: bool, prompt: &str) -> Result<bool> {
         return Ok(true);
     }
     Ok(cliclack::confirm(prompt).initial_value(false).interact()?)
+}
+
+/// The objects a `list` command shows: every page with `--all`, else one page of `--limit`.
+pub(crate) async fn list_page<R: Resource>(
+    api: &Api<R>,
+    filter: R::Filter,
+    paging: &Paging,
+) -> Result<Vec<Object<R>>> {
+    let order = paging.order();
+    if paging.all {
+        return Ok(api.list_all(filter, order).try_collect().await?);
+    }
+    let page = PageParams {
+        limit: paging.limit,
+        after: None,
+        order: Some(order),
+    };
+    Ok(api.list(&filter, &page).await?.items)
 }
 
 async fn version(ctx: &Ctx) -> Result<u8> {
@@ -66,18 +90,15 @@ fn config(ctx: &Ctx, c: ConfigCmd) -> Result<u8> {
             ctx.p.line(format!("{}\t{exists}", path.display()))?;
         }
         ConfigCmd::Show => {
-            let (url, url_src) = ctx.api_url()?;
+            let (url, url_src) = ctx.api_url();
             let (tpath, tpath_src) = ctx.token_path();
+            // Only the last six characters of the token, which identify it without leaking it.
             let token = match ctx.token()? {
                 Some((t, src)) => {
-                    let tail: String = t
-                        .chars()
-                        .rev()
-                        .take(6)
-                        .collect::<Vec<_>>()
-                        .into_iter()
-                        .rev()
-                        .collect();
+                    let tail = t
+                        .char_indices()
+                        .nth_back(5)
+                        .map_or(t.as_str(), |(i, _)| &t[i..]);
                     (format!("…{tail}"), src)
                 }
                 None => ("-".into(), Source::Default),
@@ -85,7 +106,7 @@ fn config(ctx: &Ctx, c: ConfigCmd) -> Result<u8> {
             let fmt = ctx
                 .global
                 .explicit_format(&ctx.cfg)
-                .map_or("auto".into(), |f| format!("{f:?}").to_lowercase());
+                .map_or("auto", |f| f.as_str());
             for (k, v, s) in [
                 ("api_url", url.to_string(), url_src.as_str()),
                 (
@@ -94,7 +115,7 @@ fn config(ctx: &Ctx, c: ConfigCmd) -> Result<u8> {
                     tpath_src.as_str(),
                 ),
                 ("token", token.0, token.1.as_str()),
-                ("output", fmt, ""),
+                ("output", fmt.to_string(), ""),
             ] {
                 ctx.p.line(format!("{k}\t{v}\t{s}"))?;
             }

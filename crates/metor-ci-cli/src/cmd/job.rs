@@ -1,19 +1,21 @@
+//! `job` commands (plan 04 §4).
+
 use std::collections::HashMap;
 use std::process::Command as Process;
+use std::time::Duration;
 
-use futures_util::stream::{self, SelectAll};
-use futures_util::{StreamExt, TryStreamExt};
+use futures_util::StreamExt;
 use metor_ci_client::Client;
-use metor_ci_types::api::{CreateJob, JobFilter, LogQuery, Order, PageParams, Put, Ref};
-use metor_ci_types::{Code, Job, JobId, JobState, Object, Runner, TaskKey};
+use metor_ci_types::api::{CreateJob, JobFilter, LogQuery, Put, Ref};
+use metor_ci_types::{Job, JobId, JobState, Object, Runner, RunnerId, TaskKey};
 
-use super::{confirm, watch};
+use super::{confirm, list_page, watch};
 use crate::args::{
     FollowOpts, JobCmd, JobCreateArgs, JobListArgs, JobLogsArgs, JobUpdateArgs, states,
 };
 use crate::ctx::Ctx;
 use crate::error::{CliError, Result};
-use crate::follow::{self, JobOutcome};
+use crate::follow::{self, JobOutcome, Mode};
 use crate::input;
 use crate::output::{JobCreated, JobList, JobView, LogPrinter};
 use crate::style::{self, ACCENT, DIM, OK};
@@ -24,7 +26,7 @@ pub async fn run(ctx: &Ctx, cmd: JobCmd) -> Result<u8> {
         JobCmd::Get { id } => get(ctx, id).await,
         JobCmd::Create(a) => create(ctx, a).await,
         JobCmd::Run(a) => {
-            let spec = input::build_run(&a)?;
+            let spec = CreateJob::try_from(&*a)?;
             submit(ctx, spec, a.no_parent, a.follow).await
         }
         JobCmd::Update(a) => update(ctx, a).await,
@@ -41,11 +43,27 @@ pub async fn run(ctx: &Ctx, cmd: JobCmd) -> Result<u8> {
 }
 
 /// Resolves a runner reference to an id; digits are ids, anything else a name (D34).
-pub(crate) async fn runner_id(client: &Client, r: &str) -> Result<metor_ci_types::RunnerId> {
+async fn runner_id(client: &Client, r: &str) -> Result<RunnerId> {
     Ok(match Ref::<Runner>::parse(r) {
         Ref::Id(id) => id,
         name => client.runners().get(name).await?.id,
     })
+}
+
+/// The runner's name, if it can be fetched.
+async fn runner_name(client: &Client, id: RunnerId) -> Option<String> {
+    client.runners().get(Ref::Id(id)).await.ok().map(|r| r.name)
+}
+
+/// The name of the job's owning runner, keyed by id, for pretty views.
+async fn owner_names(client: &Client, job: &Object<Job>) -> HashMap<RunnerId, String> {
+    let Some(r) = job.spec.state.owner() else {
+        return HashMap::new();
+    };
+    runner_name(client, r)
+        .await
+        .map(|name| HashMap::from([(r, name)]))
+        .unwrap_or_default()
 }
 
 async fn list(ctx: &Ctx, a: JobListArgs) -> Result<u8> {
@@ -60,22 +78,8 @@ async fn list(ctx: &Ctx, a: JobListArgs) -> Result<u8> {
         runner_id,
         name: a.name,
     };
-    let order = if a.paging.asc {
-        Order::Asc
-    } else {
-        Order::Desc
-    };
     let sp = ctx.p.spinner("listing jobs");
-    let jobs = if a.paging.all {
-        client.jobs().list_all(filter, order).try_collect().await?
-    } else {
-        let page = PageParams {
-            limit: a.paging.limit,
-            after: None,
-            order: Some(order),
-        };
-        client.jobs().list(&filter, &page).await?.items
-    };
+    let jobs = list_page(&client.jobs(), filter, &a.paging).await?;
     let runners = if ctx.p.is_pretty() {
         ctx.runner_names(&client).await
     } else {
@@ -86,19 +90,6 @@ async fn list(ctx: &Ctx, a: JobListArgs) -> Result<u8> {
     ctx.p.print(&list)?;
     ctx.p.status(ctx.p.err(DIM, list.summary()));
     Ok(0)
-}
-
-async fn owner_names(
-    client: &Client,
-    job: &Object<Job>,
-) -> HashMap<metor_ci_types::RunnerId, String> {
-    let mut m = HashMap::new();
-    if let Some(r) = job.spec.state.owner()
-        && let Ok(runner) = client.runners().get(Ref::Id(r)).await
-    {
-        m.insert(r, runner.name);
-    }
-    m
 }
 
 async fn get(ctx: &Ctx, id: JobId) -> Result<u8> {
@@ -132,18 +123,20 @@ async fn submit(ctx: &Ctx, mut spec: CreateJob, no_parent: bool, f: FollowOpts) 
         return Ok(0);
     }
     let id = job.id;
-    let fut = follow::follow(ctx, &client, job, f.follow, ctx.p.is_pretty());
+    let mode = Mode {
+        logs: f.follow,
+        transitions: ctx.p.is_pretty(),
+    };
+    let fut = follow::follow(ctx, &client, job, mode);
     let (outcome, _) = follow::interruptible(&client, &[id], f.cancel_on_interrupt, fut).await?;
     Ok(outcome.exit_code())
 }
 
-fn conflict_to(e: &metor_ci_client::Error) -> Option<i64> {
-    match e {
-        metor_ci_client::Error::Api { error, .. } if error.code == Code::VersionConflict => {
-            error.details.pointer("/current/version")?.as_i64()
-        }
-        _ => None,
-    }
+/// The server's current version from a `version_conflict`, if the error carries one.
+fn conflict_version(e: &metor_ci_client::Error) -> Option<i64> {
+    e.conflict_current::<serde_json::Value>()?
+        .get("version")?
+        .as_i64()
 }
 
 async fn update(ctx: &Ctx, a: JobUpdateArgs) -> Result<u8> {
@@ -166,7 +159,7 @@ async fn update(ctx: &Ctx, a: JobUpdateArgs) -> Result<u8> {
             })?;
             Ok(0)
         }
-        Err(e) => match conflict_to(&e) {
+        Err(e) => match conflict_version(&e) {
             Some(to) => Err(CliError::Conflict {
                 from: obj.version,
                 to,
@@ -209,27 +202,14 @@ fn edit(cur: &Object<Job>) -> Result<Put<Job>> {
     input::parse_doc(&path.display().to_string(), after, None)
 }
 
-/// Prints a per-object result: json object, raw line, or pretty line.
-fn emit(ctx: &Ctx, obj: &Object<Job>, pretty: String, raw: String) -> Result<()> {
-    if ctx.p.is_json() {
-        ctx.p
-            .line(serde_json::to_string(obj).map_err(std::io::Error::other)?)?;
-    } else if ctx.p.is_pretty() {
-        ctx.p.line(pretty)?;
-    } else {
-        ctx.p.line(raw)?;
-    }
-    Ok(())
-}
-
 async fn cancel(ctx: &Ctx, ids: &[JobId], wait: bool) -> Result<u8> {
     let client = ctx.client()?;
     let p = &ctx.p;
     let mut cancelled = Vec::new();
     for &id in ids {
         let before = client.jobs().get(id).await?;
-        let k = before.spec.state.kind();
-        let already = k.is_terminal() || matches!(before.spec.state, JobState::Cancelling { .. });
+        let already = before.spec.state.is_terminal()
+            || matches!(before.spec.state, JobState::Cancelling { .. });
         let job = if already {
             before
         } else {
@@ -242,10 +222,9 @@ async fn cancel(ctx: &Ctx, ids: &[JobId], wait: bool) -> Result<u8> {
             let runner = match job.spec.state.owner() {
                 Some(r) => format!(
                     " (runner {})",
-                    owner_names(&client, &job)
+                    runner_name(&client, r)
                         .await
-                        .remove(&r)
-                        .unwrap_or(format!("#{r}"))
+                        .unwrap_or_else(|| format!("#{r}"))
                 ),
                 None => String::new(),
             };
@@ -255,13 +234,17 @@ async fn cancel(ctx: &Ctx, ids: &[JobId], wait: bool) -> Result<u8> {
                 p.out(ACCENT, format!("#{id}"))
             )
         };
-        emit(ctx, &job, pretty, format!("{id}\t{state}"))?;
+        p.object_line(&job, pretty, format!("{id}\t{state}"))?;
         cancelled.push(job);
     }
     if wait {
+        let mode = Mode {
+            logs: false,
+            transitions: p.is_pretty(),
+        };
         for job in cancelled {
             if !job.spec.state.is_terminal() {
-                follow::follow(ctx, &client, job, false, p.is_pretty()).await?;
+                follow::follow(ctx, &client, job, mode).await?;
             }
         }
     }
@@ -283,17 +266,12 @@ async fn delete(ctx: &Ctx, ids: &[JobId], yes: bool) -> Result<u8> {
         }
         client.jobs().delete_if(&job).await?;
         let pretty = format!(" {} deleted #{id}", ctx.p.out(OK, "✓"));
-        emit(ctx, &job, pretty, id.to_string())?;
+        ctx.p.object_line(&job, pretty, id)?;
     }
     Ok(0)
 }
 
-async fn wait(
-    ctx: &Ctx,
-    ids: &[JobId],
-    timeout: Option<std::time::Duration>,
-    cancel: bool,
-) -> Result<u8> {
+async fn wait(ctx: &Ctx, ids: &[JobId], timeout: Option<Duration>, cancel: bool) -> Result<u8> {
     let client = ctx.client()?;
     let mut jobs = Vec::new();
     for &id in ids {
@@ -301,14 +279,14 @@ async fn wait(
     }
     let all = futures_util::future::try_join_all(
         jobs.into_iter()
-            .map(|j| follow::follow(ctx, &client, j, false, false)),
+            .map(|j| follow::follow(ctx, &client, j, Mode::default())),
     );
     let fut = async {
         match timeout {
             Some(d) => tokio::time::timeout(d, all).await.map_err(|_| {
                 CliError::WaitTimeout(format!(
                     "{} after {}",
-                    list_ids(ids),
+                    follow::id_list(ids),
                     humantime::format_duration(d)
                 ))
             })?,
@@ -320,21 +298,13 @@ async fn wait(
     for (outcome, job) in &results {
         worst = worst.max(*outcome);
         let state = style::job_state(ctx.p.color_out, &job.spec.state, job.spec.allow_failure);
-        emit(
-            ctx,
+        ctx.p.object_line(
             job,
             format!("{} {state}", ctx.p.out(ACCENT, format!("#{}", job.id))),
             format!("{}\t{}", job.id, job.spec.state.kind()),
         )?;
     }
     Ok(worst.exit_code())
-}
-
-fn list_ids(ids: &[JobId]) -> String {
-    ids.iter()
-        .map(|i| format!("#{i}"))
-        .collect::<Vec<_>>()
-        .join(", ")
 }
 
 async fn logs(ctx: &Ctx, a: JobLogsArgs) -> Result<u8> {
@@ -378,17 +348,8 @@ async fn logs(ctx: &Ctx, a: JobLogsArgs) -> Result<u8> {
         }
         return Ok(0);
     }
-    let mut all = SelectAll::new();
-    for k in keys {
-        let s = client
-            .logs(job.id, k.clone())
-            .tail(None)
-            .map(|r| r.map(Some))
-            .chain(stream::once(async { Ok(None) }))
-            .map(move |r| (k.clone(), r));
-        all.push(s.boxed());
-    }
-    while let Some((k, item)) = all.next().await {
+    let mut tails = follow::tails(&client, job.id, keys);
+    while let Some((k, item)) = tails.next().await {
         match item? {
             Some(c) => lp.chunk(&k, &c, &mut out)?,
             None => lp.eof(&k, &mut out)?,

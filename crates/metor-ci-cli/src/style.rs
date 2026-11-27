@@ -40,6 +40,7 @@ pub fn task_color(key: &str) -> Style {
     Style::new().color(TASK_COLORS[h as usize % TASK_COLORS.len()])
 }
 
+/// The glyph and style for a job state.
 pub fn job_icon(k: JobStateKind) -> (&'static str, Style) {
     use JobStateKind as K;
     match k {
@@ -55,6 +56,7 @@ pub fn job_icon(k: JobStateKind) -> (&'static str, Style) {
     }
 }
 
+/// The glyph and style for a task state; tasks reuse the job palette.
 pub fn task_icon(k: TaskStateKind) -> (&'static str, Style) {
     use TaskStateKind as K;
     match k {
@@ -86,6 +88,7 @@ pub fn job_state(color: bool, state: &JobState, allow_failure: bool) -> String {
     }
 }
 
+/// `● running`, or `✗ failed (exit 1)`; allowed failures are yellow.
 pub fn task_state(color: bool, task: &Task) -> String {
     let k = task.state.kind();
     let (icon, style) = task_icon(k);
@@ -103,6 +106,7 @@ pub fn task_state(color: bool, task: &Task) -> String {
     }
 }
 
+/// A short label for why a job failed.
 pub fn job_reason(r: &JobFailure) -> &'static str {
     match r {
         JobFailure::TaskFailed => "task failed",
@@ -111,6 +115,7 @@ pub fn job_reason(r: &JobFailure) -> &'static str {
     }
 }
 
+/// A short label for why a task failed.
 pub fn task_reason(r: &TaskFailure) -> String {
     match r {
         TaskFailure::ExitCode { code } => format!("exit {code}"),
@@ -146,11 +151,6 @@ pub fn age(now: DateTime<Utc>, t: DateTime<Utc>) -> String {
 /// RFC 3339 UTC with second precision, as used in raw output.
 pub fn ts(t: DateTime<Utc>) -> String {
     t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
-}
-
-/// When a task started and finished, if known.
-pub fn task_times(s: &TaskState) -> (Option<DateTime<Utc>>, Option<DateTime<Utc>>) {
-    (s.started_at(), s.finished_at())
 }
 
 /// When the job started running (or was claimed) and finished, if known.

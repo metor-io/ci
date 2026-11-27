@@ -1,3 +1,5 @@
+//! Result types for `runner` commands and their three renderings.
+
 use std::io::{self, Write};
 
 use metor_ci_types::runner::well_known as wk;
@@ -7,7 +9,9 @@ use serde_json::Value;
 use super::{Printer, Render, write_table};
 use crate::style::{self, ACCENT, DIM, MUTED, OK};
 
+/// The result of `runner list`.
 pub struct RunnerList(pub Vec<Object<Runner>>);
+/// The result of `runner get`.
 pub struct RunnerView(pub Object<Runner>);
 
 fn status(p: &Printer, r: &Object<Runner>) -> String {
@@ -33,7 +37,7 @@ fn meta_str(v: Option<&Value>) -> String {
 }
 
 /// `id name online|offline last_seen metadata_json`.
-pub fn runner_row_raw(r: &Object<Runner>) -> String {
+fn runner_row_raw(r: &Object<Runner>) -> String {
     format!(
         "{}\t{}\t{}\t{}\t{}",
         r.id,
