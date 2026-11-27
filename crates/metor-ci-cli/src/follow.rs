@@ -10,7 +10,9 @@ use futures_util::stream::{self, BoxStream, SelectAll};
 use futures_util::{FutureExt, Stream, StreamExt};
 use metor_ci_client::Client;
 use metor_ci_types::api::{LogChunk, Ref};
-use metor_ci_types::{Event, Job, JobId, JobState, Object, RunnerId, TaskKey, TaskState};
+use metor_ci_types::{
+    Event, Job, JobId, JobState, Object, ObjectType, RunnerId, TaskKey, TaskState,
+};
 
 use crate::ctx::Ctx;
 use crate::error::{CliError, Result};
@@ -259,7 +261,12 @@ pub async fn follow(
                 Action::Status(_) => {}
                 Action::Log(k, c) => printer.chunk(&k, &c, &mut stdout)?,
                 Action::Flush(k) => printer.eof(&k, &mut stdout)?,
-                Action::Deleted => return Err(CliError::JobDeleted(f.job().id)),
+                Action::Deleted => {
+                    return Err(CliError::Deleted {
+                        kind: ObjectType::Job,
+                        id: f.job().id.into(),
+                    });
+                }
             }
         }
     }

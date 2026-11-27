@@ -39,10 +39,12 @@ struct View<T: Spec> {
     draw: Draw<T>,
     /// Drop objects for which this holds after [`LINGER`].
     linger: Option<fn(&Object<T>) -> bool>,
-    /// Single-object mode: exit with this code once it returns `Some`.
+    /// Exit with this code once it returns `Some` for the watched object.
     exit: Option<ExitFn<T>>,
     /// Pretty mode re-fetches the set with this every [`RELIST_TICKS`] seconds.
     relist: Option<Relist<T>>,
+    /// Single-object mode: a `delete` event ends the watch with [`CliError::Deleted`].
+    single: bool,
 }
 
 fn from_list_watch<T: Spec>(
@@ -108,6 +110,7 @@ pub async fn jobs(ctx: &Ctx, a: JobWatchArgs) -> Result<u8> {
                 linger: None,
                 exit: Some(|j| JobOutcome::of(&j.spec.state).map(JobOutcome::exit_code)),
                 relist: None,
+                single: true,
             };
             (single(job, api.watch_one(Ref::Id(id), since)), view)
         }
@@ -147,11 +150,12 @@ pub async fn jobs(ctx: &Ctx, a: JobWatchArgs) -> Result<u8> {
                     .then_some(|j: &Object<Job>| j.spec.state.is_terminal()),
                 exit: None,
                 relist: None,
+                single: false,
             };
             (stream, view)
         }
     };
-    drive(ctx, stream, view).await
+    drive(&ctx.p, stream, view).await
 }
 
 pub async fn runners(ctx: &Ctx, runner: Option<String>, since: Option<i64>) -> Result<u8> {
@@ -175,6 +179,7 @@ pub async fn runners(ctx: &Ctx, runner: Option<String>, since: Option<i64>) -> R
                 linger: None,
                 exit: None,
                 relist: None,
+                single: true,
             };
             (single(obj, s), view)
         }
@@ -202,11 +207,12 @@ pub async fn runners(ctx: &Ctx, runner: Option<String>, since: Option<i64>) -> R
                     }
                     .boxed()
                 })),
+                single: false,
             };
             (stream, view)
         }
     };
-    drive(ctx, stream, view).await
+    drive(&ctx.p, stream, view).await
 }
 
 /// The `op` column of raw rows.
@@ -227,8 +233,7 @@ struct SnapshotLine<'a, T: Spec> {
 
 /// Consumes `stream`, keeping the live set and printing it as the format asks: every item as a
 /// line in raw and json, a redrawn view in pretty.
-async fn drive<T: Spec>(ctx: &Ctx, mut stream: Items<T>, view: View<T>) -> Result<u8> {
-    let p = &ctx.p;
+async fn drive<T: Spec>(p: &Printer, mut stream: Items<T>, view: View<T>) -> Result<u8> {
     let mut items: BTreeMap<i64, (Object<T>, Option<Instant>)> = BTreeMap::new();
     let mut seq: Option<i64> = None;
     let term = console::Term::stdout();
@@ -280,8 +285,8 @@ async fn drive<T: Spec>(ctx: &Ctx, mut stream: Items<T>, view: View<T>) -> Resul
                                     p.line(format!("{seq}\tdelete\t{id}\t-\t-"))?;
                                 }
                                 items.remove(&id);
-                                if view.exit.is_some() {
-                                    return Err(CliError::Usage(format!("#{id} was deleted")));
+                                if view.single {
+                                    return Err(CliError::Deleted { kind: T::TYPE, id });
                                 }
                             }
                             Event::Create { seq, object } | Event::Update { seq, object } => {
@@ -337,4 +342,61 @@ async fn drive<T: Spec>(ctx: &Ctx, mut stream: Items<T>, view: View<T>) -> Resul
         }
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use metor_ci_types::ObjectType;
+
+    use super::*;
+    use crate::OutputFormat;
+    use crate::output::fixtures;
+
+    /// A one-job snapshot followed by that job's deletion.
+    fn snapshot_then_delete() -> (Object<Job>, Items<Job>) {
+        let job = fixtures::one_task_job();
+        let items = futures_util::stream::iter([
+            Ok(ListWatchEvent::Snapshot {
+                items: vec![job.clone()],
+                as_of: job.version,
+            }),
+            Ok(ListWatchEvent::Event(Event::Delete {
+                seq: job.version + 1,
+                id: job.id,
+            })),
+        ])
+        .boxed();
+        (job, items)
+    }
+
+    fn view(single: bool) -> View<Job> {
+        View {
+            state: |j| j.spec.state.kind().to_string(),
+            draw: Box::new(|_, _| Ok(Vec::new())),
+            linger: None,
+            exit: single.then_some(|_: &Object<Job>| None),
+            relist: None,
+            single,
+        }
+    }
+
+    #[tokio::test]
+    async fn deleting_the_watched_job_exits_3() {
+        let p = Printer::fixed(OutputFormat::Raw, false, 80, fixtures::now());
+        let (job, items) = snapshot_then_delete();
+        let e = drive(&p, items, view(true)).await.unwrap_err();
+        assert!(
+            matches!(e, CliError::Deleted { kind: ObjectType::Job, id } if id == job.id.0),
+            "{e:?}"
+        );
+        assert_eq!(e.exit_code(), 3);
+        assert_eq!(e.to_string(), format!("job #{} was deleted", job.id));
+    }
+
+    #[tokio::test]
+    async fn deletes_in_list_mode_just_drop_the_row() {
+        let p = Printer::fixed(OutputFormat::Raw, false, 80, fixtures::now());
+        let (_, items) = snapshot_then_delete();
+        assert_eq!(drive(&p, items, view(false)).await.unwrap(), 0);
+    }
 }
