@@ -15,7 +15,7 @@ use tokio_util::task::TaskTracker;
 
 use crate::AppState;
 use crate::db::sql;
-use crate::db::tx::with_retry;
+use crate::db::with_retry;
 use crate::error::Result;
 use crate::model;
 

@@ -3,73 +3,53 @@
 use std::collections::BTreeSet;
 
 use metor_ci_types::derive::{DepOutcome, Readiness};
-use metor_ci_types::{Job, JobId, JobState, Object};
+use metor_ci_types::{Job, JobState, Object};
 use sea_orm::sea_query::LockType;
 
-use super::job::stage_job_update;
-use super::{find, ids};
-use crate::db::sql;
-use crate::db::tx::MutationTx;
+use crate::db::{ObjectQueries, Tx, sql};
 use crate::error::Result;
 
 const CLOSURE_CAP: i64 = 10_000;
 
-/// Re-evaluates blocked dependents of a job that just became terminal (staged in the overlay).
-pub async fn propagate(tx: &mut MutationTx, finished: JobId) -> Result<()> {
-    let poisoned = tx
-        .overlay
-        .get(&finished.0)
-        .is_some_and(|j| j.spec.dep_outcome() == DepOutcome::Poisoned);
-    let query = if poisoned {
+/// Re-evaluates the blocked dependents of `finished`, a job this transaction just made terminal.
+pub async fn propagate(tx: &mut Tx, finished: &Object<Job>) -> Result<()> {
+    let query = if finished.spec.dep_outcome() == DepOutcome::Poisoned {
         sql::BLOCKED_DEPENDENT_CLOSURE
     } else {
         sql::BLOCKED_DIRECT_DEPENDENTS
     };
-    let first = ids(
-        tx.conn(),
-        query,
-        vec![finished.0.into(), CLOSURE_CAP.into()],
-    )
-    .await?;
-    let mut rows = tx.lock_many(&first, LockType::NoKeyUpdate).await?;
-    let seen: BTreeSet<i64> = first.iter().copied().collect();
-    let extra: Vec<i64> = ids(
-        tx.conn(),
-        query,
-        vec![finished.0.into(), CLOSURE_CAP.into()],
-    )
-    .await?
-    .into_iter()
-    .filter(|i| !seen.contains(i))
-    .collect();
+    let params = || vec![finished.id.0.into(), CLOSURE_CAP.into()];
+    let first = tx.conn().ids(query, params()).await?;
+    let mut dependents = tx.lock_many::<Job>(&first, LockType::NoKeyUpdate).await?;
+    // Dependents created between the scan and the lock (plan 03 §5.2).
+    let seen: BTreeSet<i64> = first.into_iter().collect();
+    let extra: Vec<i64> = tx
+        .conn()
+        .ids(query, params())
+        .await?
+        .into_iter()
+        .filter(|i| !seen.contains(i))
+        .collect();
     if !extra.is_empty() {
-        rows.extend(
-            tx.lock_many_unordered(&extra, LockType::NoKeyUpdate)
+        dependents.extend(
+            tx.lock_many_unordered::<Job>(&extra, LockType::NoKeyUpdate)
                 .await?,
         );
-        rows.sort_by_key(|r| r.id);
+        dependents.sort_by_key(|j| j.id);
     }
-    for row in rows {
-        let old = Object::<Job>::try_from(row)?;
+    for old in dependents {
         if old.spec.state != JobState::Blocked {
             continue;
         }
+        // Reads inside the transaction see the jobs it has already updated.
         let mut deps = Vec::with_capacity(old.spec.depends_on.len());
-        for d in &old.spec.depends_on {
-            deps.push(dep_spec(tx, *d).await?);
+        for &d in &old.spec.depends_on {
+            deps.extend(tx.conn().find::<Job>(d).await?.map(|j| j.spec));
         }
-        let mut new = old.spec.clone();
-        if new.apply_readiness(Readiness::of(deps.iter().flatten()), tx.now) {
-            stage_job_update(tx, &old, old.name.clone(), new)?;
+        let mut spec = old.spec.clone();
+        if spec.apply_readiness(Readiness::of(&deps), tx.now) {
+            tx.update(&old, old.name.clone(), &spec).await?;
         }
     }
     Ok(())
-}
-
-/// A dependency's latest state: staged in this transaction, else read without a lock.
-async fn dep_spec(tx: &MutationTx, id: JobId) -> Result<Option<Job>> {
-    if let Some(o) = tx.overlay.get(&id.0) {
-        return Ok(Some(o.spec.clone()));
-    }
-    Ok(find::<Job>(tx.conn(), id.0).await?.map(|o| o.spec))
 }

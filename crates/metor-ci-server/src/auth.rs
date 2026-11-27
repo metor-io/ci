@@ -9,10 +9,11 @@ use axum::http::request::Parts;
 use metor_ci_auth::{AuthError, Operation, RequestFacts, ResourceKind, Role, VerifiedToken};
 use metor_ci_types::api::{ApiError, CallerInfo, Ref};
 use metor_ci_types::codes::Code;
-use metor_ci_types::{Actor, JobId, Object, Runner, RunnerCreator, RunnerId};
+use metor_ci_types::{Actor, Job, JobId, Object, Runner, RunnerCreator, RunnerId};
 use serde_json::json;
 
 use crate::AppState;
+use crate::db::ObjectQueries;
 use crate::error::ServerError;
 use crate::model;
 
@@ -72,13 +73,13 @@ impl FromRequestParts<AppState> for Authed {
         let runner_id = match (&token.role, &token.runner_name) {
             (Role::Runner, Some(name)) => model::runner::find(&state.db, &Ref::Name(name.clone()))
                 .await?
-                .map(|m| RunnerId(m.id)),
+                .map(|r| r.id),
             _ => None,
         };
         let job_scope = match token.job_scope_hint {
             None => None,
             Some(n) => {
-                let job = model::job::get(&state.db, JobId(n)).await.ok();
+                let job = state.db.find::<Job>(JobId(n)).await?;
                 let owned =
                     job.is_some_and(|j| runner_id.is_some() && j.spec.state.owner() == runner_id);
                 if !owned {

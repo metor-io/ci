@@ -25,10 +25,9 @@ use super::{ApiJson, ApiQuery, job_id};
 use crate::AppState;
 use crate::auth::{Authed, Target};
 use crate::db::convert::ConvertError;
-use crate::db::sql;
+use crate::db::{ObjectQueries, sql};
 use crate::error::{Result, ServerError};
 use crate::hub::{Out, Subscription, WatchFilter};
-use crate::model;
 
 const TAIL_PAGE: i64 = 1000;
 
@@ -40,7 +39,7 @@ pub struct TailParams {
 
 /// The task's state, or 404 if the job or task doesn't exist.
 async fn task_state(s: &AppState, job: i64, key: &str) -> Result<TaskState> {
-    let job = model::job::get(&s.db, JobId(job)).await?;
+    let job = s.db.get::<Job>(JobId(job)).await?;
     job.spec
         .task(key)
         .map(|t| t.state.clone())

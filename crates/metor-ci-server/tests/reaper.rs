@@ -8,7 +8,7 @@ use chrono::TimeDelta;
 use common::*;
 use metor_ci_auth::Role;
 use metor_ci_server::db::sql;
-use metor_ci_server::db::tx::with_retry;
+use metor_ci_server::db::{ObjectQueries, with_retry};
 use metor_ci_server::model;
 use metor_ci_server::tasks::prune::prune_once;
 use metor_ci_server::tasks::reaper::reap_once;
@@ -105,7 +105,7 @@ async fn db_missing_runner_job_reaped(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(reap_once(&db, STALE).await.unwrap(), Some(vec![job.id]));
-    let j = model::job::get(&db, job.id).await.unwrap();
+    let j = db.get::<Job>(job.id).await.unwrap();
     assert!(is_runner_lost(&j.spec.state));
 }
 
@@ -134,7 +134,7 @@ async fn db_heartbeat_after_scan_spares_job(pool: PgPool) {
         .await
         .unwrap();
     assert!(!reaped, "the locked re-check sees the heartbeat");
-    let j = model::job::get(&db, job.id).await.unwrap();
+    let j = db.get::<Job>(job.id).await.unwrap();
     assert!(matches!(j.spec.state, JobState::Running { .. }));
     assert_eq!(j.version, job.version);
     assert_eq!(reap_once(&db, STALE).await.unwrap(), Some(vec![]));
@@ -153,17 +153,17 @@ async fn db_reap_skips_dependents(pool: PgPool) {
     make_stale(&pool, r.id).await;
 
     assert_eq!(reap_once(&db, STALE).await.unwrap(), Some(vec![job.id]));
-    let j = model::job::get(&db, job.id).await.unwrap();
+    let j = db.get::<Job>(job.id).await.unwrap();
     assert!(is_runner_lost(&j.spec.state));
     for d in [dep.id, dep2.id] {
-        let d = model::job::get(&db, d).await.unwrap();
+        let d = db.get::<Job>(d).await.unwrap();
         assert!(
             matches!(d.spec.state, JobState::Skipped { .. }),
             "{:?}",
             d.spec.state
         );
     }
-    let other = model::job::get(&db, other.id).await.unwrap();
+    let other = db.get::<Job>(other.id).await.unwrap();
     assert_eq!(other.spec.state, JobState::Pending);
     // Reaping again is a no-op and writes nothing.
     let n = events_for(&pool, job.id.0).await.len();
@@ -192,7 +192,7 @@ async fn db_two_reapers_single_sweep(pool: PgPool) {
     assert!(got);
     assert_eq!(reap_once(&db, STALE).await.unwrap(), None);
     for id in &jobs {
-        let j = model::job::get(&db, *id).await.unwrap();
+        let j = db.get::<Job>(*id).await.unwrap();
         assert!(matches!(j.spec.state, JobState::Running { .. }));
     }
     // The pruner's lock is independent of the reaper's.

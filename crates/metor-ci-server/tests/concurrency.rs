@@ -8,6 +8,7 @@ use std::sync::Arc;
 use common::*;
 use metor_ci_auth::Role;
 use metor_ci_client::Mutate;
+use metor_ci_server::db::ObjectQueries;
 use metor_ci_server::model;
 use metor_ci_server::testing::spawn_test_server;
 use metor_ci_types::*;
@@ -90,7 +91,7 @@ enum End {
 async fn assert_no_stuck(db: &DatabaseConnection, ids: &[JobId]) -> HashMap<JobId, Object<Job>> {
     let mut all = HashMap::new();
     for id in ids {
-        all.insert(*id, model::job::get(db, *id).await.unwrap());
+        all.insert(*id, db.get::<Job>(*id).await.unwrap());
     }
     for j in all.values() {
         let deps_done = j
@@ -140,9 +141,7 @@ async fn db_lock_order_stress_random_dag(pool: PgPool) {
         let mut req = create_job(&[("a", &[])], &deps);
         req.allow_failure = rng.random_bool(0.3);
         let job = model::job::create(
-            metor_ci_server::db::tx::MutationTx::begin(&db)
-                .await
-                .unwrap(),
+            metor_ci_server::db::Tx::begin(&db).await.unwrap(),
             &Actor::Admin,
             req,
         )

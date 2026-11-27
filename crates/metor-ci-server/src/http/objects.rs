@@ -19,7 +19,7 @@ use serde::Deserialize;
 use super::{ApiJson, ApiQuery, job_id};
 use crate::AppState;
 use crate::auth::{Authed, Target};
-use crate::db::tx::{MutationTx, with_retry};
+use crate::db::{ObjectQueries, Tx, with_retry};
 use crate::error::{Result, ServerError};
 use crate::model;
 
@@ -149,7 +149,7 @@ pub async fn get_job(
 ) -> Result<Response> {
     let id = job_id(&id)?;
     authed.authorize(Operation::Read, ResourceKind::Job, Target::object(id.0))?;
-    let job = model::job::get(&s.db, id).await?;
+    let job = s.db.get::<Job>(id).await?;
     Ok(object_response(&s, StatusCode::OK, job))
 }
 
@@ -162,7 +162,7 @@ pub async fn put_job(
 ) -> Result<Response> {
     let id = job_id(&id)?;
     check_put(&headers, &put, id)?;
-    let current = model::job::get(&s.db, id).await?;
+    let current = s.db.get::<Job>(id).await?;
     authed.authorize(
         Operation::Update,
         ResourceKind::Job,
@@ -228,7 +228,7 @@ pub async fn create_runner(
         },
     )?;
     let creator = authed.runner_creator();
-    let tx = MutationTx::begin(&s.db).await?;
+    let tx = Tx::begin(&s.db).await?;
     let runner = model::runner::create(tx, creator, req).await?;
     Ok(object_response(&s, StatusCode::CREATED, runner))
 }

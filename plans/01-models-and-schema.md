@@ -415,7 +415,7 @@ pub fn reconcile_job(job: &mut Job, now: DateTime<Utc>) -> Reconciled;
 ```
 
 **2.11 Server write flow for a job PUT (for plan 03):** `SELECT … FOR UPDATE` → `stamp_job_update` → `validate_job_update` (`NoOp` → return the current
-object) → `reconcile_job` → stage the update; `commit()` writes it with its event (§5.3). If the job became terminal, load its dependents through the GIN index; for each
+object) → `reconcile_job` → `tx.update` writes it with its event (§5.3). If the job became terminal, load its dependents through the GIN index; for each
 Blocked one, run `job_readiness` + `apply_readiness`, then a CAS write and event.
 
 ## 3. Error-code registry (`metor_ci_types::codes`, D47)
@@ -660,27 +660,27 @@ pub fn prev_state_of<T: Spec>(old: &T) -> serde_json::Value;
 pub fn event_from_row<T: Spec>(r: events::Model) -> Result<Event<T>, ConvertError>;
 ```
 
-### 5.3 Versions: an explicit `nextval` in one `commit()` path (D52, plan 03 §4)
+### 5.3 Versions: an explicit `nextval` in one place (D52, D63, plan 03 §4)
 
-Plan 03's `MutationTx::commit()` is the **only** caller of `nextval` and the only writer of
-`objects`/`events`. Row locks and the version CAS (`check_version` against the locked row) happen
-earlier in the transaction. `commit()` then runs:
+Plan 03's `Tx` (its `next_seq`) is the **only** caller of `nextval` and the only writer of
+`objects`/`events`. Row locks and the version CAS (`Tx::lock` with the expected version) come first; each write
+then runs immediately:
 
 ```sql
-SELECT pg_current_xact_id();                       -- 1. assign the xid BEFORE any nextval (horizon invariant)
--- 2. per staged op, in order; each v = SELECT nextval('metor_version_seq'):
+SELECT pg_current_xact_id();                       -- 1. once, before the first nextval (horizon invariant)
+-- 2. per write, as it happens; each v = SELECT nextval('metor_version_seq'):
 INSERT INTO objects (type, name, payload, version) VALUES ($t, $name, $payload, v) RETURNING *;
 UPDATE objects SET name = $name, payload = $payload, version = v, updated_at = now() WHERE id = $id RETURNING *;
 DELETE FROM objects WHERE id = $id RETURNING *;    -- log_chunks go via the FK cascade
 INSERT INTO events (seq, object_type, object_id, op, payload, prev_state) VALUES (v, …);  -- xid defaults
 -- touch (D35): no nextval, no event
 UPDATE objects SET payload = jsonb_set(payload, '{last_seen}', to_jsonb($now::timestamptz)), updated_at = $now WHERE id = $id;
--- 3. if any event was inserted:
+-- 3. at commit, if any event was inserted:
 SELECT pg_notify('metor_events', max_seq::text);   -- delivered on COMMIT
 ```
 
 - `version == seq of the object's last event` (D4/D35).
-- `objects.version` has no default, so an INSERT that bypasses `commit()` fails with a NOT NULL
+- `objects.version` has no default, so an INSERT that bypasses `Tx` fails with a NOT NULL
   error instead of silently breaking the horizon.
 - A trigger is rejected because the seq is needed in application code, and because the
   xid-before-nextval ordering has to be explicit.

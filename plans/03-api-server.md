@@ -20,7 +20,7 @@ crates/metor-ci-server/src/
   lib.rs        pub use {ServeArgs, ServerConfig, serve}; router(state); pub mod testing (§12)
   config.rs  state.rs (AppState { db, pool, root_pub, hub, log_hub, cfg })
   error.rs      ServerError (thiserror + miette::Diagnostic, codes from metor_ci_types::codes) + IntoResponse (§11)
-  db/{mod.rs (connect, Migrator, SQLSTATE), tx.rs (MutationTx, with_retry), sql.rs (all raw SQL consts)}
+  db/{mod.rs (connect, Migrator, SQLSTATE), tx.rs (Tx, with_retry), query.rs (ObjectQueries), sql.rs (all raw SQL consts)}
   model/        DESIGN.md "schema module": job.rs, runner.rs, deps.rs, derived.rs (D36), queue.rs (stub)
   auth.rs       `Authed` extractor, job_scope resolution, Actor mapping
   http/{mod.rs, objects.rs, watch.rs, logs.rs, info.rs (/info, /healthz), headers.rs}
@@ -86,64 +86,67 @@ Error codes are listed in §11.
 
 ## 4. The mutation pipeline
 
-Every write goes through `MutationTx`: HTTP handlers, the reaper, and future controllers.
-Nothing else issues INSERT/UPDATE/DELETE on `objects` or `events`.
+Every write goes through `db::Tx`: HTTP handlers, the reaper, and future controllers.
+Nothing else issues INSERT/UPDATE/DELETE on `objects` or `events`. `Tx` knows how objects and
+events are stored but nothing about any object type; each type's module in `model/` builds its
+operations on top of it (D63).
 
 ```rust
-pub struct MutationTx {
+pub struct Tx {
     txn: DatabaseTransaction,
-    now: DateTime<Utc>,                // the server clock, read once per tx; D28 stamping uses it
-    staged: Vec<Staged>,
-    overlay: HashMap<i64, Object<Job>>,// staged new states, read back by deps.rs
-    locked_max: i64,                   // debug-asserts ascending lock order (§4.3)
-}
-enum Staged {
-    Insert { ty: ObjectType, name: String, payload: Value },
-    Update { id: i64, ty: ObjectType, payload: Value, prev_state: Option<Value> },
-    Touch  { id: i64, last_seen: DateTime<Utc> },            // D35
-    Delete { id: i64, ty: ObjectType, prev_state: Option<Value> },
+    pub now: DateTime<Utc>,   // the server clock, read once per tx; D28 stamping uses it
+    has_xid: bool,            // the xid is assigned before the first nextval (§7.1)
+    max_seq: Option<i64>,     // NOTIFY'd once at commit
+    locked_max: i64,          // debug-asserts ascending lock order (§4.3)
 }
 
-pub async fn with_retry<R>(db: &DatabaseConnection,
-    f: impl AsyncFn(&mut MutationTx) -> Result<R, ServerError>) -> Result<R, ServerError>;
-// Up to 4 attempts of begin -> f -> commit. Only Retryable errors retry, after a 5-50 ms jittered backoff.
+pub async fn with_retry<R, F, Fut>(db: &DatabaseConnection, f: F) -> Result<R>
+where F: FnMut(Tx) -> Fut, Fut: Future<Output = Result<R>> + Send;
+// Up to 4 attempts of begin -> f (which commits). Only retryable errors retry, after a 5-50 ms jittered backoff.
 
-impl MutationTx {
-    async fn lock_one(&mut self, id: i64, ty: ObjectType, mode: LockType) -> Result<ObjectRow>;  // 404
-    async fn lock_many(&mut self, ids: &[i64], mode: LockType) -> Result<Vec<ObjectRow>>;   // ORDER BY id
-    fn check_version(row: &ObjectRow, expected: i64) -> Result<()>;  // 409 version_conflict, details = current object
-    fn stage(&mut self, s: Staged);
-    async fn commit(self) -> Result<CommitOutcome>;
+impl Tx {
+    async fn lock<T: Spec>(&mut self, id: T::Id, mode: LockType, expected: Option<i64>) -> Result<Object<T>>;
+        // 404; 409 version_conflict with details.current when expected differs
+    async fn lock_many<T: Spec>(&mut self, ids: &[i64], mode: LockType) -> Result<Vec<Object<T>>>;  // ORDER BY id
+    async fn lock_many_unordered<T: Spec>(..);                                    // the §5.2 re-scan
+    async fn insert<T: Spec>(&mut self, name: String, spec: &T) -> Result<Object<T>>;               // row + create event
+    async fn update<T: Spec>(&mut self, old: &Object<T>, name: String, spec: &T) -> Result<Object<T>>; // row + update event
+    async fn delete<T: Spec>(&mut self, old: &Object<T>) -> Result<()>;                              // row + delete event
+    async fn commit(self) -> Result<()>;   // NOTIFY max_seq, COMMIT
+}
+
+/// Reads on the pool or on `tx.conn()` (which sees the transaction's own writes).
+pub trait ObjectQueries: ConnectionTrait {
+    async fn find<T: Spec>(&self, id: T::Id) -> Result<Option<Object<T>>>;
+    async fn get<T: Spec>(&self, id: T::Id) -> Result<Object<T>>;   // 404
+    async fn ids(&self, sql: &'static str, values: Vec<Value>) -> Result<Vec<i64>>;
 }
 ```
+
+Writes run immediately, not at commit. Every version-bumping write takes its seq from
+`next_seq`, which runs `SELECT pg_current_xact_id()` once before the transaction's first
+`nextval` (the §7.1 invariant). Row locks also assign the xid, but an insert-only transaction
+takes none.
 
 ### 4.1 Shape of one job update
 
 ```
-with_retry(db, async |tx| {
+with_retry(db, |tx| model::job::update(tx, …)):
  1 BEGIN (READ COMMITTED); tx.now = Utc::now()
- 2 old = lock_one(id, Job, NoKeyUpdate)                     -- SELECT … FOR NO KEY UPDATE
- 3 check_version(old, put.version?)                         -- D33: None → 428; If-Match was checked equal in the handler
- 4 name = put.name.as_deref().unwrap_or(&old.name); new = put.spec
+ 2 old = tx.lock::<Job>(id, NoKeyUpdate, Some(put.version?))  -- SELECT … FOR NO KEY UPDATE; D33: None → 428
+ 3 name = put.name.unwrap_or(old.name); new = put.spec
    stamp_job_update(&old.spec, &mut new, tx.now)            -- 01, D28: the server overwrites timestamps
-   if new == old.spec && name == old.name { return Ok(old) } -- D58 no-op: no write, no event
-   validate_job_update(&old, name, &new, &actor)?           -- 01; status = ValidationError::http_status()
- 5 r = reconcile_job(&mut new, tx.now)                      -- 01: cancel→tasks, task skip cascade, derive result
-   stage Update(id, new, prev_state = old.state)
-   if r.became_terminal { deps::propagate(tx, id).await?; queue::on_job_terminal(tx, id) }
- 6 tx.commit()
-})
-
-commit():
-   SELECT pg_current_xact_id()                 -- force xid assignment BEFORE any nextval (§7.1 invariant)
-   for staged in order:
-     Insert: v = nextval; INSERT objects(type,name,payload,version=v) RETURNING *; INSERT events(seq=v, op=create, payload, prev_state=NULL)
-     Update: v = nextval; UPDATE objects SET payload, version=v, updated_at=now WHERE id RETURNING *; INSERT events(seq=v, op=update, payload, prev_state)
-     Delete: v = nextval; DELETE objects WHERE id; (jobs: DELETE log_chunks WHERE job_id); INSERT events(seq=v, op=delete, payload=NULL, prev_state)
-     Touch:  UPDATE objects SET payload = jsonb_set(payload,'{last_seen}',to_jsonb($now)), updated_at=$now WHERE id   -- no nextval, no event
-   if any event inserted: SELECT pg_notify('metor_events', max_seq::text)
-   COMMIT
+   validate_job_update(&old, name, &new, &actor)? == NoOp → return Ok(old)   -- D58: no write, no event
+ 4 r = new.reconcile(tx.now)                                -- 01: cancel→tasks, task skip cascade, derive result
+   new = tx.update(&old, name, &new)                        -- nextval; UPDATE … RETURNING; INSERT events(op=update, prev_state)
+   if r.became_terminal { deps::propagate(tx, &new).await?; queue::on_job_terminal(tx, id) }
+ 5 tx.commit()                                              -- pg_notify('metor_events', max_seq); COMMIT
 ```
+
+The other writes: `insert` is nextval, INSERT … RETURNING, then an `op=create` event with no
+`prev_state`. `delete` is nextval, DELETE, then an `op=delete` event with no payload. A runner
+heartbeat (D35) is a runner-only statement in `model::runner`: it sets `last_seen` and `updated_at`
+and takes no seq and writes no event.
 
 `events.xid` is filled by its column default `pg_current_xact_id()` (D25). Other operations differ as follows:
 - **Create**: if the actor is `Job(n)`, set `req.parent = Some(n)` first (D59; a different
@@ -152,7 +155,7 @@ commit():
   initial state with `job_readiness` + `apply_readiness`.
 - **Delete**: `FOR UPDATE`, version check when `?version=` is given, then preconditions (§5.4).
 - **Runner update**: `validate_runner_update` returns `Touch | Change | NoOp` (01).
-  - `Touch` stages `Touch` only. After the CAS check (D35), only `last_seen`/`updated_at` change: no version bump, no event, no notify. So `object.version` equals the seq of its last event.
+  - `Touch` runs only the heartbeat statement. After the CAS check (D35), only `last_seen`/`updated_at` change: no version bump, no event, no notify. So `object.version` equals the seq of its last event.
   - `Change` takes the normal path; `stamp_runner_update` sets `last_seen`.
   - `NoOp` returns the current object, with no write (D58).
 - **Runner self-fail (D27)**: the owning runner may PUT a task `pending → failed{runner_error}`.
@@ -218,16 +221,16 @@ closure is used.
 ### 5.2 Algorithm
 
 ```
-propagate(tx, finished):
+propagate(tx, finished: &Object<Job>):
   ids  = closure(finished)                               -- unlocked read
   rows = tx.lock_many(ids, NoKeyUpdate)
   extra = closure(finished) \ ids                        -- dependents committed between read and lock
   if extra: rows += tx.lock_many(extra, NoKeyUpdate)     -- the only out-of-order lock; 40P01 is retried
   for row in rows by ascending id:                       -- ascending id is topological order
      if row.state != blocked: continue                   -- fresh after lock: already resolved
-     deps = row.depends_on.map(|d| tx.overlay.get(d) or SELECT (no lock))
-     if apply_readiness(&mut row.spec, job_readiness(deps), tx.now):
-         stage Update(row.id, row.spec, prev_state = blocked); tx.overlay.insert(row)
+     deps = row.depends_on.map(|d| tx.conn().find(d))   -- no lock; sees this tx's own updates
+     if row.spec.apply_readiness(Readiness::of(deps), tx.now):
+         tx.update(row, …)
 ```
 Reading dependencies without a lock is safe. A terminal dependency never changes state again.
 A non-terminal dependency gives `Blocked`, and when it finishes, its own transaction locks
@@ -257,10 +260,10 @@ X can never end up `blocked` forever. `parent` is locked in the same sweep.
 
 ```rust
 // model/job.rs
-pub async fn create(tx: &mut MutationTx, actor: &Actor, req: CreateJob) -> Result<Object<Job>>;
-pub async fn update(tx: &mut MutationTx, actor: &Actor, id: JobId, put: Put<Job>) -> Result<Object<Job>>;
-pub async fn delete(tx: &mut MutationTx, actor: &Actor, id: JobId, expected: Option<i64>) -> Result<()>;
-pub async fn reap(tx: &mut MutationTx, id: JobId, stale_after: TimeDelta) -> Result<bool>;
+pub async fn create(tx: Tx, actor: &Actor, req: CreateJob) -> Result<Object<Job>>;
+pub async fn update(tx: Tx, actor: &Actor, id: JobId, put: Put<Job>) -> Result<Object<Job>>;
+pub async fn delete(tx: Tx, actor: &Actor, id: JobId, expected: Option<i64>) -> Result<()>;
+pub async fn reap(tx: Tx, id: JobId, stale_after: TimeDelta) -> Result<bool>;
 pub async fn get(db: &DatabaseConnection, id: JobId) -> Result<Object<Job>>;
 pub async fn list(db: &DatabaseConnection, hub: &Hub, q: &JobListQuery) -> Result<ListResponse<Object<Job>>>;
 // model/runner.rs: create (409 `already_exists` if the name exists, D34), update, delete, get(Ref<Runner>), list
@@ -748,7 +751,7 @@ Each milestone ends with `just test` green and clippy clean.
 
 **Acceptance:**
 - Every transition (00 + D27 + D51) is enforced and tested.
-- No write bypasses `MutationTx`.
+- No write bypasses `db::Tx`.
 - Watchers resume exactly once, in order, with no global lock.
 - Claim races have exactly one winner.
 - No job stays blocked after its dependencies are terminal.

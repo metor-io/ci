@@ -15,6 +15,7 @@ use tokio_util::sync::CancellationToken;
 use super::{ApiQuery, job_id};
 use crate::AppState;
 use crate::auth::{Authed, Target};
+use crate::db::ObjectQueries;
 use crate::error::Result;
 use crate::hub::{Out, Subscription, WatchFilter};
 use crate::model;
@@ -52,7 +53,7 @@ pub async fn watch_job(
 ) -> Result<Response> {
     let id = job_id(&id)?;
     authed.authorize(Operation::Watch, ResourceKind::Job, Target::object(id.0))?;
-    model::job::get(&s.db, id).await?;
+    s.db.get::<Job>(id).await?;
     let sub = s
         .hub
         .subscribe(WatchFilter::all::<Job>(Some(id.0)), q.since)

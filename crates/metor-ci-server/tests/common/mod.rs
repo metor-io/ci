@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 
 use metor_ci_server::db::Migrator;
-use metor_ci_server::db::tx::{MutationTx, with_retry};
+use metor_ci_server::db::{Tx, with_retry};
 use metor_ci_server::model;
 use metor_ci_types::api::{CreateJob, CreateRunner, Put};
 use metor_ci_types::*;
@@ -26,7 +26,7 @@ pub fn create_job(tasks: &[(&str, &[&str])], depends_on: &[JobId]) -> CreateJob 
 
 pub async fn new_job(db: &DatabaseConnection, depends_on: &[JobId]) -> Object<Job> {
     let req = create_job(&[("a", &[]), ("b", &["a"])], depends_on);
-    model::job::create(MutationTx::begin(db).await.unwrap(), &Actor::Admin, req)
+    model::job::create(Tx::begin(db).await.unwrap(), &Actor::Admin, req)
         .await
         .unwrap()
 }
@@ -36,13 +36,9 @@ pub async fn new_runner(db: &DatabaseConnection, name: &str) -> Object<Runner> {
         name: name.into(),
         metadata: Default::default(),
     };
-    model::runner::create(
-        MutationTx::begin(db).await.unwrap(),
-        RunnerCreator::Admin,
-        req,
-    )
-    .await
-    .unwrap()
+    model::runner::create(Tx::begin(db).await.unwrap(), RunnerCreator::Admin, req)
+        .await
+        .unwrap()
 }
 
 pub fn put<T: Spec>(o: &Object<T>) -> Put<T> {

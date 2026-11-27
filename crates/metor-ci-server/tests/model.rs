@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use chrono::TimeDelta;
 use common::*;
-use metor_ci_server::db::tx::{MutationTx, with_retry};
+use metor_ci_server::db::{ObjectQueries, Tx, with_retry};
 use metor_ci_server::model;
 use metor_ci_types::api::Ref;
 use metor_ci_types::*;
@@ -56,14 +56,9 @@ async fn db_missing_version_428(pool: PgPool) {
     let job = new_job(&db, &[]).await;
     let mut p = put(&job);
     p.version = None;
-    let err = model::job::update(
-        MutationTx::begin(&db).await.unwrap(),
-        &Actor::Admin,
-        job.id,
-        p,
-    )
-    .await
-    .unwrap_err();
+    let err = model::job::update(Tx::begin(&db).await.unwrap(), &Actor::Admin, job.id, p)
+        .await
+        .unwrap_err();
     assert_eq!(err.code(), Code::PreconditionRequired);
 }
 
@@ -108,7 +103,7 @@ async fn db_touch_no_version_no_event_and_cas(pool: PgPool) {
     let mut stale = put(&r);
     stale.version = Some(r.version - 1);
     let err = model::runner::update(
-        MutationTx::begin(&db).await.unwrap(),
+        Tx::begin(&db).await.unwrap(),
         &Actor::Runner(r.id),
         &Ref::Id(r.id),
         stale,
@@ -120,7 +115,7 @@ async fn db_touch_no_version_no_event_and_cas(pool: PgPool) {
     let mut changed = put(&touched);
     changed.spec.metadata.insert("os".into(), "linux".into());
     let c = model::runner::update(
-        MutationTx::begin(&db).await.unwrap(),
+        Tx::begin(&db).await.unwrap(),
         &Actor::Runner(r.id),
         &Ref::Name("box".into()),
         changed,
@@ -145,13 +140,9 @@ async fn db_job_token_create_fills_parent(pool: PgPool) {
     let db = db(pool).await;
     let parent = new_job(&db, &[]).await;
     let req = create_job(&[("a", &[])], &[]);
-    let child = model::job::create(
-        MutationTx::begin(&db).await.unwrap(),
-        &Actor::Job(parent.id),
-        req,
-    )
-    .await
-    .unwrap();
+    let child = model::job::create(Tx::begin(&db).await.unwrap(), &Actor::Job(parent.id), req)
+        .await
+        .unwrap();
     assert_eq!(child.spec.parent, Some(parent.id));
 }
 
@@ -159,7 +150,7 @@ async fn db_job_token_create_fills_parent(pool: PgPool) {
 async fn db_validation_failure_rolls_back(pool: PgPool) {
     let db = db(pool.clone()).await;
     let req = create_job(&[("a", &["a"])], &[]);
-    let err = model::job::create(MutationTx::begin(&db).await.unwrap(), &Actor::Admin, req)
+    let err = model::job::create(Tx::begin(&db).await.unwrap(), &Actor::Admin, req)
         .await
         .unwrap_err();
     assert_eq!(err.code(), Code::TaskCycle);
@@ -169,7 +160,7 @@ async fn db_validation_failure_rolls_back(pool: PgPool) {
         .unwrap();
     assert_eq!(n, 0);
     let req = create_job(&[("a", &[])], &[JobId(999)]);
-    let err = model::job::create(MutationTx::begin(&db).await.unwrap(), &Actor::Admin, req)
+    let err = model::job::create(Tx::begin(&db).await.unwrap(), &Actor::Admin, req)
         .await
         .unwrap_err();
     assert_eq!(err.code(), Code::UnknownJobDependency);
@@ -243,19 +234,15 @@ async fn db_dep_success_unblocks_and_failure_skips_closure(pool: PgPool) {
     let done = run_job(&db, &root, r.id, succeeded()).await;
     assert!(matches!(done.spec.state, JobState::Succeeded { .. }));
     assert_eq!(
-        model::job::get(&db, child.id).await.unwrap().spec.state,
+        db.get::<Job>(child.id).await.unwrap().spec.state,
         JobState::Pending
     );
     assert_eq!(
-        model::job::get(&db, grandchild.id)
-            .await
-            .unwrap()
-            .spec
-            .state,
+        db.get::<Job>(grandchild.id).await.unwrap().spec.state,
         JobState::Blocked
     );
 
-    let child = model::job::get(&db, child.id).await.unwrap();
+    let child = db.get::<Job>(child.id).await.unwrap();
     let failed_child = run_job(&db, &child, r.id, failed()).await;
     assert!(matches!(
         failed_child.spec.state,
@@ -265,11 +252,7 @@ async fn db_dep_success_unblocks_and_failure_skips_closure(pool: PgPool) {
         }
     ));
     assert!(matches!(
-        model::job::get(&db, grandchild.id)
-            .await
-            .unwrap()
-            .spec
-            .state,
+        db.get::<Job>(grandchild.id).await.unwrap().spec.state,
         JobState::Skipped { .. }
     ));
 }
@@ -282,12 +265,12 @@ async fn db_diamond_waits_for_both(pool: PgPool) {
     let d = new_job(&db, &[a.id, b.id]).await;
     run_job(&db, &a, r.id, succeeded()).await;
     assert_eq!(
-        model::job::get(&db, d.id).await.unwrap().spec.state,
+        db.get::<Job>(d.id).await.unwrap().spec.state,
         JobState::Blocked
     );
     run_job(&db, &b, r.id, succeeded()).await;
     assert_eq!(
-        model::job::get(&db, d.id).await.unwrap().spec.state,
+        db.get::<Job>(d.id).await.unwrap().spec.state,
         JobState::Pending
     );
 }
@@ -309,7 +292,7 @@ async fn db_concurrent_dep_finishes_unblock_once(pool: PgPool) {
         h1.await.unwrap();
         h2.await.unwrap();
         assert_eq!(
-            model::job::get(&db, d.id).await.unwrap().spec.state,
+            db.get::<Job>(d.id).await.unwrap().spec.state,
             JobState::Pending
         );
     }
@@ -334,7 +317,7 @@ async fn db_cancel_pending_skips_dependents(pool: PgPool) {
             .all(|t| matches!(t.state, TaskState::Cancelled { .. }))
     );
     assert!(matches!(
-        model::job::get(&db, dep.id).await.unwrap().spec.state,
+        db.get::<Job>(dep.id).await.unwrap().spec.state,
         JobState::Skipped { .. }
     ));
 }
@@ -414,7 +397,7 @@ async fn db_runner_abandon_finalizes_and_propagates(pool: PgPool) {
         TaskState::Skipped { .. }
     ));
     assert!(matches!(
-        model::job::get(&db, dep.id).await.unwrap().spec.state,
+        db.get::<Job>(dep.id).await.unwrap().spec.state,
         JobState::Skipped { .. }
     ));
 }
@@ -460,7 +443,7 @@ async fn db_delete_guards(pool: PgPool) {
     let db = db(pool.clone()).await;
     let r = new_runner(&db, "box").await;
     let job = new_job(&db, &[]).await;
-    let err = model::job::delete(MutationTx::begin(&db).await.unwrap(), job.id, None)
+    let err = model::job::delete(Tx::begin(&db).await.unwrap(), job.id, None)
         .await
         .unwrap_err();
     assert_eq!(err.code(), Code::JobNotTerminal);
@@ -473,7 +456,7 @@ async fn db_delete_guards(pool: PgPool) {
     })
     .await
     .unwrap();
-    let err = model::runner::delete(MutationTx::begin(&db).await.unwrap(), &Ref::Id(r.id), None)
+    let err = model::runner::delete(Tx::begin(&db).await.unwrap(), &Ref::Id(r.id), None)
         .await
         .unwrap_err();
     assert_eq!(err.code(), Code::RunnerBusy);
@@ -481,7 +464,7 @@ async fn db_delete_guards(pool: PgPool) {
     let done = run_job(&db, &running, r.id, succeeded()).await;
     let blocked_on_other = new_job(&db, &[]).await;
     let dependent = new_job(&db, &[done.id, blocked_on_other.id]).await;
-    let err = model::job::delete(MutationTx::begin(&db).await.unwrap(), done.id, None)
+    let err = model::job::delete(Tx::begin(&db).await.unwrap(), done.id, None)
         .await
         .unwrap_err();
     assert_eq!(err.code(), Code::JobHasDependents);
@@ -489,19 +472,15 @@ async fn db_delete_guards(pool: PgPool) {
     assert_eq!(api.details["ids"][0], dependent.id.0);
 
     let lone = run_job(&db, &new_job(&db, &[]).await, r.id, succeeded()).await;
-    model::job::delete(
-        MutationTx::begin(&db).await.unwrap(),
-        lone.id,
-        Some(lone.version),
-    )
-    .await
-    .unwrap();
+    model::job::delete(Tx::begin(&db).await.unwrap(), lone.id, Some(lone.version))
+        .await
+        .unwrap();
     assert_eq!(
         events_for(&pool, lone.id.0).await.last().unwrap().1,
         "delete"
     );
     model::runner::delete(
-        MutationTx::begin(&db).await.unwrap(),
+        Tx::begin(&db).await.unwrap(),
         &Ref::Name("box".into()),
         None,
     )
@@ -517,13 +496,9 @@ async fn db_post_existing_runner_409(pool: PgPool) {
         name: "box".into(),
         metadata: Default::default(),
     };
-    let err = model::runner::create(
-        MutationTx::begin(&db).await.unwrap(),
-        RunnerCreator::Admin,
-        req,
-    )
-    .await
-    .unwrap_err();
+    let err = model::runner::create(Tx::begin(&db).await.unwrap(), RunnerCreator::Admin, req)
+        .await
+        .unwrap_err();
     assert_eq!(err.code(), Code::AlreadyExists);
     let ServerError::Api(api) = err else { panic!() };
     assert_eq!(api.details["id"], r.id.0);
@@ -543,7 +518,7 @@ async fn db_reaper_fails_stale_runner_jobs(pool: PgPool) {
     .await
     .unwrap();
     let reaped = model::job::reap(
-        MutationTx::begin(&db).await.unwrap(),
+        Tx::begin(&db).await.unwrap(),
         job.id,
         TimeDelta::seconds(60),
     )
@@ -557,14 +532,14 @@ async fn db_reaper_fails_stale_runner_jobs(pool: PgPool) {
         .unwrap();
     assert!(
         model::job::reap(
-            MutationTx::begin(&db).await.unwrap(),
+            Tx::begin(&db).await.unwrap(),
             job.id,
             TimeDelta::seconds(60)
         )
         .await
         .unwrap()
     );
-    let j = model::job::get(&db, job.id).await.unwrap();
+    let j = db.get::<Job>(job.id).await.unwrap();
     assert!(matches!(
         j.spec.state,
         JobState::Failed {
@@ -574,7 +549,7 @@ async fn db_reaper_fails_stale_runner_jobs(pool: PgPool) {
     ));
     assert!(
         !model::job::reap(
-            MutationTx::begin(&db).await.unwrap(),
+            Tx::begin(&db).await.unwrap(),
             job.id,
             TimeDelta::seconds(60)
         )

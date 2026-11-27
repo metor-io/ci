@@ -11,7 +11,7 @@ use futures_util::StreamExt;
 use metor_ci_auth::Role;
 use metor_ci_server::config::ServerConfig;
 use metor_ci_server::db::sql;
-use metor_ci_server::db::tx::with_retry;
+use metor_ci_server::db::with_retry;
 use metor_ci_server::hub::{Hub, Out, Subscription, WatchFilter};
 use metor_ci_server::model;
 use metor_ci_server::testing::{TestServer, spawn_test_server, spawn_test_server_with};
@@ -697,4 +697,35 @@ async fn db_client_watch_resumes_across_disconnect(pool: PgPool) {
     writer.await.unwrap();
     assert_eq!(cuts, 3);
     assert_eq!(seqs, runner_seqs(&pool, start).await);
+}
+
+/// A [`Tx`](metor_ci_server::db::Tx) that has written but not committed holds back later seqs,
+/// even when it never locked a row (D63: the xid is assigned before the first `nextval`).
+#[sqlx::test(migrations = false)]
+async fn db_horizon_holds_back_open_insert_only_tx(pool: PgPool) {
+    let (server, db) = setup(pool.clone()).await;
+    let mut sock = ws(&server, "/jobs/watch", Some(&server.admin_token))
+        .await
+        .unwrap();
+    caught_up(&mut sock).await;
+    let mut tx = metor_ci_server::db::Tx::begin(&db).await.unwrap();
+    let (name, job) = create_job(&[("a", &[])], &[]).into_parts();
+    let low = tx.insert(name, &job).await.unwrap().version;
+    let high = create_job_http(&server).await;
+    assert!(high > low);
+    assert_eq!(
+        next_event(&mut sock, Duration::from_millis(1500)).await,
+        None
+    );
+    tx.commit().await.unwrap();
+    let a = next_event(&mut sock, Duration::from_secs(15))
+        .await
+        .unwrap();
+    let b = next_event(&mut sock, Duration::from_secs(15))
+        .await
+        .unwrap();
+    assert_eq!(
+        (a["seq"].as_i64(), b["seq"].as_i64()),
+        (Some(low), Some(high))
+    );
 }

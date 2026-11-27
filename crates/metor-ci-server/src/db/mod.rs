@@ -14,10 +14,13 @@ macro_rules! depends_on_index_predicate {
 pub mod convert;
 pub mod entities;
 pub mod migration;
+pub mod query;
 pub mod sql;
 pub mod tx;
 
 pub use migration::Migrator;
+pub use query::ObjectQueries;
+pub use tx::{Tx, with_retry};
 
 /// The single source of object versions and event seqs (D52).
 pub const VERSION_SEQ: &str = "metor_version_seq";
