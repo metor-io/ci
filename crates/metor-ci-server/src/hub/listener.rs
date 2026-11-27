@@ -1,4 +1,5 @@
-//! The listener and delivery loop (plan 03 §7.2).
+//! The listener and delivery loop (plan 03 §7.2): `LISTEN` turns notifications into wakeups, and
+//! each wakeup advances the horizon and broadcasts the newly final events in seq order.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -86,6 +87,7 @@ async fn listen(inner: Arc<Inner>, shutdown: CancellationToken) {
     }
 }
 
+/// Settles the horizon (up to 1 s), publishes the initial head, then delivers on every wakeup.
 async fn deliver_loop(inner: Arc<Inner>, shutdown: CancellationToken) {
     let mut h = Horizon::default();
     let deadline = Instant::now() + Duration::from_secs(1);
@@ -138,7 +140,8 @@ async fn deliver(inner: &Inner, h: &mut Horizon, cursor: &mut i64) -> Result<(),
             Some(r) if rows.len() as u64 == PAGE => r.seq,
             _ => safe,
         };
-        // (H): the head covers these events before any of them is broadcast.
+        // (H): the head covers these events before any of them is broadcast, so a watcher that
+        // subscribed and then read a lower head receives them live.
         inner.head.store(upto, Ordering::Release);
         for row in rows {
             let _ = inner.tx.send(Arc::new(EventRecord::new(row)));

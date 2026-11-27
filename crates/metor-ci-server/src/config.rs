@@ -1,3 +1,5 @@
+//! The `[server]` block of the config file.
+
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -6,7 +8,7 @@ use serde::Deserialize;
 
 use crate::error::ServerError;
 
-/// The `[server]` config block.
+/// The `[server]` config block. Every field but the first three has a default.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServerConfig {
@@ -15,63 +17,68 @@ pub struct ServerConfig {
     pub database_url: String,
     /// The server only verifies tokens, so it needs only the public key (D56).
     pub root_public_key_path: PathBuf,
-    #[serde(default = "d::stale")]
+    /// A runner unseen for this long is offline, and the reaper fails its jobs (D7).
+    #[serde(default = "defaults::runner_stale_after_secs")]
     pub runner_stale_after_secs: u64,
-    #[serde(default = "d::reaper")]
+    #[serde(default = "defaults::reaper_interval_secs")]
     pub reaper_interval_secs: u64,
-    #[serde(default = "d::retention")]
+    /// Events older than this are pruned; watches resuming from before it get `resync_required`.
+    #[serde(default = "defaults::event_retention_hours")]
     pub event_retention_hours: u64,
-    #[serde(default = "d::prune")]
+    #[serde(default = "defaults::prune_interval_secs")]
     pub prune_interval_secs: u64,
-    #[serde(default = "d::conns")]
+    #[serde(default = "defaults::db_max_connections")]
     pub db_max_connections: u32,
-    #[serde(default = "d::watch_buffer")]
+    /// Events a slow watcher may fall behind before it is backfilled from the table.
+    #[serde(default = "defaults::watch_buffer")]
     pub watch_buffer: usize,
-    #[serde(default = "d::stall")]
+    /// How long a transaction may hold back watch delivery before `/healthz` reports it (D50).
+    #[serde(default = "defaults::watch_stall_warn_secs")]
     pub watch_stall_warn_secs: u64,
-    #[serde(default = "d::chunk")]
+    #[serde(default = "defaults::max_log_chunk_bytes")]
     pub max_log_chunk_bytes: usize,
-    #[serde(default = "d::body")]
+    #[serde(default = "defaults::max_body_bytes")]
     pub max_body_bytes: usize,
-    #[serde(default = "d::yes")]
+    /// Whether `serve` migrates the database before listening.
+    #[serde(default = "defaults::run_migrations")]
     pub run_migrations: bool,
 }
 
-mod d {
-    pub fn stale() -> u64 {
+mod defaults {
+    pub fn runner_stale_after_secs() -> u64 {
         60
     }
-    pub fn reaper() -> u64 {
+    pub fn reaper_interval_secs() -> u64 {
         15
     }
-    pub fn retention() -> u64 {
+    pub fn event_retention_hours() -> u64 {
         72
     }
-    pub fn prune() -> u64 {
+    pub fn prune_interval_secs() -> u64 {
         3600
     }
-    pub fn conns() -> u32 {
+    pub fn db_max_connections() -> u32 {
         20
     }
     pub fn watch_buffer() -> usize {
         4096
     }
-    pub fn stall() -> u64 {
+    pub fn watch_stall_warn_secs() -> u64 {
         30
     }
-    pub fn chunk() -> usize {
+    pub fn max_log_chunk_bytes() -> usize {
         metor_ci_types::api::logs::MAX_CHUNK_BYTES
     }
-    pub fn body() -> usize {
+    pub fn max_body_bytes() -> usize {
         metor_ci_types::api::MAX_BODY_BYTES
     }
-    pub fn yes() -> bool {
+    pub fn run_migrations() -> bool {
         true
     }
 }
 
 impl ServerConfig {
-    /// A config for tests and embedding, with defaults for everything optional.
+    /// A config with defaults for everything optional, for tests and embedding.
     pub fn new(
         listen: SocketAddr,
         database_url: impl Into<String>,
@@ -81,20 +88,20 @@ impl ServerConfig {
             listen,
             database_url: database_url.into(),
             root_public_key_path: root_public_key_path.into(),
-            runner_stale_after_secs: d::stale(),
-            reaper_interval_secs: d::reaper(),
-            event_retention_hours: d::retention(),
-            prune_interval_secs: d::prune(),
-            db_max_connections: d::conns(),
-            watch_buffer: d::watch_buffer(),
-            watch_stall_warn_secs: d::stall(),
-            max_log_chunk_bytes: d::chunk(),
-            max_body_bytes: d::body(),
-            run_migrations: true,
+            runner_stale_after_secs: defaults::runner_stale_after_secs(),
+            reaper_interval_secs: defaults::reaper_interval_secs(),
+            event_retention_hours: defaults::event_retention_hours(),
+            prune_interval_secs: defaults::prune_interval_secs(),
+            db_max_connections: defaults::db_max_connections(),
+            watch_buffer: defaults::watch_buffer(),
+            watch_stall_warn_secs: defaults::watch_stall_warn_secs(),
+            max_log_chunk_bytes: defaults::max_log_chunk_bytes(),
+            max_body_bytes: defaults::max_body_bytes(),
+            run_migrations: defaults::run_migrations(),
         }
     }
 
-    /// Applies env overrides and checks invariants.
+    /// Applies environment overrides and checks invariants.
     pub fn finalize(mut self) -> Result<Self, ServerError> {
         if let Ok(url) = std::env::var("METOR_CI_DATABASE_URL") {
             self.database_url = url;
@@ -112,6 +119,7 @@ impl ServerConfig {
         Ok(self)
     }
 
+    /// `runner_stale_after_secs` as a duration for `last_seen` arithmetic.
     pub fn stale_after(&self) -> chrono::TimeDelta {
         chrono::TimeDelta::seconds(self.runner_stale_after_secs as i64)
     }

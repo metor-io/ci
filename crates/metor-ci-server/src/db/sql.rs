@@ -1,4 +1,4 @@
-//! Raw SQL used by the server. Only `&'static str` constants (sqlx 0.9 `SqlSafeStr`).
+//! Raw SQL. Every statement is a `&'static str` constant, as sqlx 0.9's `SqlSafeStr` requires.
 
 pub const ASSIGN_XID: &str = "SELECT pg_current_xact_id()::text::bigint";
 pub const NEXTVAL: &str = "SELECT nextval('metor_version_seq')";

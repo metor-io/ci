@@ -1,3 +1,5 @@
+//! The `objects` table: every job, runner, webhook and queue, as a typed JSON payload.
+
 use sea_orm::entity::prelude::*;
 
 use super::DbObjectType;

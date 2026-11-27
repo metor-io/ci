@@ -1,4 +1,8 @@
-//! The watch hub (plan 03 §7): delivers committed events in seq order, gap-free.
+//! The watch hub (plan 03 §7): delivers committed events to watchers in seq order, gap-free.
+//!
+//! `horizon` decides which seqs are final, `listener` broadcasts them, and `subscribe` backfills
+//! from the table and then follows the broadcast. [`LogHub`] carries the lighter wakeups for log
+//! tails.
 
 mod filter;
 mod horizon;
@@ -56,7 +60,8 @@ impl EventRecord {
         }
     }
 
-    /// The `event` frame with `derived` stamped; `None` if the row can't be converted.
+    /// The `event` frame with `derived` stamped; `None` if the row can't be converted. `derived`
+    /// is computed once, at first send, so every watcher sees the same values.
     pub fn frame(&self, ctx: &DeriveCtx) -> Option<Utf8Bytes> {
         self.frame
             .get_or_init(|| match event_frame(&self.row, ctx) {
@@ -98,8 +103,10 @@ pub(crate) fn control_frame(f: WatchFrame<Job>) -> Out {
     Out::Text(serde_json::to_string(&f).unwrap_or_default().into())
 }
 
+/// The hub's shared state.
 pub(crate) struct Inner {
     tx: broadcast::Sender<Arc<EventRecord>>,
+    /// Stored before a batch is broadcast: every event `<= head` is final.
     head: AtomicI64,
     /// Stored after a batch is broadcast: every event `<= sent` is in every receiver.
     sent: AtomicI64,
@@ -181,7 +188,8 @@ impl Hub {
         listener::start(self.inner.clone(), shutdown, tracker);
     }
 
-    /// Every event with `seq <= head()` is committed and visible: the safe resume cursor.
+    /// Every event with `seq <= head()` is final: the safe `as_of` for lists and resume cursor
+    /// for watches.
     pub fn head(&self) -> i64 {
         self.inner.head()
     }

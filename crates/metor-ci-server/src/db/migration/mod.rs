@@ -1,3 +1,5 @@
+//! Schema migrations, run by `serve` on startup and by the `metor-ci-migrate` binary.
+
 use sea_orm_migration::prelude::*;
 
 mod m20261126_000001_init;

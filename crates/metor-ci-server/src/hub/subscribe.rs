@@ -1,14 +1,22 @@
-//! Subscribe / resume (plan 03 §7.3): backfill, `caught_up`, live events, heartbeats.
+//! Subscribe and resume (plan 03 §7.3): backfill, `caught_up`, live events, heartbeats.
+//!
+//! Why a watcher sees no gaps and no duplicates:
+//!
+//! - Every event with `seq <= head` is final and visible, so a backfill over `(since, head]` is
+//!   complete.
+//! - The delivery loop stores the head before broadcasting the events it covers (plan 03's (H)),
+//!   and a watcher subscribes to the broadcast before reading the head. So any event above the
+//!   head it read arrives on its receiver.
+//! - `last` only increases, and live events with `seq <= last` are dropped.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use metor_ci_types::api::watch::CLOSE_RESYNC;
 use metor_ci_types::api::{ApiError, WatchFrame};
 use metor_ci_types::codes::Code;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
-use std::sync::atomic::Ordering;
-
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::sync::{broadcast, mpsc};
 use tokio::time::{Instant, sleep_until, timeout};
@@ -46,29 +54,37 @@ pub(super) async fn start(
     if !matches!(timeout(READY_WAIT, ready.wait_for(|r| *r)).await, Ok(Ok(_))) {
         return Err(ServerError::api(Code::Unavailable, "watch hub is starting"));
     }
-    let rx = inner.tx.subscribe(); // (1) subscribe first,
-    let head = inner.head(); // (2) then read head.
+    // Subscribe first, then read the head: see the module docs.
+    let rx = inner.tx.subscribe();
+    let head = inner.head();
     if let Some(since) = since {
         let wm = inner.watermark().await?;
         if since < wm {
             return Err(resync_error(wm).into());
         }
     }
-    let (tx, out) = mpsc::channel(64);
-    // A `since` above the head (e.g. an as_of from another replica) needs no backfill: live
+    // A `since` above the head (an `as_of` from another replica, say) needs no backfill: live
     // events cover the rest, and those up to `since` are dropped as already seen.
+    let backfill_to = match since {
+        Some(since) if since < head => Some(head),
+        _ => None,
+    };
+    let (tx, out) = mpsc::channel(64);
     let w = Watcher {
         last: since.unwrap_or(head),
         inner,
         filter,
         tx,
     };
-    tokio::spawn(w.run(rx, since.filter(|&s| s < head).map(|_| head), heartbeat));
+    tokio::spawn(w.run(rx, backfill_to, heartbeat));
     Ok(Subscription { rx: out })
 }
 
+/// Why a watcher ended.
 enum Stop {
+    /// The client went away.
     Gone,
+    /// The events to replay were pruned; carries `pruned_through`.
     Resync(i64),
     Failed(ServerError),
 }
@@ -182,12 +198,12 @@ impl Watcher {
             return Ok(false);
         }
         self.last = e.row.seq;
-        match self.filter.matches(&e.row) {
-            true => match e.frame(&self.inner.derive_ctx()) {
-                Some(t) => self.send(Out::Text(t)).await.map(|_| true),
-                None => Ok(false),
-            },
-            false => Ok(false),
+        if !self.filter.matches(&e.row) {
+            return Ok(false);
+        }
+        match e.frame(&self.inner.derive_ctx()) {
+            Some(t) => self.send(Out::Text(t)).await.map(|_| true),
+            None => Ok(false),
         }
     }
 
@@ -197,7 +213,8 @@ impl Watcher {
         self.backfill(head).await
     }
 
-    /// Replays matching events in `(last, to]` from the table; every seq `<= to` is final.
+    /// Replays matching events in `(last, to]` from the table; every seq `<= to` is final. The
+    /// watermark is checked before and after, since the pruner may run meanwhile.
     async fn backfill(&mut self, to: i64) -> Result<(), Stop> {
         let from = self.last;
         let wm = self.inner.watermark().await?;

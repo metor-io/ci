@@ -1,4 +1,5 @@
-//! Request authentication (plan 03 §9.3): the `Authed` extractor and Actor mapping.
+//! Request authentication (plan 03 §9.3): the [`Authed`] extractor, policy checks and the
+//! mapping from token to [`Actor`].
 
 use std::time::SystemTime;
 
@@ -100,6 +101,7 @@ impl FromRequestParts<AppState> for Authed {
 }
 
 impl Authed {
+    /// The token's role.
     pub fn role(&self) -> Role {
         self.token.role
     }
@@ -173,6 +175,7 @@ impl Authed {
         })
     }
 
+    /// Who is registering a runner: a runner token may only register its bound name.
     pub fn runner_creator(&self) -> RunnerCreator<'_> {
         match &self.token.runner_name {
             Some(name) if self.role() == Role::Runner => RunnerCreator::Runner { bound_name: name },
@@ -180,6 +183,7 @@ impl Authed {
         }
     }
 
+    /// The caller as `/info` reports it.
     pub fn caller(&self) -> CallerInfo {
         match self.role() {
             Role::Admin => CallerInfo::Admin,

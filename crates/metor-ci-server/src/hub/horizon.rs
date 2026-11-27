@@ -1,4 +1,10 @@
 //! The snapshot horizon (plan 03 §7.1, D61): the highest seq that is final.
+//!
+//! Testing each event's own `xid < xmin` is not enough (D52): a transaction with a *lower* seq
+//! can still be in flight when a higher one is visible. Instead the hub samples the sequence's
+//! last value `M`, then takes a fresh xid `X`. Every transaction that drew a seq `<= M` had its
+//! xid before `X`, so once some snapshot's `xmin >= X`, all of them have ended and every seq
+//! `<= M` is final: committed and visible, or never to appear.
 
 use std::collections::VecDeque;
 use std::time::Instant;
@@ -12,9 +18,11 @@ use crate::db::sql;
 pub(crate) struct Pair {
     pub m: i64,
     pub x: i64,
+    /// When the pair was sampled, for stall reporting.
     pub at: Instant,
 }
 
+/// The pairs still waiting on in-flight transactions, and the seq they have released so far.
 #[derive(Debug, Default)]
 pub(crate) struct Horizon {
     pending: VecDeque<Pair>,
@@ -23,7 +31,7 @@ pub(crate) struct Horizon {
 
 impl Horizon {
     /// Samples `M` then a fresh xid `X` (never `pg_snapshot_xmax`, D61), and releases every pair
-    /// whose `X` is at or below the current snapshot's `xmin`.
+    /// whose `X` is at or below the current snapshot's `xmin`. Returns the new safe seq.
     pub async fn advance(&mut self, pool: &PgPool) -> Result<i64, sqlx::Error> {
         let m: i64 = sqlx::query_scalar(sql::HORIZON_SEQ).fetch_one(pool).await?;
         let (x, xmin): (i64, i64) = sqlx::query_as(sql::HORIZON_PROBE).fetch_one(pool).await?;
@@ -45,6 +53,7 @@ impl Horizon {
         self.safe_seq
     }
 
+    /// Whether some pair is waiting on an in-flight transaction.
     pub fn is_pending(&self) -> bool {
         !self.pending.is_empty()
     }
@@ -54,6 +63,7 @@ impl Horizon {
         self.pending.front().copied()
     }
 
+    /// The highest seq known to be final.
     pub fn safe_seq(&self) -> i64 {
         self.safe_seq
     }
