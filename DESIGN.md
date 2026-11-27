@@ -150,7 +150,7 @@ In addition, the CLI should have some convinence methods for createing new jobs 
 
 ### GUI
 
-We will use gpui_web for the GUI, pulling out shared primitives from metor-panel into new crate called metor-ui. The GUI should feature a broadly similar layout to Buildkite, including a graph view of jobs and tasks.
+We will use gpui_web for the GUI, pulling out shared primitives from metor-panel into new crate called metor-gpui (see plans 06–08). The GUI should feature a broadly similar layout to Buildkite, including a graph view of jobs and tasks.
 
 
 ### Binary
