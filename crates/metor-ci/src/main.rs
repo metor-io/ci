@@ -19,6 +19,12 @@ struct ServerOnly {
     server: Option<metor_ci_server::ServerConfig>,
 }
 
+/// The `[runner]` block; other blocks are ignored here.
+#[derive(Deserialize, Default)]
+struct RunnerOnly {
+    runner: Option<metor_ci_runner::RunnerConfig>,
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -26,7 +32,7 @@ async fn main() -> ExitCode {
         Ok(p) => p,
         Err(e) => return fail(e.into(), false),
     };
-    let daemon = matches!(cli.cmd, Top::Serve(_));
+    let daemon = matches!(cli.cmd, Top::Serve(_) | Top::Runner(RunnerCmd::Start(_)));
     init_tracing(cli.verbose, daemon);
     match cli.cmd {
         Top::Serve(args) => {
@@ -39,6 +45,23 @@ async fn main() -> ExitCode {
             };
             install_hook(cli.global.color.unwrap_or_default());
             match metor_ci_server::serve(args, cfg).await {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(report) => {
+                    eprintln!("{report:?}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Top::Runner(RunnerCmd::Start(args)) => {
+            let cfg = match config::load::<RunnerOnly>(path.as_deref()).and_then(|c| {
+                c.runner
+                    .ok_or(ConfigError::BlockMissing { block: "runner" })
+            }) {
+                Ok(c) => c,
+                Err(e) => return fail(e.into(), false),
+            };
+            install_hook(cli.global.color.unwrap_or_default());
+            match metor_ci_runner::start(args, cfg).await {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(report) => {
                     eprintln!("{report:?}");

@@ -1,0 +1,182 @@
+//! The `[runner]` config block and `runner start` flags (plan 05 §8).
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use serde::Deserialize;
+
+use crate::error::RunnerError;
+
+/// `metor-ci runner start` flags; they override the `[runner]` block.
+#[derive(clap::Args, Clone, Debug, Default)]
+pub struct StartArgs {
+    /// Runner name (defaults to the config value, then the hostname).
+    #[arg(long)]
+    pub name: Option<String>,
+    /// Skip the duplicate-instance guard (D48).
+    #[arg(long)]
+    pub takeover: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutorKind {
+    #[default]
+    Local,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunnerConfig {
+    pub api_url: String,
+    /// Required unless `METOR_CI_TOKEN` is set.
+    #[serde(default)]
+    pub token_path: Option<PathBuf>,
+    /// Defaults to the hostname. Must not be all digits (D34).
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub executor: ExecutorKind,
+    /// Defaults to `$XDG_STATE_HOME/metor-ci/work`.
+    #[serde(default)]
+    pub work_dir: Option<PathBuf>,
+    #[serde(default = "d::one")]
+    pub max_concurrent_jobs: usize,
+    /// Per job; 0 = unlimited.
+    #[serde(default)]
+    pub max_concurrent_tasks: usize,
+    #[serde(default = "d::heartbeat")]
+    pub heartbeat_secs: u64,
+    #[serde(default = "d::jitter")]
+    pub claim_jitter_ms: u64,
+    #[serde(default = "d::grace")]
+    pub kill_grace_secs: u64,
+    #[serde(default = "d::kept")]
+    pub max_kept_work_dirs: usize,
+    /// 0 = drain forever (D40).
+    #[serde(default)]
+    pub shutdown_timeout_secs: u64,
+    #[serde(default = "d::bash")]
+    pub bash_path: String,
+    /// The API URL tasks use, if they reach the API differently from the runner.
+    #[serde(default)]
+    pub task_api_url: Option<String>,
+    /// Host env names withheld from tasks; `METOR_CI_*` is always withheld (D38).
+    #[serde(default)]
+    pub env_strip: Vec<String>,
+    #[serde(default)]
+    pub metadata_omit: Vec<String>,
+    #[serde(default = "d::chunk")]
+    pub log_chunk_max_bytes: usize,
+    #[serde(default = "d::flush")]
+    pub log_flush_ms: u64,
+    #[serde(default = "d::buffer")]
+    pub log_buffer_max_bytes: usize,
+    /// Static env for every task.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    /// Overrides detected metadata, per top-level key.
+    #[serde(default)]
+    pub metadata: BTreeMap<String, serde_json::Value>,
+}
+
+mod d {
+    pub fn one() -> usize {
+        1
+    }
+    pub fn heartbeat() -> u64 {
+        10
+    }
+    pub fn jitter() -> u64 {
+        200
+    }
+    pub fn grace() -> u64 {
+        10
+    }
+    pub fn kept() -> usize {
+        10
+    }
+    pub fn bash() -> String {
+        "bash".into()
+    }
+    pub fn chunk() -> usize {
+        metor_ci_types::api::logs::MAX_CHUNK_BYTES
+    }
+    pub fn flush() -> u64 {
+        250
+    }
+    pub fn buffer() -> usize {
+        16 * 1024 * 1024
+    }
+}
+
+impl RunnerConfig {
+    /// A config with defaults for everything optional (tests, embedding).
+    pub fn new(
+        api_url: impl Into<String>,
+        name: impl Into<String>,
+        work_dir: impl Into<PathBuf>,
+    ) -> Self {
+        let mut cfg: Self = toml::from_str(&format!("api_url = {:?}", api_url.into()))
+            .expect("minimal runner config parses");
+        cfg.name = Some(name.into());
+        cfg.work_dir = Some(work_dir.into());
+        cfg
+    }
+
+    /// Applies flags, fills defaults that need the environment, and validates.
+    pub fn finalize(mut self, args: &StartArgs) -> Result<Self, RunnerError> {
+        if let Some(n) = &args.name {
+            self.name = Some(n.clone());
+        }
+        let name = match self.name.take() {
+            Some(n) => n,
+            None => gethostname::gethostname().to_string_lossy().to_lowercase(),
+        };
+        if let Some(v) = metor_ci_types::validate::validate_addressable_name(&name) {
+            return Err(RunnerError::Config(format!("name {name:?}: {}", v.message)));
+        }
+        self.name = Some(name);
+        if self.work_dir.is_none() {
+            let base = std::env::var_os("XDG_STATE_HOME")
+                .map(PathBuf::from)
+                .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
+                .ok_or_else(|| {
+                    RunnerError::Config("set work_dir (no XDG_STATE_HOME or HOME)".into())
+                })?;
+            self.work_dir = Some(base.join("metor-ci/work"));
+        }
+        if self.max_concurrent_jobs == 0 || self.heartbeat_secs == 0 {
+            return Err(RunnerError::Config(
+                "max_concurrent_jobs and heartbeat_secs must be positive".into(),
+            ));
+        }
+        if self.log_chunk_max_bytes == 0
+            || self.log_chunk_max_bytes > metor_ci_types::api::logs::MAX_CHUNK_BYTES
+        {
+            return Err(RunnerError::Config(
+                "log_chunk_max_bytes must be 1..=65536".into(),
+            ));
+        }
+        Ok(self)
+    }
+
+    /// The validated name. Call after [`Self::finalize`].
+    pub fn name(&self) -> &str {
+        self.name.as_deref().unwrap_or_default()
+    }
+
+    /// The work dir. Call after [`Self::finalize`].
+    pub fn work_dir(&self) -> PathBuf {
+        self.work_dir.clone().unwrap_or_default()
+    }
+
+    pub fn heartbeat(&self) -> Duration {
+        Duration::from_secs(self.heartbeat_secs)
+    }
+
+    pub fn kill_grace(&self) -> Duration {
+        Duration::from_secs(self.kill_grace_secs)
+    }
+}

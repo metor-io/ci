@@ -32,8 +32,8 @@ pub enum Top {
 
 #[derive(Subcommand, Debug)]
 pub enum RunnerCmd {
-    // Plan 05 adds `Start(metor_ci_runner::StartArgs)` here ([runner] block), dispatched in
-    // `main.rs` to `metor_ci_runner::start(args, cfg)`.
+    /// Run a runner ([runner] block)
+    Start(metor_ci_runner::StartArgs),
     #[command(flatten)]
     Manage(metor_ci_cli::RunnerManageCmd),
 }
@@ -125,6 +125,13 @@ mod tests {
             Top::Runner(RunnerCmd::Manage(RunnerManageCmd::List(_)))
         ));
         assert!(parse("runner list --online --offline").is_err());
+        assert!(matches!(
+            parse("runner start --name gpu-1 --takeover").unwrap().cmd,
+            Top::Runner(RunnerCmd::Start(metor_ci_runner::StartArgs {
+                takeover: true,
+                ..
+            }))
+        ));
         assert!(matches!(
             parse("runner delete a 3 -y").unwrap().cmd,
             Top::Runner(RunnerCmd::Manage(RunnerManageCmd::Delete { yes: true, .. }))

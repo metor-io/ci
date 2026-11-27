@@ -16,6 +16,7 @@ path = "src/main.rs"
 [dependencies]
 metor-ci-cli.workspace = true
 metor-ci-server.workspace = true
+metor-ci-runner = { path = "../metor-ci-runner" }
 metor-ci-types.workspace = true
 serde.workspace = true
 miette = { workspace = true, features = ["fancy"] }

@@ -40,6 +40,10 @@ tower = "0.5.3"
 tower-http = { version = "0.6", features = ["trace", "request-id", "limit", "timeout", "util"] }
 tokio-util = { version = "0.7.20", features = ["rt"] }
 clap = { version = "4.6", features = ["derive", "env"] }
+nix = { version = "0.32", features = ["signal", "process"] }
+bytes = "1.12"
+gethostname = "1.1"
+libc = "0.2.191"
 biscuit-auth = "=6.0.0"
 metor-ci-cli = { path = "crates/metor-ci-cli" }
 owo-colors = "4.4"
