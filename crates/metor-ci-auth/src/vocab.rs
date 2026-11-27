@@ -1,0 +1,89 @@
+use std::time::Duration;
+
+/// A mintable token role (D30). There is no job role: job tokens are attenuated runner tokens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Role {
+    Admin,
+    Runner,
+    User,
+}
+
+impl Role {
+    /// Every role, for iteration in tests and CLIs.
+    pub const ALL: [Role; 3] = [Role::Admin, Role::Runner, Role::User];
+
+    /// The datalog value used in `role(..)`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Role::Admin => "admin",
+            Role::Runner => "runner",
+            Role::User => "user",
+        }
+    }
+
+    /// Parses the datalog value; `None` for anything unknown.
+    pub fn parse(s: &str) -> Option<Role> {
+        Role::ALL.into_iter().find(|r| r.as_str() == s)
+    }
+}
+
+/// An operation named in the `operation(..)` fact.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Operation {
+    Create,
+    Read,
+    Update,
+    Delete,
+    Watch,
+    LogsAppend,
+    LogsRead,
+}
+
+impl Operation {
+    /// Every operation.
+    pub const ALL: [Operation; 7] = [
+        Operation::Create,
+        Operation::Read,
+        Operation::Update,
+        Operation::Delete,
+        Operation::Watch,
+        Operation::LogsAppend,
+        Operation::LogsRead,
+    ];
+
+    /// The datalog value, such as `"logs_append"`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Operation::Create => "create",
+            Operation::Read => "read",
+            Operation::Update => "update",
+            Operation::Delete => "delete",
+            Operation::Watch => "watch",
+            Operation::LogsAppend => "logs_append",
+            Operation::LogsRead => "logs_read",
+        }
+    }
+}
+
+/// The kind of object a request acts on, named in the `resource(..)` fact.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ResourceKind {
+    Job,
+    Runner,
+}
+
+impl ResourceKind {
+    /// The datalog value: `"job"` or `"runner"`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ResourceKind::Job => "job",
+            ResourceKind::Runner => "runner",
+        }
+    }
+}
+
+/// Block context prefix of a job-token block; the job id follows (`metor-ci:job:42`).
+pub const JOB_CONTEXT_PREFIX: &str = "metor-ci:job:";
+
+/// Backstop lifetime of a job token (D31).
+pub const JOB_TOKEN_TTL: Duration = Duration::from_secs(24 * 3600);

@@ -9,3 +9,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+metor-ci-types.workspace = true
+biscuit-auth.workspace = true
+thiserror.workspace = true
+miette.workspace = true

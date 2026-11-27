@@ -6,11 +6,16 @@ macro_rules! depends_on_index_predicate {
     () => {
         "type = 'job' AND (payload->'state'->>'state') NOT IN ('succeeded','failed','cancelled','skipped')"
     };
+    (o) => {
+        "o.type = 'job' AND (o.payload->'state'->>'state') NOT IN ('succeeded','failed','cancelled','skipped')"
+    };
 }
 
 pub mod convert;
 pub mod entities;
 pub mod migration;
+pub mod sql;
+pub mod tx;
 
 pub use migration::Migrator;
 
