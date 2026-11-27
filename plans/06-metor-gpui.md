@@ -213,3 +213,59 @@ pub struct GanttModel { pub lanes: Vec<GanttLane>, pub links: Vec<(u64, u64)> }
 - **Fonts on the web.** The bundled IoskeleyMono must load through gpui_web's canvas text
   system. Berkeley Mono is a desktop-only preference.
 - **Panel churn on PR #81.** Rebase the extraction often while #81 is open, or land #81 first.
+
+## 8. Implementation notes
+
+Branch `metor-gpui` in metor-io/metor, based on 01f9c5be (PR #81). Commits:
+858fda1a (M1), 64763bed (M2), 6331a25d (M3 and M4), e8e2fd17 (M5 to M7).
+
+**M1 gate (the gpui_web hello-world).** It builds for wasm32 on stable (rustc 1.98), single-threaded.
+`gpui_platform`'s default features are off, and the build-wide `--cfg=web_sys_unstable_apis` is
+removed. It has **not** been shown rendering in a browser. Both `examples/hello_web` (bare gpui,
+no metor-gpui) and `examples/web_gallery` fail in headless Chromium 157, which has no hardware
+GPU:
+- WebGPU is unavailable, so gpui_web falls back to WebGL2 on SwiftShader. On the first canvas
+  resize, wgpu-core panics with `unreachable!("wait_indefinitely() should never timeout")` in
+  `instance.rs:884`, while unconfiguring the surface. A browser cannot block.
+- With `--enable-unsafe-webgpu`, gpui_web picks WebGPU, then the device is lost ("A valid
+  external Instance reference no longer exists").
+
+Both failures are in the fork's gpui_wgpu/wgpu, not in metor-gpui. Open question: retry on a real
+GPU browser, or patch the fork's resize path. Neither nightly nor threads is needed.
+
+**M1 to M4** went as planned; see the commit messages. Viewport and Zoomed moved to `viewport.rs`
+with a per-viewport zoom range. Interval, Navigation and the tick helpers moved to `timeline.rs`.
+TextField hosts name the edited field through a `TextFieldHost` trait. Theme gained a `scrim()`
+token.
+
+**M5 layout.** Hand-rolled, in `graph/layout.rs`, about 450 lines without tests. No crate
+evaluation was recorded, and the hand-rolled version was kept. The pipeline:
+1. DFS back-edge reversal.
+2. Longest-path layering, with a pull-right pass for nodes whose out-degree exceeds their in-degree.
+3. Dummy nodes for long edges.
+4. Barycenter sweeps, keeping the order with the fewest crossings (a Fenwick-tree count).
+5. Coordinate assignment by a weighted isotonic least-squares fit per layer, instead of
+   Brandes–Köpf. Dummies are weighted so long edges run straight.
+
+Index based, with no hashing, so the output is deterministic. Timing on a 500-node, 1000-edge
+random DAG (20 layers) in release: a **1.1 ms median**, well under the 50 ms budget. The graph
+example prints its layout time.
+
+**Deviations:**
+- `GraphNode` has an extra `detail: Option<SharedString>` field, used for a duration.
+- `GraphView` adds `highlight()`. Arrow keys: right and left follow out and in edges, up and
+  down move within a layer, and enter re-emits `NodeClicked`.
+- Gantt is a single `gantt.rs`, not a `gantt/` directory. `lane_at` takes the lane height, since
+  sizes scale with `ui_px`. Wheel zooms, horizontal wheel or drag pans, and `fit()` returns to
+  `Navigation::Fit`.
+- `Modal::confirm`'s cancel handler no longer needs `Clone`.
+- `just gpui-gallery` builds the web gallery (wasm-release plus wasm-bindgen 0.2.129).
+
+**Tests:**
+- Layout: random graphs have no overlaps, routes run left to right, and the output is
+  deterministic.
+- Graph hit testing through the viewport.
+- The viewport math.
+- Gantt: time↔x round trip, range and auto-fit, and lane hit testing.
+
+**Known failure:** `metor-panel` test `app::window_tests::cmd_w_closes_the_focused_panel_and_the_window_only_once_nothing_is_left` fails with `left: (2, 1)`, `right: (1, 2)`. It fails the same way at base 01f9c5be, so this branch did not cause it. The other 668 metor-panel tests pass.
