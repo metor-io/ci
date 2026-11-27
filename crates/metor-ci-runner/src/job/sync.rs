@@ -15,6 +15,10 @@ use metor_ci_types::{
 use super::schedule::ready;
 use crate::api::{ControlPlane, get_job_retrying};
 
+/// How many 409s one write tolerates before it gives up. A 409 comes from another writer, so
+/// this many in a row means the job is being fought over, not merely edited.
+pub(crate) const MAX_CONFLICTS: usize = 20;
+
 /// One mutation of the job.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Op {
@@ -236,6 +240,9 @@ impl<C: ControlPlane> JobSync<C> {
 
 /// Applies `ops` to `base` and PUTs once; re-applies to the server's object on 409, backs off on
 /// transient errors forever, and adopts the server's object on a rejection.
+///
+/// After [`MAX_CONFLICTS`] 409s the batch fails with [`ClientError::Aborted`], which the actor
+/// treats like any other unrecoverable write error.
 async fn put_batch<C: ControlPlane>(
     cp: C,
     mut base: Object<Job>,
@@ -243,6 +250,7 @@ async fn put_batch<C: ControlPlane>(
     me: RunnerId,
 ) -> Result<Applied, ClientError> {
     let mut backoff = Backoff::default();
+    let mut conflicts = 0;
     loop {
         let mut obj = base.clone();
         let changed: Vec<Option<Vec<TaskKey>>> =
@@ -258,6 +266,11 @@ async fn put_batch<C: ControlPlane>(
         match cp.update_job(&obj).await {
             Ok(o) => return Ok(zip(o, changed, false)),
             Err(e) if e.is_conflict() => {
+                conflicts += 1;
+                if conflicts >= MAX_CONFLICTS {
+                    tracing::error!(job = %base.id, conflicts, "job update keeps conflicting; giving up");
+                    return Err(ClientError::Aborted("too many version conflicts".into()));
+                }
                 base = match e.conflict_current() {
                     Some(cur) => cur,
                     None => get_job_retrying(&cp, base.id).await?,
@@ -417,5 +430,46 @@ mod tests {
         assert!(applied.rejected);
         assert_eq!(applied.job, cp.get(j.id));
         assert_eq!(cp.lock().puts.len(), 2);
+    }
+
+    /// A 409 whose `details.current` is the unchanged object, so the retry conflicts again.
+    fn conflict(current: &Object<Job>) -> ClientError {
+        api_err(
+            Code::VersionConflict,
+            "conflict",
+            serde_json::json!({ "current": current }),
+        )
+    }
+
+    #[tokio::test]
+    async fn gives_up_after_max_conflicts() {
+        let cp = FakeCp::default();
+        let j = running_job(&cp);
+        cp.lock()
+            .update_errors
+            .extend((0..MAX_CONFLICTS - 1).map(|_| Some(conflict(&j))));
+        let mut sync = JobSync::new(cp.clone(), RunnerId(100), j.clone());
+        sync.push(Op::Start(vec![key("a")]));
+        let applied = sync.next().await.unwrap();
+        assert_eq!(
+            applied.ops[0].1,
+            Some(vec![key("a")]),
+            "one short of the cap"
+        );
+        assert_eq!(cp.lock().puts.len(), MAX_CONFLICTS);
+
+        let j = cp.get(j.id);
+        cp.lock()
+            .update_errors
+            .extend((0..MAX_CONFLICTS).map(|_| Some(conflict(&j))));
+        let mut sync = JobSync::new(cp.clone(), RunnerId(100), j);
+        sync.push(Op::Start(vec![key("b")]));
+        let err = sync.next().await.unwrap_err();
+        assert!(matches!(err, ClientError::Aborted(_)), "{err}");
+        assert_eq!(cp.lock().puts.len(), 2 * MAX_CONFLICTS);
+        assert_eq!(
+            cp.get(sync.job().id).spec.task("b").unwrap().state.kind(),
+            TaskStateKind::Pending
+        );
     }
 }

@@ -9,10 +9,7 @@ use metor_ci_types::{Job, JobStateKind, Object, RunnerId};
 
 use crate::api::ControlPlane;
 use crate::error::RunnerError;
-use crate::job::sync::Op;
-
-/// How many 409s one abandon tolerates before startup fails.
-const ATTEMPTS: usize = 20;
+use crate::job::sync::{MAX_CONFLICTS, Op};
 
 /// Abandons every job this runner still owns. Returns the list's `as_of`, a gap-free starting
 /// point for the own-jobs watch.
@@ -44,13 +41,14 @@ pub(crate) async fn abandon_orphans<C: ControlPlane>(
 }
 
 /// PUTs `failed{runner_lost}` unless the job is already terminal or someone else's, re-reading on
-/// 409. Unlike a job actor's writes, a transient failure here fails startup.
+/// 409 up to [`MAX_CONFLICTS`] times. Unlike a job actor's writes, a transient failure here fails
+/// startup.
 async fn abandon<C: ControlPlane>(
     cp: &C,
     mut job: Object<Job>,
     me: RunnerId,
 ) -> Result<(), metor_ci_client::Error> {
-    for _ in 0..ATTEMPTS {
+    for _ in 0..MAX_CONFLICTS {
         let mut body = job.clone();
         if Op::Abandon.apply(&mut body.spec, me).is_none() {
             return Ok(());
@@ -66,7 +64,9 @@ async fn abandon<C: ControlPlane>(
             Err(e) => return Err(e),
         }
     }
-    Err(metor_ci_client::Error::Aborted("too many conflicts".into()))
+    Err(metor_ci_client::Error::Aborted(
+        "too many version conflicts".into(),
+    ))
 }
 
 #[cfg(test)]
