@@ -143,6 +143,23 @@ impl JobRows {
             .collect()
     }
 
+    /// The first section's jobs as `(id, depth)`, children after their parent.
+    pub fn active_tree(&self) -> Vec<(JobId, usize)> {
+        fn walk(nodes: &[JobNode], depth: usize, out: &mut Vec<(JobId, usize)>) {
+            for node in nodes {
+                out.push((node.job.id, depth));
+                if let Children::Expanded(children) = &node.children {
+                    walk(children, depth + 1, out);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        if let Some(section) = self.sections.first() {
+            walk(&section.jobs, 0, &mut out);
+        }
+        out
+    }
+
     /// The selected job.
     pub fn selected_job(&self) -> Option<JobId> {
         match self.rows.get(self.selected?)? {

@@ -50,14 +50,18 @@ impl Input {
         cx.notify();
     }
 
-    fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
         match event.keystroke.key.as_str() {
             "enter" | "return" if event.keystroke.modifiers.shift => {
                 cx.emit(InputEvent::ShiftSubmitted)
             }
             "enter" | "return" => cx.emit(InputEvent::Submitted),
-            "escape" => cx.emit(InputEvent::Cancelled),
+            "escape" => {
+                // Give the keys back to the app's shortcuts.
+                window.blur(cx);
+                cx.emit(InputEvent::Cancelled);
+            }
             _ => {
                 if self.field.handle_key_down(event, cx) {
                     cx.emit(InputEvent::Changed);

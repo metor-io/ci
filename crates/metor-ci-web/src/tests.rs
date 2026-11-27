@@ -23,6 +23,7 @@ use crate::app::Root;
 use crate::session::Session;
 use crate::settings::Settings;
 use crate::store::Stores;
+use crate::store::related::Neighbourhood;
 
 /// A signed-in app and a client for driving the server.
 pub struct Harness {
@@ -100,28 +101,36 @@ impl Harness {
 
     /// Creates a one-task job named `name`.
     pub fn create_job(&self, name: &str) -> JobId {
-        let body = CreateJob {
-            name: Some(name.to_string()),
-            tasks: vec![CreateTask {
-                id: TaskKey::new("main").unwrap(),
-                name: None,
-                env_vars: Default::default(),
-                cmds: vec!["echo hi".into()],
-                depends_on: vec![],
-                timeout_secs: None,
-                allow_failure: false,
-                state: None,
-            }],
-            depends_on: vec![],
-            parent: None,
-            runner_selector: Default::default(),
-            allow_failure: false,
-            queue: None,
-            state: None,
-        };
+        self.create(spec(name, &[], None))
+    }
+
+    pub fn create(&self, body: CreateJob) -> JobId {
         self.block(self.client.jobs().create(&body))
             .expect("create job")
             .id
+    }
+}
+
+/// A one-task job named `name`.
+fn spec(name: &str, depends_on: &[JobId], parent: Option<JobId>) -> CreateJob {
+    CreateJob {
+        name: Some(name.to_string()),
+        tasks: vec![CreateTask {
+            id: TaskKey::new("main").unwrap(),
+            name: None,
+            env_vars: Default::default(),
+            cmds: vec!["echo hi".into()],
+            depends_on: vec![],
+            timeout_secs: None,
+            allow_failure: false,
+            state: None,
+        }],
+        depends_on: depends_on.to_vec(),
+        parent,
+        runner_selector: Default::default(),
+        allow_failure: false,
+        queue: None,
+        state: None,
     }
 }
 
@@ -279,6 +288,98 @@ async fn a_rejected_token_returns_to_login(pool: PgPool) {
         // The route asked for survives the detour through login.
         let route = root.read_with(&h.cx, |root, _| root.route().clone());
         assert_eq!(route.ok(), Some(crate::route::Route::jobs()));
+    })
+    .await;
+}
+
+/// The rows of the jobs table under the Active section: `(id, depth)`, by reading the
+/// sections' nodes.
+fn active_tree(root: &WindowHandle<Root>, cx: &mut TestAppContext) -> Vec<(JobId, usize)> {
+    root.update(cx, |root, _, cx| {
+        let Some(page) = root.jobs_page() else {
+            return Vec::new();
+        };
+        let table = page.read(cx).table().clone();
+        table.read(cx).delegate().active_tree()
+    })
+    .unwrap_or_default()
+}
+
+#[sqlx::test]
+async fn filters_come_from_the_url_and_children_expand(pool: PgPool) {
+    Harness::run(pool, None, |h| {
+        let parent = h.create_job("parent");
+        let child = h.create(spec("child", &[], Some(parent)));
+        let other = h.create_job("other");
+        let root = h.open();
+        // Children never show at the top level.
+        h.wait("root jobs", |cx| {
+            sections(&root, cx).first().map(|s| s.1.clone()) == Some(vec![parent, other])
+        });
+
+        go(&mut h.cx, "/jobs?name=parent&state=pending");
+        h.wait("the filtered list", |cx| {
+            sections(&root, cx).first().map(|s| s.1.clone()) == Some(vec![parent])
+        });
+
+        root.update(&mut h.cx, |root, _, cx| {
+            let page = root.jobs_page().unwrap().clone();
+            page.update(cx, |page, cx| page.toggle_children(parent, cx));
+        })
+        .unwrap();
+        h.wait("the child under its parent", |cx| {
+            active_tree(&root, cx) == [(parent, 0), (child, 1)]
+        });
+
+        // Back to the unfiltered list.
+        go(&mut h.cx, "/jobs");
+        h.wait("all root jobs", |cx| {
+            sections(&root, cx).first().map(|s| s.1.clone()) == Some(vec![parent, other])
+        });
+    })
+    .await;
+}
+
+#[sqlx::test]
+async fn the_neighbourhood_walks_dependencies_dependents_and_children(pool: PgPool) {
+    Harness::run(pool, None, |h| {
+        let upstream = h.create_job("upstream");
+        let anchor = h.create(spec("anchor", &[upstream], None));
+        let dependent = h.create(spec("dependent", &[anchor], None));
+        let child = h.create(spec("child", &[], Some(anchor)));
+        let far = h.create(spec("far", &[dependent], None));
+
+        let one = h
+            .block(Neighbourhood::fetch(&h.client, anchor, 1))
+            .expect("fetch");
+        let ids: Vec<JobId> = one.jobs.keys().copied().collect();
+        assert_eq!(ids, [upstream, anchor, dependent, child]);
+        assert!(!one.truncated);
+
+        let two = h
+            .block(Neighbourhood::fetch(&h.client, anchor, 2))
+            .expect("fetch");
+        assert!(two.jobs.contains_key(&far));
+    })
+    .await;
+}
+
+#[sqlx::test]
+async fn the_runners_page_shows_owned_jobs(pool: PgPool) {
+    Harness::run(pool, None, |h| {
+        let id = h.create_job("busy");
+        h.start(id);
+        let root = h.open();
+        go(&mut h.cx, "/runners");
+        h.wait("the runner with its job", |cx| {
+            root.update(cx, |root, _, cx| {
+                root.runners_page()
+                    .map(|page| page.read(cx).rows(cx))
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default()
+                == [("fake-1".to_string(), vec![id])]
+        });
     })
     .await;
 }

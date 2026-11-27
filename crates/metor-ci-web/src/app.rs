@@ -16,10 +16,12 @@ use crate::route::Route;
 use crate::session::{Health, Session, session};
 use crate::settings::{SIDEBAR_WIDTH, Settings, settings};
 use crate::store::{Links, Stores};
-use crate::views::common::{link, message};
+use crate::views::common::link;
 use crate::views::job::JobPage;
 use crate::views::jobs::JobsPage;
 use crate::views::login::LoginPage;
+use crate::views::runners::{RunnerPage, RunnersPage};
+use crate::views::settings::SettingsPage;
 use crate::views::sidebar::sidebar;
 
 /// How a navigation changes the history.
@@ -59,9 +61,12 @@ enum Page {
     Login(Entity<LoginPage>),
     Jobs(Entity<JobsPage>),
     Job(Entity<JobPage>),
-    /// A page that has no content yet.
-    Placeholder(&'static str),
+    Runners(Entity<RunnersPage>),
+    Runner(Entity<RunnerPage>),
+    Settings(Entity<SettingsPage>),
     NotFound(String),
+    /// Nothing, while the page is being replaced.
+    Empty,
 }
 
 /// The window's root view.
@@ -99,7 +104,7 @@ impl Root {
         let route = Route::from(&*platform::location());
         let mut root = Self {
             route: route.clone(),
-            page: Page::Placeholder(""),
+            page: Page::Empty,
             focus,
             chord: false,
             resizing: None,
@@ -132,6 +137,14 @@ impl Root {
     pub fn job_page(&self) -> Option<&Entity<JobPage>> {
         match &self.page {
             Page::Job(page) => Some(page),
+            _ => None,
+        }
+    }
+
+    /// The runners page, if it is showing.
+    pub fn runners_page(&self) -> Option<&Entity<RunnersPage>> {
+        match &self.page {
+            Page::Runners(page) => Some(page),
             _ => None,
         }
     }
@@ -170,9 +183,14 @@ impl Root {
                 Page::Job(page.clone())
             }
             (Route::Job(job), _) => Page::Job(cx.new(|cx| JobPage::new(job, cx))),
-            (Route::Runners, _) => Page::Placeholder("Runners"),
-            (Route::Runner(_), _) => Page::Placeholder("Runner"),
-            (Route::Settings, _) => Page::Placeholder("Settings"),
+            (Route::Runners, Page::Runners(page)) => Page::Runners(page.clone()),
+            (Route::Runners, _) => Page::Runners(cx.new(RunnersPage::new)),
+            (Route::Runner(name), Page::Runner(page)) if page.read(cx).name() == name => {
+                Page::Runner(page.clone())
+            }
+            (Route::Runner(name), _) => Page::Runner(cx.new(|cx| RunnerPage::new(name, cx))),
+            (Route::Settings, Page::Settings(page)) => Page::Settings(page.clone()),
+            (Route::Settings, _) => Page::Settings(cx.new(SettingsPage::new)),
             (Route::NotFound(path), _) => Page::NotFound(path),
         };
         cx.notify();
@@ -186,7 +204,7 @@ impl Root {
                 Stores::clear(cx);
             }
             // Login and the page swap; the route the user asked for is kept.
-            self.page = Page::Placeholder("");
+            self.page = Page::Empty;
             self.show(self.route.clone(), cx);
             if signed_in && session(cx).info.is_none() {
                 self.refresh_info(cx);
@@ -243,6 +261,7 @@ impl Root {
         let handled = match &self.page {
             Page::Jobs(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
             Page::Job(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
+            Page::Runner(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
             _ => false,
         };
         if !handled && key == "g" && session(cx).is_signed_in() {
@@ -255,9 +274,10 @@ impl Root {
             Page::Login(page) => page.clone().into_any_element(),
             Page::Jobs(page) => page.clone().into_any_element(),
             Page::Job(page) => page.clone().into_any_element(),
-            Page::Placeholder(title) => message(format!("{title}: not built yet"), cx)
-                .size_full()
-                .into_any_element(),
+            Page::Runners(page) => page.clone().into_any_element(),
+            Page::Runner(page) => page.clone().into_any_element(),
+            Page::Settings(page) => page.clone().into_any_element(),
+            Page::Empty => div().into_any_element(),
             Page::NotFound(path) => div()
                 .size_full()
                 .flex()
@@ -297,6 +317,15 @@ impl Render for Root {
             .key_context("Root")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key_down))
+            // After an input lets go of focus, a click anywhere brings the shortcuts back.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|root, _, window, cx| {
+                    if window.focused(cx).is_none() {
+                        window.focus(&root.focus, cx);
+                    }
+                }),
+            )
             .relative()
             .size_full()
             .flex()

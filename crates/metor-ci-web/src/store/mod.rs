@@ -6,6 +6,7 @@
 
 pub mod logs;
 pub mod reduce;
+pub mod related;
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;

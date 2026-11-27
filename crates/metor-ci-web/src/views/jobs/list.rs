@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use gpui::{
-    Context, Entity, IntoElement, Render, SharedString, Subscription, Task, Window, div,
+    App, Context, Entity, IntoElement, Render, SharedString, Subscription, Task, Window, div,
     prelude::*, px,
 };
 use metor_ci_types::api::{JobFilter, RunnerFilter};
@@ -13,9 +13,14 @@ use metor_ci_types::{Job, JobId, JobStateKind, Runner, RunnerId};
 use metor_gpui::{Modal, StateTone, Table, theme};
 
 use crate::actions;
-use crate::app::navigate;
+use crate::app::{History, navigate, navigate_with};
 use crate::route::{JobRoute, JobsFilter, Route};
+use crate::session::session;
+use crate::settings::{JobsView, Settings, settings};
 use crate::store::{Scope, Status, Store, Stores};
+use crate::views::common::{button, message};
+use crate::views::jobs::cards::{card, grid};
+use crate::views::jobs::filters::{FilterBar, FilterChanged};
 use crate::views::jobs::table::{Children, JobNode, JobRows, Section};
 
 /// The states of the active section, in lifecycle order.
@@ -66,12 +71,14 @@ pub struct JobsPage {
     /// Child stores of expanded rows, by parent.
     children: HashMap<JobId, Entity<Store<Job>>>,
     table: Entity<Table<JobRows>>,
+    filter_bar: Entity<FilterBar>,
     /// A runner filter naming no runner.
     unknown_runner: bool,
     /// The job a cancel is being confirmed for.
     confirm: Option<JobId>,
     error: Option<SharedString>,
     subscriptions: Vec<Subscription>,
+    _filter_changed: Subscription,
     _tick: Task<()>,
 }
 
@@ -94,20 +101,26 @@ impl JobsPage {
                 }
             }
         });
+        let filter_bar = cx.new(|cx| FilterBar::new(filter.clone(), cx));
+        let filter_changed = cx.subscribe(&filter_bar, |_, _, FilterChanged(filter), cx| {
+            navigate_with(Route::Jobs(filter.clone()), History::Replace, cx);
+        });
         let mut page = Self {
-            filter: JobsFilter::default(),
+            filter,
             active: None,
             finished: None,
             runners,
             children: HashMap::new(),
             table,
+            filter_bar,
             unknown_runner: false,
             confirm: None,
             error: None,
             subscriptions: Vec::new(),
+            _filter_changed: filter_changed,
             _tick: tick,
         };
-        page.set_filter(filter, cx);
+        page.open_sections(cx);
         page
     }
 
@@ -117,9 +130,11 @@ impl JobsPage {
 
     /// Shows `filter`, reopening the section stores when it changed.
     pub fn set_filter(&mut self, filter: JobsFilter, cx: &mut Context<Self>) {
-        if self.filter == filter && self.active.is_some() {
+        if self.filter == filter {
             return;
         }
+        self.filter_bar
+            .update(cx, |bar, cx| bar.set_filter(filter.clone(), cx));
         self.filter = filter;
         self.children.clear();
         self.open_sections(cx);
@@ -315,10 +330,14 @@ impl JobsPage {
         .detach();
     }
 
-    /// Handles a page key: `j`/`k` move the selection, `enter` opens it, `escape` closes the
-    /// dialog.
-    pub fn key(&mut self, key: &str, _window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// Handles a page key: `/` focuses the filters, `j`/`k` move the selection, `enter` opens
+    /// it, `escape` closes the dialog.
+    pub fn key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match key {
+            "/" => {
+                self.focus_filter(window, cx);
+                true
+            }
             "j" | "k" => {
                 let by = if key == "j" { 1 } else { -1 };
                 self.table.update(cx, |table, cx| {
@@ -351,38 +370,112 @@ impl JobsPage {
     }
 }
 
+impl JobsPage {
+    /// The sections as card grids. Children don't nest in cards; their parent's page lists
+    /// them.
+    fn render_cards(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let now = session(cx).now();
+        let runners = self.table.read(cx).delegate().runner_names.clone();
+        let cards = |store: &Option<Entity<Store<Job>>>, cx: &Context<Self>| {
+            store.as_ref().map_or(Vec::new(), |store| {
+                store
+                    .read(cx)
+                    .items
+                    .iter()
+                    .map(|job| card(job, &runners, now, cx).into_any_element())
+                    .collect()
+            })
+        };
+        let more = self
+            .finished
+            .as_ref()
+            .is_some_and(|store| store.read(cx).has_more());
+        div()
+            .id("job-cards")
+            .size_full()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(20.0))
+            .p(px(16.0))
+            .child(grid(
+                "Active",
+                cards(&self.active, cx),
+                "No active jobs",
+                cx,
+            ))
+            .child(grid(
+                "Recently finished",
+                cards(&self.finished, cx),
+                "No finished jobs",
+                cx,
+            ))
+            .when(more, |grid| {
+                grid.child(
+                    div().child(
+                        button("cards-more", "Load more", cx)
+                            .on_click(cx.listener(|this, _, _, cx| this.load_more(cx))),
+                    ),
+                )
+            })
+    }
+
+    /// Focuses the filter bar, for `/`.
+    pub fn focus_filter(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.filter_bar.update(cx, |bar, cx| bar.focus(window, cx));
+    }
+}
+
 impl Render for JobsPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme(cx);
-        let mut page = div().relative().size_full().flex().flex_col().child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(8.0))
-                .h(px(44.0))
-                .px(px(16.0))
-                .border_b_1()
-                .border_color(theme.border_primary)
-                .child(
-                    div()
-                        .text_size(px(15.0))
-                        .text_color(theme.text_primary)
-                        .child("Jobs"),
-                ),
-        );
+        let view = settings(cx).jobs_view;
+        let toggle = |id: &'static str, label: &'static str, this: JobsView, cx: &App| {
+            let b = button(id, label, cx).on_click(move |_, _, cx| {
+                Settings::update(cx, |s| s.jobs_view = this);
+            });
+            if view == this {
+                b.bg(theme.selection_bg)
+            } else {
+                b
+            }
+        };
+        let mut page = div()
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .h(px(44.0))
+                    .px(px(16.0))
+                    .border_b_1()
+                    .border_color(theme.border_primary)
+                    .child(
+                        div()
+                            .text_size(px(15.0))
+                            .text_color(theme.text_primary)
+                            .child("Jobs"),
+                    )
+                    .child(div().flex_1())
+                    .child(toggle("view-table", "Table", JobsView::Table, cx))
+                    .child(toggle("view-cards", "Cards", JobsView::Cards, cx)),
+            )
+            .child(self.filter_bar.clone());
         if let Some(error) = self.error.clone() {
             page = page.child(metor_gpui::Banner::new(StateTone::Failure, error).end(
-                crate::views::common::button("dismiss-error", "Dismiss", cx).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.error = None;
-                        cx.notify();
-                    },
-                )),
+                button("dismiss-error", "Dismiss", cx).on_click(cx.listener(|this, _, _, cx| {
+                    this.error = None;
+                    cx.notify();
+                })),
             ));
         }
         if self.unknown_runner {
-            page = page.child(crate::views::common::message(
+            page = page.child(message(
                 format!(
                     "No runner is named {:?}.",
                     self.filter.runner.as_deref().unwrap_or_default()
@@ -390,7 +483,10 @@ impl Render for JobsPage {
                 cx,
             ));
         }
-        page = page.child(div().flex_1().min_h_0().child(self.table.clone()));
+        page = match view {
+            JobsView::Table => page.child(div().flex_1().min_h_0().child(self.table.clone())),
+            JobsView::Cards => page.child(div().flex_1().min_h_0().child(self.render_cards(cx))),
+        };
         if let Some(id) = self.confirm {
             let effect = self.job_state(id, cx).map_or("", actions::cancel_effect);
             page = page.child(Modal::confirm(

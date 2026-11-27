@@ -29,7 +29,7 @@ gen-errors:
 
 check:
     cargo clippy --workspace --all-targets -- -D warnings
-    cargo check -p metor-ci-types -p metor-ci-client --target wasm32-unknown-unknown
+    cargo check -p metor-ci-types -p metor-ci-client -p metor-ci-web --target wasm32-unknown-unknown
 
 # Build the web GUI bundle into dist/ (D66).
 web:
