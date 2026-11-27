@@ -1,0 +1,207 @@
+//! Who the app talks to and as whom: the API URL, the token, and what `/info` said (D67).
+
+use chrono::{DateTime, TimeDelta, Utc};
+use gpui::{App, BorrowAppContext, Global};
+use metor_ci_client::{Client, Error};
+use metor_ci_types::api::{CallerInfo, ServerInfo};
+use metor_ci_types::{DeriveCtx, JobId, RunnerId};
+
+use crate::platform;
+
+const TOKEN_KEY: &str = "metor-ci.token";
+const API_URL_KEY: &str = "metor-ci.api-url";
+
+/// The connection to the server, held as a [`Global`].
+///
+/// With no token the app shows the login page on every route. A 401 from any call goes through
+/// [`Session::expire`], which drops the token and returns to login.
+pub struct Session {
+    /// The server root, such as `https://ci.example.com`.
+    pub api_url: String,
+    token: Option<String>,
+    client: Option<Client>,
+    /// `/info` as of sign-in.
+    pub info: Option<ServerInfo>,
+    /// `/healthz` as last checked.
+    pub health: Option<Health>,
+    /// The server clock minus the local clock, measured from `/info`.
+    clock_skew: TimeDelta,
+}
+
+impl Global for Session {}
+
+/// What `GET /healthz` reported.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Health {
+    /// `ok`, `degraded` or `down`.
+    pub status: String,
+    /// Watch delivery is held back by a long transaction (D50).
+    pub watch_stalled: bool,
+}
+
+impl Session {
+    /// The session saved in `localStorage`; the API URL defaults to the page's origin.
+    pub fn load() -> Self {
+        let api_url = platform::load(API_URL_KEY).unwrap_or_else(platform::origin);
+        let token = platform::load(TOKEN_KEY);
+        let mut session = Self {
+            api_url,
+            token: None,
+            client: None,
+            info: None,
+            health: None,
+            clock_skew: TimeDelta::zero(),
+        };
+        if let Some(token) = token {
+            session.set_token(token);
+        }
+        session
+    }
+
+    /// A session for `api_url` and `token` that is not saved, for tests.
+    pub fn with_token(api_url: impl Into<String>, token: impl Into<String>) -> Self {
+        let mut session = Self {
+            api_url: api_url.into(),
+            token: None,
+            client: None,
+            info: None,
+            health: None,
+            clock_skew: TimeDelta::zero(),
+        };
+        session.set_token(token.into());
+        session
+    }
+
+    fn set_token(&mut self, token: String) {
+        self.client = Client::new(&self.api_url, &token).ok();
+        self.token = Some(token);
+    }
+
+    /// The client for the signed-in token.
+    pub fn client(&self) -> Option<&Client> {
+        self.client.as_ref()
+    }
+
+    pub fn token(&self) -> Option<&str> {
+        self.token.as_deref()
+    }
+
+    pub fn is_signed_in(&self) -> bool {
+        self.client.is_some()
+    }
+
+    /// Whether the token is an admin's, which may delete runners.
+    pub fn is_admin(&self) -> bool {
+        self.info
+            .as_ref()
+            .is_some_and(|info| matches!(info.caller, CallerInfo::Admin))
+    }
+
+    /// Adopts a token that `/info` accepted, and saves it.
+    pub fn sign_in(&mut self, api_url: String, token: String, info: ServerInfo) {
+        if api_url != platform::origin() {
+            platform::save(API_URL_KEY, &api_url);
+        } else {
+            platform::remove(API_URL_KEY);
+        }
+        platform::save(TOKEN_KEY, &token);
+        self.api_url = api_url;
+        self.set_token(token);
+        self.set_info(info);
+    }
+
+    /// Records `/info`, including the clock skew it implies.
+    pub fn set_info(&mut self, info: ServerInfo) {
+        self.clock_skew = info.now - platform::now();
+        self.info = Some(info);
+    }
+
+    /// Forgets the token, here and in `localStorage`.
+    pub fn sign_out(&mut self) {
+        platform::remove(TOKEN_KEY);
+        self.token = None;
+        self.client = None;
+        self.info = None;
+    }
+
+    /// Signs out if `error` says the token is no longer accepted. Returns whether it did.
+    pub fn expire(error: &Error, cx: &mut App) -> bool {
+        if !is_unauthorized(error) {
+            return false;
+        }
+        cx.update_global::<Self, _>(|session, _| session.sign_out());
+        true
+    }
+
+    /// The server's clock, from the local one and the skew measured at sign-in.
+    pub fn now(&self) -> DateTime<Utc> {
+        platform::now() + self.clock_skew
+    }
+
+    pub fn clock_skew(&self) -> TimeDelta {
+        self.clock_skew
+    }
+
+    /// What recomputing `derived` fields needs (plan 08 §4).
+    pub fn derive_ctx(&self) -> DeriveCtx {
+        let stale = self
+            .info
+            .as_ref()
+            .map_or(60, |info| info.runner_stale_after_secs);
+        DeriveCtx {
+            now: self.now(),
+            runner_stale_after: TimeDelta::seconds(stale as i64),
+        }
+    }
+
+    /// The runner a runner token belongs to, if this is one.
+    pub fn caller_runner(&self) -> Option<(String, Option<RunnerId>, Option<JobId>)> {
+        match &self.info.as_ref()?.caller {
+            CallerInfo::Runner {
+                name,
+                runner_id,
+                job_scope,
+            } => Some((name.clone(), *runner_id, *job_scope)),
+            _ => None,
+        }
+    }
+}
+
+/// Whether `error` is a 401: a missing, expired or rejected token.
+pub fn is_unauthorized(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Api { status: 401, .. } | Error::Unexpected { status: 401, .. }
+    )
+}
+
+/// The session global.
+pub fn session(cx: &App) -> &Session {
+    cx.global::<Session>()
+}
+
+impl Health {
+    /// Fetches `/healthz` in the background and records it in the session. Failures leave the
+    /// last answer in place.
+    pub fn check(cx: &mut App) {
+        let api_url = session(cx).api_url.clone();
+        cx.spawn(async move |cx| {
+            let Ok(health) = Self::fetch(&api_url).await else {
+                return;
+            };
+            cx.update_global::<Session, _>(|session, _| session.health = Some(health));
+        })
+        .detach();
+    }
+
+    /// `GET {api_url}/healthz`, which needs no token.
+    async fn fetch(api_url: &str) -> Result<Self, reqwest::Error> {
+        let url = format!("{}/healthz", api_url.trim_end_matches('/'));
+        let body: serde_json::Value = reqwest::get(url).await?.json().await?;
+        let field = |key: &str| body.get(key).and_then(|v| v.as_str()).unwrap_or_default();
+        Ok(Self {
+            status: field("status").to_string(),
+            watch_stalled: field("watch") == "stalled",
+        })
+    }
+}

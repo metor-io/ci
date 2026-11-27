@@ -26,7 +26,7 @@ pub use api::{Api, Mutate};
 pub use backoff::Backoff;
 pub use error::{Error, Result};
 pub use logs::LogsApi;
-pub use watch::{ListWatchEvent, WatchStream};
+pub use watch::{ListWatchEvent, WatchStream, WatchUpdate};
 
 /// Environment variable holding the server URL for [`Client::from_env`].
 pub const ENV_API_URL: &str = "METOR_CI_API_URL";

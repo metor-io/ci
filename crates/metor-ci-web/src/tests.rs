@@ -1,0 +1,385 @@
+//! App tests against an in-process server (D81).
+//!
+//! The server runs on the test's tokio runtime. The gpui app runs on a blocking thread with that
+//! runtime entered, so the client's sockets work while gpui's test scheduler polls the app's
+//! tasks. Tests wait for the app to catch up with [`Harness::wait`].
+
+use std::time::{Duration, Instant};
+
+use chrono::DateTime;
+use gpui::{TestAppContext, WindowHandle};
+use metor_ci_auth::Role;
+use metor_ci_client::Client;
+use metor_ci_client::Mutate;
+use metor_ci_server::testing::{TestServer, spawn_test_server};
+use metor_ci_types::api::{CreateJob, CreateTask, LogChunkIn};
+use metor_ci_types::{
+    Job, JobId, JobState, LogStream, Object, RunnerId, TaskFailure, TaskKey, TaskState,
+};
+use sqlx::PgPool;
+use tokio::runtime::Handle;
+
+use crate::app::Root;
+use crate::session::Session;
+use crate::settings::Settings;
+use crate::store::Stores;
+use crate::store::related::Neighbourhood;
+
+/// A signed-in app and a client for driving the server.
+pub struct Harness {
+    pub cx: TestAppContext,
+    pub client: Client,
+    /// A registered runner, `fake-1`, for running jobs by hand.
+    runner: Client,
+    runner_id: RunnerId,
+    runtime: Handle,
+}
+
+impl Harness {
+    /// Runs `body` with an app whose session holds `token` (the admin token when `None`).
+    pub async fn run(
+        pool: PgPool,
+        token: Option<&str>,
+        body: impl FnOnce(&mut Harness) + Send + 'static,
+    ) {
+        let server: TestServer = spawn_test_server(pool).await;
+        let url = server.url.clone();
+        let admin = server.admin_token.clone();
+        let token = token.map_or_else(|| admin.clone(), str::to_string);
+        let runner_token = server.mint(Role::Runner, Some("fake-1"));
+        let runtime = Handle::current();
+        tokio::task::spawn_blocking(move || {
+            let _entered = runtime.enter();
+            let cx = TestAppContext::single();
+            cx.executor().allow_parking();
+            cx.update(|cx| {
+                metor_gpui::init(cx);
+                Settings::default().install(cx);
+                cx.set_global(Session::with_token(url.clone(), token));
+                cx.set_global(Stores::default());
+            });
+            let runner = Client::new(&url, runner_token).expect("runner client");
+            let me = runtime
+                .block_on(runner.runners().register("fake-1", Default::default()))
+                .expect("register runner");
+            let mut harness = Harness {
+                cx,
+                client: Client::new(&url, admin).expect("client"),
+                runner,
+                runner_id: me.id,
+                runtime,
+            };
+            body(&mut harness);
+        })
+        .await
+        .expect("test body");
+        drop(server);
+    }
+
+    /// Opens the app window.
+    pub fn open(&mut self) -> WindowHandle<Root> {
+        self.cx.add_window(Root::new)
+    }
+
+    /// Runs `future` on the server's runtime.
+    pub fn block<T>(&self, future: impl Future<Output = T>) -> T {
+        self.runtime.block_on(future)
+    }
+
+    /// Lets the app run until `done` holds, failing after 10 seconds.
+    pub fn wait(&mut self, what: &str, mut done: impl FnMut(&mut TestAppContext) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            self.cx.run_until_parked();
+            if done(&mut self.cx) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Creates a one-task job named `name`.
+    pub fn create_job(&self, name: &str) -> JobId {
+        self.create(spec(name, &[], None))
+    }
+
+    pub fn create(&self, body: CreateJob) -> JobId {
+        self.block(self.client.jobs().create(&body))
+            .expect("create job")
+            .id
+    }
+}
+
+/// A one-task job named `name`.
+fn spec(name: &str, depends_on: &[JobId], parent: Option<JobId>) -> CreateJob {
+    CreateJob {
+        name: Some(name.to_string()),
+        tasks: vec![CreateTask {
+            id: TaskKey::new("main").unwrap(),
+            name: None,
+            env_vars: Default::default(),
+            cmds: vec!["echo hi".into()],
+            depends_on: vec![],
+            timeout_secs: None,
+            allow_failure: false,
+            state: None,
+        }],
+        depends_on: depends_on.to_vec(),
+        parent,
+        runner_selector: Default::default(),
+        allow_failure: false,
+        queue: None,
+        state: None,
+    }
+}
+
+impl Harness {
+    // `retry_on_conflict` closures return the client's large `Error`.
+    #[allow(clippy::result_large_err)]
+    fn put(&self, id: JobId, f: impl Fn(&mut Object<Job>)) {
+        self.block(self.runner.jobs().retry_on_conflict(id, |job| {
+            f(job);
+            Ok(Mutate::Write)
+        }))
+        .expect("update job");
+    }
+
+    /// Starts job `id` and all its tasks as the fake runner.
+    pub fn start(&self, id: JobId) {
+        let runner_id = self.runner_id;
+        self.put(id, |job| {
+            job.spec.state = JobState::Running {
+                runner_id,
+                started_at: DateTime::default(),
+            };
+        });
+        self.put(id, |job| {
+            for task in &mut job.spec.tasks {
+                task.state = TaskState::Running {
+                    started_at: DateTime::default(),
+                };
+            }
+        });
+    }
+
+    /// Appends one stdout chunk to task `key` of job `id`.
+    pub fn append(&self, id: JobId, key: &str, seq: i32, data: &str) {
+        let chunk = LogChunkIn {
+            seq,
+            stream: LogStream::Stdout,
+            data: data.to_string(),
+        };
+        self.block(
+            self.runner
+                .logs(id, TaskKey::new(key).unwrap())
+                .append(&[chunk]),
+        )
+        .expect("append logs");
+    }
+
+    /// Fails every task of job `id` with `exit`.
+    pub fn fail(&self, id: JobId, exit: i32) {
+        self.put(id, |job| {
+            for task in &mut job.spec.tasks {
+                task.state = TaskState::Failed {
+                    reason: TaskFailure::ExitCode { code: exit },
+                    started_at: None,
+                    finished_at: DateTime::default(),
+                    artifacts: vec![],
+                };
+            }
+        });
+    }
+}
+
+/// Navigates the app to `location`.
+fn go(cx: &mut TestAppContext, location: &str) {
+    let route = crate::route::Route::from(location);
+    cx.update(|cx| crate::app::navigate(route, cx));
+}
+
+/// The job page's route and the line count of its open log.
+fn job_page(root: &WindowHandle<Root>, cx: &mut TestAppContext) -> Option<(String, Option<usize>)> {
+    root.update(cx, |root, _, cx| {
+        let page = root.job_page()?.read(cx);
+        let lines = page.log().map(|log| log.read(cx).line_count(cx));
+        Some((root.route().to_string(), lines))
+    })
+    .ok()
+    .flatten()
+}
+
+#[sqlx::test]
+async fn the_job_page_tails_a_log_and_opens_the_failed_task(pool: PgPool) {
+    Harness::run(pool, None, |h| {
+        let id = h.create_job("logs");
+        h.start(id);
+        h.append(id, "main", 1, "hello\nwor");
+        let root = h.open();
+        go(&mut h.cx, &format!("/jobs/{id}/tasks/main"));
+        // The partial second line waits for its newline.
+        h.wait("the first log line", |cx| {
+            job_page(&root, cx).and_then(|(_, lines)| lines) == Some(1)
+        });
+        h.append(id, "main", 2, "ld\n");
+        h.wait("the live line", |cx| {
+            job_page(&root, cx).and_then(|(_, lines)| lines) == Some(2)
+        });
+
+        // Closing the task, then failing the job, opens the failed task by itself.
+        go(&mut h.cx, &format!("/jobs/{id}"));
+        h.wait("the closed task", |cx| {
+            job_page(&root, cx) == Some((format!("/jobs/{id}"), None))
+        });
+        h.fail(id, 3);
+        h.wait("the failed task's log", |cx| {
+            job_page(&root, cx) == Some((format!("/jobs/{id}/tasks/main"), Some(2)))
+        });
+    })
+    .await;
+}
+
+/// The job ids of each section of the jobs table.
+fn sections(root: &WindowHandle<Root>, cx: &mut TestAppContext) -> Vec<(&'static str, Vec<JobId>)> {
+    root.update(cx, |root, _, cx| {
+        let Some(page) = root.jobs_page() else {
+            return Vec::new();
+        };
+        let table = page.read(cx).table().clone();
+        table.read(cx).delegate().section_ids()
+    })
+    .unwrap_or_default()
+}
+
+#[sqlx::test]
+async fn the_jobs_table_moves_a_cancelled_job_to_finished(pool: PgPool) {
+    Harness::run(pool, None, |h| {
+        let id = h.create_job("first");
+        let root = h.open();
+        h.wait("the job in the active section", |cx| {
+            sections(&root, cx) == [("Active", vec![id]), ("Recently finished", vec![])]
+        });
+
+        // The watch delivers the cancel, and the job changes section.
+        h.block(h.client.jobs().cancel(id)).expect("cancel");
+        h.wait("the job in the finished section", |cx| {
+            sections(&root, cx) == [("Active", vec![]), ("Recently finished", vec![id])]
+        });
+
+        // A new job appears live.
+        let second = h.create_job("second");
+        h.wait("the new job", |cx| sections(&root, cx)[0].1 == [second]);
+    })
+    .await;
+}
+
+#[sqlx::test]
+async fn a_rejected_token_returns_to_login(pool: PgPool) {
+    Harness::run(pool, Some("bm90LWEtdG9rZW4"), |h| {
+        let root = h.open();
+        h.wait("the login page", |cx| {
+            let signed_in = cx.read(|cx| cx.global::<Session>().is_signed_in());
+            let on_login = root
+                .read_with(&*cx, |root, _| root.on_login())
+                .unwrap_or(false);
+            !signed_in && on_login
+        });
+        // The route asked for survives the detour through login.
+        let route = root.read_with(&h.cx, |root, _| root.route().clone());
+        assert_eq!(route.ok(), Some(crate::route::Route::jobs()));
+    })
+    .await;
+}
+
+/// The rows of the jobs table under the Active section: `(id, depth)`, by reading the
+/// sections' nodes.
+fn active_tree(root: &WindowHandle<Root>, cx: &mut TestAppContext) -> Vec<(JobId, usize)> {
+    root.update(cx, |root, _, cx| {
+        let Some(page) = root.jobs_page() else {
+            return Vec::new();
+        };
+        let table = page.read(cx).table().clone();
+        table.read(cx).delegate().active_tree()
+    })
+    .unwrap_or_default()
+}
+
+#[sqlx::test]
+async fn filters_come_from_the_url_and_children_expand(pool: PgPool) {
+    Harness::run(pool, None, |h| {
+        let parent = h.create_job("parent");
+        let child = h.create(spec("child", &[], Some(parent)));
+        let other = h.create_job("other");
+        let root = h.open();
+        // Children never show at the top level.
+        h.wait("root jobs", |cx| {
+            sections(&root, cx).first().map(|s| s.1.clone()) == Some(vec![parent, other])
+        });
+
+        go(&mut h.cx, "/jobs?name=parent&state=pending");
+        h.wait("the filtered list", |cx| {
+            sections(&root, cx).first().map(|s| s.1.clone()) == Some(vec![parent])
+        });
+
+        root.update(&mut h.cx, |root, _, cx| {
+            let page = root.jobs_page().unwrap().clone();
+            page.update(cx, |page, cx| page.toggle_children(parent, cx));
+        })
+        .unwrap();
+        h.wait("the child under its parent", |cx| {
+            active_tree(&root, cx) == [(parent, 0), (child, 1)]
+        });
+
+        // Back to the unfiltered list.
+        go(&mut h.cx, "/jobs");
+        h.wait("all root jobs", |cx| {
+            sections(&root, cx).first().map(|s| s.1.clone()) == Some(vec![parent, other])
+        });
+    })
+    .await;
+}
+
+#[sqlx::test]
+async fn the_neighbourhood_walks_dependencies_dependents_and_children(pool: PgPool) {
+    Harness::run(pool, None, |h| {
+        let upstream = h.create_job("upstream");
+        let anchor = h.create(spec("anchor", &[upstream], None));
+        let dependent = h.create(spec("dependent", &[anchor], None));
+        let child = h.create(spec("child", &[], Some(anchor)));
+        let far = h.create(spec("far", &[dependent], None));
+
+        let one = h
+            .block(Neighbourhood::fetch(&h.client, anchor, 1))
+            .expect("fetch");
+        let ids: Vec<JobId> = one.jobs.keys().copied().collect();
+        assert_eq!(ids, [upstream, anchor, dependent, child]);
+        assert!(!one.truncated);
+
+        let two = h
+            .block(Neighbourhood::fetch(&h.client, anchor, 2))
+            .expect("fetch");
+        assert!(two.jobs.contains_key(&far));
+    })
+    .await;
+}
+
+#[sqlx::test]
+async fn the_runners_page_shows_owned_jobs(pool: PgPool) {
+    Harness::run(pool, None, |h| {
+        let id = h.create_job("busy");
+        h.start(id);
+        let root = h.open();
+        go(&mut h.cx, "/runners");
+        h.wait("the runner with its job", |cx| {
+            root.update(cx, |root, _, cx| {
+                root.runners_page()
+                    .map(|page| page.read(cx).rows(cx))
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default()
+                == [("fake-1".to_string(), vec![id])]
+        });
+    })
+    .await;
+}

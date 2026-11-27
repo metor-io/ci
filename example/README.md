@@ -68,6 +68,26 @@ metor-ci job cancel <id>
 
 Exit codes for `--wait` and `--follow`: `0` succeeded, `20` failed, `21` cancelled, `22` skipped.
 
+## GUI
+
+The server can serve the web GUI from `/` (D66). Build the bundle, then the binary with the
+`web` feature, which embeds `dist/`:
+
+```sh
+just web                          # wasm bundle into dist/ (wasm-bindgen, wasm-opt, gzip/brotli)
+cargo build -p metor-ci --features web
+metor-ci serve                    # same config as above
+```
+
+Open <http://127.0.0.1:8420/> and paste a token: `cat example/keys/admin.token`, or mint a user
+token with `metor-ci auth mint --role user --private-key example/keys/root.key`. The token is kept
+in the browser's `localStorage`; Settings replaces or clears it. Every page has its own URL, such
+as `/jobs/42/tasks/build#L120`, so links can be shared.
+
+Keys: `g j` / `g r` / `g s` open jobs, runners and settings; `/` focuses the job filters or the
+open log's find; `j` / `k` move through jobs or tasks; `enter` opens; `esc` closes find, a side
+panel or a dialog.
+
 ## Notes
 
 - **Child jobs need capacity.** A task that waits for its own child (`metor-ci job run --wait`

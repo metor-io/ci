@@ -256,3 +256,93 @@ with the `example/` setup (the README gets a "GUI" section).
   at 50 ms for 500 nodes, and the Related tab truncates at 200 jobs.
 - **Many sockets:** one list plus one log plus a few related watches per page is fine.
   Avoid opening a socket per row; child expansion opens one store per expanded parent.
+
+## 9. Implementation notes
+
+Three commits: milestones 1–2 (skeleton, login, stores, jobs table), 3–4 (job page, log viewer,
+Graph and Timeline), 5–8 (filters, cards, runners, Related, Settings). No browser check was
+possible here: headless Chromium can't run gpui_web's wgpu without a GPU, so every view was
+checked only through `TestAppContext` tests. The manual browser pass is still to do.
+
+**Build.**
+- **Dependencies:** gpui and gpui_platform at metor's rev, with metor's `[patch.crates-io]`
+  chain (gpui, async-task, calloop, khronos-egl). The facet fork entries aren't needed: neither
+  metor-gpui nor gpui uses facet. metor-gpui is a path dependency on
+  `/home/sphw/code/metor/metor-gpui-wt/libs/metor-gpui`; it becomes a git rev once metor PR #81
+  and the `metor-gpui` branch land. Until then `nix flake check` can't build the workspace (the
+  path is outside the flake), and `packages.metor-ci-web` stays deferred.
+- **gpui_platform is a wasm-only dependency.** Native builds exist for tests only and use gpui's
+  test platform, so the native build needs no Wayland, X11 or Vulkan libraries.
+- **wasm-bindgen 0.2.130,** matching the flake's `wasm-bindgen-cli`. The Zed fork asks for
+  `0.2.120` or later, so metor's 0.2.129 pin isn't needed here; the 0.2.129 CLI wasn't used.
+- **Profile:** `just web` builds with a new `wasm-release` profile (`opt-level = "z"`, fat LTO,
+  one codegen unit), as metor does, instead of `--release`. `just check` also checks
+  metor-ci-web for wasm32.
+- **Bundle size:** the wasm is 22.0 MB after `wasm-opt -Oz` (9.5 MB gzip, 4.8 MB brotli); the JS
+  glue is 175 KB (21 KB brotli). About 13.9 MB of it is metor-gpui's three IoskeleyMono Nerd Font
+  faces, compiled in with `include_bytes!` (see the questions).
+
+**Structure deviations.**
+- `history.rs` became `platform.rs`, which holds every browser seam: location and history,
+  `localStorage`, the clock, the UTC offset, the document title and downloads.
+- One generic `Store<R>` with three scopes, `All(filter)`, `Paged(filter)` and `One(id)`,
+  replaces `store/jobs.rs`, `job.rs` and `runners.rs`. The registry holds weak handles, so a
+  store and its socket go away with the last view using it. `Items<R>` in `reduce.rs` keeps
+  objects in id order; a paged store ignores events for ids beyond its loaded edge.
+- The Graph and Timeline models are both in `views/job/graph.rs`; `topo.rs` holds the shared
+  topological order. `actions.rs` holds cancel and re-run, shared by the list and the job page.
+- `views/input.rs` is a small text input entity over metor-gpui's `TextField`.
+
+**Behaviour decisions** (conservative choices; see the questions).
+- **Reconnect banner:** the client's watches reconnect silently, so `metor-ci-client` gained
+  `WatchStream::with_status()`, a stream of `WatchUpdate::{Event, Lost, Restored}`. `Restored`
+  is sent on the first `caught_up` after a loss. It's additive; `list_watch` and the CLI are
+  unchanged. Log tails don't report their reconnects, so the banner covers stores only.
+- **`/healthz`** is checked at startup, whenever a store loses its socket, on the Settings page
+  and from its button. It isn't polled (D69).
+- **Finished jobs are ordered by id, newest first,** the order the API pages in, not by finish
+  time. A job that finishes enters the section at its id's place, if that page is loaded.
+- **Child rows:** `derived` has no child count, so every root row has a disclosure arrow, and an
+  expanded row with no children says so. Children nest one level; grandchildren link to the job.
+- **Runners list:** active jobs come from one store of every claimed, running or cancelling job,
+  grouped by owner, instead of a `runner_id=<id>` store per row. The list re-lists every
+  `stale_after / 2` (at least 5 s) to refresh `last_seen` and `online`, since heartbeats emit no
+  events.
+- **Runner filter:** `?runner=<name>` resolves the name through the runners store; an unknown name
+  shows a note instead of a list.
+- **Filters** apply on `enter` or Apply (state chips at once) and replace the history entry
+  rather than pushing one.
+- **Log viewer:** it uses gpui's `list` (variable heights, built-in tail following) instead of
+  `uniform_list`, so wrapping works. Without wrap, long lines are clipped at the viewport edge
+  (no horizontal scroll). Find matches by line, with smart case, and highlights matching lines
+  rather than the matched text. Partial last lines wait for their newline or the end of the task.
+  "Download raw" reads every page of the log endpoint and saves it as a text file.
+- **The children count** in the job header is one list call (up to 1000), not live.
+- **Motion "off"** maps to metor-gpui's `Reduced`, which has no third level.
+- **The API URL** override and the token are applied together after `/info` accepts them.
+
+**Tests.** 53 in the crate: pure tests for routes, tones, reducers, ANSI, lines, search, topo
+order, durations and times, actions, the task and related models, and settings; and five
+`TestAppContext` tests against `spawn_test_server`: the jobs table following a cancel and a new
+job, 401 back to login, a live log tail and the failed task opening by itself, URL filters and
+child nesting, and the runners page. One more test walks a real neighbourhood. The app runs on a
+blocking thread with the server's tokio runtime entered, while gpui's test scheduler (with parking
+allowed) polls the app.
+
+The workspace suite passes, except that some `metor-ci-server::watch` horizon and heartbeat tests
+fail intermittently when the file's tests run in parallel; they pass with `--test-threads 1` and
+in other full runs. They hold transactions on purpose, and the xid horizon is cluster-wide, so
+they likely hold each other back. This predates plan 08, which doesn't touch the server.
+
+**Questions.**
+1. **Fonts (metor-gpui):** the three Nerd Font faces are about 14 MB of the 22 MB bundle. Could
+   metor-gpui subset them (drop the Nerd glyphs, or ship only Regular on the web), or let the
+   host load fonts over HTTP?
+2. **Child counts:** should `JobDerived` gain a child count (or a `has_children` flag), so rows
+   show arrows only when there are children?
+3. **Finished order:** is id order right for "recently finished", or should it be finish time,
+   which needs a sort the API doesn't have?
+4. **Log tail reconnects:** should `LogsApi::tail` report lost and restored connections like
+   watches now do, so the banner covers logs too?
+5. **metor-gpui `Table`:** rows have no click or hover of their own, so each cell carries its own
+   click handler. A row-click hook in `TableDelegate` would simplify the jobs and runners tables.

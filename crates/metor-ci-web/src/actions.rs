@@ -1,0 +1,147 @@
+//! The two write actions of v1 (D76): cancel and re-run.
+
+use gpui::{App, SharedString, Task};
+use metor_ci_types::api::{CreateJob, CreateTask};
+use metor_ci_types::{Job, JobId, JobState, JobStateKind, Object};
+
+use crate::app::navigate;
+use crate::route::{JobRoute, Route};
+use crate::session::{Session, session};
+
+/// What cancelling a job in `state` does, for the confirm dialog (D51).
+pub fn cancel_effect(state: JobStateKind) -> &'static str {
+    match state {
+        JobStateKind::Blocked | JobStateKind::Pending => {
+            "The job hasn't started, so it ends as cancelled right away."
+        }
+        JobStateKind::Claimed | JobStateKind::Running => {
+            "The runner stops its tasks, then the job ends as cancelled."
+        }
+        _ => "The job has already finished or is being cancelled.",
+    }
+}
+
+/// Cancels job `id`, with the form its current state calls for. Resolves to the error message
+/// on failure.
+pub fn cancel(id: JobId, cx: &mut App) -> Task<Result<(), SharedString>> {
+    let Some(client) = session(cx).client().cloned() else {
+        return Task::ready(Err("not signed in".into()));
+    };
+    cx.spawn(async move |cx| match client.jobs().cancel(id).await {
+        Ok(_) => Ok(()),
+        Err(e) => {
+            cx.update(|cx| Session::expire(&e, cx));
+            Err(e.to_string().into())
+        }
+    })
+}
+
+/// The create request that re-runs `job`: the same name, tasks, runner selector and
+/// `allow_failure`, without `depends_on` or `parent` (D76).
+pub fn rerun_request(job: &Object<Job>) -> CreateJob {
+    CreateJob {
+        name: Some(job.name.clone()),
+        tasks: job
+            .spec
+            .tasks
+            .iter()
+            .map(|task| CreateTask {
+                id: task.id.clone(),
+                name: task.name.clone(),
+                env_vars: task.env_vars.clone(),
+                cmds: task.cmds.clone(),
+                depends_on: task.depends_on.clone(),
+                timeout_secs: task.timeout_secs,
+                allow_failure: task.allow_failure,
+                state: None,
+            })
+            .collect(),
+        depends_on: Vec::new(),
+        parent: None,
+        runner_selector: job.spec.runner_selector.clone(),
+        allow_failure: job.spec.allow_failure,
+        queue: None,
+        state: None,
+    }
+}
+
+/// Re-runs job `id` and opens the new job. Resolves to the error message on failure.
+pub fn rerun(id: JobId, cx: &mut App) -> Task<Result<(), SharedString>> {
+    let Some(client) = session(cx).client().cloned() else {
+        return Task::ready(Err("not signed in".into()));
+    };
+    cx.spawn(async move |cx| {
+        let api = client.jobs();
+        let created = match api.get(id).await {
+            Ok(job) => api.create(&rerun_request(&job)).await,
+            Err(e) => Err(e),
+        };
+        match created {
+            Ok(job) => {
+                cx.update(|cx| navigate(Route::Job(JobRoute::new(job.id)), cx));
+                Ok(())
+            }
+            Err(e) => {
+                cx.update(|cx| Session::expire(&e, cx));
+                Err(e.to_string().into())
+            }
+        }
+    })
+}
+
+/// Whether a job in `state` can be cancelled from the GUI.
+pub fn can_cancel(state: &JobState) -> bool {
+    !state.is_terminal() && state.kind() != JobStateKind::Cancelling
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::DateTime;
+    use metor_ci_types::{RunnerId, Task, TaskKey, TaskState};
+
+    use super::*;
+
+    #[test]
+    fn a_rerun_drops_dependencies_parent_and_state() {
+        let job = Object {
+            id: JobId(9),
+            name: "nightly".into(),
+            version: 3,
+            created_at: DateTime::default(),
+            updated_at: DateTime::default(),
+            derived: Default::default(),
+            spec: Job {
+                tasks: vec![Task {
+                    id: TaskKey::new("build").unwrap(),
+                    name: Some("Build".into()),
+                    env_vars: [("A".to_string(), "1".to_string())].into(),
+                    cmds: vec!["make".into()],
+                    depends_on: vec![],
+                    timeout_secs: Some(60),
+                    allow_failure: true,
+                    state: TaskState::Running {
+                        started_at: DateTime::default(),
+                    },
+                }],
+                state: JobState::Running {
+                    runner_id: RunnerId(1),
+                    started_at: DateTime::default(),
+                },
+                depends_on: vec![JobId(1)],
+                parent: Some(JobId(2)),
+                queue: None,
+                runner_selector: Default::default(),
+                allow_failure: true,
+            },
+        };
+        let req = rerun_request(&job);
+        assert_eq!(req.name.as_deref(), Some("nightly"));
+        assert!(req.depends_on.is_empty() && req.parent.is_none() && req.state.is_none());
+        assert!(req.allow_failure);
+        let task = &req.tasks[0];
+        assert_eq!(task.name.as_deref(), Some("Build"));
+        assert_eq!(task.timeout_secs, Some(60));
+        assert!(task.allow_failure && task.state.is_none());
+        assert!(can_cancel(&job.spec.state));
+    }
+}

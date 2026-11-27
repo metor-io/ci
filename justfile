@@ -29,27 +29,23 @@ gen-errors:
 
 check:
     cargo clippy --workspace --all-targets -- -D warnings
-    cargo check -p metor-ci-types -p metor-ci-client --target wasm32-unknown-unknown
+    cargo check -p metor-ci-types -p metor-ci-client -p metor-ci-web --target wasm32-unknown-unknown
 
 # Build the web GUI bundle into dist/ (D66).
 web:
     #!/usr/bin/env bash
     # wasm-bindgen output with content-hashed names, optimized with wasm-opt and precompressed
     # when those tools are available. `crates/metor-ci-web/index.html` names the bundle as
-    # __METOR_CI_WEB_JS__ and __METOR_CI_WEB_WASM__; `crates/metor-ci-web/assets/` (fonts,
-    # icon) is copied as is.
+    # __METOR_CI_WEB_JS__ and __METOR_CI_WEB_WASM__; `crates/metor-ci-web/assets/`, if any, is
+    # copied as is. Fonts and icons are compiled into the wasm by metor-gpui.
     set -euo pipefail
     web=crates/metor-ci-web
-    if [ ! -d "$web" ]; then
-        echo "error: $web does not exist yet (plan 08); there is no GUI to build" >&2
-        exit 1
-    fi
     target=${CARGO_TARGET_DIR:-target}
-    cargo build -p metor-ci-web --target wasm32-unknown-unknown --release
+    cargo build -p metor-ci-web --target wasm32-unknown-unknown --profile wasm-release
     rm -rf dist && mkdir -p dist
     out=$(mktemp -d)
     wasm-bindgen --target web --no-typescript --out-dir "$out" --out-name metor-ci-web \
-        "$target/wasm32-unknown-unknown/release/metor-ci-web.wasm"
+        "$target/wasm32-unknown-unknown/wasm-release/metor-ci-web.wasm"
     if command -v wasm-opt >/dev/null; then
         wasm-opt -Oz -o "$out/metor-ci-web_bg.wasm" "$out/metor-ci-web_bg.wasm"
     else

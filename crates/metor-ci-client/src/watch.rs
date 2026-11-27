@@ -22,13 +22,24 @@ pub enum ListWatchEvent<R: Spec> {
     Event(Event<R>),
 }
 
+/// One item of [`WatchStream::with_status`]: an event, or a change in the connection.
+#[derive(Clone, Debug, PartialEq)]
+pub enum WatchUpdate<R: Spec> {
+    Event(Event<R>),
+    /// The connection dropped, or a reconnect failed, and the stream is retrying. Sent once per
+    /// outage, with the first reason.
+    Lost(String),
+    /// A reconnect after [`WatchUpdate::Lost`] caught up with the server.
+    Restored,
+}
+
 /// A resuming watch: a stream of events that survives disconnects.
 ///
 /// The cursor advances on every event, `caught_up` and heartbeat. On close, error or 45 s of
 /// silence it reconnects with `since = cursor`, backing off from 250 ms to 30 s. 400/401/403/404
 /// and resync errors are yielded once and end the stream.
 pub struct WatchStream<R: Spec> {
-    inner: BoxStream<Result<Event<R>>>,
+    inner: BoxStream<Result<WatchUpdate<R>>>,
     cursor: Arc<Cursor>,
 }
 
@@ -56,6 +67,12 @@ impl<R: Spec> WatchStream<R> {
         }
     }
 
+    /// The same watch, also reporting when its connection is lost and restored, so a UI can say
+    /// that it is reconnecting.
+    pub fn with_status(self) -> impl Stream<Item = Result<WatchUpdate<R>>> + 'static {
+        self.inner
+    }
+
     /// A stream that yields `e` once and ends.
     fn failed(e: Error, since: Option<i64>) -> Self {
         Self {
@@ -69,7 +86,15 @@ impl<R: Spec> Stream for WatchStream<R> {
     type Item = Result<Event<R>>;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        self.inner.as_mut().poll_next(cx)
+        loop {
+            return match self.inner.as_mut().poll_next(cx) {
+                Poll::Ready(Some(Ok(WatchUpdate::Lost(_) | WatchUpdate::Restored))) => continue,
+                Poll::Ready(Some(Ok(WatchUpdate::Event(e)))) => Poll::Ready(Some(Ok(e))),
+                Poll::Ready(Some(Err(e))) => Poll::Ready(Some(Err(e))),
+                Poll::Ready(None) => Poll::Ready(None),
+                Poll::Pending => Poll::Pending,
+            };
+        }
     }
 }
 
@@ -126,9 +151,10 @@ fn run<R: Spec>(
     client: Client,
     cursor: Arc<Cursor>,
     url: impl Fn(Option<i64>) -> Result<Url> + Send + 'static,
-) -> impl Stream<Item = Result<Event<R>>> {
+) -> impl Stream<Item = Result<WatchUpdate<R>>> {
     async_stream::stream! {
         let mut backoff = ws::backoff();
+        let mut lost = false;
         loop {
             let since = cursor.get();
             let mut socket = match ws::connect(&client, url(since)).await {
@@ -140,6 +166,10 @@ fn run<R: Spec>(
                         return;
                     }
                     tracing::warn!(error = %e, ?since, "watch connect failed; retrying");
+                    if !lost {
+                        lost = true;
+                        yield Ok(WatchUpdate::Lost(e.to_string()));
+                    }
                     backoff.sleep().await;
                     continue;
                 }
@@ -164,6 +194,10 @@ fn run<R: Spec>(
                     WatchFrame::CaughtUp { seq } => {
                         cursor.advance(seq);
                         backoff.reset();
+                        if lost {
+                            lost = false;
+                            yield Ok(WatchUpdate::Restored);
+                        }
                     }
                     WatchFrame::Heartbeat { seq } => cursor.advance(seq),
                     WatchFrame::Event { event } => {
@@ -173,7 +207,7 @@ fn run<R: Spec>(
                             continue;
                         }
                         cursor.set(seq);
-                        yield Ok(event);
+                        yield Ok(WatchUpdate::Event(event));
                     }
                     WatchFrame::ResyncRequired { oldest_seq } => {
                         yield Err(Error::ResyncRequired { since: cursor.get(), oldest_seq });
@@ -194,6 +228,10 @@ fn run<R: Spec>(
                 return;
             }
             tracing::warn!(%reason, since = ?cursor.get(), "watch disconnected; reconnecting");
+            if !lost {
+                lost = true;
+                yield Ok(WatchUpdate::Lost(reason));
+            }
             backoff.sleep().await;
         }
     }

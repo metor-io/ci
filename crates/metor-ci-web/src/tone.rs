@@ -1,0 +1,82 @@
+//! How job and task states look: their [`StateTone`] and label.
+//!
+//! Colors come from the theme's state tokens (D77), so every palette shows states the same way.
+
+use metor_ci_types::{JobStateKind, TaskStateKind};
+use metor_gpui::StateTone;
+
+/// A state the UI draws as a pill: a tone and a label.
+pub trait Tone: Copy {
+    fn tone(self) -> StateTone;
+
+    /// The lowercase wire name, which is also the label.
+    fn label(self) -> &'static str;
+}
+
+impl Tone for JobStateKind {
+    fn tone(self) -> StateTone {
+        match self {
+            Self::Blocked => StateTone::Idle,
+            Self::Pending => StateTone::Queued,
+            Self::Claimed | Self::Running => StateTone::Active,
+            // A cancel in progress already reads as cancelled; the label tells them apart.
+            Self::Cancelling | Self::Cancelled => StateTone::Cancelled,
+            Self::Succeeded => StateTone::Success,
+            Self::Failed => StateTone::Failure,
+            Self::Skipped => StateTone::Skipped,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        self.as_str()
+    }
+}
+
+impl Tone for TaskStateKind {
+    fn tone(self) -> StateTone {
+        match self {
+            Self::Pending => StateTone::Queued,
+            Self::Running => StateTone::Active,
+            Self::Succeeded => StateTone::Success,
+            Self::Failed => StateTone::Failure,
+            Self::Cancelled => StateTone::Cancelled,
+            Self::Skipped => StateTone::Skipped,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        self.as_str()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminal_job_states_have_terminal_tones() {
+        for &kind in JobStateKind::ALL {
+            let finished = matches!(
+                kind.tone(),
+                StateTone::Success | StateTone::Failure | StateTone::Skipped
+            ) || kind == JobStateKind::Cancelled;
+            assert_eq!(finished, kind.is_terminal(), "{kind}");
+        }
+    }
+
+    #[test]
+    fn task_and_job_outcomes_agree() {
+        let pairs = [
+            (JobStateKind::Running, TaskStateKind::Running),
+            (JobStateKind::Succeeded, TaskStateKind::Succeeded),
+            (JobStateKind::Failed, TaskStateKind::Failed),
+            (JobStateKind::Cancelled, TaskStateKind::Cancelled),
+            (JobStateKind::Skipped, TaskStateKind::Skipped),
+            (JobStateKind::Pending, TaskStateKind::Pending),
+        ];
+        for (job, task) in pairs {
+            assert_eq!(job.tone(), task.tone(), "{job}");
+            assert_eq!(job.label(), task.label());
+        }
+    }
+}

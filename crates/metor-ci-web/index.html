@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>metor-ci</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #1f1d1b; overflow: hidden; }
+      canvas { display: block; width: 100%; height: 100%; outline: none; touch-action: none; }
+      #loading {
+        position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+        color: #8a8580; font: 13px ui-monospace, monospace;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="loading">Loading metor-ci…</div>
+    <script type="module">
+      // `just web` replaces both names with the content-hashed bundle files.
+      import init from "__METOR_CI_WEB_JS__";
+      init({ module_or_path: "__METOR_CI_WEB_WASM__" })
+        .then(() => document.getElementById("loading")?.remove())
+        .catch((error) => {
+          document.getElementById("loading").textContent = `metor-ci failed to start: ${error}`;
+          throw error;
+        });
+    </script>
+  </body>
+</html>

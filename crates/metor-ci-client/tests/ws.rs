@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use common::{Reply, Scripted, TOKEN, api_error, job};
 use futures_util::{Stream, StreamExt, TryStreamExt};
-use metor_ci_client::{Client, Error, ListWatchEvent};
+use metor_ci_client::{Client, Error, ListWatchEvent, WatchUpdate};
 use metor_ci_types::api::{JobFilter, ListResponse, LogChunk, LogFrame, WatchFrame};
 use metor_ci_types::{Code, Event, Job, JobId, JobStateKind, LogStream, TaskKey};
 use serde_json::{Value, json};
@@ -116,6 +116,27 @@ async fn watch_one_uses_item_path_and_reconnects_after_close() {
             "/api/v1/jobs/42/watch?since=8"
         ]
     );
+}
+
+#[tokio::test]
+async fn with_status_reports_a_lost_and_restored_connection() {
+    let server = Scripted::start(vec![
+        Reply::WsClose(vec![caught_up(7), ev(8)]),
+        Reply::WsHold(vec![caught_up(8), ev(9)]),
+    ])
+    .await;
+    let client = Client::new(&server.url, TOKEN).unwrap();
+    let w = client.jobs().watch_one(JobId(42), Some(7)).with_status();
+    let updates: Vec<String> = w
+        .take(4)
+        .map(|u| match u.unwrap() {
+            WatchUpdate::Event(e) => format!("event {}", e.seq()),
+            WatchUpdate::Lost(_) => "lost".into(),
+            WatchUpdate::Restored => "restored".into(),
+        })
+        .collect()
+        .await;
+    assert_eq!(updates, ["event 8", "lost", "restored", "event 9"]);
 }
 
 #[tokio::test]

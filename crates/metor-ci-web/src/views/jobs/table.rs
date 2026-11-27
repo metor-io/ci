@@ -1,0 +1,604 @@
+//! The jobs table (D71): sections of jobs with their children nested beneath, in one
+//! virtualized [`Table`].
+
+use std::collections::HashMap;
+
+use chrono::{DateTime, Utc};
+use gpui::{
+    AnyElement, App, Context, Div, IntoElement, Pixels, SharedString, Stateful, WeakEntity, Window,
+    div, prelude::*, px, relative,
+};
+use metor_ci_types::{Job, JobId, JobStateKind, Object, RunnerId, TaskCounts};
+use metor_gpui::{Column, ColumnSort, Icon, StateTone, Table, TableDelegate, Theme, theme};
+
+use crate::app::navigate;
+use crate::route::{JobRoute, Route};
+use crate::session::session;
+use crate::store::Status;
+use crate::views::common::{TimeStyle, format_duration, job_duration, link, muted, pill};
+use crate::views::jobs::JobsPage;
+
+/// One section of the table: the active jobs, or the recently finished ones.
+pub struct Section {
+    pub title: &'static str,
+    pub status: Status,
+    pub jobs: Vec<JobNode>,
+    /// `Some(busy)` when more pages exist; `busy` while one is loading.
+    pub more: Option<bool>,
+    /// The note shown when the section is empty.
+    pub empty: &'static str,
+}
+
+/// A job and, once its row is expanded, its children.
+pub struct JobNode {
+    pub job: Object<Job>,
+    pub children: Children,
+}
+
+/// The state of a row's disclosure arrow.
+pub enum Children {
+    /// Too deep to expand; the row links to the job instead.
+    None,
+    Collapsed,
+    Loading,
+    Expanded(Vec<JobNode>),
+}
+
+/// One rendered row.
+enum Row {
+    Section {
+        title: &'static str,
+        count: usize,
+        status: Status,
+    },
+    Job {
+        job: Box<Object<Job>>,
+        depth: usize,
+        /// `None` when the row has no arrow.
+        expanded: Option<bool>,
+    },
+    Note {
+        text: SharedString,
+        depth: usize,
+    },
+    More {
+        busy: bool,
+    },
+}
+
+/// Column indices.
+const ARROW: usize = 0;
+const STATE: usize = 1;
+const ID: usize = 2;
+const NAME: usize = 3;
+const TASKS: usize = 4;
+const RUNNER: usize = 5;
+const STARTED: usize = 6;
+const DURATION: usize = 7;
+const ACTIONS: usize = 8;
+
+/// The [`TableDelegate`] of the jobs table. The page hands it sections; it flattens them into
+/// rows, applying the column sort within each level.
+pub struct JobRows {
+    page: WeakEntity<JobsPage>,
+    sections: Vec<Section>,
+    rows: Vec<Row>,
+    dirty: bool,
+    sort: Option<(usize, ColumnSort)>,
+    pub runner_names: HashMap<RunnerId, String>,
+    /// The selected row, moved with `j` and `k`.
+    selected: Option<usize>,
+    now: DateTime<Utc>,
+    time: Option<TimeStyle>,
+    row_height: f32,
+}
+
+impl JobRows {
+    pub fn new(page: WeakEntity<JobsPage>) -> Self {
+        Self {
+            page,
+            sections: Vec::new(),
+            rows: Vec::new(),
+            dirty: true,
+            sort: None,
+            runner_names: HashMap::new(),
+            selected: None,
+            now: DateTime::default(),
+            time: None,
+            row_height: 30.0,
+        }
+    }
+
+    pub fn set_sections(&mut self, sections: Vec<Section>) {
+        self.sections = sections;
+        self.dirty = true;
+    }
+
+    /// Moves the selection `by` job rows, skipping section headers and notes.
+    pub fn select_next(&mut self, by: isize) -> Option<usize> {
+        self.flatten();
+        let jobs: Vec<usize> = (0..self.rows.len())
+            .filter(|&ix| matches!(self.rows[ix], Row::Job { .. }))
+            .collect();
+        if jobs.is_empty() {
+            return None;
+        }
+        let at = self
+            .selected
+            .and_then(|sel| jobs.iter().position(|&ix| ix == sel));
+        let next = match at {
+            None if by > 0 => 0,
+            None => jobs.len() - 1,
+            Some(at) => (at as isize + by).clamp(0, jobs.len() as isize - 1) as usize,
+        };
+        self.selected = Some(jobs[next]);
+        self.selected
+    }
+
+    /// Each section's title and the ids of its top-level jobs, in order.
+    pub fn section_ids(&self) -> Vec<(&'static str, Vec<JobId>)> {
+        self.sections
+            .iter()
+            .map(|s| (s.title, s.jobs.iter().map(|n| n.job.id).collect()))
+            .collect()
+    }
+
+    /// The first section's jobs as `(id, depth)`, children after their parent.
+    pub fn active_tree(&self) -> Vec<(JobId, usize)> {
+        fn walk(nodes: &[JobNode], depth: usize, out: &mut Vec<(JobId, usize)>) {
+            for node in nodes {
+                out.push((node.job.id, depth));
+                if let Children::Expanded(children) = &node.children {
+                    walk(children, depth + 1, out);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        if let Some(section) = self.sections.first() {
+            walk(&section.jobs, 0, &mut out);
+        }
+        out
+    }
+
+    /// The selected job.
+    pub fn selected_job(&self) -> Option<JobId> {
+        match self.rows.get(self.selected?)? {
+            Row::Job { job, .. } => Some(job.id),
+            _ => None,
+        }
+    }
+
+    fn flatten(&mut self) {
+        if !self.dirty {
+            return;
+        }
+        self.dirty = false;
+        let selected = self.selected_job();
+        self.rows.clear();
+        for section in &self.sections {
+            self.rows.push(Row::Section {
+                title: section.title,
+                count: section.jobs.len(),
+                status: section.status.clone(),
+            });
+            if section.jobs.is_empty() {
+                let text = match &section.status {
+                    Status::Loading => "Loading…".into(),
+                    Status::Failed(e) => format!("Couldn't load: {e}").into(),
+                    _ => section.empty.into(),
+                };
+                self.rows.push(Row::Note { text, depth: 0 });
+            }
+            push_nodes(
+                &mut self.rows,
+                &section.jobs,
+                0,
+                self.sort,
+                &self.runner_names,
+            );
+            if let Some(busy) = section.more {
+                self.rows.push(Row::More { busy });
+            }
+        }
+        self.selected = selected.and_then(|id| {
+            self.rows
+                .iter()
+                .position(|row| matches!(row, Row::Job { job, .. } if job.id == id))
+        });
+    }
+}
+
+/// Appends `nodes` at `depth`, sorted by `sort`, each followed by its children.
+fn push_nodes(
+    rows: &mut Vec<Row>,
+    nodes: &[JobNode],
+    depth: usize,
+    sort: Option<(usize, ColumnSort)>,
+    runners: &HashMap<RunnerId, String>,
+) {
+    let mut order: Vec<&JobNode> = nodes.iter().collect();
+    if let Some((col, dir)) = sort.filter(|(_, dir)| *dir != ColumnSort::Default) {
+        order.sort_by(|a, b| {
+            let (a, b) = (&a.job, &b.job);
+            let ord = match col {
+                STATE => a
+                    .spec
+                    .state
+                    .kind()
+                    .as_str()
+                    .cmp(b.spec.state.kind().as_str()),
+                NAME => a.name.cmp(&b.name),
+                RUNNER => {
+                    let name =
+                        |j: &Object<Job>| j.spec.state.ran_by().and_then(|r| runners.get(&r));
+                    name(a).cmp(&name(b))
+                }
+                STARTED => a.spec.state.started_at().cmp(&b.spec.state.started_at()),
+                DURATION => {
+                    let d = |j: &Object<Job>| {
+                        j.spec.state.started_at().map(|s| {
+                            j.spec
+                                .state
+                                .finished_at()
+                                .unwrap_or(DateTime::<Utc>::MAX_UTC)
+                                - s
+                        })
+                    };
+                    d(a).cmp(&d(b))
+                }
+                _ => a.id.cmp(&b.id),
+            };
+            if dir == ColumnSort::Descending {
+                ord.reverse()
+            } else {
+                ord
+            }
+        });
+    }
+    for node in order {
+        let expanded = match &node.children {
+            Children::None => None,
+            Children::Collapsed => Some(false),
+            Children::Loading | Children::Expanded(_) => Some(true),
+        };
+        rows.push(Row::Job {
+            job: Box::new(node.job.clone()),
+            depth,
+            expanded,
+        });
+        match &node.children {
+            Children::Loading => rows.push(Row::Note {
+                text: "Loading children…".into(),
+                depth: depth + 1,
+            }),
+            Children::Expanded(children) if children.is_empty() => rows.push(Row::Note {
+                text: "No child jobs".into(),
+                depth: depth + 1,
+            }),
+            Children::Expanded(children) => push_nodes(rows, children, depth + 1, sort, runners),
+            Children::None | Children::Collapsed => {}
+        }
+    }
+}
+
+/// A cell's content box.
+fn cell() -> Div {
+    div()
+        .h_full()
+        .px(px(10.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .overflow_hidden()
+}
+
+/// A task progress bar: one segment per task state, sized by its count.
+pub fn progress_bar(counts: &TaskCounts, cx: &App) -> Div {
+    let theme = theme(cx);
+    let total = counts.pending
+        + counts.running
+        + counts.succeeded
+        + counts.failed
+        + counts.cancelled
+        + counts.skipped;
+    let segments = [
+        (counts.succeeded, StateTone::Success),
+        (counts.failed, StateTone::Failure),
+        (counts.running, StateTone::Active),
+        (counts.cancelled, StateTone::Cancelled),
+        (counts.skipped, StateTone::Skipped),
+        (counts.pending, StateTone::Queued),
+    ];
+    let mut bar = div()
+        .flex()
+        .flex_row()
+        .w_full()
+        .h(px(6.0))
+        .rounded(px(3.0))
+        .overflow_hidden()
+        .bg(theme.bg_elevated);
+    if total == 0 {
+        return bar;
+    }
+    for (count, tone) in segments {
+        if count > 0 {
+            let color = if tone == StateTone::Queued {
+                Theme::dim(theme.state_color(tone), 0.5)
+            } else {
+                theme.state_color(tone)
+            };
+            bar = bar.child(
+                div()
+                    .h_full()
+                    .w(relative(count as f32 / total as f32))
+                    .bg(color),
+            );
+        }
+    }
+    bar
+}
+
+impl TableDelegate for JobRows {
+    fn columns(&self) -> Vec<Column> {
+        vec![
+            Column::new("", 28.0).resizable(false).min_width(28.0),
+            Column::new("State", 120.0).sortable(),
+            Column::new("#", 70.0).sortable(),
+            Column::new("Name", 220.0).sortable().flex(),
+            Column::new("Tasks", 140.0),
+            Column::new("Runner", 120.0).sortable(),
+            Column::new("Started", 120.0).sortable(),
+            Column::new("Duration", 90.0).sortable(),
+            Column::new("", 120.0).resizable(false),
+        ]
+    }
+
+    fn rows_count(&self) -> usize {
+        self.rows.len()
+    }
+
+    fn row_height(&self) -> Pixels {
+        px(self.row_height)
+    }
+
+    fn before_render(&mut self, cx: &mut Context<Table<Self>>) {
+        self.now = session(cx).now();
+        self.time = Some(TimeStyle::from_settings(cx));
+        self.row_height = crate::settings::settings(cx).density.row_height();
+        self.flatten();
+    }
+
+    fn row_tint(&self, row_ix: usize, cx: &App) -> Option<gpui::Hsla> {
+        let theme = theme(cx);
+        match self.rows.get(row_ix)? {
+            Row::Section { .. } => Some(theme.bg_secondary),
+            _ if self.selected == Some(row_ix) => Some(theme.selection_bg),
+            _ => None,
+        }
+    }
+
+    fn render_cell(
+        &mut self,
+        row_ix: usize,
+        col_ix: usize,
+        _window: &mut Window,
+        cx: &mut Context<Table<Self>>,
+    ) -> AnyElement {
+        let theme = theme(cx);
+        match &self.rows[row_ix] {
+            Row::Section {
+                title,
+                count,
+                status,
+            } => {
+                let label = match (col_ix, status) {
+                    (STATE, _) => format!("{title} · {count}"),
+                    (NAME, Status::Reconnecting) => "reconnecting…".to_string(),
+                    _ => String::new(),
+                };
+                cell()
+                    .text_color(theme.text_primary)
+                    .child(label)
+                    .into_any_element()
+            }
+            Row::Note { text, depth } => {
+                if col_ix != NAME {
+                    return cell().into_any_element();
+                }
+                cell()
+                    .pl(px(10.0 + 16.0 * *depth as f32))
+                    .text_color(muted(cx))
+                    .child(text.clone())
+                    .into_any_element()
+            }
+            Row::More { busy } => {
+                if col_ix != NAME {
+                    return cell().into_any_element();
+                }
+                let label = if *busy { "Loading…" } else { "Load more" };
+                let page = self.page.clone();
+                cell()
+                    .id(("more", row_ix))
+                    .cursor_pointer()
+                    .text_color(theme.state_color(StateTone::Active))
+                    .hover(|s| s.underline())
+                    .child(label)
+                    .on_click(move |_, _, cx| {
+                        if let Some(page) = page.upgrade() {
+                            page.update(cx, |page, cx| page.load_more(cx));
+                        }
+                    })
+                    .into_any_element()
+            }
+            Row::Job {
+                job,
+                depth,
+                expanded,
+            } => self.render_job_cell(job, *depth, *expanded, row_ix, col_ix, cx),
+        }
+    }
+
+    fn sort_column(&mut self, col_ix: usize, sort: ColumnSort, cx: &mut Context<Table<Self>>) {
+        self.sort = Some((col_ix, sort));
+        self.dirty = true;
+        cx.notify();
+    }
+}
+
+impl JobRows {
+    fn render_job_cell(
+        &self,
+        job: &Object<Job>,
+        depth: usize,
+        expanded: Option<bool>,
+        row_ix: usize,
+        col_ix: usize,
+        cx: &mut Context<Table<Self>>,
+    ) -> AnyElement {
+        let theme = theme(cx);
+        let id = job.id;
+        let state = &job.spec.state;
+        let open = move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+            navigate(Route::Job(JobRoute::new(id)), cx);
+        };
+        let clickable = |content: Div| -> Stateful<Div> {
+            content
+                .id(("job-cell", row_ix * 16 + col_ix))
+                .cursor_pointer()
+                .on_click(open)
+        };
+        let time = self.time.unwrap_or(TimeStyle {
+            relative: true,
+            offset: None,
+        });
+        match col_ix {
+            ARROW => match expanded {
+                None => cell().into_any_element(),
+                Some(open) => {
+                    let page = self.page.clone();
+                    let icon = if open {
+                        Icon::ChevronDown
+                    } else {
+                        Icon::ChevronRight
+                    };
+                    cell()
+                        .id(("arrow", row_ix))
+                        .justify_center()
+                        .px(px(0.0))
+                        .cursor_pointer()
+                        .child(icon.svg(12.0, theme.text_secondary))
+                        .on_click(move |_, _, cx| {
+                            if let Some(page) = page.upgrade() {
+                                page.update(cx, |page, cx| page.toggle_children(id, cx));
+                            }
+                        })
+                        .into_any_element()
+                }
+            },
+            STATE => clickable(cell().child(pill(state.kind(), cx))).into_any_element(),
+            ID => {
+                clickable(cell().text_color(muted(cx)).child(format!("#{id}"))).into_any_element()
+            }
+            NAME => clickable(
+                cell()
+                    .pl(px(10.0 + 16.0 * depth as f32))
+                    .text_color(theme.text_primary)
+                    .child(div().truncate().child(job.name.clone())),
+            )
+            .into_any_element(),
+            TASKS => {
+                let counts = job.spec.task_counts();
+                let total = job.spec.tasks.len();
+                let done = counts.succeeded + counts.failed + counts.cancelled + counts.skipped;
+                clickable(
+                    cell()
+                        .child(div().flex_1().child(progress_bar(&counts, cx)))
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_color(muted(cx))
+                                .child(format!("{done}/{total}")),
+                        ),
+                )
+                .into_any_element()
+            }
+            RUNNER => {
+                let name = state.ran_by().map(|r| {
+                    self.runner_names
+                        .get(&r)
+                        .cloned()
+                        .unwrap_or_else(|| format!("#{r}"))
+                });
+                match name {
+                    Some(name) => cell()
+                        .child(link(
+                            ("runner", row_ix),
+                            name.clone(),
+                            Route::Runner(name),
+                            cx,
+                        ))
+                        .into_any_element(),
+                    None => cell().text_color(muted(cx)).child("—").into_any_element(),
+                }
+            }
+            STARTED => {
+                let text = state
+                    .started_at()
+                    .map_or("—".to_string(), |at| time.format(at, self.now));
+                clickable(cell().text_color(muted(cx)).child(text)).into_any_element()
+            }
+            DURATION => {
+                let text =
+                    job_duration(&job.spec, self.now).map_or("—".to_string(), format_duration);
+                clickable(cell().child(text)).into_any_element()
+            }
+            ACTIONS => self.render_actions(job, row_ix, cx),
+            _ => cell().into_any_element(),
+        }
+    }
+
+    fn render_actions(
+        &self,
+        job: &Object<Job>,
+        row_ix: usize,
+        cx: &mut Context<Table<Self>>,
+    ) -> AnyElement {
+        let theme = theme(cx);
+        let id = job.id;
+        let kind = job.spec.state.kind();
+        let action = |name: &'static str, icon: Icon, tooltip: &'static str| {
+            div()
+                .id((name, row_ix))
+                .size(px(22.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.0))
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.selection_bg))
+                .tooltip(move |_, cx| metor_gpui::TooltipText::build(tooltip.into(), cx))
+                .child(icon.svg(13.0, theme.text_secondary))
+        };
+        let mut actions = cell().gap(px(2.0));
+        if !kind.is_terminal() && kind != JobStateKind::Cancelling {
+            let page = self.page.clone();
+            actions = actions.child(action("cancel", Icon::Cancel, "Cancel").on_click(
+                move |_, _, cx| {
+                    if let Some(page) = page.upgrade() {
+                        page.update(cx, |page, cx| page.ask_cancel(id, cx));
+                    }
+                },
+            ));
+        }
+        let page = self.page.clone();
+        actions = actions.child(action("rerun", Icon::Rerun, "Re-run").on_click(
+            move |_, _, cx| {
+                if let Some(page) = page.upgrade() {
+                    page.update(cx, |page, cx| page.rerun(id, cx));
+                }
+            },
+        ));
+        actions.into_any_element()
+    }
+}

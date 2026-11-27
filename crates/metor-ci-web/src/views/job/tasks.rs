@@ -1,0 +1,171 @@
+//! The Tasks tab: the job's tasks in topological order, each expanding to its log inline.
+
+use gpui::{Context, IntoElement, div, prelude::*, px};
+use metor_ci_types::{Task, TaskFailure, TaskState};
+use metor_gpui::{Icon, StateTone, Theme, theme};
+
+use crate::app::navigate;
+use crate::route::Route;
+use crate::session::session;
+use crate::views::common::{format_duration, muted, pill, tone_pill};
+use crate::views::job::JobPage;
+use crate::views::job::graph::{task_duration, task_order};
+
+/// Height of an expanded log.
+const LOG_HEIGHT: f32 = 520.0;
+
+/// Why a finished task failed, or its exit status, in a few words.
+pub fn outcome(task: &Task) -> Option<String> {
+    match &task.state {
+        TaskState::Failed { reason, .. } => Some(match reason {
+            TaskFailure::ExitCode { code } => format!("exit {code}"),
+            TaskFailure::Signal { signal } => format!("signal {signal}"),
+            TaskFailure::Timeout => "timed out".to_string(),
+            TaskFailure::RunnerLost => "runner lost".to_string(),
+            TaskFailure::RunnerError { code, message } => format!("{code}: {message}"),
+        }),
+        TaskState::Succeeded { .. } => Some("exit 0".to_string()),
+        _ => None,
+    }
+}
+
+impl JobPage {
+    pub(super) fn render_tasks(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = theme(cx);
+        let now = session(cx).now();
+        let Some(job) = self.job(cx).cloned() else {
+            return div().id("tasks");
+        };
+        let mut list = div()
+            .id("tasks")
+            .size_full()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .p(px(16.0))
+            .gap(px(4.0));
+        for ix in task_order(&job.spec) {
+            let task = &job.spec.tasks[ix];
+            let open = self.route.task.as_ref() == Some(&task.id);
+            let route = self
+                .route
+                .clone()
+                .with_task((!open).then(|| task.id.clone()));
+            let duration = task_duration(task, now).map(format_duration);
+            let row = div()
+                .id(("task", ix))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(10.0))
+                .h(px(34.0))
+                .px(px(10.0))
+                .rounded(px(4.0))
+                .border_1()
+                .border_color(theme.border_primary)
+                .bg(if open {
+                    theme.selection_bg
+                } else {
+                    theme.bg_secondary
+                })
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.selection_bg))
+                .child(
+                    if open {
+                        Icon::ChevronDown
+                    } else {
+                        Icon::ChevronRight
+                    }
+                    .svg(12.0, theme.text_secondary),
+                )
+                .child(pill(task.state.kind(), cx))
+                .child(
+                    div()
+                        .text_color(theme.text_primary)
+                        .child(task.id.as_str().to_string()),
+                )
+                .children(
+                    task.name
+                        .clone()
+                        .map(|name| div().text_color(muted(cx)).child(name)),
+                )
+                .when(task.allow_failure, |row| {
+                    row.child(tone_pill(StateTone::Skipped, "allow failure", cx))
+                })
+                .child(div().flex_1())
+                .children(outcome(task).map(|text| {
+                    let failed = matches!(task.state, TaskState::Failed { .. });
+                    div()
+                        .text_color(if failed {
+                            Theme::dim(theme.state_color(StateTone::Failure), 0.9)
+                        } else {
+                            muted(cx)
+                        })
+                        .child(text)
+                }))
+                .child(
+                    div()
+                        .w(px(72.0))
+                        .flex()
+                        .justify_end()
+                        .child(duration.unwrap_or_else(|| "—".to_string())),
+                )
+                .on_click(move |_, _, cx| navigate(Route::Job(route.clone()), cx));
+            list = list.child(row);
+            if open && let Some(log) = &self.log {
+                list = list.child(
+                    div()
+                        .flex_none()
+                        .h(px(LOG_HEIGHT))
+                        .mb(px(8.0))
+                        .rounded(px(4.0))
+                        .overflow_hidden()
+                        .border_1()
+                        .border_color(theme.border_primary)
+                        .child(log.clone()),
+                );
+            }
+        }
+        list
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::DateTime;
+    use metor_ci_types::TaskKey;
+
+    use super::*;
+
+    fn failed(reason: TaskFailure) -> Task {
+        Task {
+            id: TaskKey::new("t").unwrap(),
+            name: None,
+            env_vars: Default::default(),
+            cmds: vec![],
+            depends_on: vec![],
+            timeout_secs: None,
+            allow_failure: false,
+            state: TaskState::Failed {
+                reason,
+                started_at: None,
+                finished_at: DateTime::default(),
+                artifacts: vec![],
+            },
+        }
+    }
+
+    #[test]
+    fn outcomes_name_the_failure() {
+        assert_eq!(
+            outcome(&failed(TaskFailure::ExitCode { code: 3 })).unwrap(),
+            "exit 3"
+        );
+        assert_eq!(outcome(&failed(TaskFailure::Timeout)).unwrap(), "timed out");
+        let runner = failed(TaskFailure::RunnerError {
+            code: "MCI-4002".into(),
+            message: "spawn failed".into(),
+        });
+        assert_eq!(outcome(&runner).unwrap(), "MCI-4002: spawn failed");
+    }
+}
