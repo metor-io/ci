@@ -86,7 +86,7 @@ fn codes_registered_and_unique() {
     let expected: Vec<String> = (4001..=4009).map(|n| format!("MCI-{n}")).collect();
     assert_eq!(ids, expected);
     assert_eq!(codes.iter().collect::<HashSet<_>>().len(), 9);
-    assert!(codes.iter().all(|c| c.info().is_some()));
+    assert!(codes.iter().all(|c| *c != Code::Unknown));
 }
 
 #[test]

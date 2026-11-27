@@ -245,7 +245,7 @@ fn error_codes_registered() {
     ];
     for (e, n) in errs.iter().zip(2001u16..) {
         assert_eq!(e.code().number(), n);
-        assert!(e.code().info().is_some());
+        assert_ne!(e.code(), Code::Unknown);
         let d = miette::Diagnostic::code(e).unwrap().to_string();
         assert_eq!(d, format!("MCI-{n}"));
     }

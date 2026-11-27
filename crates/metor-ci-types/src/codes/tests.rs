@@ -28,14 +28,14 @@ fn snake(camel: &str) -> String {
 
 #[test]
 fn names_snake_case_match_variants() {
-    for info in REGISTRY {
-        assert_eq!(snake(&format!("{:?}", info.code)), info.name, "{}", info.id);
+    for code in REGISTRY.iter().copied() {
+        assert_eq!(snake(&format!("{code:?}")), code.name(), "{code}");
     }
 }
 
 #[test]
 fn registry_sorted_and_in_range() {
-    let nums: Vec<u16> = REGISTRY.iter().map(|i| i.number).collect();
+    let nums: Vec<u16> = REGISTRY.iter().map(|c| c.number()).collect();
     assert!(
         nums.windows(2).all(|w| w[0] < w[1]),
         "registry must be sorted"
@@ -45,11 +45,10 @@ fn registry_sorted_and_in_range() {
 
 #[test]
 fn parse_roundtrip() {
-    for info in REGISTRY {
-        assert_eq!(Code::parse(info.id), Some(info.code));
-        assert_eq!(Code::by_name(info.name), Some(info.code));
-        assert_eq!(info.code.as_str(), info.id);
-        assert_eq!(info.code.info().map(|i| i.number), Some(info.number));
+    for code in REGISTRY.iter().copied() {
+        assert_eq!(Code::parse(code.as_str()), Some(code));
+        assert_eq!(Code::by_name(code.name()), Some(code));
+        assert_eq!(Code::by_number(code.number()), Some(code));
     }
     assert_eq!(Code::parse("MCI-0000"), Some(Code::Unknown));
     assert_eq!(Code::parse("MCI-9999"), None);
@@ -102,15 +101,13 @@ fn ledger() {
     }
 
     let mut missing = Vec::new();
-    for info in REGISTRY {
-        match lock.get(&info.number) {
-            Some((_, true)) => panic!("{} reuses a retired number", info.id),
-            Some((name, false)) => assert_eq!(
-                name, info.name,
-                "{} was renamed; renames are reuse",
-                info.id
-            ),
-            None => missing.push(info),
+    for code in REGISTRY.iter().copied() {
+        match lock.get(&code.number()) {
+            Some((_, true)) => panic!("{code} reuses a retired number"),
+            Some((name, false)) => {
+                assert_eq!(name, code.name(), "{code} was renamed; renames are reuse")
+            }
+            None => missing.push(code),
         }
     }
     for (num, (name, retired)) in &lock {
@@ -128,10 +125,10 @@ fn ledger() {
     assert!(
         update(),
         "codes missing from codes.lock (run `just gen-errors`): {:?}",
-        missing.iter().map(|i| i.id).collect::<Vec<_>>()
+        missing.iter().map(|c| c.as_str()).collect::<Vec<_>>()
     );
-    for info in missing {
-        lock.insert(info.number, (info.name.to_string(), false));
+    for code in missing {
+        lock.insert(code.number(), (code.name().to_string(), false));
     }
     let mut out = String::from(
         "# Append-only ledger of every metor-ci error code ever issued. Never edit or reuse lines.\n",
@@ -160,7 +157,7 @@ fn render_docs() -> String {
     for (lo, hi, title) in RANGES {
         let rows: Vec<_> = REGISTRY
             .iter()
-            .filter(|i| (*lo..=*hi).contains(&i.number))
+            .filter(|c| (*lo..=*hi).contains(&c.number()))
             .collect();
         if rows.is_empty() {
             continue;
@@ -168,14 +165,16 @@ fn render_docs() -> String {
         out += &format!(
             "\n## {title} ({lo}–{hi})\n\n| Code | Name | HTTP | Help |\n|---|---|---|---|\n"
         );
-        for i in rows {
-            let status = i.http_status.map_or("–".to_string(), |s| s.to_string());
+        for c in rows {
+            let status = c
+                .http_status_opt()
+                .map_or("–".to_string(), |s| s.to_string());
             out += &format!(
                 "| {} | `{}` | {} | {} |\n",
-                i.id,
-                i.name,
+                c.as_str(),
+                c.name(),
                 status,
-                i.help.replace('|', "\\|")
+                c.help().replace('|', "\\|")
             );
         }
     }

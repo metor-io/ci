@@ -2,7 +2,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
-use crate::codes::{Code, CodeInfo, Coded};
+use crate::codes::{Code, Coded};
 use crate::validate::ValidationError;
 
 /// The error body of every non-2xx response and of `error` frames.
@@ -38,33 +38,26 @@ impl ApiError {
         self
     }
 
-    pub fn info(&self) -> Option<&'static CodeInfo> {
-        self.code.info()
-    }
-
-    /// The registry status; unknown codes map to 500.
+    /// The registry status of `code`; unknown codes map to 500.
     pub fn http_status(&self) -> u16 {
         self.code.http_status()
     }
 
+    /// Decodes `details` as `D`; `None` if it doesn't fit.
     pub fn details_as<D: DeserializeOwned>(&self) -> Option<D> {
         serde_json::from_value(self.details.clone()).ok()
     }
+}
 
-    /// Top-level code is the first violation's; `details.violations` lists all of them.
-    pub fn from_validation(e: &ValidationError) -> Self {
+/// The top-level code is the first violation's; `details.violations` lists all of them.
+impl From<&ValidationError> for ApiError {
+    fn from(e: &ValidationError) -> Self {
         let violations: Vec<Value> = e
             .violations
             .iter()
             .map(|v| json!({"path": v.path, "code": v.code.as_str(), "name": v.code.name(), "message": v.message}))
             .collect();
         Self::new(e.code(), e.to_string()).with_details(json!({ "violations": violations }))
-    }
-}
-
-impl From<&ValidationError> for ApiError {
-    fn from(e: &ValidationError) -> Self {
-        Self::from_validation(e)
     }
 }
 

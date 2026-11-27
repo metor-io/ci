@@ -3,7 +3,7 @@ use proptest::prelude::*;
 
 use super::*;
 use crate::actor::{Actor, RunnerCreator};
-use crate::codes::Code;
+use crate::codes::{Code, Coded};
 use crate::derive::*;
 use crate::ids::{JobId, RunnerId, TaskKey};
 use crate::job::{Job, JobFailure, JobState};

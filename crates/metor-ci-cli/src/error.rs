@@ -104,7 +104,7 @@ impl CliError {
     pub fn to_api_error(&self) -> ApiError {
         match self {
             Self::Client(metor_ci_client::Error::Api { error, .. }) => error.clone(),
-            Self::Validation(v) => ApiError::from_validation(v),
+            Self::Validation(v) => ApiError::from(v),
             e => ApiError::new(Coded::code(e), e.to_string()),
         }
     }
@@ -244,7 +244,7 @@ mod tests {
             CliError::Io(std::io::Error::other("x")),
             CliError::Interrupted(String::new()),
         ] {
-            assert!(Coded::code(&e).info().is_some());
+            assert_ne!(Coded::code(&e), Code::Unknown);
         }
     }
 

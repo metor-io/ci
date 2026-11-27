@@ -218,7 +218,7 @@ impl FakeCp {
         stamp_job_update(&old.spec, &mut new, now);
         match validate_job_update(&old, &body.name, &new, &actor) {
             Err(e) => {
-                let error = ApiError::from_validation(&e);
+                let error = ApiError::from(&e);
                 return Err(ClientError::Api {
                     status: error.http_status(),
                     error,

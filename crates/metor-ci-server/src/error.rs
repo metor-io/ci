@@ -99,7 +99,7 @@ impl ServerError {
     fn to_api(&self) -> ApiError {
         match self {
             Self::Api(e) => e.clone(),
-            Self::Validation(e) => ApiError::from_validation(e),
+            Self::Validation(e) => ApiError::from(e),
             other => {
                 let code = other.code();
                 if code.http_status() >= 500 {

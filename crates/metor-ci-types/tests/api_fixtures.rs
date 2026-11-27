@@ -255,7 +255,7 @@ fn validation_fixture_matches_validator_output() {
     .unwrap();
     let (name, job) = body.into_parts();
     let err = validate_job_spec(&name, &job).unwrap_err();
-    let wire = serde_json::to_value(ApiError::from_validation(&err)).unwrap();
+    let wire = serde_json::to_value(ApiError::from(&err)).unwrap();
     assert_eq!(wire, fixture("errors/validation_two_violations.json"));
     assert_eq!(err.http_status(), 422);
 }

@@ -50,7 +50,7 @@ fn validation_error_renders_identically_local_and_remote() {
     .unwrap()
     .into_parts();
     let local = validate_job_spec(&name, &job).unwrap_err();
-    let wire = serde_json::to_value(ApiError::from_validation(&local)).unwrap();
+    let wire = serde_json::to_value(ApiError::from(&local)).unwrap();
     assert_eq!(wire["code"], "MCI-1004");
     assert_eq!(
         wire["details"]["violations"][0],

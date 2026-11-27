@@ -1,12 +1,14 @@
+use miette::Diagnostic;
 use serde::{Deserialize, Serialize};
 
 use crate::coded_diagnostic;
-use crate::codes::Code;
+use crate::codes::{Code, Coded};
 
-/// One problem, located by a JSON pointer into the request body.
+/// One problem with a request body, located by a JSON pointer into it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, thiserror::Error)]
 #[error("{path}: {message}")]
 pub struct Violation {
+    /// A JSON pointer such as `/tasks/0/id`; empty for the body as a whole.
     pub path: String,
     pub code: Code,
     pub message: String,
@@ -23,33 +25,17 @@ impl Violation {
     }
 }
 
-/// One or more violations; the first decides the top-level code and HTTP status.
+/// One or more violations. The first decides the top-level code and HTTP status.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, thiserror::Error)]
 #[error("{}{}", violations[0], if violations.len() > 1 { format!(" (and {} more)", violations.len() - 1) } else { String::new() })]
 pub struct ValidationError {
+    /// Never empty.
     pub violations: Vec<Violation>,
 }
-// A lone violation is the error itself; list related diagnostics only when there are several.
-coded_diagnostic!(
-    ValidationError,
-    |e| e.code(),
-    related = |e| e.violations.iter().take(if e.violations.len() > 1 {
-        usize::MAX
-    } else {
-        0
-    })
-);
 
 impl ValidationError {
-    pub fn code(&self) -> Code {
-        self.violations[0].code
-    }
-
-    pub fn http_status(&self) -> u16 {
-        self.code().http_status()
-    }
-
-    /// `Ok` when empty; otherwise sorted 403 first, then 409, then everything else (stable).
+    /// `Ok` when there are no violations. Otherwise sorts them so that 403s come first, then
+    /// 409s, then everything else (stable), and returns them as one error.
     pub fn check(mut violations: Vec<Violation>) -> Result<(), Self> {
         if violations.is_empty() {
             return Ok(());
@@ -60,6 +46,37 @@ impl ValidationError {
             _ => 2,
         });
         Err(Self { violations })
+    }
+
+    /// The first violation's code.
+    pub fn code(&self) -> Code {
+        self.violations[0].code
+    }
+}
+
+impl Coded for ValidationError {
+    fn code(&self) -> Code {
+        self.code()
+    }
+}
+
+impl Diagnostic for ValidationError {
+    fn code<'a>(&'a self) -> Option<Box<dyn core::fmt::Display + 'a>> {
+        Some(Box::new(self.code().as_str()))
+    }
+
+    fn help<'a>(&'a self) -> Option<Box<dyn core::fmt::Display + 'a>> {
+        Some(Box::new(self.code().help()))
+    }
+
+    /// A lone violation is the error itself; several are listed as related diagnostics.
+    fn related<'a>(&'a self) -> Option<Box<dyn Iterator<Item = &'a dyn Diagnostic> + 'a>> {
+        if self.violations.len() < 2 {
+            return None;
+        }
+        Some(Box::new(
+            self.violations.iter().map(|v| v as &dyn Diagnostic),
+        ))
     }
 }
 

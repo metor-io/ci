@@ -1,17 +1,22 @@
 //! The global error-code registry (D47).
 //!
-//! Every error in metor-ci carries a [`Code`] from this single list. Numbers are stable and never
-//! reused (`codes.lock` enforces this); `docs/errors.md` is generated from [`REGISTRY`].
+//! Every error in metor-ci carries a [`Code`] from this single list, so the CLI shows the same
+//! `MCI-NNNN` whether a failure was detected locally or reported by the server. Numbers are
+//! stable and never reused: `codes.lock` is an append-only ledger checked by the tests, and
+//! `docs/errors.md` is generated from [`REGISTRY`] by `just gen-errors`.
 
 use core::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 macro_rules! codes {
-    (@st -) => { None };
-    (@st $s:literal) => { Some($s) };
+    (@status -) => { None };
+    (@status $s:literal) => { Some($s) };
     ($( $v:ident = $num:literal, $name:literal, $status:tt, $help:literal; )*) => {
-        /// A registered error code. `Unknown` stands in for a code from a newer peer.
+        /// A registered error code.
+        ///
+        /// `Unknown` stands in for a code this build doesn't know, such as one sent by a newer
+        /// server. It is the only variant without a registry entry.
         #[repr(u16)]
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
         pub enum Code {
@@ -19,34 +24,10 @@ macro_rules! codes {
             $($v = $num,)*
         }
 
-        /// One registry entry.
-        #[derive(Debug)]
-        pub struct CodeInfo {
-            pub code: Code,
-            pub number: u16,
-            pub id: &'static str,
-            pub name: &'static str,
-            pub http_status: Option<u16>,
-            pub help: &'static str,
-        }
-
-        /// Every registered code, in declaration order (sorted by number).
-        pub const REGISTRY: &[CodeInfo] = &[$(
-            CodeInfo {
-                code: Code::$v,
-                number: $num,
-                id: concat!("MCI-", stringify!($num)),
-                name: $name,
-                http_status: codes!(@st $status),
-                help: $help,
-            },
-        )*];
+        /// Every registered code in ascending numeric order; excludes [`Code::Unknown`].
+        pub const REGISTRY: &[Code] = &[$(Code::$v,)*];
 
         impl Code {
-            pub const fn number(self) -> u16 {
-                self as u16
-            }
-
             /// The display id, such as `"MCI-1004"`.
             pub const fn as_str(self) -> &'static str {
                 match self {
@@ -55,6 +36,7 @@ macro_rules! codes {
                 }
             }
 
+            /// The snake_case name sent on the wire, such as `"task_cycle"`.
             pub const fn name(self) -> &'static str {
                 match self {
                     Self::Unknown => "unknown",
@@ -62,14 +44,15 @@ macro_rules! codes {
                 }
             }
 
-            /// The HTTP status, or `None` for codes never sent over HTTP.
+            /// The registered HTTP status, or `None` for codes never sent over HTTP.
             pub const fn http_status_opt(self) -> Option<u16> {
                 match self {
                     Self::Unknown => None,
-                    $(Self::$v => codes!(@st $status),)*
+                    $(Self::$v => codes!(@status $status),)*
                 }
             }
 
+            /// One line of advice shown under the error message.
             pub const fn help(self) -> &'static str {
                 match self {
                     Self::Unknown => "unrecognized error code; upgrade metor-ci",
@@ -77,6 +60,7 @@ macro_rules! codes {
                 }
             }
 
+            /// The registered code with this number; `None` for 0 and unissued numbers.
             pub const fn by_number(n: u16) -> Option<Code> {
                 match n {
                     $($num => Some(Self::$v),)*
@@ -193,6 +177,11 @@ codes! {
 }
 
 impl Code {
+    /// The numeric part of the id, such as `1004`.
+    pub const fn number(self) -> u16 {
+        self as u16
+    }
+
     /// The HTTP status to send; codes never meant for HTTP map to 500.
     pub const fn http_status(self) -> u16 {
         match self.http_status_opt() {
@@ -201,7 +190,7 @@ impl Code {
         }
     }
 
-    /// Parses an id such as `"MCI-1004"`.
+    /// Parses an id such as `"MCI-1004"`; `"MCI-0000"` is [`Code::Unknown`].
     pub fn parse(id: &str) -> Option<Code> {
         match id.strip_prefix("MCI-")?.parse::<u16>().ok()? {
             0 => Some(Code::Unknown),
@@ -209,12 +198,9 @@ impl Code {
         }
     }
 
+    /// The registered code with this wire name, such as `"task_cycle"`.
     pub fn by_name(name: &str) -> Option<Code> {
-        REGISTRY.iter().find(|i| i.name == name).map(|i| i.code)
-    }
-
-    pub fn info(self) -> Option<&'static CodeInfo> {
-        REGISTRY.iter().find(|i| i.code == self)
+        REGISTRY.iter().copied().find(|c| c.name() == name)
     }
 }
 
@@ -238,40 +224,47 @@ impl<'de> Deserialize<'de> for Code {
     }
 }
 
-/// An error with a registered code.
+/// An error that carries a registered [`Code`].
 pub trait Coded {
+    /// The code identifying this error.
     fn code(&self) -> Code;
+
+    /// The HTTP status for this error, from the registry.
     fn http_status(&self) -> u16 {
         self.code().http_status()
     }
 }
 
-/// Implements [`Coded`] and `miette::Diagnostic` for an error type, taking the code from the
-/// registry. `#[diagnostic(code(..))]` can't be used: it takes a path, and `MCI-1004` isn't one.
+/// Implements [`Coded`] and [`miette::Diagnostic`] for an error type.
+///
+/// The closure maps a reference to the error to its [`Code`]; the diagnostic's code and help
+/// strings then come from the registry. `#[diagnostic(code(..))]` can't be used for this because
+/// it takes a path, and `MCI-1004` isn't one.
+///
+/// ```ignore
+/// coded_diagnostic!(MyError, |e| match e {
+///     MyError::NotFound(_) => Code::NotFound,
+///     MyError::Io(_) => Code::Io,
+/// });
+/// ```
 #[macro_export]
 macro_rules! coded_diagnostic {
-    ($ty:ty, |$s:ident| $code:expr $(, related = |$r:ident| $rel:expr)?) => {
+    ($ty:ty, |$e:ident| $code:expr) => {
         impl $crate::codes::Coded for $ty {
             fn code(&self) -> $crate::codes::Code {
-                let $s = self;
+                let $e = self;
                 $code
             }
         }
+
         impl $crate::__miette::Diagnostic for $ty {
             fn code<'a>(&'a self) -> Option<Box<dyn core::fmt::Display + 'a>> {
                 Some(Box::new($crate::codes::Coded::code(self).as_str()))
             }
+
             fn help<'a>(&'a self) -> Option<Box<dyn core::fmt::Display + 'a>> {
                 Some(Box::new($crate::codes::Coded::code(self).help()))
             }
-            $(
-                fn related<'a>(
-                    &'a self,
-                ) -> Option<Box<dyn Iterator<Item = &'a dyn $crate::__miette::Diagnostic> + 'a>> {
-                    let $r = self;
-                    Some(Box::new($rel.map(|d| d as &dyn $crate::__miette::Diagnostic)))
-                }
-            )?
         }
     };
 }
