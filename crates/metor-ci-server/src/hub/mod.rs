@@ -221,8 +221,3 @@ pub(crate) fn resync_error(pruned_through: i64) -> ApiError {
     )
     .with_details(serde_json::json!({ "oldest_seq": oldest_seq }))
 }
-
-/// Starts the hub's background tasks.
-pub fn spawn(state: &crate::state::AppState, tracker: &TaskTracker) {
-    state.hub.start(state.shutdown.clone(), tracker);
-}

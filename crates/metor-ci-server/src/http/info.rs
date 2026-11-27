@@ -7,8 +7,8 @@ use metor_ci_types::api::{API_VERSION, ServerInfo};
 use sea_orm::ConnectionTrait;
 use serde_json::json;
 
+use crate::AppState;
 use crate::auth::Authed;
-use crate::state::AppState;
 
 /// `GET /api/v1/info`: any valid token (D36).
 pub async fn info(State(s): State<AppState>, authed: Authed) -> Json<ServerInfo> {

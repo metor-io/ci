@@ -8,12 +8,12 @@ use axum::http::request::Parts;
 use metor_ci_auth::{AuthError, Operation, RequestFacts, ResourceKind, Role, VerifiedToken};
 use metor_ci_types::api::{ApiError, CallerInfo, Ref};
 use metor_ci_types::codes::Code;
-use metor_ci_types::{Actor, JobId, RunnerCreator, RunnerId};
+use metor_ci_types::{Actor, JobId, Object, Runner, RunnerCreator, RunnerId};
 use serde_json::json;
 
+use crate::AppState;
 use crate::error::ServerError;
 use crate::model;
-use crate::state::AppState;
 
 /// A verified caller.
 pub struct Authed {
@@ -31,6 +31,25 @@ pub struct Target {
     pub object_name: Option<String>,
     pub object_parent: Option<i64>,
     pub request_parent: Option<i64>,
+}
+
+impl Target {
+    /// A target known only by id.
+    pub fn object(id: i64) -> Self {
+        Self {
+            object_id: Some(id),
+            ..Self::default()
+        }
+    }
+
+    /// A runner, by id and name: runner tokens may only act on their own.
+    pub fn runner(r: &Object<Runner>) -> Self {
+        Self {
+            object_id: Some(r.id.0),
+            object_name: Some(r.name.clone()),
+            ..Self::default()
+        }
+    }
 }
 
 impl FromRequestParts<AppState> for Authed {

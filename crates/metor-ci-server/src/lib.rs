@@ -1,4 +1,5 @@
-//! The metor-ci API server.
+//! The metor-ci API server: HTTP handlers, the watch hub and the background tasks over one
+//! Postgres database.
 
 pub mod auth;
 pub mod config;
@@ -7,7 +8,6 @@ pub mod error;
 pub mod http;
 pub mod hub;
 pub mod model;
-pub mod state;
 pub mod tasks;
 pub mod testing;
 
@@ -15,9 +15,12 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use chrono::Utc;
 use metor_ci_auth::PublicKey;
+use metor_ci_types::DeriveCtx;
 use sea_orm::{DatabaseConnection, SqlxPostgresConnector};
 use sea_orm_migration::MigratorTrait;
+use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
@@ -26,7 +29,28 @@ use tokio_util::task::TaskTracker;
 pub use config::ServerConfig;
 pub use error::ServerError;
 pub use http::router;
-pub use state::AppState;
+
+/// Shared state for handlers and background tasks.
+#[derive(Clone)]
+pub struct AppState {
+    pub db: DatabaseConnection,
+    /// The pool behind `db`, for raw sqlx queries.
+    pub pool: PgPool,
+    pub root: Arc<PublicKey>,
+    pub cfg: Arc<ServerConfig>,
+    pub hub: hub::Hub,
+    pub shutdown: CancellationToken,
+}
+
+impl AppState {
+    /// Inputs for [`Object::with_derived`](metor_ci_types::Object::with_derived) (D36).
+    pub fn derive_ctx(&self) -> DeriveCtx {
+        DeriveCtx {
+            now: Utc::now(),
+            runner_stale_after: self.cfg.stale_after(),
+        }
+    }
+}
 
 /// `metor-ci serve` flags; they override the `[server]` block.
 #[derive(clap::Args, Clone, Debug, Default)]
@@ -36,7 +60,7 @@ pub struct ServeArgs {
     pub listen: Option<SocketAddr>,
 }
 
-/// Runs the server until SIGINT/SIGTERM.
+/// Runs the server until SIGINT or SIGTERM.
 pub async fn serve(args: ServeArgs, mut cfg: ServerConfig) -> miette::Result<()> {
     if let Some(listen) = args.listen {
         cfg.listen = listen;
@@ -106,6 +130,7 @@ pub async fn serve_on(
         shutdown: shutdown.clone(),
     };
     let tracker = TaskTracker::new();
+    state.hub.start(shutdown.clone(), &tracker);
     tasks::spawn(&state, &tracker);
     tracker.close();
     tracing::info!(addr = ?listener.local_addr().ok(), "listening");

@@ -13,11 +13,11 @@ use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
+use crate::AppState;
 use crate::db::sql;
 use crate::db::tx::with_retry;
 use crate::error::Result;
 use crate::model;
-use crate::state::AppState;
 
 /// Starts the reaper loop; it stops when `state.shutdown` is cancelled.
 pub fn spawn(state: &AppState, tracker: &TaskTracker) {

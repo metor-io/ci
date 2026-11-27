@@ -20,15 +20,15 @@ use sqlx::PgPool;
 use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant, sleep_until};
 
-use super::ApiJson;
-use super::ApiQuery;
 use super::watch::pump;
+use super::{ApiJson, ApiQuery, job_id};
+use crate::AppState;
 use crate::auth::{Authed, Target};
+use crate::db::convert::ConvertError;
 use crate::db::sql;
 use crate::error::{Result, ServerError};
 use crate::hub::{Out, Subscription, WatchFilter};
 use crate::model;
-use crate::state::AppState;
 
 const TAIL_PAGE: i64 = 1000;
 
@@ -36,20 +36,6 @@ const TAIL_PAGE: i64 = 1000;
 pub struct TailParams {
     #[serde(default)]
     after: Option<i32>,
-}
-
-fn job_id(raw: &str) -> Result<i64> {
-    raw.parse::<i64>()
-        .ok()
-        .filter(|_| raw.bytes().all(|b| b.is_ascii_digit()))
-        .ok_or_else(|| ServerError::not_found(format!("job {raw:?}")))
-}
-
-fn target(id: i64) -> Target {
-    Target {
-        object_id: Some(id),
-        ..Default::default()
-    }
 }
 
 /// The task's state, or 404 if the job or task doesn't exist.
@@ -67,6 +53,7 @@ fn too_large(msg: String, details: serde_json::Value) -> ServerError {
         .into()
 }
 
+/// Shape checks on an append: chunk count and sizes, no NUL, strictly increasing seqs.
 fn check_append(s: &AppState, req: &AppendLogs) -> Result<()> {
     if req.chunks.is_empty() {
         return Err(ServerError::api(Code::BadRequest, "no chunks"));
@@ -97,10 +84,12 @@ fn check_append(s: &AppState, req: &AppendLogs) -> Result<()> {
                 .with_details(json!({ "reason": msg }))
                 .into());
         }
-        if prev.is_some_and(|p| c.seq <= p) {
+        if let Some(p) = prev
+            && c.seq <= p
+        {
             return Err(ApiError::new(
                 Code::LogSeqNotIncreasing,
-                format!("seq {} does not follow {}", c.seq, prev.unwrap_or_default()),
+                format!("seq {} does not follow {p}", c.seq),
             )
             .with_details(json!({ "seq": c.seq }))
             .into());
@@ -124,8 +113,8 @@ pub async fn append(
     Path((id, key)): Path<(String, String)>,
     ApiJson(req): ApiJson<AppendLogs>,
 ) -> Result<Json<AppendLogsResponse>> {
-    let id = job_id(&id)?;
-    authed.authorize(Operation::LogsAppend, ResourceKind::Job, target(id))?;
+    let id = job_id(&id)?.0;
+    authed.authorize(Operation::LogsAppend, ResourceKind::Job, Target::object(id))?;
     check_append(&s, &req)?;
     let Actor::Runner(runner) = authed.actor()? else {
         return Err(ServerError::api(
@@ -143,9 +132,8 @@ pub async fn append(
         .bind(id)
         .fetch_optional(&mut *tx)
         .await?;
-    let job: Job =
-        serde_json::from_value(payload.ok_or_else(|| ServerError::not_found(format!("job {id}")))?)
-            .map_err(crate::db::convert::ConvertError::from)?;
+    let payload = payload.ok_or_else(|| ServerError::not_found(format!("job {id}")))?;
+    let job: Job = serde_json::from_value(payload).map_err(ConvertError::Payload)?;
     if job.state.owner() != Some(runner) {
         return Err(ServerError::api(
             Code::Forbidden,
@@ -168,6 +156,7 @@ pub async fn append(
         .fetch_one(&mut *tx)
         .await?;
     let max = max.unwrap_or(-1);
+    // Seqs at or below `max` are a retry: accepted if identical to what is stored, else 409.
     let (old, new): (Vec<_>, Vec<_>) = req.chunks.iter().partition(|c| c.seq <= max);
     if !old.is_empty() {
         let seqs: Vec<i32> = old.iter().map(|c| c.seq).collect();
@@ -256,8 +245,8 @@ pub async fn read(
     Path((id, key)): Path<(String, String)>,
     ApiQuery(q): ApiQuery<LogQuery>,
 ) -> Result<Json<LogPage>> {
-    let id = job_id(&id)?;
-    authed.authorize(Operation::LogsRead, ResourceKind::Job, target(id))?;
+    let id = job_id(&id)?.0;
+    authed.authorize(Operation::LogsRead, ResourceKind::Job, Target::object(id))?;
     // State first: a task seen terminal here can gain no chunks after the read below.
     let terminal = task_state(&s, id, &key).await?.is_terminal();
     let limit = q.limit();
@@ -279,8 +268,8 @@ pub async fn tail(
     ApiQuery(q): ApiQuery<TailParams>,
     ws: WebSocketUpgrade,
 ) -> Result<Response> {
-    let id = job_id(&id)?;
-    authed.authorize(Operation::LogsRead, ResourceKind::Job, target(id))?;
+    let id = job_id(&id)?.0;
+    authed.authorize(Operation::LogsRead, ResourceKind::Job, Target::object(id))?;
     task_state(&s, id, &key).await?;
     // Subscribe before the first read so no append is missed.
     let wake = s.hub.logs().subscribe(id, &key);
@@ -303,10 +292,12 @@ pub async fn tail(
         .on_upgrade(move |sock| pump(sock, rx, shutdown)))
 }
 
+/// The producer side of one log tail.
 struct Tail {
     s: AppState,
     job: i64,
     key: String,
+    /// The last seq sent.
     after: Option<i32>,
     tx: mpsc::Sender<Out>,
 }
@@ -338,7 +329,8 @@ impl Tail {
         }
     }
 
-    /// `Ok(Some(()))` at eof, `Ok(None)` when the client went away.
+    /// Re-reads the table on every wakeup: a log notification, a job event (the task may have
+    /// ended) or the heartbeat timer. `Ok(Some(()))` at eof, `Ok(None)` when the client went away.
     async fn serve(
         &mut self,
         mut wake: watch::Receiver<u64>,

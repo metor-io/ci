@@ -13,15 +13,15 @@ use metor_ci_types::api::{
     RunnerFilter,
 };
 use metor_ci_types::codes::Code;
-use metor_ci_types::{Job, JobId, Object, Runner, Spec};
+use metor_ci_types::{Job, Object, Runner, Spec};
 use serde::Deserialize;
 
-use super::{ApiJson, ApiQuery};
+use super::{ApiJson, ApiQuery, job_id};
+use crate::AppState;
 use crate::auth::{Authed, Target};
-use crate::db::tx::with_retry;
+use crate::db::tx::{MutationTx, with_retry};
 use crate::error::{Result, ServerError};
 use crate::model;
-use crate::state::AppState;
 
 #[derive(Deserialize, Default)]
 pub struct DeleteParams {
@@ -29,6 +29,7 @@ pub struct DeleteParams {
     version: Option<i64>,
 }
 
+/// The object with `derived` stamped, an `ETag`, and a `Location` on 201.
 fn object_response<T: Resource>(s: &AppState, status: StatusCode, obj: Object<T>) -> Response
 where
     Ref<T>: From<T::Id>,
@@ -46,6 +47,7 @@ where
     (status, headers, Json(obj.with_derived(&s.derive_ctx()))).into_response()
 }
 
+/// The page with `derived` stamped on every item and `as_of` in `X-Metor-Seq`.
 fn list_response<T: Spec>(s: &AppState, mut list: ListResponse<Object<T>>) -> Response {
     let ctx = s.derive_ctx();
     list.items = list
@@ -61,7 +63,7 @@ fn list_response<T: Spec>(s: &AppState, mut list: ListResponse<Object<T>>) -> Re
 }
 
 /// D33: the body version is required; `If-Match`, if sent, must equal it; the body id must match.
-fn check_put<T: Spec>(headers: &HeaderMap, put: &Put<T>, path_id: Option<T::Id>) -> Result<()> {
+fn check_put<T: Spec>(headers: &HeaderMap, put: &Put<T>, path_id: T::Id) -> Result<()> {
     let Some(version) = put.version else {
         return Err(ServerError::api(
             Code::PreconditionRequired,
@@ -78,10 +80,10 @@ fn check_put<T: Spec>(headers: &HeaderMap, put: &Put<T>, path_id: Option<T::Id>)
             .into());
         }
     }
-    if let (Some(body), Some(path)) = (put.id, path_id)
-        && body != path
+    if let Some(body) = put.id
+        && body != path_id
     {
-        let msg = format!("body id {body} != path id {path}");
+        let msg = format!("body id {body} != path id {path_id}");
         return Err(ApiError::new(Code::BadRequest, msg.clone())
             .with_details(serde_json::json!({ "reason": msg }))
             .into());
@@ -89,10 +91,18 @@ fn check_put<T: Spec>(headers: &HeaderMap, put: &Put<T>, path_id: Option<T::Id>)
     Ok(())
 }
 
-fn job_id(raw: &str) -> Result<JobId> {
-    match Ref::<Job>::parse(raw) {
-        Ref::Id(id) => Ok(id),
-        Ref::Name(_) => Err(ServerError::not_found(format!("job {raw:?}"))),
+/// The version a DELETE is conditional on: `If-Match`, `?version=`, or neither. Both, if sent,
+/// must agree.
+fn expected_version(headers: &HeaderMap, query: Option<i64>) -> Result<Option<i64>> {
+    let header = headers
+        .get(IF_MATCH)
+        .map(|h| parse_if_match(h.to_str().unwrap_or_default()))
+        .transpose()?;
+    match (header, query) {
+        (Some(h), Some(q)) if h != q => {
+            Err(ApiError::new(Code::IfMatchMismatch, "If-Match and ?version= disagree").into())
+        }
+        (h, q) => Ok(h.or(q)),
     }
 }
 
@@ -106,10 +116,8 @@ pub async fn list_jobs(
 ) -> Result<Response> {
     authed.authorize(Operation::Read, ResourceKind::Job, Target::default())?;
     let as_of = s.hub.head();
-    Ok(list_response(
-        &s,
-        model::list::jobs(&s.db, &filter, &page, as_of).await?,
-    ))
+    let list = model::list::jobs(&s.db, &filter, &page, as_of).await?;
+    Ok(list_response(&s, list))
 }
 
 pub async fn create_job(
@@ -140,19 +148,9 @@ pub async fn get_job(
     Path(id): Path<String>,
 ) -> Result<Response> {
     let id = job_id(&id)?;
-    authed.authorize(
-        Operation::Read,
-        ResourceKind::Job,
-        Target {
-            object_id: Some(id.0),
-            ..Default::default()
-        },
-    )?;
-    Ok(object_response(
-        &s,
-        StatusCode::OK,
-        model::job::get(&s.db, id).await?,
-    ))
+    authed.authorize(Operation::Read, ResourceKind::Job, Target::object(id.0))?;
+    let job = model::job::get(&s.db, id).await?;
+    Ok(object_response(&s, StatusCode::OK, job))
 }
 
 pub async fn put_job(
@@ -163,15 +161,14 @@ pub async fn put_job(
     ApiJson(put): ApiJson<Put<Job>>,
 ) -> Result<Response> {
     let id = job_id(&id)?;
-    check_put(&headers, &put, Some(id))?;
+    check_put(&headers, &put, id)?;
     let current = model::job::get(&s.db, id).await?;
     authed.authorize(
         Operation::Update,
         ResourceKind::Job,
         Target {
-            object_id: Some(id.0),
             object_parent: current.spec.parent.map(|p| p.0),
-            ..Default::default()
+            ..Target::object(id.0)
         },
     )?;
     let actor = authed.actor()?;
@@ -192,32 +189,12 @@ pub async fn delete_job(
     ApiQuery(q): ApiQuery<DeleteParams>,
 ) -> Result<StatusCode> {
     let id = job_id(&id)?;
-    authed.authorize(
-        Operation::Delete,
-        ResourceKind::Job,
-        Target {
-            object_id: Some(id.0),
-            ..Default::default()
-        },
-    )?;
+    authed.authorize(Operation::Delete, ResourceKind::Job, Target::object(id.0))?;
     let expected = expected_version(&headers, q.version)?;
     with_retry(&s.db, |tx| model::job::delete(tx, id, expected))
         .await
         .map_err(|e| e.with_derived_current::<Job>(&s.derive_ctx()))?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-fn expected_version(headers: &HeaderMap, query: Option<i64>) -> Result<Option<i64>> {
-    let header = headers
-        .get(IF_MATCH)
-        .map(|h| parse_if_match(h.to_str().unwrap_or_default()))
-        .transpose()?;
-    match (header, query) {
-        (Some(h), Some(q)) if h != q => {
-            Err(ApiError::new(Code::IfMatchMismatch, "If-Match and ?version= disagree").into())
-        }
-        (h, q) => Ok(h.or(q)),
-    }
 }
 
 // ---------- runners ----------
@@ -235,6 +212,8 @@ pub async fn list_runners(
     Ok(list_response(&s, list))
 }
 
+/// Registration is a single insert without a retry loop: a lost unique-index race is answered
+/// with 409 `already_exists`, not retried (D34).
 pub async fn create_runner(
     State(s): State<AppState>,
     authed: Authed,
@@ -249,8 +228,8 @@ pub async fn create_runner(
         },
     )?;
     let creator = authed.runner_creator();
-    let runner =
-        model::runner::create(crate::db::tx::MutationTx::begin(&s.db).await?, creator, req).await?;
+    let tx = MutationTx::begin(&s.db).await?;
+    let runner = model::runner::create(tx, creator, req).await?;
     Ok(object_response(&s, StatusCode::CREATED, runner))
 }
 
@@ -259,16 +238,11 @@ pub async fn get_runner(
     authed: Authed,
     Path(r): Path<String>,
 ) -> Result<Response> {
-    let r = Ref::<Runner>::parse(&r);
-    let runner = model::runner::get(&s.db, &r).await?;
+    let runner = model::runner::get(&s.db, &Ref::<Runner>::parse(&r)).await?;
     authed.authorize(
         Operation::Read,
         ResourceKind::Runner,
-        Target {
-            object_id: Some(runner.id.0),
-            object_name: Some(runner.name.clone()),
-            ..Default::default()
-        },
+        Target::runner(&runner),
     )?;
     Ok(object_response(&s, StatusCode::OK, runner))
 }
@@ -280,17 +254,12 @@ pub async fn put_runner(
     headers: HeaderMap,
     ApiJson(put): ApiJson<Put<Runner>>,
 ) -> Result<Response> {
-    let r = Ref::<Runner>::parse(&r);
-    let current = model::runner::get(&s.db, &r).await?;
-    check_put(&headers, &put, Some(current.id))?;
+    let current = model::runner::get(&s.db, &Ref::<Runner>::parse(&r)).await?;
+    check_put(&headers, &put, current.id)?;
     authed.authorize(
         Operation::Update,
         ResourceKind::Runner,
-        Target {
-            object_id: Some(current.id.0),
-            object_name: Some(current.name.clone()),
-            ..Default::default()
-        },
+        Target::runner(&current),
     )?;
     let actor = authed.actor()?;
     let id = Ref::Id(current.id);
@@ -310,16 +279,11 @@ pub async fn delete_runner(
     headers: HeaderMap,
     ApiQuery(q): ApiQuery<DeleteParams>,
 ) -> Result<StatusCode> {
-    let r = Ref::<Runner>::parse(&r);
-    let current = model::runner::get(&s.db, &r).await?;
+    let current = model::runner::get(&s.db, &Ref::<Runner>::parse(&r)).await?;
     authed.authorize(
         Operation::Delete,
         ResourceKind::Runner,
-        Target {
-            object_id: Some(current.id.0),
-            object_name: Some(current.name.clone()),
-            ..Default::default()
-        },
+        Target::runner(&current),
     )?;
     let expected = expected_version(&headers, q.version)?;
     let id = Ref::Id(current.id);

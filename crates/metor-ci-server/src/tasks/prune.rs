@@ -9,9 +9,9 @@ use tokio::time::MissedTickBehavior;
 use tokio_util::task::TaskTracker;
 
 use super::reaper::under_advisory_lock;
+use crate::AppState;
 use crate::db::sql;
 use crate::error::Result;
-use crate::state::AppState;
 
 /// Starts the prune loop; it stops when `state.shutdown` is cancelled.
 pub fn spawn(state: &AppState, tracker: &TaskTracker) {
