@@ -1,0 +1,280 @@
+//! The global error-code registry (D47).
+//!
+//! Every error in metor-ci carries a [`Code`] from this single list. Numbers are stable and never
+//! reused (`codes.lock` enforces this); `docs/errors.md` is generated from [`REGISTRY`].
+
+use core::fmt;
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+macro_rules! codes {
+    (@st -) => { None };
+    (@st $s:literal) => { Some($s) };
+    ($( $v:ident = $num:literal, $name:literal, $status:tt, $help:literal; )*) => {
+        /// A registered error code. `Unknown` stands in for a code from a newer peer.
+        #[repr(u16)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        pub enum Code {
+            Unknown = 0,
+            $($v = $num,)*
+        }
+
+        /// One registry entry.
+        #[derive(Debug)]
+        pub struct CodeInfo {
+            pub code: Code,
+            pub number: u16,
+            pub id: &'static str,
+            pub name: &'static str,
+            pub http_status: Option<u16>,
+            pub help: &'static str,
+        }
+
+        /// Every registered code, in declaration order (sorted by number).
+        pub const REGISTRY: &[CodeInfo] = &[$(
+            CodeInfo {
+                code: Code::$v,
+                number: $num,
+                id: concat!("MCI-", stringify!($num)),
+                name: $name,
+                http_status: codes!(@st $status),
+                help: $help,
+            },
+        )*];
+
+        impl Code {
+            pub const fn number(self) -> u16 {
+                self as u16
+            }
+
+            /// The display id, such as `"MCI-1004"`.
+            pub const fn as_str(self) -> &'static str {
+                match self {
+                    Self::Unknown => "MCI-0000",
+                    $(Self::$v => concat!("MCI-", stringify!($num)),)*
+                }
+            }
+
+            pub const fn name(self) -> &'static str {
+                match self {
+                    Self::Unknown => "unknown",
+                    $(Self::$v => $name,)*
+                }
+            }
+
+            /// The HTTP status, or `None` for codes never sent over HTTP.
+            pub const fn http_status_opt(self) -> Option<u16> {
+                match self {
+                    Self::Unknown => None,
+                    $(Self::$v => codes!(@st $status),)*
+                }
+            }
+
+            pub const fn help(self) -> &'static str {
+                match self {
+                    Self::Unknown => "unrecognized error code; upgrade metor-ci",
+                    $(Self::$v => $help,)*
+                }
+            }
+
+            pub const fn by_number(n: u16) -> Option<Code> {
+                match n {
+                    $($num => Some(Self::$v),)*
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+codes! {
+    // 1000–1099: create validation (plan 01)
+    BadTaskKey = 1001, "bad_task_key", 422, "task keys match [a-z0-9_-]{1,64}";
+    DuplicateTaskKey = 1002, "duplicate_task_key", 422, "each task key must be unique within the job";
+    UnknownTaskDependency = 1003, "unknown_task_dependency", 422, "depends_on must name a task in the same job";
+    TaskCycle = 1004, "task_cycle", 422, "task dependencies must form a DAG; remove one of the depends_on edges";
+    DuplicateDependency = 1005, "duplicate_dependency", 422, "list each dependency once";
+    NoTasks = 1006, "no_tasks", 422, "a job needs at least one task";
+    EmptyCmds = 1007, "empty_cmds", 422, "a task needs at least one command";
+    TooMany = 1008, "too_many", 422, "a list exceeds its limit (see message)";
+    TooLong = 1009, "too_long", 422, "a string exceeds its length limit";
+    BadName = 1010, "bad_name", 422, "names match [a-z0-9][a-z0-9_.-]{0,62} and are not reserved (watch); job names are 1-256 printable chars";
+    NumericName = 1011, "numeric_name", 422, "names may not be all digits; they would collide with ids";
+    BadEnvKey = 1012, "bad_env_key", 422, "env var names match [A-Za-z_][A-Za-z0-9_]*";
+    ReservedEnvPrefix = 1013, "reserved_env_prefix", 422, "METOR_CI_* variables are injected by the runner";
+    ZeroTimeout = 1014, "zero_timeout", 422, "omit timeout_secs for no timeout";
+    SelectorTooComplex = 1015, "selector_too_complex", 422, "selectors allow depth <= 16, <= 256 nodes, and non-empty keys";
+    UnsupportedField = 1016, "unsupported_field", 422, "the field is reserved and not supported yet (e.g. queue)";
+    UnknownJobDependency = 1017, "unknown_job_dependency", 422, "depends_on must name existing jobs";
+    UnknownParent = 1018, "unknown_parent", 422, "parent must name an existing job";
+    NonPendingInitialState = 1019, "non_pending_initial_state", 422, "create jobs and tasks as pending, or omit state";
+    TooManyMetadata = 1020, "too_many_metadata", 422, "runner metadata allows <= 64 keys of <= 64 chars";
+    // 1100–1199: update / transition validation (plan 01)
+    ImmutableField = 1100, "immutable_field", 422, "only state and task states may change after creation";
+    IllegalTransition = 1101, "illegal_transition", 422, "this state change is not allowed; see the transition table";
+    ServerOnlyTransition = 1102, "server_only_transition", 422, "this state is derived by the server";
+    WrongCancelForm = 1103, "wrong_cancel_form", 422, "PUT cancelled for blocked/pending jobs, cancelling{runner_id} for claimed/running jobs";
+    OwnerMismatch = 1104, "owner_mismatch", 422, "cancelling.runner_id must be the job's current runner";
+    DependencyNotSatisfied = 1105, "dependency_not_satisfied", 422, "start a task only after its dependencies succeed";
+    NotOwner = 1106, "not_owner", 403, "only the owning runner may do this";
+    RoleNotAllowed = 1107, "role_not_allowed", 403, "your token's role may not perform this change";
+    OutOfScope = 1108, "out_of_scope", 403, "job tokens act only on their own job and its direct children";
+    // 2000–2999: auth (metor-ci-auth)
+    Unauthenticated = 2001, "unauthenticated", 401, "send Authorization: Bearer <token>";
+    TokenExpired = 2002, "token_expired", 401, "mint a new token";
+    TokenScopeInvalid = 2003, "token_scope_invalid", 401, "job tokens are only valid while their job is active";
+    Forbidden = 2004, "forbidden", 403, "your token does not grant this operation";
+    TokenMalformed = 2005, "token_malformed", -, "the token is not a valid base64 biscuit";
+    KeyFileInvalid = 2006, "key_file_invalid", -, "the key file could not be read or parsed";
+    MintInvalid = 2007, "mint_invalid", -, "check the role and runner name passed to mint";
+    KeyExists = 2008, "key_exists", -, "a key already exists there; pass --force to overwrite";
+    // 3000–3094: API transport (plan 02)
+    BadRequest = 3001, "bad_request", 400, "the request was malformed";
+    IfMatchMismatch = 3002, "if_match_mismatch", 400, "If-Match must equal the body version";
+    FilterNotWatchable = 3003, "filter_not_watchable", 400, "this filter is not supported on watch";
+    NotFound = 3004, "not_found", 404, "no object with that id or name";
+    VersionConflict = 3005, "version_conflict", 409, "the object changed; re-read it and retry";
+    AlreadyExists = 3006, "already_exists", 409, "an object with that name already exists";
+    JobNotTerminal = 3007, "job_not_terminal", 409, "only finished jobs can be deleted; cancel it first";
+    JobHasDependents = 3008, "job_has_dependents", 409, "an unfinished job depends on this one";
+    RunnerBusy = 3009, "runner_busy", 409, "the runner owns active jobs";
+    LogSeqConflict = 3010, "log_seq_conflict", 409, "that log seq was already written with different content";
+    LogSeqNotIncreasing = 3011, "log_seq_not_increasing", 400, "log seqs must strictly increase per task";
+    TaskTerminal = 3012, "task_terminal", 409, "the task has finished; no more logs may be appended";
+    ResyncRequired = 3013, "resync_required", 410, "events were pruned; re-list and watch from the returned seq";
+    PayloadTooLarge = 3014, "payload_too_large", 413, "the request body is too large";
+    PreconditionRequired = 3015, "precondition_required", 428, "PUT requires the current version in the body";
+    // 3020–3089: server (plan 03)
+    MigrationFailed = 3020, "migration_failed", -, "check database connectivity and migration state";
+    BindFailed = 3021, "bind_failed", -, "the listen address is in use or not permitted";
+    Internal = 3090, "internal", 500, "an internal server error occurred; see the server logs";
+    Unavailable = 3091, "unavailable", 503, "the server is temporarily unavailable; retry";
+    // 3095–3099: database (plan 01)
+    DbWrongObjectType = 3095, "db_wrong_object_type", 500, "internal: row type mismatch";
+    DbCorruptPayload = 3096, "db_corrupt_payload", 500, "internal: stored payload failed to decode";
+    DbBadEventOp = 3097, "db_bad_event_op", 500, "internal: unknown event op";
+    // 4000–4999: runner (plan 05)
+    ExecutorPrepareFailed = 4001, "executor_prepare_failed", -, "the job environment could not be prepared";
+    TaskSpawnFailed = 4002, "task_spawn_failed", -, "the task process could not be started";
+    TaskWaitFailed = 4003, "task_wait_failed", -, "waiting on the task process failed";
+    RunnerNameLiveElsewhere = 4004, "runner_name_live_elsewhere", -, "another runner with this name is heartbeating; pass --takeover to override";
+    RunnerObjectDeleted = 4005, "runner_object_deleted", -, "this runner's object was deleted by an admin";
+    UnexpectedTransitionRejected = 4006, "unexpected_transition_rejected", -, "the server rejected a state change the runner expected to be valid";
+    WorkDirUnusable = 4007, "work_dir_unusable", -, "check work_dir exists and is writable";
+    RecoveryFailed = 4008, "recovery_failed", -, "orphaned jobs could not be abandoned at startup";
+    JobTokenMintFailed = 4009, "job_token_mint_failed", -, "the job-scoped token could not be derived";
+    // 5000–5099: client (plan 02)
+    ClientConnect = 5001, "client_connect", -, "check api_url and that the server is running";
+    ClientTimeout = 5002, "client_timeout", -, "the request timed out";
+    ClientHttp = 5003, "client_http", -, "an HTTP-level error occurred";
+    ClientWsClosed = 5004, "client_ws_closed", -, "the watch connection closed";
+    ClientUnexpectedResponse = 5005, "client_unexpected_response", -, "the server returned an unexpected response";
+    ClientDecode = 5006, "client_decode", -, "the response could not be decoded";
+    ClientInvalidUrl = 5007, "client_invalid_url", -, "api_url is not a valid URL";
+    ClientMissingEnv = 5008, "client_missing_env", -, "set METOR_CI_API_URL and METOR_CI_TOKEN or a config file";
+    ClientAborted = 5009, "client_aborted", -, "the operation was aborted";
+    ClientUnknownCode = 5010, "client_unknown_code", -, "the server sent an error code this client does not know; upgrade metor-ci";
+    // 5100–5199: CLI (plan 04)
+    Usage = 5101, "usage", -, "see --help";
+    JobFileParse = 5102, "job_file_parse", -, "the job file could not be parsed";
+    JobFileFormat = 5103, "job_file_format", -, "job files must be .json or .toml (or pass --format)";
+    BadSelector = 5104, "bad_selector", -, "selectors look like key=value or key~value";
+    BadKv = 5105, "bad_kv", -, "expected KEY=VALUE";
+    EditAborted = 5106, "edit_aborted", -, "the editor exited without changes";
+    WaitTimeout = 5107, "wait_timeout", -, "the job did not finish before --timeout";
+    Interrupted = 5108, "interrupted", -, "interrupted; the job keeps running";
+    Io = 5109, "io", -, "an I/O error occurred";
+    // 5200–5299: config (plan 04; shared by server and runner)
+    ConfigNotFound = 5201, "config_not_found", -, "pass --config, set METOR_CI_CONFIG, or create $XDG_CONFIG_HOME/metor-ci/config.toml";
+    ConfigParse = 5202, "config_parse", -, "the config file is not valid TOML";
+    ConfigBlockMissing = 5203, "config_block_missing", -, "the config file lacks the block this role needs";
+    TokenFileUnreadable = 5204, "token_file_unreadable", -, "check token_path";
+    ConfigInvalid = 5205, "config_invalid", -, "a config value is invalid (see message)";
+}
+
+impl Code {
+    /// The HTTP status to send; codes never meant for HTTP map to 500.
+    pub const fn http_status(self) -> u16 {
+        match self.http_status_opt() {
+            Some(s) => s,
+            None => 500,
+        }
+    }
+
+    /// Parses an id such as `"MCI-1004"`.
+    pub fn parse(id: &str) -> Option<Code> {
+        match id.strip_prefix("MCI-")?.parse::<u16>().ok()? {
+            0 => Some(Code::Unknown),
+            n => Code::by_number(n),
+        }
+    }
+
+    pub fn by_name(name: &str) -> Option<Code> {
+        REGISTRY.iter().find(|i| i.name == name).map(|i| i.code)
+    }
+
+    pub fn info(self) -> Option<&'static CodeInfo> {
+        REGISTRY.iter().find(|i| i.code == self)
+    }
+}
+
+impl fmt::Display for Code {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl Serialize for Code {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for Code {
+    /// Unknown ids decode to `Code::Unknown` so old clients can read newer servers' errors.
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = std::borrow::Cow::<'de, str>::deserialize(d)?;
+        Ok(Code::parse(&s).unwrap_or(Code::Unknown))
+    }
+}
+
+/// An error with a registered code.
+pub trait Coded {
+    fn code(&self) -> Code;
+    fn http_status(&self) -> u16 {
+        self.code().http_status()
+    }
+}
+
+/// Implements [`Coded`] and `miette::Diagnostic` for an error type, taking the code from the
+/// registry. `#[diagnostic(code(..))]` can't be used: it takes a path, and `MCI-1004` isn't one.
+#[macro_export]
+macro_rules! coded_diagnostic {
+    ($ty:ty, |$s:ident| $code:expr $(, related = |$r:ident| $rel:expr)?) => {
+        impl $crate::codes::Coded for $ty {
+            fn code(&self) -> $crate::codes::Code {
+                let $s = self;
+                $code
+            }
+        }
+        impl $crate::__miette::Diagnostic for $ty {
+            fn code<'a>(&'a self) -> Option<Box<dyn core::fmt::Display + 'a>> {
+                Some(Box::new($crate::codes::Coded::code(self).as_str()))
+            }
+            fn help<'a>(&'a self) -> Option<Box<dyn core::fmt::Display + 'a>> {
+                Some(Box::new($crate::codes::Coded::code(self).help()))
+            }
+            $(
+                fn related<'a>(
+                    &'a self,
+                ) -> Option<Box<dyn Iterator<Item = &'a dyn $crate::__miette::Diagnostic> + 'a>> {
+                    let $r = self;
+                    Some(Box::new($rel.map(|d| d as &dyn $crate::__miette::Diagnostic)))
+                }
+            )?
+        }
+    };
+}
+
+#[cfg(test)]
+mod tests;

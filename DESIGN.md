@@ -16,7 +16,7 @@ struct Job {
     name: String,
     tasks: Vec<Task>,
     state: JobState,
-    dependencies: Vec<JobId>,
+    depends_on: Vec<JobId>,
     queue: Option<QueueId>,
     runner_selector: RunnerSelector
 }
@@ -32,7 +32,7 @@ struct Task {
     name: String,
     env_vars: HashMap<String, String>,
     cmds: Vec<String>,
-    dependencies: Vec<TaskId>
+    depends_on: Vec<TaskId>
     state: TaskState,
 }
 ```
