@@ -4,6 +4,25 @@
 #[doc(hidden)]
 pub use miette as __miette;
 
+pub mod actor;
 pub mod codes;
+pub mod derive;
+pub mod event;
+pub mod ids;
+pub mod job;
+pub mod log;
+pub mod object;
+pub mod runner;
+pub mod selector;
+pub mod task;
 
+pub use actor::{Actor, RunnerCreator};
 pub use codes::{Code, Coded};
+pub use event::Event;
+pub use ids::{JobId, QueueId, RunnerId, TaskKey};
+pub use job::{Job, JobDerived, JobFailure, JobState, JobStateKind, TaskCounts};
+pub use log::LogStream;
+pub use object::{DeriveCtx, Object, ObjectType, Spec};
+pub use runner::{Runner, RunnerDerived};
+pub use selector::RunnerSelector;
+pub use task::{Task, TaskFailure, TaskState, TaskStateKind};
