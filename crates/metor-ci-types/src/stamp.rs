@@ -52,6 +52,18 @@ fn stamp_task_state(old: &TaskState, new: &mut TaskState, now: DateTime<Utc>) {
         *new = old.clone();
     } else {
         *new = task_times(new.clone(), now);
+        set_task_started(new, old.started_at());
+    }
+}
+
+/// A finished task keeps the `started_at` of the run it finished (server-side, like every timestamp).
+fn set_task_started(s: &mut TaskState, started: Option<DateTime<Utc>>) {
+    match s {
+        TaskState::Succeeded { started_at, .. }
+        | TaskState::Failed { started_at, .. }
+        | TaskState::Cancelled { started_at, .. }
+        | TaskState::Skipped { started_at, .. } => *started_at = started,
+        TaskState::Pending | TaskState::Running { .. } => {}
     }
 }
 
@@ -73,7 +85,9 @@ fn job_times(mut s: JobState, t: DateTime<Utc>) -> JobState {
     s
 }
 
+/// Sets every timestamp to `t` (clearing a finished state's `started_at`, which is server-owned).
 fn task_times(mut s: TaskState, t: DateTime<Utc>) -> TaskState {
+    set_task_started(&mut s, None);
     match &mut s {
         TaskState::Pending => {}
         TaskState::Running { started_at: at }
@@ -83,8 +97,12 @@ fn task_times(mut s: TaskState, t: DateTime<Utc>) -> TaskState {
         | TaskState::Failed {
             finished_at: at, ..
         }
-        | TaskState::Cancelled { finished_at: at }
-        | TaskState::Skipped { finished_at: at } => *at = t,
+        | TaskState::Cancelled {
+            finished_at: at, ..
+        }
+        | TaskState::Skipped {
+            finished_at: at, ..
+        } => *at = t,
     }
     s
 }

@@ -45,7 +45,13 @@ pub fn apply_readiness(job: &mut Job, r: Readiness, now: DateTime<Utc>) -> bool 
         (JobState::Pending, Readiness::Blocked) => job.state = JobState::Blocked,
         (JobState::Blocked | JobState::Pending, Readiness::Skip) => {
             job.state = JobState::Skipped { finished_at: now };
-            set_pending_tasks(&mut job.tasks, TaskState::Skipped { finished_at: now });
+            set_pending_tasks(
+                &mut job.tasks,
+                TaskState::Skipped {
+                    started_at: None,
+                    finished_at: now,
+                },
+            );
         }
         _ => return false,
     }
@@ -67,7 +73,10 @@ pub fn task_skip_cascade(tasks: &mut [Task], now: DateTime<Utc>) -> Vec<TaskKey>
                 .is_some_and(|t| t.dep_outcome() == DepOutcome::Poisoned)
         });
         if poisoned {
-            tasks[i].state = TaskState::Skipped { finished_at: now };
+            tasks[i].state = TaskState::Skipped {
+                started_at: None,
+                finished_at: now,
+            };
             skipped.push(tasks[i].id.clone());
         }
     }
@@ -140,12 +149,16 @@ pub fn finalize_lost_job(job: &mut Job, now: DateTime<Utc>) -> bool {
     }
     for t in &mut job.tasks {
         t.state = match t.state {
-            TaskState::Running { .. } => TaskState::Failed {
+            TaskState::Running { started_at } => TaskState::Failed {
                 reason: TaskFailure::RunnerLost,
+                started_at: Some(started_at),
                 finished_at: now,
                 artifacts: vec![],
             },
-            TaskState::Pending => TaskState::Skipped { finished_at: now },
+            TaskState::Pending => TaskState::Skipped {
+                started_at: None,
+                finished_at: now,
+            },
             _ => continue,
         };
     }
@@ -164,9 +177,13 @@ pub struct Reconciled {
 /// job, finalizes an abandoned job, skip-cascades tasks, and derives the job result.
 pub fn reconcile_job(job: &mut Job, now: DateTime<Utc>) -> Reconciled {
     match job.state {
-        JobState::Cancelled { .. } => {
-            set_pending_tasks(&mut job.tasks, TaskState::Cancelled { finished_at: now })
-        }
+        JobState::Cancelled { .. } => set_pending_tasks(
+            &mut job.tasks,
+            TaskState::Cancelled {
+                started_at: None,
+                finished_at: now,
+            },
+        ),
         JobState::Failed {
             reason: JobFailure::RunnerLost,
             ..

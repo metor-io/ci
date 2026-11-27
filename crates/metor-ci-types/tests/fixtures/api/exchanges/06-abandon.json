@@ -413,7 +413,8 @@
                 "kind": "runner_lost"
               },
               "finished_at": "$timestamp",
-              "artifacts": []
+              "artifacts": [],
+              "started_at": "$timestamp"
             }
           },
           {
@@ -430,7 +431,8 @@
             ],
             "state": {
               "state": "skipped",
-              "finished_at": "$timestamp"
+              "finished_at": "$timestamp",
+              "started_at": null
             }
           }
         ],
@@ -492,7 +494,8 @@
             ],
             "state": {
               "state": "skipped",
-              "finished_at": "$timestamp"
+              "finished_at": "$timestamp",
+              "started_at": null
             }
           }
         ],

@@ -194,8 +194,9 @@ impl Render for JobView {
         writeln!(w)?;
         let mut t = p.table(&["TASK", "STATE", "DURATION", "DEPENDS"]);
         for task in &j.spec.tasks {
-            let dur = match &task.state {
-                TaskState::Running { started_at } => style::duration(p.now - *started_at),
+            let dur = match (task.state.started_at(), task.state.finished_at()) {
+                (Some(s), Some(f)) => style::duration(f - s),
+                (Some(s), None) => style::duration(p.now - s),
                 _ => "—".into(),
             };
             let deps: Vec<_> = task.depends_on.iter().map(|d| d.as_str()).collect();

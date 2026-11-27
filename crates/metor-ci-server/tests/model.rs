@@ -363,6 +363,7 @@ async fn db_cancel_running_via_cancelling_then_derived(pool: PgPool) {
     let done = update_job(&db, Actor::Runner(r.id), &job, |j| {
         for t in &mut j.tasks {
             t.state = TaskState::Cancelled {
+                started_at: None,
                 finished_at: Default::default(),
             };
         }
@@ -432,6 +433,7 @@ async fn db_runner_self_fail_runner_error(pool: PgPool) {
     .await
     .unwrap();
     let err = TaskState::Failed {
+        started_at: None,
         reason: TaskFailure::RunnerError {
             code: "MCI-4001".into(),
             message: "clone".into(),
@@ -616,4 +618,18 @@ async fn db_list_order_filters_pagination(pool: PgPool) {
             .items
             .is_empty()
     );
+}
+
+#[sqlx::test(migrations = false)]
+async fn db_finished_tasks_keep_started_at(pool: PgPool) {
+    let db = db(pool).await;
+    let r = new_runner(&db, "box").await;
+    let done = run_job(&db, &new_job(&db, &[]).await, r.id, succeeded()).await;
+    for t in &done.spec.tasks {
+        let (s, f) = (
+            t.state.started_at().expect("ran"),
+            t.state.finished_at().expect("finished"),
+        );
+        assert!(s <= f && s.timestamp() > 0, "{t:?}");
+    }
 }

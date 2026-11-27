@@ -83,6 +83,7 @@ fn claimed(r: RunnerId) -> JobState {
 
 fn done(finished_at: DateTime<Utc>) -> TaskState {
     TaskState::Succeeded {
+        started_at: None,
         finished_at,
         artifacts: vec![],
     }
@@ -90,6 +91,7 @@ fn done(finished_at: DateTime<Utc>) -> TaskState {
 
 fn failed(reason: TaskFailure) -> TaskState {
     TaskState::Failed {
+        started_at: None,
         reason,
         finished_at: earlier(),
         artifacts: vec![],
@@ -719,6 +721,7 @@ fn task_setup_failure() {
 fn task_cancel_only_while_cancelling() {
     let cancel = |j: &mut Job| {
         j.tasks[0].state = TaskState::Cancelled {
+            started_at: None,
             finished_at: earlier(),
         }
     };
@@ -745,6 +748,7 @@ fn task_skip_is_server_only() {
     let old = with_state(two_tasks(), running(R));
     let skip = |j: &mut Job| {
         j.tasks[1].state = TaskState::Skipped {
+            started_at: None,
             finished_at: earlier(),
         }
     };
@@ -914,11 +918,11 @@ fn apply_readiness_transitions() {
     assert!(!apply_readiness(&mut j, Readiness::Ready, now()));
     assert!(apply_readiness(&mut j, Readiness::Skip, now()));
     assert_eq!(j.state, JobState::Skipped { finished_at: now() });
-    assert!(
-        j.tasks
-            .iter()
-            .all(|t| t.state == TaskState::Skipped { finished_at: now() })
-    );
+    assert!(j.tasks.iter().all(|t| t.state
+        == TaskState::Skipped {
+            started_at: None,
+            finished_at: now()
+        }));
 }
 
 #[test]
@@ -955,6 +959,7 @@ fn result_runner_error_only_when_all() {
     });
     j.tasks[0].state = rerr.clone();
     j.tasks[1].state = TaskState::Skipped {
+        started_at: None,
         finished_at: earlier(),
     };
     assert!(matches!(
@@ -979,6 +984,7 @@ fn result_failed_beats_cancelled() {
     let mut j = two_tasks().with(cancelling(R));
     j.tasks[0].state = failed(TaskFailure::ExitCode { code: 1 });
     j.tasks[1].state = TaskState::Cancelled {
+        started_at: None,
         finished_at: earlier(),
     };
     assert!(matches!(
@@ -1019,7 +1025,13 @@ fn reconcile_abandon_finalizes() {
             ..
         }
     ));
-    assert_eq!(j.tasks[1].state, TaskState::Skipped { finished_at: now() });
+    assert_eq!(
+        j.tasks[1].state,
+        TaskState::Skipped {
+            started_at: None,
+            finished_at: now()
+        }
+    );
 }
 
 #[test]
@@ -1083,4 +1095,53 @@ impl WithState for Job {
         self.state = state;
         self
     }
+}
+
+#[test]
+fn finished_task_keeps_server_started_at() {
+    let mut spec = two_tasks();
+    spec.tasks[0].state = TaskState::Running {
+        started_at: earlier(),
+    };
+    let old = with_state(spec, running(R));
+    let bogus: DateTime<Utc> = "2000-01-01T00:00:00Z".parse().unwrap();
+    let mut new = old.spec.clone();
+    new.tasks[0].state = TaskState::Succeeded {
+        started_at: Some(bogus),
+        finished_at: bogus,
+        artifacts: vec![],
+    };
+    stamp_job_update(&old.spec, &mut new, now());
+    assert_eq!(
+        new.tasks[0].state,
+        TaskState::Succeeded {
+            started_at: Some(earlier()),
+            finished_at: now(),
+            artifacts: vec![]
+        }
+    );
+    assert_eq!(
+        validate_job_update(&old, &old.name, &new, &Actor::Runner(R)),
+        Ok(JobUpdate::Change)
+    );
+
+    let mut never_ran = old.spec.clone();
+    never_ran.tasks[1].state = failed(TaskFailure::RunnerError {
+        code: "MCI-4001".into(),
+        message: "x".into(),
+    });
+    stamp_job_update(&old.spec, &mut never_ran, now());
+    assert_eq!(
+        never_ran.tasks[1].state.started_at(),
+        None,
+        "a client-sent started_at is dropped"
+    );
+
+    let mut lost = old.spec.clone();
+    finalize_lost_job(&mut lost, now());
+    assert_eq!(
+        lost.tasks[0].state.started_at(),
+        Some(earlier()),
+        "runner_lost keeps when it started"
+    );
 }

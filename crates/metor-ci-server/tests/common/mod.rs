@@ -103,6 +103,7 @@ pub async fn run_job(
 
 pub fn succeeded() -> TaskState {
     TaskState::Succeeded {
+        started_at: None,
         finished_at: Default::default(),
         artifacts: vec![],
     }
@@ -110,6 +111,7 @@ pub fn succeeded() -> TaskState {
 
 pub fn failed() -> TaskState {
     TaskState::Failed {
+        started_at: None,
         reason: TaskFailure::ExitCode { code: 1 },
         finished_at: Default::default(),
         artifacts: vec![],

@@ -14,7 +14,7 @@ expression: "all_formats(&view, 100)"
   started        3m ago
 
  TASK   STATE        DURATION  DEPENDS
- build  ✓ succeeded  —         —
+ build  ✓ succeeded  1m 5s     —
  test   ● running    1m 35s    build
  lint   ○ pending    —         build
 --- pretty+ansi ---
@@ -29,13 +29,13 @@ expression: "all_formats(&view, 100)"
   [38;2;108;108;108mstarted      [0m  3m ago
 
  [38;2;255;95;175mTASK[0m   [38;2;255;95;175mSTATE[0m        [38;2;255;95;175mDURATION[0m  [38;2;255;95;175mDEPENDS[0m
- [35mbuild[0m  [32m✓ succeeded[0m  —         [2m—[0m
+ [35mbuild[0m  [32m✓ succeeded[0m  1m 5s     [2m—[0m
  [32mtest[0m   [34;1m● running[0m    1m 35s    build
  [34mlint[0m   [33m○ pending[0m    —         build
 --- raw ---
 7	running	test	1	2026-11-18T10:59:40Z
-7/build	succeeded	-	-	2026-11-18T11:05:00Z
+7/build	succeeded	-	2026-11-18T11:03:55Z	2026-11-18T11:05:00Z
 7/test	running	-	2026-11-18T11:05:05Z	-
 7/lint	pending	-	-	-
 --- json ---
-{"id":7,"name":"test","version":70,"created_at":"2026-11-18T10:59:40Z","updated_at":"2026-11-18T11:03:10Z","derived":{"task_counts":{"pending":1,"running":1,"succeeded":1,"failed":0,"cancelled":0,"skipped":0}},"tasks":[{"id":"build","name":null,"env_vars":{},"cmds":["./build.sh"],"depends_on":[],"timeout_secs":null,"allow_failure":false,"state":{"state":"succeeded","finished_at":"2026-11-18T11:05:00Z","artifacts":[]}},{"id":"test","name":null,"env_vars":{},"cmds":["./test.sh"],"depends_on":["build"],"timeout_secs":null,"allow_failure":false,"state":{"state":"running","started_at":"2026-11-18T11:05:05Z"}},{"id":"lint","name":null,"env_vars":{},"cmds":["./lint.sh"],"depends_on":["build"],"timeout_secs":null,"allow_failure":false,"state":{"state":"pending"}}],"state":{"state":"running","runner_id":1,"started_at":"2026-11-18T11:03:20Z"},"depends_on":[],"parent":1,"queue":null,"runner_selector":{"kind":"all","selectors":[{"kind":"exact","key":"os","value":"linux"},{"kind":"any","selectors":[{"kind":"contains","key":"tags","value":"gpu"},{"kind":"exact","key":"core_count","value":8}]}]},"allow_failure":false}
+{"id":7,"name":"test","version":70,"created_at":"2026-11-18T10:59:40Z","updated_at":"2026-11-18T11:03:10Z","derived":{"task_counts":{"pending":1,"running":1,"succeeded":1,"failed":0,"cancelled":0,"skipped":0}},"tasks":[{"id":"build","name":null,"env_vars":{},"cmds":["./build.sh"],"depends_on":[],"timeout_secs":null,"allow_failure":false,"state":{"state":"succeeded","started_at":"2026-11-18T11:03:55Z","finished_at":"2026-11-18T11:05:00Z","artifacts":[]}},{"id":"test","name":null,"env_vars":{},"cmds":["./test.sh"],"depends_on":["build"],"timeout_secs":null,"allow_failure":false,"state":{"state":"running","started_at":"2026-11-18T11:05:05Z"}},{"id":"lint","name":null,"env_vars":{},"cmds":["./lint.sh"],"depends_on":["build"],"timeout_secs":null,"allow_failure":false,"state":{"state":"pending"}}],"state":{"state":"running","runner_id":1,"started_at":"2026-11-18T11:03:20Z"},"depends_on":[],"parent":1,"queue":null,"runner_selector":{"kind":"all","selectors":[{"kind":"exact","key":"os","value":"linux"},{"kind":"any","selectors":[{"kind":"contains","key":"tags","value":"gpu"},{"kind":"exact","key":"core_count","value":8}]}]},"allow_failure":false}

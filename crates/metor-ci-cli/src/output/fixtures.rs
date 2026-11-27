@@ -85,6 +85,7 @@ pub fn jobs() -> Vec<Object<Job>> {
         vec![task(
             "t",
             TaskState::Failed {
+                started_at: Some(fin(95)),
                 reason: TaskFailure::Signal { signal: 9 },
                 finished_at: fin(30),
                 artifacts: vec![],
@@ -112,6 +113,7 @@ pub fn jobs() -> Vec<Object<Job>> {
                 task(
                     "build",
                     TaskState::Succeeded {
+                        started_at: Some(fin(165)),
                         finished_at: fin(100),
                         artifacts: vec![],
                     },
@@ -160,6 +162,7 @@ pub fn jobs() -> Vec<Object<Job>> {
             vec![task(
                 "a",
                 TaskState::Succeeded {
+                    started_at: Some(fin(4250)),
                     finished_at: fin(4000),
                     artifacts: vec![],
                 },
@@ -177,6 +180,7 @@ pub fn jobs() -> Vec<Object<Job>> {
                 task(
                     "exit",
                     TaskState::Failed {
+                        started_at: Some(fin(3790)),
                         reason: TaskFailure::ExitCode { code: 101 },
                         finished_at: fin(3700),
                         artifacts: vec![],
@@ -186,6 +190,7 @@ pub fn jobs() -> Vec<Object<Job>> {
                 task(
                     "slow",
                     TaskState::Failed {
+                        started_at: Some(fin(4300)),
                         reason: TaskFailure::Timeout,
                         finished_at: fin(3700),
                         artifacts: vec![],
@@ -195,6 +200,7 @@ pub fn jobs() -> Vec<Object<Job>> {
                 task(
                     "lost",
                     TaskState::Failed {
+                        started_at: Some(fin(3720)),
                         reason: TaskFailure::RunnerLost,
                         finished_at: fin(3600),
                         artifacts: vec![],
@@ -204,6 +210,7 @@ pub fn jobs() -> Vec<Object<Job>> {
                 task(
                     "err",
                     TaskState::Failed {
+                        started_at: None,
                         reason: TaskFailure::RunnerError {
                             code: "MCI-4002".into(),
                             message: "spawn failed".into(),
@@ -216,6 +223,7 @@ pub fn jobs() -> Vec<Object<Job>> {
                 task(
                     "skip",
                     TaskState::Skipped {
+                        started_at: None,
                         finished_at: fin(3600),
                     },
                     &["exit"],
@@ -223,6 +231,7 @@ pub fn jobs() -> Vec<Object<Job>> {
                 task(
                     "stop",
                     TaskState::Cancelled {
+                        started_at: None,
                         finished_at: fin(3600),
                     },
                     &[],
@@ -240,6 +249,7 @@ pub fn jobs() -> Vec<Object<Job>> {
             vec![task(
                 "a",
                 TaskState::Skipped {
+                    started_at: None,
                     finished_at: fin(90000),
                 },
                 &[],
@@ -254,6 +264,7 @@ pub fn jobs() -> Vec<Object<Job>> {
             vec![task(
                 "a",
                 TaskState::Cancelled {
+                    started_at: None,
                     finished_at: fin(10),
                 },
                 &[],
@@ -268,6 +279,7 @@ pub fn jobs() -> Vec<Object<Job>> {
             vec![task(
                 "a",
                 TaskState::Skipped {
+                    started_at: None,
                     finished_at: fin(10),
                 },
                 &[],

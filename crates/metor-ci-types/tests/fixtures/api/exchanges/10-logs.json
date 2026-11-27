@@ -580,7 +580,8 @@
             "state": {
               "state": "succeeded",
               "finished_at": "$timestamp",
-              "artifacts": []
+              "artifacts": [],
+              "started_at": "$timestamp"
             }
           },
           {

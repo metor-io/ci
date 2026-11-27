@@ -36,6 +36,9 @@ pub enum TaskState {
         started_at: DateTime<Utc>,
     },
     Succeeded {
+        /// When the task started running; `None` if it never ran.
+        #[serde(default)]
+        started_at: Option<DateTime<Utc>>,
         #[serde(default)]
         finished_at: DateTime<Utc>,
         #[serde(default)]
@@ -43,16 +46,25 @@ pub enum TaskState {
     },
     Failed {
         reason: TaskFailure,
+        /// When the task started running; `None` if it never ran (e.g. a setup failure).
+        #[serde(default)]
+        started_at: Option<DateTime<Utc>>,
         #[serde(default)]
         finished_at: DateTime<Utc>,
         #[serde(default)]
         artifacts: Vec<serde_json::Value>,
     },
     Cancelled {
+        /// When the task started running; `None` if it never ran.
+        #[serde(default)]
+        started_at: Option<DateTime<Utc>>,
         #[serde(default)]
         finished_at: DateTime<Utc>,
     },
     Skipped {
+        /// When the task started running; `None` if it never ran.
+        #[serde(default)]
+        started_at: Option<DateTime<Utc>>,
         #[serde(default)]
         finished_at: DateTime<Utc>,
     },
@@ -85,6 +97,29 @@ state_kind! {
 }
 
 impl TaskState {
+    /// When the task started running, if it has.
+    pub fn started_at(&self) -> Option<DateTime<Utc>> {
+        match self {
+            Self::Pending => None,
+            Self::Running { started_at } => Some(*started_at),
+            Self::Succeeded { started_at, .. }
+            | Self::Failed { started_at, .. }
+            | Self::Cancelled { started_at, .. }
+            | Self::Skipped { started_at, .. } => *started_at,
+        }
+    }
+
+    /// When the task finished, if it has.
+    pub fn finished_at(&self) -> Option<DateTime<Utc>> {
+        match self {
+            Self::Pending | Self::Running { .. } => None,
+            Self::Succeeded { finished_at, .. }
+            | Self::Failed { finished_at, .. }
+            | Self::Cancelled { finished_at, .. }
+            | Self::Skipped { finished_at, .. } => Some(*finished_at),
+        }
+    }
+
     pub fn kind(&self) -> TaskStateKind {
         match self {
             Self::Pending => TaskStateKind::Pending,

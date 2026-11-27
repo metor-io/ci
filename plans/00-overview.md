@@ -302,6 +302,7 @@ tasks running inside a job reach the API.
 | D59 | create | Job `name` defaults to the constant `"job"` (names are display-only, D19). When a job token creates a job, the server fills `parent` **before** validation. At most 500 tasks per job. |
 | D60 | names | `watch` is a reserved name for runners (and other addressable types). |
 | D61 | D52 | The horizon probe uses a **freshly assigned xid** (`pg_current_xact_id()` in its own autocommit statement), not `pg_snapshot_xmax`. xmax is latest-completed + 1, so it can equal a still-open writer's xid. Verified against Postgres 17: with writer 1722 open, the snapshot read `1722:1722:`. Plan 03 §7.1 has the corrected algorithm. |
+| D62 | task states | Finished task states (`succeeded`, `failed`, `cancelled`, `skipped`) carry `started_at: Option<DateTime>`. The server stamps it, copying it from the preceding `running` state, so it is `null` for a task that never ran. Clients can show durations. |
 
 The type sketches and the transition table near the top of this file are superseded by D25–D60 wherever they conflict. That includes If-Match (now D33), the "job role" (now D30) and the cancel forms (now D51).
 

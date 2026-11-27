@@ -387,7 +387,8 @@
                 "kind": "runner_error",
                 "code": "MCI-4002",
                 "message": "spawn bash: No such file or directory (os error 2)"
-              }
+              },
+              "started_at": null
             }
           },
           {
@@ -450,7 +451,8 @@
                 "message": "spawn bash: No such file or directory (os error 2)"
               },
               "finished_at": "$timestamp",
-              "artifacts": []
+              "artifacts": [],
+              "started_at": null
             }
           },
           {
@@ -467,7 +469,8 @@
             ],
             "state": {
               "state": "skipped",
-              "finished_at": "$timestamp"
+              "finished_at": "$timestamp",
+              "started_at": null
             }
           }
         ],
@@ -538,7 +541,8 @@
                 "message": "spawn bash: No such file or directory (os error 2)"
               },
               "finished_at": "$timestamp",
-              "artifacts": []
+              "artifacts": [],
+              "started_at": null
             }
           },
           {
@@ -555,7 +559,8 @@
             ],
             "state": {
               "state": "skipped",
-              "finished_at": "$timestamp"
+              "finished_at": "$timestamp",
+              "started_at": null
             }
           }
         ],

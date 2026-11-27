@@ -359,6 +359,7 @@ mod tests {
             ]
         );
         let done = TaskState::Failed {
+            started_at: None,
             reason: TaskFailure::ExitCode { code: 101 },
             finished_at: at(112),
             artifacts: vec![],

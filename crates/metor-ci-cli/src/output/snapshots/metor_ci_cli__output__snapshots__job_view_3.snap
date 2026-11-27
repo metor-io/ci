@@ -14,9 +14,9 @@ expression: "all_formats(&view, 100)"
   finished       1h ago
 
  TASK  STATE                                           DURATION  DEPENDS
- exit  ✗ failed (exit 101)                             —         —
- slow  ✗ failed (timeout)                              —         —
- lost  ✗ failed (runner lost)                          —         —
+ exit  ✗ failed (exit 101)                             1m 30s    —
+ slow  ✗ failed (timeout)                              10m 0s    —
+ lost  ✗ failed (runner lost)                          2m 0s     —
  err   ✗ failed (runner error: MCI-4002 spawn failed)  —         —
  skip  ↷ skipped                                       —         exit
  stop  ⊘ cancelled                                     —         —
@@ -32,19 +32,19 @@ expression: "all_formats(&view, 100)"
   [38;2;108;108;108mfinished     [0m  1h ago
 
  [38;2;255;95;175mTASK[0m  [38;2;255;95;175mSTATE[0m                                           [38;2;255;95;175mDURATION[0m  [38;2;255;95;175mDEPENDS[0m
- [91mexit[0m  [31;1m✗ failed (exit 101)[0m                             —         [2m—[0m
- [34mslow[0m  [31;1m✗ failed (timeout)[0m                              —         [2m—[0m
- [35mlost[0m  [31;1m✗ failed (runner lost)[0m                          —         [2m—[0m
+ [91mexit[0m  [31;1m✗ failed (exit 101)[0m                             1m 30s    [2m—[0m
+ [34mslow[0m  [31;1m✗ failed (timeout)[0m                              10m 0s    [2m—[0m
+ [35mlost[0m  [31;1m✗ failed (runner lost)[0m                          2m 0s     [2m—[0m
  [36merr[0m   [31;1m✗ failed (runner error: MCI-4002 spawn failed)[0m  —         [2m—[0m
  [34mskip[0m  [2m↷ skipped[0m                                       —         exit
  [32mstop[0m  [2m⊘ cancelled[0m                                     —         [2m—[0m
 --- raw ---
 3	failed	bench	-	2026-11-18T11:03:40Z
-3/exit	failed	exit 101	-	2026-11-18T10:05:00Z
-3/slow	failed	timeout	-	2026-11-18T10:05:00Z
-3/lost	failed	runner lost	-	2026-11-18T10:06:40Z
+3/exit	failed	exit 101	2026-11-18T10:03:30Z	2026-11-18T10:05:00Z
+3/slow	failed	timeout	2026-11-18T09:55:00Z	2026-11-18T10:05:00Z
+3/lost	failed	runner lost	2026-11-18T10:04:40Z	2026-11-18T10:06:40Z
 3/err	failed	runner error: MCI-4002 spawn failed	-	2026-11-18T10:06:40Z
 3/skip	skipped	-	-	2026-11-18T10:06:40Z
 3/stop	cancelled	-	-	2026-11-18T10:06:40Z
 --- json ---
-{"id":3,"name":"bench","version":30,"created_at":"2026-11-18T11:03:40Z","updated_at":"2026-11-18T11:05:10Z","derived":{"task_counts":{"pending":0,"running":0,"succeeded":0,"failed":4,"cancelled":1,"skipped":1}},"tasks":[{"id":"exit","name":null,"env_vars":{},"cmds":["./exit.sh"],"depends_on":[],"timeout_secs":null,"allow_failure":false,"state":{"state":"failed","reason":{"kind":"exit_code","code":101},"finished_at":"2026-11-18T10:05:00Z","artifacts":[]}},{"id":"slow","name":null,"env_vars":{},"cmds":["./slow.sh"],"depends_on":[],"timeout_secs":null,"allow_failure":false,"state":{"state":"failed","reason":{"kind":"timeout"},"finished_at":"2026-11-18T10:05:00Z","artifacts":[]}},{"id":"lost","name":null,"env_vars":{},"cmds":["./lost.sh"],"depends_on":[],"timeout_secs":null,"allow_failure":false,"state":{"state":"failed","reason":{"kind":"runner_lost"},"finished_at":"2026-11-18T10:06:40Z","artifacts":[]}},{"id":"err","name":null,"env_vars":{},"cmds":["./err.sh"],"depends_on":[],"timeout_secs":null,"allow_failure":false,"state":{"state":"failed","reason":{"kind":"runner_error","code":"MCI-4002","message":"spawn failed"},"finished_at":"2026-11-18T10:06:40Z","artifacts":[]}},{"id":"skip","name":null,"env_vars":{},"cmds":["./skip.sh"],"depends_on":["exit"],"timeout_secs":null,"allow_failure":false,"state":{"state":"skipped","finished_at":"2026-11-18T10:06:40Z"}},{"id":"stop","name":null,"env_vars":{},"cmds":["./stop.sh"],"depends_on":[],"timeout_secs":null,"allow_failure":false,"state":{"state":"cancelled","finished_at":"2026-11-18T10:06:40Z"}}],"state":{"state":"failed","reason":{"kind":"runner_lost"},"finished_at":"2026-11-18T10:06:40Z"},"depends_on":[],"parent":1,"queue":null,"runner_selector":{"kind":"all","selectors":[]},"allow_failure":false}
+{"id":3,"name":"bench","version":30,"created_at":"2026-11-18T11:03:40Z","updated_at":"2026-11-18T11:05:10Z","derived":{"task_counts":{"pending":0,"running":0,"succeeded":0,"failed":4,"cancelled":1,"skipped":1}},"tasks":[{"id":"exit","name":null,"env_vars":{},"cmds":["./exit.sh"],"depends_on":[],"timeout_secs":null,"allow_failure":false,"state":{"state":"failed","reason":{"kind":"exit_code","code":101},"started_at":"2026-11-18T10:03:30Z","finished_at":"2026-11-18T10:05:00Z","artifacts":[]}},{"id":"slow","name":null,"env_vars":{},"cmds":["./slow.sh"],"depends_on":[],"timeout_secs":null,"allow_failure":false,"state":{"state":"failed","reason":{"kind":"timeout"},"started_at":"2026-11-18T09:55:00Z","finished_at":"2026-11-18T10:05:00Z","artifacts":[]}},{"id":"lost","name":null,"env_vars":{},"cmds":["./lost.sh"],"depends_on":[],"timeout_secs":null,"allow_failure":false,"state":{"state":"failed","reason":{"kind":"runner_lost"},"started_at":"2026-11-18T10:04:40Z","finished_at":"2026-11-18T10:06:40Z","artifacts":[]}},{"id":"err","name":null,"env_vars":{},"cmds":["./err.sh"],"depends_on":[],"timeout_secs":null,"allow_failure":false,"state":{"state":"failed","reason":{"kind":"runner_error","code":"MCI-4002","message":"spawn failed"},"started_at":null,"finished_at":"2026-11-18T10:06:40Z","artifacts":[]}},{"id":"skip","name":null,"env_vars":{},"cmds":["./skip.sh"],"depends_on":["exit"],"timeout_secs":null,"allow_failure":false,"state":{"state":"skipped","started_at":null,"finished_at":"2026-11-18T10:06:40Z"}},{"id":"stop","name":null,"env_vars":{},"cmds":["./stop.sh"],"depends_on":[],"timeout_secs":null,"allow_failure":false,"state":{"state":"cancelled","started_at":null,"finished_at":"2026-11-18T10:06:40Z"}}],"state":{"state":"failed","reason":{"kind":"runner_lost"},"finished_at":"2026-11-18T10:06:40Z"},"depends_on":[],"parent":1,"queue":null,"runner_selector":{"kind":"all","selectors":[]},"allow_failure":false}

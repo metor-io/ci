@@ -213,11 +213,13 @@ impl FakeRunner {
             for t in &mut j.spec.tasks {
                 t.state = if exit == 0 {
                     TaskState::Succeeded {
+                        started_at: None,
                         finished_at: t0,
                         artifacts: vec![],
                     }
                 } else {
                     TaskState::Failed {
+                        started_at: None,
                         reason: TaskFailure::ExitCode { code: exit },
                         finished_at: t0,
                         artifacts: vec![],

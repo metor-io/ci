@@ -100,6 +100,7 @@ fn every_state_variant_golden() {
         assert_eq!(serde_json::to_value(&state).unwrap(), want);
     }
     let failed = TaskState::Failed {
+        started_at: None,
         reason: TaskFailure::RunnerError {
             code: "MCI-4002".into(),
             message: "spawn".into(),
@@ -109,7 +110,7 @@ fn every_state_variant_golden() {
     };
     assert_eq!(
         serde_json::to_value(&failed).unwrap(),
-        json!({"state": "failed", "reason": {"kind": "runner_error", "code": "MCI-4002", "message": "spawn"},
+        json!({"state": "failed", "reason": {"kind": "runner_error", "code": "MCI-4002", "message": "spawn"}, "started_at": null,
                "finished_at": "2026-01-01T00:00:00Z", "artifacts": []})
     );
     assert_eq!(

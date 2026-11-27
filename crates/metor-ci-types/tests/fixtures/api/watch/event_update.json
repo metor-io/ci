@@ -33,7 +33,8 @@
           "state": {
             "state": "succeeded",
             "finished_at": "2026-11-26T22:00:41Z",
-            "artifacts": []
+            "artifacts": [],
+            "started_at": "2026-11-26T22:00:21Z"
           }
         },
         {

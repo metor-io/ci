@@ -150,14 +150,7 @@ pub fn ts(t: DateTime<Utc>) -> String {
 
 /// When a task started and finished, if known.
 pub fn task_times(s: &TaskState) -> (Option<DateTime<Utc>>, Option<DateTime<Utc>>) {
-    match s {
-        TaskState::Pending => (None, None),
-        TaskState::Running { started_at } => (Some(*started_at), None),
-        TaskState::Succeeded { finished_at, .. }
-        | TaskState::Failed { finished_at, .. }
-        | TaskState::Cancelled { finished_at }
-        | TaskState::Skipped { finished_at } => (None, Some(*finished_at)),
-    }
+    (s.started_at(), s.finished_at())
 }
 
 /// When the job started running (or was claimed) and finished, if known.
