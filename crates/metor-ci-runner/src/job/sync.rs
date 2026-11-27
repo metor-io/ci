@@ -4,7 +4,6 @@
 //! ops go out together in one PUT; at most one PUT is in flight.
 
 use std::collections::{HashSet, VecDeque};
-use std::time::Duration;
 
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
@@ -242,7 +241,7 @@ async fn put_batch<C: ControlPlane>(
     ops: Vec<Op>,
     me: RunnerId,
 ) -> Result<Applied, ClientError> {
-    let mut backoff = Backoff::new(Duration::from_millis(250), Duration::from_secs(30));
+    let mut backoff = Backoff::default();
     loop {
         let mut obj = base.clone();
         let changed: Vec<Option<Vec<TaskKey>>> =
@@ -286,6 +285,7 @@ async fn put_batch<C: ControlPlane>(
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::Ordering;
+    use std::time::Duration;
 
     use metor_ci_types::{Actor, TaskStateKind};
 

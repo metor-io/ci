@@ -2,7 +2,6 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
 
 use futures_util::StreamExt;
 use metor_ci_types::api::JobFilter;
@@ -64,7 +63,7 @@ pub(crate) async fn run<C: ControlPlane>(
         runner_id: Some(me),
         ..Default::default()
     };
-    let mut backoff = Backoff::new(Duration::from_millis(250), Duration::from_secs(30));
+    let mut backoff = Backoff::default();
     loop {
         let mut watch = cp.watch_jobs(filter.clone(), Some(since));
         loop {

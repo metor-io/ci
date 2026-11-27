@@ -1,4 +1,5 @@
-//! Job acquisition (plan 05 §4.2–4.3): pending candidates oldest first, jitter, claim (D9, D44.8).
+//! Job acquisition (plan 05 §4.2–4.3): the pending jobs this runner could claim, oldest first,
+//! and the claim loop with its jitter (D9, D44.8).
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -15,10 +16,12 @@ use crate::api::{Backoff, ControlPlane, JobEvents};
 use crate::metadata::Metadata;
 use crate::own_jobs::Router;
 
-/// Pending jobs this runner could claim, by id (ids follow creation order).
+/// Pending jobs whose selector matches this runner, by id. Ids follow creation order, so
+/// iteration is oldest first.
 pub(crate) struct Candidates {
     by_id: BTreeMap<JobId, Object<Job>>,
     metadata: Metadata,
+    /// Jobs whose mismatch was already logged.
     mismatched: HashSet<JobId>,
 }
 
@@ -31,11 +34,14 @@ impl Candidates {
         }
     }
 
+    /// Replaces the set with a fresh listing.
     pub(crate) fn reset(&mut self, items: Vec<Object<Job>>) {
         self.by_id.clear();
         items.into_iter().for_each(|o| self.upsert(o));
     }
 
+    /// Applies a watch event. The watch also reports jobs leaving `pending` (D26), which removes
+    /// them.
     pub(crate) fn apply(&mut self, ev: Event<Job>) {
         match ev {
             Event::Create { object, .. } | Event::Update { object, .. } => self.upsert(object),
@@ -64,6 +70,7 @@ impl Candidates {
         self.by_id.is_empty()
     }
 
+    /// The oldest candidate.
     pub(crate) fn first(&self) -> Option<&Object<Job>> {
         self.by_id.values().next()
     }
@@ -73,28 +80,31 @@ impl Candidates {
     }
 }
 
-/// A successfully claimed job, handed to the supervisor.
+/// A job this runner claimed, handed to the supervisor.
 pub(crate) struct Claimed {
     pub job: Object<Job>,
+    /// The newest version of the job, from the own-jobs watch.
     pub events: watch::Receiver<Object<Job>>,
-    /// Holds one of `max_concurrent_jobs` slots until the actor ends.
+    /// One of `max_concurrent_jobs`; released when the actor ends.
     pub permit: OwnedSemaphorePermit,
 }
 
+/// The watch stream failed or ended; the candidates must be listed again.
+struct Relist;
+
+/// Lists and watches pending jobs and claims them while slots are free.
 pub(crate) struct Acquirer<C> {
     pub cp: C,
     pub me: RunnerId,
+    /// The registered metadata, which selectors match against.
     pub metadata: Metadata,
     pub slots: Arc<Semaphore>,
+    /// Upper bound of the random delay before each claim (D44.8).
     pub jitter: Duration,
     pub router: Router,
     pub out: mpsc::Sender<Claimed>,
+    /// Stops claiming; a claim in flight still completes.
     pub stop: CancellationToken,
-}
-
-enum Step {
-    Event(Option<Result<Box<Event<Job>>, ClientError>>),
-    Slot(OwnedSemaphorePermit),
 }
 
 impl<C: ControlPlane> Acquirer<C> {
@@ -105,111 +115,103 @@ impl<C: ControlPlane> Acquirer<C> {
         }
     }
 
-    /// Lists, watches and claims until `stop`. A claim in flight always completes.
+    /// Lists, watches and claims until `stop`, re-listing with backoff whenever the watch fails.
     pub(crate) async fn run(self) {
         let mut cands = Candidates::new(self.metadata.clone());
-        let mut backoff = Backoff::new(Duration::from_millis(250), Duration::from_secs(30));
-        'relist: loop {
+        let mut backoff = Backoff::default();
+        loop {
             let listed = tokio::select! {
                 _ = self.stop.cancelled() => return,
                 res = self.cp.list_jobs(Self::filter()) => res,
             };
-            let as_of = match listed {
+            match listed {
                 Ok((items, as_of)) => {
                     cands.reset(items);
-                    as_of
+                    let watch = self.cp.watch_jobs(Self::filter(), Some(as_of));
+                    self.watch_and_claim(&mut cands, watch, &mut backoff).await;
                 }
-                Err(e) => {
-                    tracing::warn!(error = %e, "listing pending jobs failed");
-                    tokio::select! {
-                        _ = self.stop.cancelled() => return,
-                        _ = backoff.sleep() => continue 'relist,
-                    }
-                }
-            };
-            let mut watch = self.cp.watch_jobs(Self::filter(), Some(as_of));
-            loop {
-                let step = tokio::select! {
-                    biased;
-                    _ = self.stop.cancelled() => return,
-                    ev = watch.next() => Step::Event(ev.map(|r| r.map(Box::new))),
-                    permit = self.slots.clone().acquire_owned(), if !cands.is_empty() => match permit {
-                        Ok(p) => Step::Slot(p),
-                        Err(_) => return,
-                    },
-                };
-                let ok = match step {
-                    Step::Event(ev) => on_event(&mut cands, ev.map(|r| r.map(|e| *e))),
-                    Step::Slot(permit) => {
-                        let delay = Duration::from_millis(rand::random_range(
-                            0..=self.jitter.as_millis() as u64,
-                        ));
-                        self.claim(&mut cands, &mut watch, permit, delay, &mut backoff)
-                            .await
-                    }
-                };
-                if !ok {
-                    tokio::select! {
-                        _ = self.stop.cancelled() => return,
-                        _ = backoff.sleep() => continue 'relist,
-                    }
-                }
+                Err(e) => tracing::warn!(error = %e, "listing pending jobs failed"),
+            }
+            tokio::select! {
+                _ = self.stop.cancelled() => return,
+                _ = backoff.sleep() => {}
             }
         }
     }
 
-    /// Claims the oldest candidate after `delay`, unless it changed meanwhile. Returns false if
-    /// the watch needs a re-list.
-    pub(crate) async fn claim(
+    /// Applies watch events and claims whenever a slot is free and a candidate exists. Returns
+    /// on `stop`, or when the watch fails or ends.
+    async fn watch_and_claim(
+        &self,
+        cands: &mut Candidates,
+        mut watch: JobEvents,
+        backoff: &mut Backoff,
+    ) {
+        loop {
+            let step = tokio::select! {
+                biased;
+                _ = self.stop.cancelled() => return,
+                item = watch.next() => on_watch_item(cands, item),
+                Ok(permit) = self.slots.clone().acquire_owned(), if !cands.is_empty() => {
+                    let delay = Duration::from_millis(rand::random_range(
+                        0..=self.jitter.as_millis() as u64,
+                    ));
+                    self.claim(cands, &mut watch, permit, delay, backoff).await
+                }
+            };
+            if step.is_err() {
+                return;
+            }
+        }
+    }
+
+    /// Claims the oldest candidate after `delay`, unless the watch changed it meanwhile.
+    async fn claim(
         &self,
         cands: &mut Candidates,
         watch: &mut JobEvents,
         permit: OwnedSemaphorePermit,
         delay: Duration,
         backoff: &mut Backoff,
-    ) -> bool {
+    ) -> Result<(), Relist> {
         let Some(picked) = cands.first().cloned() else {
-            return true;
+            return Ok(());
         };
         let sleep = tokio::time::sleep(delay);
         tokio::pin!(sleep);
         loop {
             tokio::select! {
                 _ = &mut sleep => break,
-                _ = self.stop.cancelled() => return true,
-                ev = watch.next() => if !on_event(cands, ev) { return false },
+                _ = self.stop.cancelled() => return Ok(()),
+                item = watch.next() => on_watch_item(cands, item)?,
             }
         }
         if cands.get(picked.id).map(|o| o.version) != Some(picked.version) {
-            return true;
+            return Ok(());
         }
-        let me = self.me;
         let mut body = picked;
         body.spec.state = JobState::Claimed {
-            runner_id: me,
+            runner_id: self.me,
             claimed_at: Default::default(),
         };
-        let events = self.router.register(&body);
         let id = body.id;
+        // Registered before the PUT so that no own-jobs event for this job is missed.
+        let events = self.router.register(&body);
         match self.cp.update_job(&body).await {
-            Ok(job) if job.spec.state.owner() == Some(me) => {
+            Ok(job) if job.spec.state.owner() == Some(self.me) => {
                 cands.remove(id);
                 backoff.reset();
                 self.router.route(&job);
                 tracing::info!(job = %id, "claimed");
-                if self
-                    .out
-                    .send(Claimed {
-                        job,
-                        events,
-                        permit,
-                    })
-                    .await
-                    .is_err()
-                {
+                let claimed = Claimed {
+                    job,
+                    events,
+                    permit,
+                };
+                if self.out.send(claimed).await.is_err() {
                     tracing::error!(job = %id, "supervisor gone; job left claimed");
                 }
-                return true;
+                return Ok(());
             }
             Ok(_) => cands.remove(id),
             Err(e) if e.is_conflict() => {
@@ -220,7 +222,7 @@ impl<C: ControlPlane> Acquirer<C> {
                 tracing::warn!(job = %id, error = %e, "claim failed; retrying");
                 self.router.remove(id);
                 backoff.sleep().await;
-                return true;
+                return Ok(());
             }
             Err(e) => {
                 if e.http_status() == 422 {
@@ -230,22 +232,25 @@ impl<C: ControlPlane> Acquirer<C> {
             }
         }
         self.router.remove(id);
-        true
+        Ok(())
     }
 }
 
-/// Applies a watch item; false means re-list.
-fn on_event(cands: &mut Candidates, ev: Option<Result<Event<Job>, ClientError>>) -> bool {
-    match ev {
+/// Applies one item of the pending watch.
+fn on_watch_item(
+    cands: &mut Candidates,
+    item: Option<Result<Event<Job>, ClientError>>,
+) -> Result<(), Relist> {
+    match item {
         Some(Ok(ev)) => {
             cands.apply(ev);
-            true
+            Ok(())
         }
         Some(Err(e)) => {
             tracing::warn!(error = %e, "pending watch failed; re-listing");
-            false
+            Err(Relist)
         }
-        None => false,
+        None => Err(Relist),
     }
 }
 
@@ -405,16 +410,16 @@ mod tests {
         };
         let permit = a.slots.clone().acquire_owned().await.unwrap();
         let mut backoff = Backoff::new(Duration::from_millis(1), Duration::from_millis(1));
-        assert!(
-            a.claim(
+        let claimed = a
+            .claim(
                 &mut cands,
                 &mut watch,
                 permit,
                 Duration::from_millis(100),
-                &mut backoff
+                &mut backoff,
             )
-            .await
-        );
+            .await;
+        assert!(claimed.is_ok());
         user.await.unwrap();
         assert!(cp.lock().puts.is_empty());
         assert!(cands.is_empty());
