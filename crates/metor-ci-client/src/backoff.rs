@@ -1,3 +1,5 @@
+//! Exponential backoff with full jitter.
+
 use std::time::Duration;
 
 /// Exponential backoff with full jitter.

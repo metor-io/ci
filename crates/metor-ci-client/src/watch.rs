@@ -1,10 +1,12 @@
-use std::pin::{Pin, pin};
+//! Resuming watches: [`WatchStream`] and [`Api::list_watch`].
+
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::task::{Context, Poll};
 
 use futures_util::{Stream, StreamExt};
-use metor_ci_types::api::{Order, Ref, Resource, WatchFrame, WatchParams, routes};
+use metor_ci_types::api::{Ref, Resource, WatchFrame, WatchParams, routes};
 use metor_ci_types::{Code, Event, Object, Spec};
 use url::Url;
 
@@ -27,15 +29,13 @@ pub enum ListWatchEvent<R: Spec> {
 /// and resync errors are yielded once and end the stream.
 pub struct WatchStream<R: Spec> {
     inner: Pin<Box<dyn Stream<Item = Result<Event<R>>> + Send>>,
-    cursor: Arc<AtomicI64>,
+    cursor: Arc<Cursor>,
 }
-
-const NO_CURSOR: i64 = i64::MIN;
 
 impl<R: Spec> WatchStream<R> {
     /// The resume cursor: the last seq seen, or the initial `since`.
     pub fn seq(&self) -> Option<i64> {
-        load(&self.cursor)
+        self.cursor.get()
     }
 
     fn new(
@@ -43,17 +43,18 @@ impl<R: Spec> WatchStream<R> {
         since: Option<i64>,
         url: impl Fn(Option<i64>) -> Result<Url> + Send + 'static,
     ) -> Self {
-        let cursor = Arc::new(AtomicI64::new(since.unwrap_or(NO_CURSOR)));
+        let cursor = Arc::new(Cursor::new(since));
         Self {
             inner: Box::pin(run(client, cursor.clone(), url)),
             cursor,
         }
     }
 
+    /// A stream that yields `e` once and ends.
     fn failed(e: Error, since: Option<i64>) -> Self {
         Self {
             inner: Box::pin(futures_util::stream::once(async { Err(e) })),
-            cursor: Arc::new(AtomicI64::new(since.unwrap_or(NO_CURSOR))),
+            cursor: Arc::new(Cursor::new(since)),
         }
     }
 }
@@ -74,12 +75,33 @@ impl<R: Spec> std::fmt::Debug for WatchStream<R> {
     }
 }
 
-fn load(cursor: &AtomicI64) -> Option<i64> {
-    Some(cursor.load(Ordering::Relaxed)).filter(|&c| c != NO_CURSOR)
+/// The resume position shared between a [`WatchStream`] and its reconnect loop.
+struct Cursor(AtomicI64);
+
+impl Cursor {
+    /// Marks "no cursor yet": watch live from the head.
+    const NONE: i64 = i64::MIN;
+
+    fn new(since: Option<i64>) -> Self {
+        Self(AtomicI64::new(since.unwrap_or(Self::NONE)))
+    }
+
+    fn get(&self) -> Option<i64> {
+        Some(self.0.load(Ordering::Relaxed)).filter(|&c| c != Self::NONE)
+    }
+
+    fn set(&self, seq: i64) {
+        self.0.store(seq, Ordering::Relaxed);
+    }
+
+    /// Moves forward to `seq` if that is further along.
+    fn advance(&self, seq: i64) {
+        self.0.fetch_max(seq, Ordering::Relaxed);
+    }
 }
 
-/// Turns a `resync_required` API error into [`Error::ResyncRequired`].
-pub(crate) fn resync(e: Error, since: Option<i64>) -> Error {
+/// Turns a `resync_required` API error into [`Error::ResyncRequired`] carrying `since`.
+fn with_cursor(e: Error, since: Option<i64>) -> Error {
     match e {
         Error::Api { error, .. } if error.code == Code::ResyncRequired => {
             let oldest_seq = error
@@ -93,23 +115,20 @@ pub(crate) fn resync(e: Error, since: Option<i64>) -> Error {
     }
 }
 
+/// The reconnect loop behind [`WatchStream`].
 fn run<R: Spec>(
     client: Client,
-    cursor: Arc<AtomicI64>,
+    cursor: Arc<Cursor>,
     url: impl Fn(Option<i64>) -> Result<Url> + Send + 'static,
 ) -> impl Stream<Item = Result<Event<R>>> + Send {
     async_stream::stream! {
         let mut backoff = ws::backoff();
         loop {
-            let since = load(&cursor);
-            let connected = match url(since) {
-                Ok(u) => ws::connect(&client, u).await,
-                Err(e) => Err(e),
-            };
-            let mut socket = match connected {
+            let since = cursor.get();
+            let mut socket = match ws::connect(&client, url(since)).await {
                 Ok(s) => s,
                 Err(e) => {
-                    let e = resync(e, since);
+                    let e = with_cursor(e, since);
                     if ws::is_terminal(&e) {
                         yield Err(e);
                         return;
@@ -133,27 +152,25 @@ fn run<R: Spec>(
                 };
                 match frame {
                     WatchFrame::CaughtUp { seq } => {
-                        cursor.fetch_max(seq, Ordering::Relaxed);
+                        cursor.advance(seq);
                         backoff.reset();
                     }
-                    WatchFrame::Heartbeat { seq } => {
-                        cursor.fetch_max(seq, Ordering::Relaxed);
-                    }
+                    WatchFrame::Heartbeat { seq } => cursor.advance(seq),
                     WatchFrame::Event { event } => {
                         let seq = event.seq();
-                        if load(&cursor).is_some_and(|c| seq <= c) {
+                        if cursor.get().is_some_and(|c| seq <= c) {
                             tracing::debug!(seq, "dropping replayed watch event");
                             continue;
                         }
-                        cursor.store(seq, Ordering::Relaxed);
+                        cursor.set(seq);
                         yield Ok(event);
                     }
                     WatchFrame::ResyncRequired { oldest_seq } => {
-                        yield Err(Error::ResyncRequired { since: load(&cursor), oldest_seq });
+                        yield Err(Error::ResyncRequired { since: cursor.get(), oldest_seq });
                         return;
                     }
                     WatchFrame::Error { error } => {
-                        let e = resync(Error::Api { status: error.http_status(), error }, load(&cursor));
+                        let e = with_cursor(Error::Api { status: error.http_status(), error }, cursor.get());
                         if ws::is_terminal(&e) {
                             yield Err(e);
                             return;
@@ -162,7 +179,7 @@ fn run<R: Spec>(
                     }
                 }
             };
-            tracing::warn!(%reason, since = ?load(&cursor), "watch disconnected; reconnecting");
+            tracing::warn!(%reason, since = ?cursor.get(), "watch disconnected; reconnecting");
             backoff.sleep().await;
         }
     }
@@ -200,8 +217,8 @@ impl<R: Resource> Api<R> {
         })
     }
 
-    /// Lists every match (ascending), yields a [`ListWatchEvent::Snapshot`], then watches from
-    /// the list's `as_of`. On a resync it starts over with a fresh snapshot.
+    /// Takes a [`snapshot`](Self::snapshot), yields it, then watches from its `as_of`. On a
+    /// resync it starts over with a fresh snapshot.
     pub fn list_watch(
         &self,
         filter: R::Filter,
@@ -210,35 +227,19 @@ impl<R: Resource> Api<R> {
         async_stream::stream! {
             let mut backoff = ws::backoff();
             'outer: loop {
-                let mut items = Vec::new();
-                let mut as_of = None;
-                let mut failed = None;
-                let mut pages = pin!(api.pages(filter.clone(), Order::Asc));
-                while let Some(page) = pages.next().await {
-                    match page {
-                        Ok(p) => {
-                            as_of.get_or_insert(p.as_of);
-                            items.extend(p.items);
-                        }
-                        Err(e) => {
-                            failed = Some(e);
-                            break;
-                        }
-                    }
-                }
-                match failed {
-                    Some(e) if e.is_transient() => {
+                let (items, as_of) = match api.snapshot(filter.clone()).await {
+                    Ok(snapshot) => snapshot,
+                    Err(e) if e.is_transient() => {
                         tracing::warn!(error = %e, "list failed; retrying");
                         backoff.sleep().await;
                         continue;
                     }
-                    Some(e) => {
+                    Err(e) => {
                         yield Err(e);
                         return;
                     }
-                    None => backoff.reset(),
-                }
-                let as_of = as_of.unwrap_or_default();
+                };
+                backoff.reset();
                 yield Ok(ListWatchEvent::Snapshot { items, as_of });
                 let mut watch = api.watch(filter.clone(), Some(as_of));
                 while let Some(ev) = watch.next().await {

@@ -25,9 +25,10 @@ pub(crate) fn backoff() -> Backoff {
     Backoff::new(Duration::from_millis(250), Duration::from_secs(30))
 }
 
-/// Opens a socket to `url` (an `http(s)` URL), sending the bearer token on the upgrade.
-/// Pre-upgrade HTTP errors are decoded into [`Error::Api`] where possible.
-pub(crate) async fn connect(client: &Client, mut url: Url) -> Result<Socket> {
+/// Opens a socket to `url` (an `http(s)` URL, or an error from building one), sending the bearer
+/// token on the upgrade. Pre-upgrade HTTP errors are decoded into [`Error::Api`] where possible.
+pub(crate) async fn connect(client: &Client, url: Result<Url>) -> Result<Socket> {
+    let mut url = url?;
     let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
     let _ = url.set_scheme(scheme);
     let mut req = url.as_str().into_client_request()?;
@@ -41,7 +42,7 @@ pub(crate) async fn connect(client: &Client, mut url: Url) -> Result<Socket> {
         Err(tungstenite::Error::Http(resp)) => {
             let status = StatusCode::from_u16(resp.status().as_u16())
                 .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-            Err(crate::error_from_body(
+            Err(Error::from_response(
                 status,
                 resp.body().as_deref().unwrap_or_default(),
             ))
@@ -76,7 +77,7 @@ pub(crate) async fn read(socket: &mut Socket) -> Read {
     }
 }
 
-/// Errors that end a watch or tail instead of triggering a reconnect.
+/// Whether `e` ends a watch or tail instead of triggering a reconnect.
 pub(crate) fn is_terminal(e: &Error) -> bool {
     match e {
         Error::Api { status, error } => {

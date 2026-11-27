@@ -1,3 +1,5 @@
+//! [`LogsApi`]: appending, reading and tailing one task's logs.
+
 use futures_util::Stream;
 use metor_ci_types::api::{
     AppendLogs, AppendLogsResponse, LogChunk, LogChunkIn, LogFrame, LogPage, LogQuery, routes,
@@ -16,6 +18,7 @@ pub struct LogsApi {
     task: TaskKey,
 }
 
+/// Query string of the tail endpoint.
 #[derive(serde::Serialize)]
 struct TailParams {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -61,11 +64,7 @@ impl LogsApi {
             let mut backoff = ws::backoff();
             loop {
                 let url = client.url_with_query(&path, &[&TailParams { after: last }]);
-                let connected = match url {
-                    Ok(u) => ws::connect(&client, u).await,
-                    Err(e) => Err(e),
-                };
-                let mut socket = match connected {
+                let mut socket = match ws::connect(&client, url).await {
                     Ok(s) => s,
                     Err(e) if ws::is_terminal(&e) => {
                         yield Err(e);

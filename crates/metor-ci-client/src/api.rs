@@ -1,9 +1,11 @@
+//! [`Api`]: typed CRUD, paging and conflict retries on one resource collection.
+
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use futures_util::{Stream, StreamExt};
+use futures_util::{Stream, StreamExt, TryStreamExt, pin_mut};
 use metor_ci_types::api::{
     CreateRunner, ListResponse, Order, PageParams, Put, Ref, Resource, headers, list, routes,
 };
@@ -67,8 +69,8 @@ impl<R: Resource> Api<R> {
         self.client.send(req).await
     }
 
-    /// Every page of the collection in `order`, as a stream of pages.
-    pub(crate) fn pages(
+    /// Every page of the collection in `order`, largest pages first to last.
+    fn pages(
         &self,
         filter: R::Filter,
         order: Order,
@@ -101,6 +103,20 @@ impl<R: Resource> Api<R> {
             };
             futures_util::stream::iter(items)
         })
+    }
+
+    /// Every object matching `filter`, oldest first, with the event high-water mark (`as_of`) of
+    /// the first page: a gap-free starting point for [`Self::watch`].
+    pub async fn snapshot(&self, filter: R::Filter) -> Result<(Vec<Object<R>>, i64)> {
+        let pages = self.pages(filter, Order::Asc);
+        pin_mut!(pages);
+        let mut items = Vec::new();
+        let mut as_of = None;
+        while let Some(page) = pages.try_next().await? {
+            as_of.get_or_insert(page.as_of);
+            items.extend(page.items);
+        }
+        Ok((items, as_of.unwrap_or_default()))
     }
 
     /// `GET /{type}/{ref}`.
@@ -157,10 +173,15 @@ impl<R: Resource> Api<R> {
     }
 
     /// Applies `f` and PUTs the result; on `version_conflict` re-applies `f` to the server's
-    /// current object (`details.current`, or a fresh GET) and tries again.
+    /// current object and tries again.
     ///
-    /// At most 10 attempts with full-jitter backoff (5 ms base, 500 ms cap). `f` must be a pure
-    /// function of its input; it may return [`Error::Aborted`] to stop.
+    /// The first conflict is retried at once with the object from `details.current`. Later ones
+    /// mean real contention: the loop backs off (full jitter, 5 ms base, 500 ms cap) and
+    /// re-reads, since anything held across the sleep is likely stale again. After 20 failed
+    /// attempts the last conflict is returned.
+    ///
+    /// `f` must be a pure function of its input; it may return [`Error::Aborted`](crate::Error::Aborted)
+    /// to stop.
     pub async fn retry_on_conflict_from<F>(&self, current: Object<R>, mut f: F) -> Result<Object<R>>
     where
         F: FnMut(&mut Object<R>) -> Result<Mutate>,
@@ -172,22 +193,19 @@ impl<R: Resource> Api<R> {
             if f(&mut obj)? == Mutate::Skip {
                 return Ok(obj);
             }
-            match self.update(&obj).await {
-                Err(e) if e.is_conflict() && attempt < RETRY_ATTEMPTS => {
-                    // First conflict: retry at once with the server's current object. After that, back
-                    // off and re-read, since anything held across the sleep is likely stale again.
-                    obj = match (attempt, e.conflict_current()) {
-                        (1, Some(cur)) => cur,
-                        _ => {
-                            backoff.sleep().await;
-                            self.get(Ref::Id(obj.id)).await?
-                        }
-                    };
-                    tracing::debug!(id = %obj.id, version = obj.version, attempt, "version conflict; retrying");
-                    attempt += 1;
-                }
+            let conflict = match self.update(&obj).await {
+                Err(e) if e.is_conflict() && attempt < RETRY_ATTEMPTS => e,
                 res => return res,
-            }
+            };
+            obj = match conflict.conflict_current() {
+                Some(cur) if attempt == 1 => cur,
+                _ => {
+                    backoff.sleep().await;
+                    self.get(Ref::Id(obj.id)).await?
+                }
+            };
+            tracing::debug!(id = %obj.id, version = obj.version, attempt, "version conflict; retrying");
+            attempt += 1;
         }
     }
 }
@@ -196,7 +214,8 @@ impl Api<Job> {
     /// Cancels a job using the right form for its state (D51), retrying on conflict.
     ///
     /// `blocked`/`pending` become `cancelled`; `claimed`/`running` become `cancelling` with the
-    /// current runner. Cancelling or terminal jobs are returned unchanged.
+    /// current runner. Cancelling or terminal jobs are returned unchanged. The timestamps sent
+    /// are placeholders; the server stamps the transition.
     pub async fn cancel(&self, id: JobId) -> Result<Object<Job>> {
         self.retry_on_conflict(id, |job| {
             let next = match &job.spec.state {

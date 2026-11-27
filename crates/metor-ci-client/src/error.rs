@@ -1,14 +1,20 @@
+//! [`Error`]: everything a client call can fail with.
+
 use core::fmt::Display;
 
 use metor_ci_types::api::ApiError;
 use metor_ci_types::{Code, Coded};
+use reqwest::StatusCode;
 use tokio_tungstenite::tungstenite;
 
-/// Everything a client call can fail with. Implements [`miette::Diagnostic`] with registry codes.
+/// Everything a client call can fail with.
+///
+/// Implements [`miette::Diagnostic`] with registry codes, so the CLI renders remote and local
+/// errors the same way (D47).
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// A server error. The miette code and help come from the server's code, so the CLI renders
-    /// remote and local errors identically (D47); unknown codes keep their wire id.
+    /// A non-2xx response with an [`ApiError`] body. The code and help are the server's; unknown
+    /// codes keep their wire id.
     #[error("{}", error.message)]
     Api { status: u16, error: ApiError },
     /// A watch cursor fell behind event retention; re-list and watch from the new `as_of`.
@@ -17,6 +23,7 @@ pub enum Error {
     /// DNS, connection refused or TLS failure.
     #[error("cannot reach server: {0}")]
     Connect(#[source] reqwest::Error),
+    /// The request exceeded the client timeout.
     #[error("request timed out")]
     Timeout(#[source] reqwest::Error),
     /// Any other HTTP-level failure.
@@ -28,13 +35,16 @@ pub enum Error {
     /// A non-2xx response without an `ApiError` body, such as a proxy error page.
     #[error("unexpected response ({status}): {body}")]
     Unexpected { status: u16, body: String },
+    /// A 2xx body or a frame that is not the JSON the API promises.
     #[error("cannot decode server response: {0}")]
     Decode(#[from] serde_json::Error),
+    /// The base URL does not parse.
     #[error("invalid url: {0}")]
     Url(#[from] url::ParseError),
+    /// [`Client::from_env`](crate::Client::from_env) found no such variable.
     #[error("missing environment variable {0}")]
     MissingEnv(&'static str),
-    /// Returned by a `retry_on_conflict` closure to stop.
+    /// Returned by a [`retry_on_conflict`](crate::Api::retry_on_conflict) closure to stop.
     #[error("aborted: {0}")]
     Aborted(String),
 }
@@ -42,14 +52,31 @@ pub enum Error {
 /// `Result` with [`Error`] as the default error.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
-impl Error {
-    pub(crate) fn from_reqwest(e: reqwest::Error) -> Self {
+impl From<reqwest::Error> for Error {
+    fn from(e: reqwest::Error) -> Self {
         if e.is_timeout() {
             Self::Timeout(e)
         } else if e.is_connect() {
             Self::Connect(e)
         } else {
             Self::Http(e)
+        }
+    }
+}
+
+impl Error {
+    /// The error for a non-2xx response: the server's [`ApiError`] if the body is one, else
+    /// [`Error::Unexpected`].
+    pub(crate) fn from_response(status: StatusCode, body: &[u8]) -> Self {
+        match serde_json::from_slice::<ApiError>(body) {
+            Ok(error) => Self::Api {
+                status: status.as_u16(),
+                error,
+            },
+            Err(_) => Self::Unexpected {
+                status: status.as_u16(),
+                body: String::from_utf8_lossy(body).into_owned(),
+            },
         }
     }
 
@@ -68,7 +95,8 @@ impl Error {
         self.is(Code::NotFound)
     }
 
-    /// Worth retrying later: network failures, timeouts and 408/429/502/503/504.
+    /// Whether a retry may succeed: network failures, timeouts, `unavailable` and
+    /// 408/429/502/503/504.
     pub fn is_transient(&self) -> bool {
         match self {
             Self::Connect(_) | Self::Timeout(_) | Self::Http(_) | Self::WebSocket(_) => true,

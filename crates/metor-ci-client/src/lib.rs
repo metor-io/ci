@@ -1,6 +1,8 @@
-//! Typed client for the metor-ci HTTP/WebSocket API (plan 02 §9).
+//! Typed client for the metor-ci HTTP and WebSocket API (plan 02 §9).
 //!
-//! Wire types live in [`metor_ci_types::api`]; this crate only moves them.
+//! Wire types live in [`metor_ci_types::api`]; this crate only moves them. A [`Client`] is a
+//! cheap handle to one server; [`Client::jobs`] and [`Client::runners`] give typed collection
+//! access ([`Api`]), [`Client::logs`] the log endpoints of one task ([`LogsApi`]).
 #![forbid(unsafe_code)]
 
 mod api;
@@ -13,9 +15,9 @@ mod ws;
 use std::sync::{Arc, Once};
 use std::time::Duration;
 
-use metor_ci_types::api::{ApiError, ServerInfo, routes};
+use metor_ci_types::api::{Resource, ServerInfo, routes};
 use metor_ci_types::{Job, JobId, Runner, TaskKey};
-use reqwest::{Method, RequestBuilder, Response, StatusCode};
+use reqwest::{Method, RequestBuilder, Response};
 use serde::de::DeserializeOwned;
 use url::Url;
 
@@ -104,8 +106,7 @@ impl ClientBuilder {
                 .timeout(self.timeout)
                 .connect_timeout(CONNECT_TIMEOUT)
                 .user_agent(self.user_agent)
-                .build()
-                .map_err(Error::from_reqwest)?,
+                .build()?,
         };
         Ok(Client {
             inner: Arc::new(Inner {
@@ -117,7 +118,7 @@ impl ClientBuilder {
     }
 }
 
-/// Installs aws-lc-rs as the process rustls provider so the first `wss://` connect can't panic
+/// Installs aws-lc-rs as the process rustls provider, so the first `wss://` connect cannot panic
 /// when several providers are compiled in.
 fn install_crypto_provider() {
     static ONCE: Once = Once::new();
@@ -160,7 +161,7 @@ impl Client {
     }
 
     /// Any resource collection.
-    pub fn api<R: metor_ci_types::api::Resource>(&self) -> Api<R> {
+    pub fn api<R: Resource>(&self) -> Api<R> {
         Api::new(self.clone())
     }
 
@@ -196,18 +197,16 @@ impl Client {
         for part in q {
             req = part.apply(req);
         }
-        Ok(req.build().map_err(Error::from_reqwest)?.url().clone())
+        Ok(req.build()?.url().clone())
     }
 
     pub(crate) async fn send<T: DeserializeOwned>(&self, req: RequestBuilder) -> Result<T> {
-        let body = checked(req.send().await.map_err(Error::from_reqwest)?).await?;
+        let body = success_body(req.send().await?).await?;
         Ok(serde_json::from_slice(&body)?)
     }
 
     pub(crate) async fn send_empty(&self, req: RequestBuilder) -> Result<()> {
-        checked(req.send().await.map_err(Error::from_reqwest)?)
-            .await
-            .map(drop)
+        success_body(req.send().await?).await.map(drop)
     }
 }
 
@@ -222,25 +221,13 @@ impl<T: serde::Serialize> ErasedQuery for T {
     }
 }
 
-/// Returns the body of a 2xx response, or maps the error body.
-async fn checked(resp: Response) -> Result<Vec<u8>> {
+/// The body of a 2xx response; anything else becomes an error.
+async fn success_body(resp: Response) -> Result<Vec<u8>> {
     let status = resp.status();
-    let body = resp.bytes().await.map_err(Error::from_reqwest)?;
+    let body = resp.bytes().await?;
     if status.is_success() {
-        return Ok(body.to_vec());
-    }
-    Err(error_from_body(status, &body))
-}
-
-pub(crate) fn error_from_body(status: StatusCode, body: &[u8]) -> Error {
-    match serde_json::from_slice::<ApiError>(body) {
-        Ok(error) => Error::Api {
-            status: status.as_u16(),
-            error,
-        },
-        Err(_) => Error::Unexpected {
-            status: status.as_u16(),
-            body: String::from_utf8_lossy(body).into_owned(),
-        },
+        Ok(body.to_vec())
+    } else {
+        Err(Error::from_response(status, &body))
     }
 }
