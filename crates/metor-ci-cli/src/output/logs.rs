@@ -1,3 +1,5 @@
+//! Log chunk rendering: line buffering, task prefixes and stream filters.
+
 use std::collections::HashMap;
 use std::io::{self, Write};
 

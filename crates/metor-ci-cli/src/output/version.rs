@@ -1,3 +1,5 @@
+//! The `version` result and its three renderings.
+
 use std::io::{self, Write};
 
 use metor_ci_types::api::ServerInfo;
@@ -6,6 +8,7 @@ use serde::Serialize;
 use super::{Printer, Render, dash};
 use crate::style::{ACCENT, MUTED};
 
+/// The result of `version`.
 #[derive(Serialize)]
 pub struct VersionOut {
     pub client_version: String,

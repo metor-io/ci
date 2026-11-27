@@ -1,3 +1,5 @@
+//! Result types for `auth` commands and their three renderings.
+
 use std::io::{self, Write};
 use std::path::PathBuf;
 
@@ -7,6 +9,7 @@ use serde::Serialize;
 use super::{Printer, Render, dash};
 use crate::style::{ACCENT, MUTED, OK};
 
+/// The result of `auth keygen`.
 #[derive(Serialize)]
 pub struct KeygenOut {
     pub private_key_path: PathBuf,
@@ -14,6 +17,7 @@ pub struct KeygenOut {
     pub public_key: String,
 }
 
+/// The result of `auth mint`.
 #[derive(Serialize)]
 pub struct MintOut {
     pub token: String,
@@ -22,6 +26,7 @@ pub struct MintOut {
     pub expires_at: Option<DateTime<Utc>>,
 }
 
+/// The result of `auth inspect`.
 #[derive(Serialize)]
 pub struct TokenOut {
     pub role: &'static str,
