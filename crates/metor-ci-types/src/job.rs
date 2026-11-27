@@ -1,3 +1,5 @@
+//! The job object and its lifecycle (D1, D2, D17).
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -7,27 +9,34 @@ use crate::object::{DeriveCtx, ObjectType, Spec};
 use crate::selector::RunnerSelector;
 use crate::task::{Task, TaskStateKind};
 
-/// A job: a fixed DAG of tasks run by one runner in one environment.
+/// A fixed DAG of tasks, run by one runner in one working directory.
+///
+/// After creation everything is immutable except `state` and each task's `state` (D2).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Job {
     pub tasks: Vec<Task>,
     #[serde(default)]
     pub state: JobState,
+    /// Jobs that must finish before this one may start (D5).
     #[serde(default)]
     pub depends_on: Vec<JobId>,
+    /// The job whose task created this one. The parent's state is independent of its children
+    /// (D8).
     #[serde(default)]
     pub parent: Option<JobId>,
     /// Reserved; must be `None` until queues land.
     #[serde(default)]
     pub queue: Option<QueueId>,
+    /// Which runners may claim the job (D9).
     #[serde(default)]
     pub runner_selector: RunnerSelector,
+    /// A failure counts as success for dependents (D5).
     #[serde(default)]
     pub allow_failure: bool,
 }
 
-/// Job lifecycle. Every timestamp is server-stamped (D28) and defaults to the epoch, so clients
-/// may omit it.
+/// The job lifecycle. Every timestamp is server-stamped (D28) and defaults to the epoch, so
+/// clients may omit it.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum JobState {
@@ -68,14 +77,20 @@ pub enum JobState {
     },
 }
 
+/// Why a job failed (D27).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum JobFailure {
+    /// A task failed without `allow_failure`.
     TaskFailed,
+    /// The owning runner stopped heartbeating, or abandoned the job on restart.
     RunnerLost,
+    /// Every unallowed failure was the runner's, such as a setup failure.
     RunnerError,
 }
 
+/// Defines a state-kind enum (the discriminant of a state enum) with its wire names and the set
+/// of terminal kinds.
 macro_rules! state_kind {
     ($(#[$m:meta])* $kind:ident { $($v:ident = $s:literal),* $(,)? } terminal [$($t:ident),*]) => {
         $(#[$m])*
@@ -84,9 +99,12 @@ macro_rules! state_kind {
         pub enum $kind { $($v),* }
 
         impl $kind {
+            /// Every kind, in lifecycle order.
             pub const ALL: &[$kind] = &[$($kind::$v),*];
+            /// The kinds nothing moves out of.
             pub const TERMINAL: &[$kind] = &[$($kind::$t),*];
 
+            /// The wire name, such as `"running"`.
             pub const fn as_str(self) -> &'static str {
                 match self { $($kind::$v => $s),* }
             }
@@ -151,7 +169,7 @@ impl JobState {
     }
 }
 
-/// Number of tasks in each state.
+/// The number of tasks in each state.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct TaskCounts {
     pub pending: u32,
@@ -162,21 +180,24 @@ pub struct TaskCounts {
     pub skipped: u32,
 }
 
+/// Server-computed job fields (D36).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
 pub struct JobDerived {
     pub task_counts: TaskCounts,
 }
 
 impl Job {
+    /// The task with this key.
     pub fn task(&self, key: &str) -> Option<&Task> {
         self.tasks.iter().find(|t| t.id.as_str() == key)
     }
 
+    /// The task with this key, mutably.
     pub fn task_mut(&mut self, key: &str) -> Option<&mut Task> {
         self.tasks.iter_mut().find(|t| t.id.as_str() == key)
     }
 
-    /// How this job affects a job that depends on it.
+    /// How this job affects the jobs that depend on it.
     pub fn dep_outcome(&self) -> DepOutcome {
         match self.state {
             JobState::Succeeded { .. } => DepOutcome::Satisfied,

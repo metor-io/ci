@@ -1,3 +1,5 @@
+//! The object envelope shared by every stored type (D3, D36).
+
 use core::fmt::{Debug, Display};
 use core::hash::Hash;
 
@@ -18,7 +20,7 @@ pub enum ObjectType {
 }
 
 impl ObjectType {
-    /// The collection segment in API paths.
+    /// The collection segment in API paths, such as `"jobs"`.
     pub const fn url_segment(self) -> &'static str {
         match self {
             Self::Job => "jobs",
@@ -28,6 +30,7 @@ impl ObjectType {
         }
     }
 
+    /// The database enum value, such as `"job"`.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Job => "job",
@@ -38,14 +41,15 @@ impl ObjectType {
     }
 }
 
-/// Inputs for computing derived fields.
+/// What [`Spec::derive`] needs from the server.
 #[derive(Clone, Copy, Debug)]
 pub struct DeriveCtx {
     pub now: DateTime<Utc>,
+    /// A runner is offline once `last_seen` is older than this.
     pub runner_stale_after: TimeDelta,
 }
 
-/// An object payload type (the part stored in `objects.payload`).
+/// A stored object's payload: the part of [`Object`] kept in `objects.payload`.
 pub trait Spec:
     Serialize + DeserializeOwned + Clone + PartialEq + Debug + Send + Sync + 'static
 {
@@ -62,18 +66,19 @@ pub trait Spec:
         + Into<i64>
         + Send
         + Sync;
-    /// Server-computed fields (D36): filled on read and delivery, ignored on write, never stored.
+    /// Server-computed fields: filled on read and delivery, ignored on write, never stored.
     type Derived: Serialize + DeserializeOwned + Default + Clone + PartialEq + Debug + Send + Sync;
 
     fn derive(&self, ctx: &DeriveCtx) -> Self::Derived;
 }
 
-/// The wire envelope: row columns plus the flattened spec.
+/// An object as it appears on the wire: the row columns with the spec flattened beside them.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(bound = "")]
 pub struct Object<T: Spec> {
     pub id: T::Id,
     pub name: String,
+    /// The global version from the shared sequence; a PUT must quote it (D3, D33).
     pub version: i64,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -84,13 +89,15 @@ pub struct Object<T: Spec> {
 }
 
 impl<T: Spec> Object<T> {
+    /// Recomputes `derived` for `ctx`.
     pub fn with_derived(mut self, ctx: &DeriveCtx) -> Self {
         self.derived = self.spec.derive(ctx);
         self
     }
 }
 
-/// Field names used by the envelope; specs must not use them.
+/// Field names the envelope owns. A spec's fields must not collide with them, or flattening
+/// would be ambiguous.
 pub const ENVELOPE_FIELDS: &[&str] = &[
     "id",
     "name",

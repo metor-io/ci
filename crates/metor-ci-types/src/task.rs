@@ -1,3 +1,5 @@
+//! Tasks: the scripts inside a job (D1, D11).
+
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
@@ -11,21 +13,28 @@ use crate::job::state_kind;
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Task {
     pub id: TaskKey,
+    /// A display label; see [`Task::display_name`].
     #[serde(default)]
     pub name: Option<String>,
     #[serde(default)]
     pub env_vars: BTreeMap<String, String>,
+    /// Joined into one script and run with `bash -eo pipefail` (D11).
     pub cmds: Vec<String>,
+    /// Keys of tasks in the same job that must succeed first.
     #[serde(default)]
     pub depends_on: Vec<TaskKey>,
+    /// Enforced by the runner; `None` for no limit (D18).
     #[serde(default)]
     pub timeout_secs: Option<u64>,
+    /// A failure counts as success for dependents and the job result (D5).
     #[serde(default)]
     pub allow_failure: bool,
     #[serde(default)]
     pub state: TaskState,
 }
 
+/// The task lifecycle. Every timestamp is server-stamped (D28, D62) and defaults to the epoch, so
+/// clients may omit it.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum TaskState {
@@ -70,22 +79,20 @@ pub enum TaskState {
     },
 }
 
+/// Why a task failed.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TaskFailure {
-    ExitCode {
-        code: i32,
-    },
-    Signal {
-        signal: i32,
-    },
+    /// The script exited with a non-zero status.
+    ExitCode { code: i32 },
+    /// The script was killed by a signal.
+    Signal { signal: i32 },
+    /// `timeout_secs` elapsed.
     Timeout,
+    /// The owning runner disappeared while the task was running.
     RunnerLost,
-    /// The runner couldn't run the task. `code` is a registry id such as `"MCI-4002"`.
-    RunnerError {
-        code: String,
-        message: String,
-    },
+    /// The runner couldn't run the task at all. `code` is a registry id such as `"MCI-4002"`.
+    RunnerError { code: String, message: String },
 }
 
 state_kind! {
@@ -137,11 +144,12 @@ impl TaskState {
 }
 
 impl Task {
+    /// `name` if set, else the key.
     pub fn display_name(&self) -> &str {
         self.name.as_deref().unwrap_or(self.id.as_str())
     }
 
-    /// How this task affects tasks that depend on it.
+    /// How this task affects the tasks that depend on it.
     pub fn dep_outcome(&self) -> DepOutcome {
         match self.state {
             TaskState::Succeeded { .. } => DepOutcome::Satisfied,

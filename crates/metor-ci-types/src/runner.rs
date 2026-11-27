@@ -1,3 +1,5 @@
+//! The runner object: a process that claims and runs jobs (D7, D34).
+
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, TimeDelta, Utc};
@@ -6,18 +8,22 @@ use serde::{Deserialize, Serialize};
 use crate::ids::RunnerId;
 use crate::object::{DeriveCtx, ObjectType, Spec};
 
-/// A process that claims and runs jobs. The runner owns its metadata (D34).
+/// A runner's self-description. The runner owns `metadata` and replaces it on every start.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Runner {
+    /// Free-form facts that [`RunnerSelector`](crate::RunnerSelector)s match against. See
+    /// [`well_known`] for the keys every runner reports.
     #[serde(default)]
     pub metadata: BTreeMap<String, serde_json::Value>,
-    /// Server-stamped on every self-PUT.
+    /// Server-stamped on every PUT the runner makes to itself (D28).
     #[serde(default)]
     pub last_seen: DateTime<Utc>,
 }
 
+/// Server-computed runner fields (D36).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
 pub struct RunnerDerived {
+    /// `last_seen` is within the server's stale threshold.
     pub online: bool,
 }
 
@@ -39,7 +45,7 @@ impl Spec for Runner {
     }
 }
 
-/// Well-known metadata keys.
+/// Metadata keys every runner reports.
 pub mod well_known {
     pub const OS: &str = "os";
     pub const ARCH: &str = "arch";

@@ -1,3 +1,5 @@
+//! The REST collections and how one object is addressed in a path (D19).
+
 use core::fmt::{self, Debug};
 
 use serde::Serialize;
@@ -16,7 +18,9 @@ use crate::runner::Runner;
 pub trait Resource: Spec {
     /// The collection path segment: `"jobs"`, `"runners"`.
     const PATH: &'static str;
+    /// The `POST` body.
     type Create: Serialize + DeserializeOwned + Debug + Clone + Send + Sync;
+    /// The list and watch filter query parameters.
     type Filter: Serialize + DeserializeOwned + Debug + Clone + Default + Send + Sync;
 
     /// Rejects filters that can't be served on a watch.
@@ -25,7 +29,7 @@ pub trait Resource: Spec {
     }
 }
 
-/// Types addressable by name as well as id (D19).
+/// Resources whose objects can be addressed by name as well as by id (D19).
 pub trait NameAddressable: Resource {}
 
 impl Resource for Job {
@@ -53,14 +57,18 @@ impl Resource for Runner {
 
 impl NameAddressable for Runner {}
 
-/// A path reference to one object: an id, or a name for name-addressable types.
+/// A path reference to one object: an id, or a name for [`NameAddressable`] types.
+///
+/// `Clone`, `Debug` and `PartialEq` are implemented by hand so they don't require `R` itself to
+/// implement them.
 pub enum Ref<R: Resource> {
     Id(R::Id),
     Name(String),
 }
 
 impl<R: Resource> Ref<R> {
-    /// Parses a path segment: all digits is an id, anything else a name.
+    /// Parses a path segment: all digits is an id, anything else a name. Names can't be all
+    /// digits (D34), so this is unambiguous.
     pub fn parse(segment: &str) -> Self {
         match segment.parse::<i64>() {
             Ok(n) if segment.bytes().all(|b| b.is_ascii_digit()) => Self::Id(n.into()),

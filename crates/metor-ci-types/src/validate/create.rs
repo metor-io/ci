@@ -9,6 +9,7 @@ use crate::runner::Runner;
 use crate::selector::RunnerSelector;
 use crate::task::{Task, TaskState};
 
+/// The job name used when a create omits one (D59).
 pub const DEFAULT_JOB_NAME: &str = "job";
 
 const MAX_TASKS: usize = 500;
@@ -21,13 +22,14 @@ const MAX_METADATA_KEYS: usize = 64;
 const MAX_METADATA_KEY_LEN: usize = 64;
 const RESERVED_ENV_PREFIX: &str = "METOR_CI_";
 
-/// Shape checks that need no actor; the CLI runs these locally before POSTing (D59).
+/// Shape checks that need no actor. The CLI runs these locally before POSTing, so a bad job file
+/// fails with the same codes the server would send.
 pub fn validate_job_spec(name: &str, job: &Job) -> Result<(), ValidationError> {
     ValidationError::check(job_spec_violations(name, job))
 }
 
-/// Actor checks plus [`validate_job_spec`]. The server fills `parent` for job tokens first (D59).
-/// Existence of dependencies and the parent is checked by the server.
+/// Actor checks plus [`validate_job_spec`]. The server fills `parent` for job tokens before
+/// calling this (D59), and checks that the parent and the dependencies exist itself.
 pub fn validate_job_create(name: &str, job: &Job, actor: &Actor) -> Result<(), ValidationError> {
     let mut v = Vec::new();
     match actor {
@@ -48,6 +50,8 @@ pub fn validate_job_create(name: &str, job: &Job, actor: &Actor) -> Result<(), V
     ValidationError::check(v)
 }
 
+/// Checks a runner registration: the name (and that a runner token registers only its own) and
+/// the metadata limits.
 pub fn validate_runner_create(
     name: &str,
     runner: &Runner,

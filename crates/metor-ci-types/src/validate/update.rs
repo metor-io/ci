@@ -9,22 +9,28 @@ use crate::object::Object;
 use crate::runner::Runner;
 use crate::task::{TaskFailure, TaskState};
 
+/// What a valid job PUT amounts to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JobUpdate {
+    /// Write the new object, bump the version and emit an event.
     Change,
-    /// Nothing changed after stamping: return the current object, write nothing (D58).
+    /// Nothing changed after stamping: return the current object and write nothing (D58).
     NoOp,
 }
 
+/// What a valid runner PUT amounts to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunnerUpdate {
-    /// Only `last_seen` changed: no version bump, no event (D35).
+    /// Only `last_seen` changed: update the row, but no version bump and no event (D35).
     Touch,
+    /// Write the new object, bump the version and emit an event.
     Change,
+    /// Nothing changed: write nothing (D58).
     NoOp,
 }
 
-/// Validates a job PUT. `new` must already be stamped (`stamp_job_update`).
+/// Validates a job PUT: authorization, immutability, then the job and task transition tables.
+/// `new` must already be stamped with [`stamp_job_update`](crate::stamp::stamp_job_update).
 pub fn validate_job_update(
     old: &Object<Job>,
     new_name: &str,
@@ -47,7 +53,9 @@ pub fn validate_job_update(
     ValidationError::check(v).map(|()| JobUpdate::Change)
 }
 
-/// Validates a runner PUT. `new` must already be stamped (`stamp_runner_update`).
+/// Validates a runner PUT: only the runner itself (or the server) may change it, and only its
+/// metadata and `last_seen`. `new` must already be stamped with
+/// [`stamp_runner_update`](crate::stamp::stamp_runner_update).
 pub fn validate_runner_update(
     old: &Object<Runner>,
     new_name: &str,

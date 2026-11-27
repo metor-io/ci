@@ -1,4 +1,8 @@
-//! Shared domain types and pure logic for metor-ci. Wasm-safe: no I/O, no clock, no async.
+//! Shared domain types and pure logic for metor-ci.
+//!
+//! This crate holds the serde models of every stored object, the HTTP contract ([`api`]), the
+//! validators and server-side derivations, and the global error-code registry ([`codes`]). It is
+//! wasm-safe: no I/O, no clock and no async. Functions that need the time take `now`.
 #![forbid(unsafe_code)]
 
 #[doc(hidden)]

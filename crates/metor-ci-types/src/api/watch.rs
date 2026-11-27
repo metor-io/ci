@@ -1,3 +1,5 @@
+//! Object watches: `GET /{collection}/watch` and `GET /{collection}/{id}/watch` (D4, D25, D26).
+
 use serde::{Deserialize, Serialize};
 
 use super::ApiError;
@@ -11,6 +13,7 @@ pub const CLIENT_SILENCE_SECS: u64 = 45;
 /// WebSocket close code sent after `resync_required`.
 pub const CLOSE_RESYNC: u16 = 4410;
 
+/// Watch query parameters, in addition to the collection's filter.
 #[derive(Default, Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct WatchParams {
     /// Resume after this seq; omit to start live from the head.
@@ -22,18 +25,18 @@ pub struct WatchParams {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case", bound = "")]
 pub enum WatchFrame<T: Spec> {
-    /// Sent once after the backlog (events with seq > since) has been replayed.
+    /// Sent once after the backlog (events with `seq > since`) has been replayed.
     CaughtUp {
         seq: i64,
     },
     Event {
         event: Event<T>,
     },
-    /// Every [`HEARTBEAT_SECS`]; `seq` is the hub head, safe to resume from.
+    /// Sent every [`HEARTBEAT_SECS`] while idle; `seq` is the hub head, safe to resume from.
     Heartbeat {
         seq: i64,
     },
-    /// `since` is older than retained events; the server closes with [`CLOSE_RESYNC`].
+    /// `since` is older than the retained events; the server closes with [`CLOSE_RESYNC`].
     ResyncRequired {
         oldest_seq: i64,
     },

@@ -1,28 +1,23 @@
+//! Runner selectors: which runners may claim a job (D9, D10, D45).
+
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// A predicate over runner metadata, evaluated by runners (D9/D10).
+/// A predicate over runner metadata. Runners evaluate it locally before claiming.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RunnerSelector {
-    /// The key is present and its value equals `value` (numbers compare numerically).
-    Exact {
-        key: String,
-        value: Value,
-    },
-    /// The value is an array containing `value`, or both are strings and it is a substring.
-    Contains {
-        key: String,
-        value: Value,
-    },
-    Any {
-        selectors: Vec<RunnerSelector>,
-    },
-    All {
-        selectors: Vec<RunnerSelector>,
-    },
+    /// The key is present and its value equals `value`; numbers compare by value.
+    Exact { key: String, value: Value },
+    /// The key's value is an array containing `value`, or both are strings and `value` is a
+    /// substring.
+    Contains { key: String, value: Value },
+    /// At least one selector matches; empty never matches.
+    Any { selectors: Vec<RunnerSelector> },
+    /// Every selector matches; empty matches every runner.
+    All { selectors: Vec<RunnerSelector> },
 }
 
 impl Default for RunnerSelector {
@@ -84,6 +79,7 @@ impl RunnerSelector {
         }
     }
 
+    /// The number of selectors in the tree, this one included.
     pub fn node_count(&self) -> usize {
         match self {
             Self::Exact { .. } | Self::Contains { .. } => 1,

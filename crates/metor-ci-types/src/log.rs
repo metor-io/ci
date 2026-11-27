@@ -1,9 +1,12 @@
+//! Log streams (D6).
+
 use core::fmt;
 use core::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-/// Which stream a log chunk came from; `System` is runner-generated text.
+/// Which stream a log chunk came from. `System` is text the runner itself writes, such as a
+/// setup failure or a timeout notice.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum LogStream {
@@ -13,6 +16,7 @@ pub enum LogStream {
 }
 
 impl LogStream {
+    /// The wire name, such as `"stdout"`.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Stdout => "stdout",

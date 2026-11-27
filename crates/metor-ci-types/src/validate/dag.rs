@@ -5,7 +5,7 @@ use crate::codes::Code;
 use crate::ids::TaskKey;
 use crate::task::Task;
 
-/// Checks task keys and the dependency graph.
+/// Checks task keys (format, uniqueness) and the dependency graph (known, unique, acyclic).
 pub fn validate_task_graph(tasks: &[Task]) -> Vec<Violation> {
     let mut out = Vec::new();
     let mut seen = HashMap::new();
@@ -66,8 +66,8 @@ pub fn validate_task_graph(tasks: &[Task]) -> Vec<Violation> {
     out
 }
 
-/// Task indices in dependency order (Kahn). Unknown dependencies are ignored. On a cycle,
-/// returns the keys of the tasks on cycles.
+/// Task indices in dependency order (Kahn's algorithm). Unknown dependencies are ignored. On a
+/// cycle, returns the keys of the tasks that are on a cycle, excluding those merely downstream.
 pub fn topo_order(tasks: &[Task]) -> Result<Vec<usize>, Vec<TaskKey>> {
     let index: HashMap<&str, usize> = tasks
         .iter()

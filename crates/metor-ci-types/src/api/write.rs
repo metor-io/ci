@@ -1,3 +1,5 @@
+//! Request bodies that create or replace objects (D33, D34, D59).
+
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -35,6 +37,7 @@ pub struct CreateJob {
     pub state: Option<JobState>,
 }
 
+/// One task of a [`CreateJob`].
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct CreateTask {
@@ -60,8 +63,8 @@ fn is_default_selector(s: &RunnerSelector) -> bool {
 }
 
 impl CreateJob {
-    /// Applies defaults and returns `(name, spec)` for plan 01's validators. Omitted states become
-    /// `pending`; explicit ones are kept so validation can reject them.
+    /// Applies defaults and splits the body into the job name and spec that the validators take.
+    /// Omitted states become `pending`; explicit ones are kept so validation can reject them.
     pub fn into_parts(self) -> (String, Job) {
         let name = self.name.unwrap_or_else(|| DEFAULT_JOB_NAME.to_string());
         let job = Job {
@@ -102,7 +105,7 @@ pub struct CreateRunner {
     pub metadata: BTreeMap<String, Value>,
 }
 
-/// A PUT body: the object, leniently. `version` is required (428 without it, D33);
+/// A PUT body: the object, read leniently. `version` is required (428 without it, D33);
 /// `created_at`, `updated_at` and `derived` are ignored.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(bound = "")]

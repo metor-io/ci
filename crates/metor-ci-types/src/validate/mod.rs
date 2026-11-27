@@ -1,4 +1,8 @@
 //! Pure validation of creates, updates and deletes.
+//!
+//! Each `validate_*` function collects every [`Violation`] it can find and returns them as one
+//! [`ValidationError`], so a client sees all problems at once. The job validators also check the
+//! transition table (D2); callers stamp timestamps first (see [`crate::stamp`]).
 
 mod create;
 mod dag;

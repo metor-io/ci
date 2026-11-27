@@ -1,20 +1,26 @@
+//! `GET /info` (D36, D55).
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{JobId, RunnerId};
 
-/// `GET /info` (D36).
+/// What the server tells every authenticated caller about itself.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct ServerInfo {
     pub api_version: u32,
     pub server_version: String,
+    /// A runner is offline once `last_seen` is older than this.
     pub runner_stale_after_secs: u64,
+    /// Events older than this are pruned; watchers that fall behind must resync.
     pub event_retention_hours: u64,
+    /// The server's clock, for comparing against server-stamped timestamps.
     pub now: DateTime<Utc>,
     /// Who the caller's token says they are.
     pub caller: CallerInfo,
 }
 
+/// The caller as resolved from their token.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "role", rename_all = "snake_case")]
 pub enum CallerInfo {

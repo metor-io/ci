@@ -1,7 +1,10 @@
+//! Custom headers and the `ETag`/`If-Match` encoding of object versions (D3, D33).
+
 use super::ApiError;
 use crate::codes::Code;
 
-/// Event high-water mark at read time on list responses (mirrors `ListResponse::as_of`).
+/// The event high-water mark at read time, sent on list responses. Mirrors
+/// [`ListResponse::as_of`](super::ListResponse::as_of).
 pub const X_METOR_SEQ: &str = "x-metor-seq";
 
 /// The `ETag` value for an object version: a concurrency token, not a content hash.
@@ -9,7 +12,7 @@ pub fn etag(version: i64) -> String {
     format!("\"{version}\"")
 }
 
-/// Parses `If-Match: "<version>"` (quotes optional). `*` and weak tags are rejected.
+/// Parses `If-Match: "<version>"`; the quotes are optional. `*` and weak tags are rejected.
 pub fn parse_if_match(v: &str) -> Result<i64, ApiError> {
     let v = v.trim();
     let bad = || {

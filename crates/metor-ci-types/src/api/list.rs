@@ -1,3 +1,5 @@
+//! `GET /{collection}`: paging, ordering and filters (D44.5).
+
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -7,12 +9,15 @@ use crate::job::JobStateKind;
 pub const DEFAULT_LIMIT: u32 = 100;
 pub const MAX_LIMIT: u32 = 1000;
 
-/// Paging query params. Never `flatten` query structs: serde_urlencoded loses number types.
+/// Paging query parameters.
+///
+/// Query structs are never `#[serde(flatten)]`ed into each other: serde_urlencoded loses number
+/// types through `flatten`.
 #[derive(Default, Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct PageParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
-    /// Exclusive id cursor; follows `order`.
+    /// Exclusive id cursor in the direction of `order`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -20,15 +25,18 @@ pub struct PageParams {
 }
 
 impl PageParams {
+    /// The effective page size: `limit` clamped to `1..=MAX_LIMIT`, or [`DEFAULT_LIMIT`].
     pub fn limit(&self) -> u32 {
         self.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT)
     }
 
+    /// The effective order; newest first by default.
     pub fn order(&self) -> Order {
         self.order.unwrap_or_default()
     }
 }
 
+/// Id order of a listing.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Order {
@@ -38,16 +46,19 @@ pub enum Order {
     Desc,
 }
 
+/// One page of a listing.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(bound = "T: Serialize + DeserializeOwned")]
 pub struct ListResponse<T> {
     pub items: Vec<T>,
     /// Pass as `after` for the next page; `None` on the last page.
     pub next_after: Option<i64>,
-    /// Event high-water at read time; use as the watch `since` for gap-free list-then-watch.
+    /// The event high-water mark at read time. Passing it as the watch `since` gives a gap-free
+    /// list-then-watch.
     pub as_of: i64,
 }
 
+/// `GET /jobs` filters. Every field is optional and ANDed.
 #[derive(Default, Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct JobFilter {
     /// `?state=pending,blocked`. Matches old or new state on watch (D26).
@@ -67,8 +78,10 @@ pub struct JobFilter {
     pub name: Option<String>,
 }
 
+/// `GET /runners` filters.
 #[derive(Default, Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct RunnerFilter {
+    /// Exact match.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// List-only: heartbeats emit no events, so it can't be watched.
@@ -76,7 +89,7 @@ pub struct RunnerFilter {
     pub online: Option<bool>,
 }
 
-/// `a,b,c` in query strings.
+/// Serde adapters for `a,b,c` lists in query strings.
 pub mod comma_list {
     use core::fmt::Display;
     use core::str::FromStr;

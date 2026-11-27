@@ -1,6 +1,8 @@
-//! Golden wire fixtures (plan 02 §10) as `include_str!` consts, plus the exchange-scenario
-//! matcher in [`exchange`]. The files live in `tests/fixtures/api/`; any contract change needs a
-//! fixture diff in the same PR.
+//! Golden wire fixtures as `include_str!` constants, plus the exchange-scenario matcher in
+//! [`exchange`]. Behind the `fixtures` feature, for the server's and client's tests.
+//!
+//! The files live in `tests/fixtures/api/`. They pin the contract: any change to the wire format
+//! needs a fixture diff in the same change.
 
 pub mod exchange;
 

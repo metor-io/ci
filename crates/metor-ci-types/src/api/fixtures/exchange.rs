@@ -1,6 +1,6 @@
-//! Exchange scenarios: ordered `{request, response}` steps with placeholders, driven by a test
-//! harness through any transport (plan 03 uses its axum `Router`). See
-//! `tests/fixtures/api/exchanges/README.md` for the format and placeholders.
+//! Exchange scenarios: ordered `{request, response}` steps with placeholders, which a test
+//! harness drives through any transport (the server's tests use its axum `Router`). See
+//! `tests/fixtures/api/exchanges/README.md` for the format and the placeholders.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -10,6 +10,7 @@ use serde_json::Value;
 /// Values recorded by `"$capture:x"`, read back by `"$ref:x"`.
 pub type Captures = HashMap<String, Value>;
 
+/// One request and the response it must get.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Step {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -18,6 +19,7 @@ pub struct Step {
     pub response: Response,
 }
 
+/// A request template; see [`Request::resolve`].
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Request {
     pub method: String,
@@ -29,6 +31,7 @@ pub struct Request {
     pub body: Option<Value>,
 }
 
+/// The expected response; see [`Response::check`].
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Response {
     pub status: u16,

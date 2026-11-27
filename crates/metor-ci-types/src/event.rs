@@ -1,8 +1,11 @@
+//! Change events, as stored in the `events` table and delivered to watchers (D4).
+
 use serde::{Deserialize, Serialize};
 
 use crate::object::{Object, Spec};
 
-/// A change to an object, as stored in `events` and delivered to watchers.
+/// One change to one object. `seq` equals the object's new `version`, because both come from the
+/// same Postgres sequence.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "op", rename_all = "snake_case", bound = "")]
 pub enum Event<T: Spec> {
@@ -25,6 +28,7 @@ impl<T: Spec> Event<T> {
         }
     }
 
+    /// The object after the change; `None` for a delete.
     pub fn object(&self) -> Option<&Object<T>> {
         match self {
             Self::Create { object, .. } | Self::Update { object, .. } => Some(object),

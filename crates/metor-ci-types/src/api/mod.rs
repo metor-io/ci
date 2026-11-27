@@ -1,4 +1,5 @@
-//! The HTTP/WebSocket contract shared by server and client. Wasm-safe: no HTTP crates.
+//! The HTTP and WebSocket contract shared by the server and the client: request and response
+//! bodies, query parameters, routes and headers. Wasm-safe: no HTTP crates.
 
 pub mod error;
 #[cfg(feature = "fixtures")]
@@ -20,7 +21,7 @@ pub use resource::{NameAddressable, Ref, Resource};
 pub use watch::{WatchFrame, WatchParams};
 pub use write::{CreateJob, CreateRunner, CreateTask, Put};
 
-/// The API version in the path prefix and in `ServerInfo`.
+/// The API version in the path prefix and in [`ServerInfo`].
 pub const API_VERSION: u32 = 1;
-/// Request body cap; log appends have their own (`logs::MAX_APPEND_BYTES`).
+/// The request body cap. Log appends have their own, [`logs::MAX_APPEND_BYTES`].
 pub const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
