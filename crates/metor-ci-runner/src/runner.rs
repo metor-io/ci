@@ -1,4 +1,5 @@
-//! The runner: startup (§3.1), the four long-lived tasks (§2) and two-stage shutdown (§7.5).
+//! The runner: startup (plan 05 §3.1), the long-lived control-loop tasks (§2) and two-stage
+//! shutdown (§7.5).
 
 use std::path::Path;
 use std::sync::Arc;
@@ -6,23 +7,24 @@ use std::time::Duration;
 
 use metor_ci_client::Client;
 use tokio::sync::{Semaphore, mpsc};
+use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
-use crate::acquire::Acquirer;
+use crate::acquire::{Acquirer, Claimed};
 use crate::api::ControlPlane;
 use crate::config::{ExecutorKind, RunnerConfig, StartArgs};
-use crate::error::RunnerError;
+use crate::error::{ExecError, RunnerError};
 use crate::executor::Executor;
 use crate::executor::local::LocalExecutor;
-use crate::job::JobCtx;
-use crate::metadata::{detect_common, merge};
+use crate::job::{JobCtx, run_job};
+use crate::metadata;
 use crate::own_jobs::Router;
-use crate::registration::{RunnerHandle, duplicate_guard, register, wait_for_api};
-use crate::{heartbeat, own_jobs, recovery, supervisor};
+use crate::registration::{duplicate_guard, wait_for_api};
+use crate::{heartbeat, own_jobs, recovery};
 
-/// Two-stage shutdown (D40): [`Self::drain`] stops claiming and lets jobs finish;
-/// [`Self::abort`] kills tasks and abandons their jobs.
+/// Two-stage shutdown (D40): [`drain`](Self::drain) stops claiming and lets running jobs finish;
+/// [`abort`](Self::abort) kills their tasks and abandons them.
 #[derive(Clone, Debug, Default)]
 pub struct Shutdown {
     drain: CancellationToken,
@@ -39,7 +41,7 @@ impl Shutdown {
         self.drain.cancel();
     }
 
-    /// Drains and aborts running jobs (`failed{runner_lost}`).
+    /// Drains and aborts running jobs, which end as `failed{runner_lost}`.
     pub fn abort(&self) {
         self.drain.cancel();
         self.abort.cancel();
@@ -55,7 +57,7 @@ impl Shutdown {
 pub enum Stopped {
     /// Every job finished.
     Drained,
-    /// Jobs were abandoned (exit 130).
+    /// Jobs were abandoned; the process exits 130.
     Aborted,
 }
 
@@ -69,8 +71,8 @@ pub struct Runner<E: Executor, C: ControlPlane = Client> {
 }
 
 impl<E: Executor, C: ControlPlane> Runner<E, C> {
-    /// `cfg` must be [finalized](RunnerConfig::finalize); `token` is the runner token, from which
-    /// job tokens are derived.
+    /// `cfg` must be [finalized](RunnerConfig::finalize). `token` is the runner token, from which
+    /// job tokens are derived. `takeover` skips the duplicate-instance guard (D48).
     pub fn new(
         cp: C,
         executor: E,
@@ -87,7 +89,7 @@ impl<E: Executor, C: ControlPlane> Runner<E, C> {
         }
     }
 
-    /// Registers, recovers, then claims and runs jobs until `shutdown` (or a fatal error).
+    /// Registers, recovers, then claims and runs jobs until `shutdown` or a fatal error.
     pub async fn run(self, shutdown: Shutdown) -> Result<Stopped, RunnerError> {
         let cfg = &self.cfg;
         let name = cfg.name().to_string();
@@ -108,39 +110,30 @@ impl<E: Executor, C: ControlPlane> Runner<E, C> {
             .await
             .map_err(|e| RunnerError::Recovery(e.to_string()))?;
         tracing::debug!(?report, "executor recovered");
-        let meta = merge(
+        let meta = metadata::merge(
             [
-                &detect_common(self.executor.kind()),
+                &metadata::detect(self.executor.kind()),
                 &self.executor.detect_metadata(),
                 &cfg.metadata,
             ],
             &cfg.metadata_omit,
         );
         duplicate_guard(&self.cp, &name, cfg.heartbeat(), info.now, self.takeover).await?;
-        let me = register(&self.cp, &name, meta).await?;
-        let handle = Arc::new(RunnerHandle {
-            id: me.id,
-            name: name.clone(),
-            metadata: me.spec.metadata.clone(),
-        });
-        let as_of = recovery::abandon_orphans(&self.cp, me.id).await?;
+        let me = self.cp.register(&name, meta).await?;
+        let (id, metadata) = (me.id, me.spec.metadata.clone());
+        tracing::info!(%id, name, "registered");
+        let as_of = recovery::abandon_orphans(&self.cp, id).await?;
 
+        // The heartbeat and the own-jobs watch outlive the drain and stop once every job is done.
         let stop = CancellationToken::new();
-        let fatal = CancellationToken::new();
         let beat = tokio::spawn({
-            let (cp, stop, fatal, abort) = (
-                self.cp.clone(),
-                stop.clone(),
-                fatal.clone(),
-                shutdown.clone(),
-            );
+            let (cp, stop, shutdown) = (self.cp.clone(), stop.clone(), shutdown.clone());
             let period = cfg.heartbeat();
             async move {
                 let res = heartbeat::run(cp, me, period, stop).await;
                 if let Err(e) = &res {
                     tracing::error!(error = %e, "fatal heartbeat error; aborting");
-                    fatal.cancel();
-                    abort.abort();
+                    shutdown.abort();
                 }
                 res
             }
@@ -148,33 +141,36 @@ impl<E: Executor, C: ControlPlane> Runner<E, C> {
         let router = Router::default();
         let watcher = tokio::spawn(own_jobs::run(
             self.cp.clone(),
-            handle.id,
+            id,
             as_of,
             router.clone(),
             stop.clone(),
         ));
-        let (tx, rx) = mpsc::channel(16);
-        let acquirer = Acquirer {
-            cp: self.cp.clone(),
-            handle: handle.clone(),
-            slots: Arc::new(Semaphore::new(cfg.max_concurrent_jobs)),
-            jitter: Duration::from_millis(cfg.claim_jitter_ms),
-            router: router.clone(),
-            out: tx,
-            stop: shutdown.drain.clone(),
-        };
-        let acquirer = tokio::spawn(acquirer.run());
+        let (claimed_tx, claimed_rx) = mpsc::channel(16);
+        let acquirer = tokio::spawn(
+            Acquirer {
+                cp: self.cp.clone(),
+                me: id,
+                metadata,
+                slots: Arc::new(Semaphore::new(cfg.max_concurrent_jobs)),
+                jitter: Duration::from_millis(cfg.claim_jitter_ms),
+                router: router.clone(),
+                out: claimed_tx,
+                stop: shutdown.drain.clone(),
+            }
+            .run(),
+        );
         if cfg.shutdown_timeout_secs > 0 {
-            let (s, timeout) = (
+            let (shutdown, timeout) = (
                 shutdown.clone(),
                 Duration::from_secs(cfg.shutdown_timeout_secs),
             );
             tokio::spawn(async move {
-                s.drain.cancelled().await;
+                shutdown.drain.cancelled().await;
                 tokio::time::sleep(timeout).await;
-                if !s.abort.is_cancelled() {
+                if !shutdown.abort.is_cancelled() {
                     tracing::warn!("shutdown timeout reached; aborting");
-                    s.abort();
+                    shutdown.abort();
                 }
             });
         }
@@ -186,7 +182,7 @@ impl<E: Executor, C: ControlPlane> Runner<E, C> {
         let ctx = JobCtx {
             cp: self.cp.clone(),
             executor: self.executor.clone(),
-            me: handle.id,
+            me: id,
             runner_name: name.into(),
             runner_token: self.token.clone(),
             task_api_url: Url::parse(task_api_url)
@@ -194,22 +190,57 @@ impl<E: Executor, C: ControlPlane> Runner<E, C> {
             cfg: self.cfg.clone(),
             abort: shutdown.abort.clone(),
         };
-        tracing::info!(id = %handle.id, "runner started");
-        supervisor::run(ctx, rx, router, shutdown.drain.clone()).await;
+        tracing::info!(%id, "runner started");
+        supervise(ctx, claimed_rx, router, shutdown.drain.clone()).await;
         let _ = acquirer.await;
         stop.cancel();
         let _ = watcher.await;
         if let Ok(Err(e)) = beat.await {
             return Err(e);
         }
-        if fatal.is_cancelled() {
-            return Err(RunnerError::ObjectDeleted);
-        }
         Ok(if shutdown.abort.is_cancelled() {
             Stopped::Aborted
         } else {
             Stopped::Drained
         })
+    }
+}
+
+/// Runs one actor per claimed job. Returns once `claimed` is closed (the acquirer stopped) and
+/// every actor has finished.
+async fn supervise<E: Executor, C: ControlPlane>(
+    ctx: JobCtx<E, C>,
+    mut claimed: mpsc::Receiver<Claimed>,
+    router: Router,
+    drain: CancellationToken,
+) {
+    let mut actors = JoinSet::new();
+    let mut open = true;
+    let mut draining = false;
+    while open || !actors.is_empty() {
+        tokio::select! {
+            c = claimed.recv(), if open => match c {
+                Some(Claimed { job, events, permit }) => {
+                    let (ctx, router) = (ctx.clone(), router.clone());
+                    actors.spawn(async move {
+                        let id = job.id;
+                        run_job(ctx, job, events).await;
+                        router.remove(id);
+                        drop(permit);
+                    });
+                }
+                None => open = false,
+            },
+            Some(res) = actors.join_next(), if !actors.is_empty() => {
+                if let Err(e) = res {
+                    tracing::error!(error = %e, "job actor panicked");
+                }
+            }
+            _ = drain.cancelled(), if !draining => {
+                draining = true;
+                tracing::info!("draining {} jobs (send again to abort)", actors.len());
+            }
+        }
     }
 }
 
@@ -221,10 +252,7 @@ pub async fn start(args: StartArgs, cfg: RunnerConfig) -> miette::Result<()> {
     let client = Client::new(&cfg.api_url, token.clone()).map_err(RunnerError::from)?;
     let work_dir = cfg.work_dir();
     std::fs::create_dir_all(&work_dir).map_err(|e| {
-        RunnerError::Exec(crate::error::ExecError::WorkDir(format!(
-            "{}: {e}",
-            work_dir.display()
-        )))
+        RunnerError::Exec(ExecError::WorkDir(format!("{}: {e}", work_dir.display())))
     })?;
     let shutdown = Shutdown::new();
     tokio::spawn(signals(shutdown.clone()));
@@ -256,22 +284,21 @@ fn runner_token(path: Option<&Path>) -> Result<String, RunnerError> {
     Ok(t.trim().to_string())
 }
 
+/// The first SIGINT/SIGTERM drains, the second aborts (D40).
 async fn signals(shutdown: Shutdown) {
-    for n in 0.. {
-        if !next_signal().await {
-            return;
-        }
-        if n == 0 {
-            tracing::warn!("shutting down: draining (send again to abort)");
-            shutdown.drain();
-        } else {
-            tracing::warn!("aborting running jobs");
-            shutdown.abort();
-            return;
-        }
+    if !next_signal().await {
+        return;
     }
+    tracing::warn!("shutting down: draining (send again to abort)");
+    shutdown.drain();
+    if !next_signal().await {
+        return;
+    }
+    tracing::warn!("aborting running jobs");
+    shutdown.abort();
 }
 
+/// Waits for SIGINT or SIGTERM; false if signal handling is unavailable.
 async fn next_signal() -> bool {
     let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
     else {

@@ -1,25 +1,15 @@
-//! Startup: waiting for the API, the duplicate-instance guard (D48) and registration (D34).
+//! Startup steps before registration (plan 05 §3): waiting for the API (D36) and the
+//! duplicate-instance guard (D48).
 
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use metor_ci_types::api::{Ref, ServerInfo};
-use metor_ci_types::{Object, Runner, RunnerId};
 
 use crate::api::{Backoff, ControlPlane};
 use crate::error::RunnerError;
-use crate::metadata::Metadata;
 
-/// Who this runner is once registered.
-#[derive(Clone, Debug)]
-pub struct RunnerHandle {
-    pub id: RunnerId,
-    pub name: String,
-    /// The metadata the server stored; selectors match against it.
-    pub metadata: Metadata,
-}
-
-/// `GET /info`, retrying with backoff (1 s to 30 s) until the API answers (D36).
+/// `GET /info`, retrying with backoff (1 s to 30 s) until the API answers.
 pub(crate) async fn wait_for_api<C: ControlPlane>(cp: &C) -> Result<ServerInfo, RunnerError> {
     let mut backoff = Backoff::new(Duration::from_secs(1), Duration::from_secs(30));
     loop {
@@ -34,8 +24,11 @@ pub(crate) async fn wait_for_api<C: ControlPlane>(cp: &C) -> Result<ServerInfo, 
     }
 }
 
-/// D48: if `name`'s `last_seen` is within `2 × heartbeat` of `now`, wait that long and fail if
-/// it moved. `takeover` skips the wait.
+/// Fails with [`RunnerError::NameLiveElsewhere`] if another process is heartbeating as `name`.
+///
+/// A `last_seen` within `2 × heartbeat` of the server's `now` may belong to a live twin or to our
+/// own crashed predecessor, so the guard waits that long and checks whether `last_seen` moved.
+/// Without it, orphan recovery would abandon the twin's jobs. `takeover` skips the wait.
 pub(crate) async fn duplicate_guard<C: ControlPlane>(
     cp: &C,
     name: &str,
@@ -62,49 +55,10 @@ pub(crate) async fn duplicate_guard<C: ControlPlane>(
     Ok(())
 }
 
-/// Creates the runner or replaces its metadata.
-pub(crate) async fn register<C: ControlPlane>(
-    cp: &C,
-    name: &str,
-    metadata: Metadata,
-) -> Result<Object<Runner>, RunnerError> {
-    let obj = cp.register(name, metadata).await?;
-    tracing::info!(id = %obj.id, name, "registered");
-    Ok(obj)
-}
-
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
     use crate::fake::FakeCp;
-
-    #[tokio::test]
-    async fn register_creates_when_missing() {
-        let cp = FakeCp::default();
-        let obj = register(&cp, "r1", Metadata::from([("os".into(), json!("linux"))]))
-            .await
-            .unwrap();
-        assert_eq!(obj.name, "r1");
-        assert_eq!(cp.lock().runners.len(), 1);
-    }
-
-    #[tokio::test]
-    async fn register_replaces_metadata() {
-        let cp = FakeCp::default();
-        let first = register(&cp, "r1", Metadata::from([("tags".into(), json!(["a"]))]))
-            .await
-            .unwrap();
-        let second = register(&cp, "r1", Metadata::from([("os".into(), json!("linux"))]))
-            .await
-            .unwrap();
-        assert_eq!(first.id, second.id);
-        assert_eq!(
-            second.spec.metadata,
-            Metadata::from([("os".into(), json!("linux"))])
-        );
-    }
 
     #[tokio::test(start_paused = true)]
     async fn duplicate_guard_exits_when_last_seen_advances() {

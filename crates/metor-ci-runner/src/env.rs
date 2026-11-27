@@ -1,8 +1,17 @@
-//! Task environment assembly (plan 05 §5.3, D38). **Body owned by the env implementation.**
+//! What a task runs with (plan 05 §5.3): its environment variables (D38) and its job token (D30,
+//! D31).
 
 use std::collections::BTreeMap;
+use std::time::SystemTime;
 
-/// Everything the injected `METOR_CI_*` layer needs.
+use metor_ci_types::JobId;
+
+use crate::error::RunnerError;
+
+/// Prefix of the variables withheld from the host env and injected by the runner.
+pub const METOR_CI_PREFIX: &str = "METOR_CI_";
+
+/// The values of the injected `METOR_CI_*` layer.
 #[derive(Clone, Debug)]
 pub struct Injected {
     pub api_url: String,
@@ -13,11 +22,9 @@ pub struct Injected {
     pub job_token: String,
 }
 
-/// Prefix of the variables withheld from the host env and injected by the runner.
-pub const METOR_CI_PREFIX: &str = "METOR_CI_";
-
-/// Layers, later wins: host env minus `METOR_CI_*` and `env_strip`; `[runner.env]`; the task's
-/// `env_vars`; then the injected vars (`CI`, `METOR_CI`, `METOR_CI_*`).
+/// Builds a task's environment from four layers, later ones winning: the host env minus
+/// `METOR_CI_*` and `env_strip`; `[runner.env]`; the task's `env_vars`; and the injected
+/// variables (`CI`, `METOR_CI`, `METOR_CI_*`).
 pub fn task_env(
     host: impl IntoIterator<Item = (String, String)>,
     env_strip: &[String],
@@ -52,8 +59,19 @@ pub fn task_env(
     env
 }
 
+/// The runner token attenuated to one job: `check if job_scope(N)` plus a 24h TTL.
+///
+/// Minted once per job and shared by all of its tasks; the server stops accepting it once the job
+/// is terminal.
+pub(crate) fn job_token(runner_token: &str, job: JobId) -> Result<String, RunnerError> {
+    metor_ci_auth::attenuate_for_job(runner_token, job.0, SystemTime::now())
+        .map_err(|e| RunnerError::JobToken(e.to_string()))
+}
+
 #[cfg(test)]
 mod tests {
+    use metor_ci_auth::{KeyPair, MintSpec, Role, TokenInfo};
+
     use super::*;
 
     fn injected() -> Injected {
@@ -149,5 +167,26 @@ mod tests {
             ("METOR_CI_TOKEN", "tok"),
         ]);
         assert_eq!(env, want);
+    }
+
+    #[test]
+    fn job_token_is_runner_token_plus_one_block() {
+        let root = KeyPair::new();
+        let spec = MintSpec {
+            role: Role::Runner,
+            runner_name: Some("r1".into()),
+            ttl: None,
+        };
+        let runner = spec.mint(&root, SystemTime::now()).unwrap();
+        let base = TokenInfo::inspect_verified(&runner, &root.public()).unwrap();
+        let job = job_token(&runner, JobId(42)).unwrap();
+        let info = TokenInfo::inspect_verified(&job, &root.public()).unwrap();
+        assert_eq!(info.blocks, base.blocks + 1);
+        assert_eq!(
+            (info.role, info.runner_name.as_deref(), info.job_scope),
+            (Role::Runner, Some("r1"), Some(42))
+        );
+        assert!(info.expires_at.is_some());
+        assert!(job_token("not a token", JobId(1)).is_err());
     }
 }

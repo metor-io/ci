@@ -2,7 +2,6 @@
 
 pub(crate) mod schedule;
 pub(crate) mod sync;
-pub(crate) mod task;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -25,7 +24,9 @@ use crate::api::ControlPlane;
 use crate::config::RunnerConfig;
 use crate::env::{Injected, task_env};
 use crate::error::ExecError;
-use crate::executor::{Executor, ExitOutcome, JobContext, JobEnv, StopSignal, TaskSpec};
+use crate::executor::{
+    Executor, ExitOutcome, JobContext, JobEnv, StopSignal, TaskHandle, TaskSpec,
+};
 use crate::logs::{LogConfig, TaskLog};
 
 /// Bound on log flushing and the abandon PUT once aborting (§7.5).
@@ -283,7 +284,7 @@ impl<E: Executor, C: ControlPlane> JobActor<E, C> {
     /// Mints the job token and prepares the environment; fails the root tasks if either fails.
     async fn setup(&mut self) {
         self.setup_done = true;
-        let token = match crate::token::job_token(&self.ctx.runner_token, self.id()) {
+        let token = match crate::env::job_token(&self.ctx.runner_token, self.id()) {
             Ok(t) => t,
             Err(e) => {
                 return self
@@ -423,7 +424,7 @@ impl<E: Executor, C: ControlPlane> JobActor<E, C> {
                 let k = key.clone();
                 let id = self
                     .drivers
-                    .spawn(async move { (k, task::drive(handle, rx).await) })
+                    .spawn(async move { (k, drive(handle, rx).await) })
                     .id();
                 self.driver_keys.insert(id, key.clone());
                 let local = Local {
@@ -534,6 +535,27 @@ impl<E: Executor, C: ControlPlane> JobActor<E, C> {
                 grace,
                 "[metor-ci] runner shutting down; sending SIGTERM\n",
             );
+        }
+    }
+}
+
+/// Waits for the task, delivering the stop signals sent on `signals` meanwhile.
+async fn drive<T: TaskHandle>(
+    mut handle: T,
+    mut signals: mpsc::UnboundedReceiver<StopSignal>,
+) -> Result<ExitOutcome, ExecError> {
+    let mut open = true;
+    loop {
+        tokio::select! {
+            res = handle.wait() => return res,
+            sig = signals.recv(), if open => match sig {
+                Some(sig) => {
+                    if let Err(e) = handle.signal(sig).await {
+                        tracing::warn!(error = %e, ?sig, "signalling task failed");
+                    }
+                }
+                None => open = false,
+            },
         }
     }
 }

@@ -57,3 +57,40 @@ coded_diagnostic!(RunnerError, |e| match e {
     RunnerError::Exec(e) => metor_ci_types::Coded::code(e),
     RunnerError::Client(e) => metor_ci_types::Coded::code(e),
 });
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use metor_ci_types::Coded;
+
+    use super::*;
+
+    #[test]
+    fn codes_registered_and_unique() {
+        let codes = [
+            ExecError::Prepare(String::new()).code(),
+            ExecError::Spawn(String::new()).code(),
+            ExecError::Wait(String::new()).code(),
+            RunnerError::NameLiveElsewhere(String::new()).code(),
+            RunnerError::ObjectDeleted.code(),
+            RunnerError::UnexpectedTransition(String::new()).code(),
+            ExecError::WorkDir(String::new()).code(),
+            RunnerError::Recovery(String::new()).code(),
+            RunnerError::JobToken(String::new()).code(),
+        ];
+        let ids: Vec<&str> = codes.iter().map(|c| c.as_str()).collect();
+        let expected: Vec<String> = (4001..=4009).map(|n| format!("MCI-{n}")).collect();
+        assert_eq!(ids, expected);
+        assert_eq!(codes.iter().collect::<HashSet<_>>().len(), 9);
+        assert!(codes.iter().all(|c| *c != Code::Unknown));
+    }
+
+    #[test]
+    fn runner_error_carries_code() {
+        let e = RunnerError::Exec(ExecError::Spawn("x".into()));
+        assert_eq!(e.code().as_str(), "MCI-4002");
+        let d: &dyn miette::Diagnostic = &e;
+        assert_eq!(d.code().map(|c| c.to_string()).as_deref(), Some("MCI-4002"));
+    }
+}

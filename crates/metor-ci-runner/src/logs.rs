@@ -509,7 +509,7 @@ mod tests {
     use bytes::Bytes;
 
     use super::*;
-    use crate::testing::FakeLogSink;
+    use crate::fake::FakeLogSink;
 
     const MS: Duration = Duration::from_millis(1);
 
@@ -575,7 +575,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn chunk_flushes_after_latency() {
-        let sink = FakeLogSink::new();
+        let sink = FakeLogSink::default();
         let (log, tx) = TaskLog::start(sink.clone(), JobId(1), key(), cfg(1024, 1 << 20));
         tx.send(chunk(OutputStream::Stdout, b"partial"))
             .await
@@ -590,7 +590,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn seq_strictly_increasing_across_streams() {
-        let sink = FakeLogSink::new();
+        let sink = FakeLogSink::default();
         let (log, tx) = TaskLog::start(sink.clone(), JobId(1), key(), cfg(1024, 1 << 20));
         log.system("started");
         tokio::time::sleep(MS).await;
@@ -617,7 +617,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn retry_resends_identical_chunk() {
-        let sink = FakeLogSink::new();
+        let sink = FakeLogSink::default();
         sink.fail_transient(3);
         let (log, tx) = TaskLog::start(sink.clone(), JobId(1), key(), cfg(1024, 1 << 20));
         tx.send(chunk(OutputStream::Stdout, b"hello\n"))
@@ -633,7 +633,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn conflict_drops_chunk_and_terminal_drops_rest() {
-        let sink = FakeLogSink::new();
+        let sink = FakeLogSink::default();
         sink.fail_next(FakeLogSink::api_error(Code::LogSeqConflict, Some(0)));
         let (log, tx) = TaskLog::start(sink.clone(), JobId(1), key(), cfg(1024, 1 << 20));
         log.system("a");
@@ -643,7 +643,7 @@ mod tests {
         assert_eq!(log.flush().await, FlushOutcome::Complete);
         assert_eq!(sink.text(LogStream::System), "b\n");
 
-        let sink = FakeLogSink::new();
+        let sink = FakeLogSink::default();
         sink.fail_next(FakeLogSink::api_error(Code::TaskTerminal, None));
         let (log, tx) = TaskLog::start(sink.clone(), JobId(1), key(), cfg(1024, 1 << 20));
         log.system("a");
@@ -656,7 +656,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn backpressure_blocks_at_buffer_limit() {
-        let sink = FakeLogSink::new();
+        let sink = FakeLogSink::default();
         sink.hold();
         let (log, tx) = TaskLog::start(sink.clone(), JobId(1), key(), cfg(100, 1000));
         let line = [b'x'; 99].iter().chain(b"\n").copied().collect::<Vec<u8>>();
@@ -694,7 +694,7 @@ mod tests {
 
     #[tokio::test]
     async fn batches_respect_limits() {
-        let sink = FakeLogSink::new();
+        let sink = FakeLogSink::default();
         sink.hold();
         let (log, tx) = TaskLog::start(sink.clone(), JobId(1), key(), cfg(65536, 64 << 20));
         for _ in 0..40 {

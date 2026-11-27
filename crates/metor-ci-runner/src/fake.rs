@@ -1,9 +1,9 @@
-//! In-memory test doubles for the control loop: a [`FakeCp`] that validates, stamps and
-//! reconciles like the server, and a scripted [`FakeExecutor`].
+//! In-memory test doubles: a [`FakeCp`] that validates, stamps and reconciles job writes like the
+//! server, a [`FakeLogSink`] with the server's log-append rules, and a scripted [`FakeExecutor`].
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use chrono::Utc;
@@ -14,10 +14,11 @@ use metor_ci_types::api::{ApiError, AppendLogsResponse, JobFilter, LogChunkIn, R
 use metor_ci_types::stamp::stamp_job_update;
 use metor_ci_types::validate::{JobUpdate, validate_job_update};
 use metor_ci_types::{
-    Actor, Code, Event, Job, JobId, JobState, Object, Runner, RunnerId, Task, TaskKey, TaskState,
+    Actor, Code, Event, Job, JobId, JobState, LogStream, Object, Runner, RunnerId, Task, TaskKey,
+    TaskState,
 };
 use serde_json::{Value, json};
-use tokio::sync::{Notify, broadcast, mpsc};
+use tokio::sync::{Notify, broadcast, mpsc, watch};
 use tokio::time::Instant;
 
 use crate::api::{ControlPlane, JobEvents};
@@ -646,5 +647,122 @@ impl TaskHandle for FakeTask {
         self.signal.lock().unwrap().get_or_insert(n);
         self.notify.notify_waiters();
         Ok(())
+    }
+}
+
+/// An in-memory [`LogSink`] with the server's append rules (strict seqs, identical re-sends are
+/// no-ops, `log_seq_conflict` on different content), injectable failures and a hold gate.
+#[derive(Clone)]
+pub(crate) struct FakeLogSink {
+    state: Arc<Mutex<LogState>>,
+    held: Arc<watch::Sender<bool>>,
+}
+
+#[derive(Default)]
+struct LogState {
+    stored: BTreeMap<(JobId, TaskKey), Vec<LogChunkIn>>,
+    attempts: Vec<Vec<LogChunkIn>>,
+    failures: VecDeque<ClientError>,
+}
+
+impl Default for FakeLogSink {
+    fn default() -> Self {
+        Self {
+            state: Arc::default(),
+            held: Arc::new(watch::Sender::new(false)),
+        }
+    }
+}
+
+impl FakeLogSink {
+    fn lock(&self) -> MutexGuard<'_, LogState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The next append fails with `err` (queued in order).
+    pub(crate) fn fail_next(&self, err: ClientError) {
+        self.lock().failures.push_back(err);
+    }
+
+    /// The next `n` appends fail with a transient 503.
+    pub(crate) fn fail_transient(&self, n: usize) {
+        for _ in 0..n {
+            self.fail_next(ClientError::Api {
+                status: 503,
+                error: ApiError::new(Code::Unavailable, "unavailable"),
+            });
+        }
+    }
+
+    /// An API error with `code`, carrying `details.seq` if given.
+    pub(crate) fn api_error(code: Code, seq: Option<i32>) -> ClientError {
+        let mut error = ApiError::new(code, code.as_str());
+        if let Some(seq) = seq {
+            error = error.with_details(json!({ "seq": seq }));
+        }
+        ClientError::Api {
+            status: code.http_status(),
+            error,
+        }
+    }
+
+    /// Appends block until [`Self::release`].
+    pub(crate) fn hold(&self) {
+        self.held.send_replace(true);
+    }
+
+    pub(crate) fn release(&self) {
+        self.held.send_replace(false);
+    }
+
+    /// Every append attempt, in order, including failed ones.
+    pub(crate) fn attempts(&self) -> Vec<Vec<LogChunkIn>> {
+        self.lock().attempts.clone()
+    }
+
+    /// Every stored chunk over all tasks, in seq order per task.
+    pub(crate) fn accepted(&self) -> Vec<LogChunkIn> {
+        self.lock().stored.values().flatten().cloned().collect()
+    }
+
+    /// The concatenated data of `stream` over all stored chunks.
+    pub(crate) fn text(&self, stream: LogStream) -> String {
+        self.accepted()
+            .into_iter()
+            .filter(|c| c.stream == stream)
+            .map(|c| c.data)
+            .collect()
+    }
+}
+
+impl LogSink for FakeLogSink {
+    async fn append(
+        &self,
+        job: JobId,
+        task: &TaskKey,
+        chunks: &[LogChunkIn],
+    ) -> Result<AppendLogsResponse, ClientError> {
+        let mut held = self.held.subscribe();
+        let _ = held.wait_for(|h| !*h).await;
+        let mut st = self.lock();
+        st.attempts.push(chunks.to_vec());
+        if let Some(e) = st.failures.pop_front() {
+            return Err(e);
+        }
+        let stored = st.stored.entry((job, task.clone())).or_default();
+        let mut max = stored.last().map_or(-1, |c| c.seq);
+        for c in chunks {
+            if c.seq <= max {
+                if stored.iter().find(|s| s.seq == c.seq) != Some(c) {
+                    return Err(Self::api_error(Code::LogSeqConflict, Some(c.seq)));
+                }
+                continue;
+            }
+            stored.push(c.clone());
+            max = c.seq;
+        }
+        Ok(AppendLogsResponse {
+            accepted_through: max,
+        })
     }
 }

@@ -7,14 +7,13 @@ use std::time::Duration;
 use futures_util::StreamExt;
 use metor_ci_client::Error as ClientError;
 use metor_ci_types::api::JobFilter;
-use metor_ci_types::{Coded, Event, Job, JobId, JobState, JobStateKind, Object};
+use metor_ci_types::{Coded, Event, Job, JobId, JobState, JobStateKind, Object, RunnerId};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::api::{Backoff, ControlPlane, JobEvents};
 use crate::metadata::Metadata;
 use crate::own_jobs::Router;
-use crate::registration::RunnerHandle;
 
 /// Pending jobs this runner could claim, by id (ids follow creation order).
 pub(crate) struct Candidates {
@@ -84,7 +83,8 @@ pub(crate) struct Claimed {
 
 pub(crate) struct Acquirer<C> {
     pub cp: C,
-    pub handle: Arc<RunnerHandle>,
+    pub me: RunnerId,
+    pub metadata: Metadata,
     pub slots: Arc<Semaphore>,
     pub jitter: Duration,
     pub router: Router,
@@ -107,7 +107,7 @@ impl<C: ControlPlane> Acquirer<C> {
 
     /// Lists, watches and claims until `stop`. A claim in flight always completes.
     pub(crate) async fn run(self) {
-        let mut cands = Candidates::new(self.handle.metadata.clone());
+        let mut cands = Candidates::new(self.metadata.clone());
         let mut backoff = Backoff::new(Duration::from_millis(250), Duration::from_secs(30));
         'relist: loop {
             let listed = tokio::select! {
@@ -183,7 +183,7 @@ impl<C: ControlPlane> Acquirer<C> {
         if cands.get(picked.id).map(|o| o.version) != Some(picked.version) {
             return true;
         }
-        let me = self.handle.id;
+        let me = self.me;
         let mut body = picked;
         body.spec.state = JobState::Claimed {
             runner_id: me,
@@ -251,7 +251,7 @@ fn on_event(cands: &mut Candidates, ev: Option<Result<Event<Job>, ClientError>>)
 
 #[cfg(test)]
 mod tests {
-    use metor_ci_types::{RunnerId, RunnerSelector};
+    use metor_ci_types::RunnerSelector;
     use serde_json::json;
 
     use super::*;
@@ -266,14 +266,10 @@ mod tests {
     fn acquirer(cp: &FakeCp, slots: usize) -> (Acquirer<FakeCp>, mpsc::Receiver<Claimed>) {
         cp.set_me(ME);
         let (out, rx) = mpsc::channel(64);
-        let handle = Arc::new(RunnerHandle {
-            id: ME,
-            name: "r".into(),
-            metadata: meta(),
-        });
         let a = Acquirer {
             cp: cp.clone(),
-            handle,
+            me: ME,
+            metadata: meta(),
             slots: Arc::new(Semaphore::new(slots)),
             jitter: Duration::ZERO,
             router: Router::default(),
