@@ -1,7 +1,7 @@
 use chrono::TimeDelta;
 use metor_ci_types::api::{ApiError, CreateJob, Put};
 use metor_ci_types::codes::Code;
-use metor_ci_types::derive::{apply_readiness, finalize_lost_job, job_readiness, reconcile_job};
+use metor_ci_types::derive::Readiness;
 use metor_ci_types::stamp::stamp_job_update;
 use metor_ci_types::validate::{
     JobUpdate, validate_job_create, validate_job_delete, validate_job_update,
@@ -67,7 +67,7 @@ pub async fn create(mut tx: MutationTx, actor: &Actor, mut req: CreateJob) -> Re
         .filter_map(|d| jobs.iter().find(|j| j.id == *d))
         .map(|j| &j.spec)
         .collect();
-    apply_readiness(&mut job, job_readiness(deps), tx.now);
+    job.apply_readiness(Readiness::of(deps), tx.now);
     let payload = spec_to_payload(&job)?;
     let i = tx.stage(Staged::Insert {
         ty: ObjectType::Job,
@@ -101,7 +101,7 @@ pub async fn update(
     if validate_job_update(&old, &name, &new, actor)? == JobUpdate::NoOp {
         return Ok(old);
     }
-    let reconciled = reconcile_job(&mut new, tx.now);
+    let reconciled = new.reconcile(tx.now);
     stage_job_update(&mut tx, &old, name, new)?;
     if reconciled.became_terminal {
         deps::propagate(&mut tx, id).await?;
@@ -185,7 +185,7 @@ pub async fn reap(mut tx: MutationTx, id: JobId, stale_after: TimeDelta) -> Resu
         return Ok(false);
     }
     let mut new = old.spec.clone();
-    if !finalize_lost_job(&mut new, tx.now) {
+    if !new.finalize_lost(tx.now) {
         return Ok(false);
     }
     debug_assert!(validate_job_update(&old, &old.name, &new, &Actor::Server).is_ok());

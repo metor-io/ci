@@ -1,4 +1,7 @@
-//! Server-side timestamping (D28). Runs before validation: clients' timestamps are never trusted.
+//! Server-side timestamping (D28).
+//!
+//! Clients may send any timestamps they like; the server overwrites them with its own clock
+//! before validation, so validators and the stored object only ever see server time.
 
 use chrono::{DateTime, Utc};
 
@@ -8,8 +11,10 @@ use crate::object::Object;
 use crate::runner::Runner;
 use crate::task::TaskState;
 
-/// For the job state and each task state: if the kind and non-time fields are unchanged, keep the
-/// old timestamps; otherwise every timestamp in the new state becomes `now`.
+/// Stamps the job state and each task state of a job PUT.
+///
+/// A state whose kind and non-time fields are unchanged keeps the old timestamps; any other
+/// state gets `now` in every timestamp. Tasks are matched by position, as validation requires.
 pub fn stamp_job_update(old: &Job, new: &mut Job, now: DateTime<Utc>) {
     stamp_job_state(&old.state, &mut new.state, now);
     for (o, n) in old.tasks.iter().zip(&mut new.tasks) {
@@ -19,7 +24,7 @@ pub fn stamp_job_update(old: &Job, new: &mut Job, now: DateTime<Utc>) {
     }
 }
 
-/// A runner's self-PUT sets `last_seen = now`; any other actor can't change it.
+/// A runner's own PUT sets `last_seen` to `now`; nobody else can change it.
 pub fn stamp_runner_update(
     old: &Object<Runner>,
     new: &mut Runner,
@@ -33,30 +38,31 @@ pub fn stamp_runner_update(
     };
 }
 
+/// A new runner has been seen just now.
 pub fn stamp_runner_create(new: &mut Runner, now: DateTime<Utc>) {
     new.last_seen = now;
 }
 
 fn stamp_job_state(old: &JobState, new: &mut JobState, now: DateTime<Utc>) {
     let epoch = DateTime::<Utc>::default();
-    if job_times(old.clone(), epoch) == job_times(new.clone(), epoch) {
+    if with_job_times(old.clone(), epoch) == with_job_times(new.clone(), epoch) {
         *new = old.clone();
     } else {
-        *new = job_times(new.clone(), now);
+        *new = with_job_times(new.clone(), now);
     }
 }
 
 fn stamp_task_state(old: &TaskState, new: &mut TaskState, now: DateTime<Utc>) {
     let epoch = DateTime::<Utc>::default();
-    if task_times(old.clone(), epoch) == task_times(new.clone(), epoch) {
+    if with_task_times(old.clone(), epoch) == with_task_times(new.clone(), epoch) {
         *new = old.clone();
     } else {
-        *new = task_times(new.clone(), now);
+        *new = with_task_times(new.clone(), now);
+        // A finished task keeps the `started_at` of the run it finished (D62).
         set_task_started(new, old.started_at());
     }
 }
 
-/// A finished task keeps the `started_at` of the run it finished (server-side, like every timestamp).
 fn set_task_started(s: &mut TaskState, started: Option<DateTime<Utc>>) {
     match s {
         TaskState::Succeeded { started_at, .. }
@@ -67,7 +73,8 @@ fn set_task_started(s: &mut TaskState, started: Option<DateTime<Utc>>) {
     }
 }
 
-fn job_times(mut s: JobState, t: DateTime<Utc>) -> JobState {
+/// `s` with every timestamp set to `t`.
+fn with_job_times(mut s: JobState, t: DateTime<Utc>) -> JobState {
     match &mut s {
         JobState::Blocked | JobState::Pending => {}
         JobState::Claimed { claimed_at: at, .. }
@@ -85,8 +92,8 @@ fn job_times(mut s: JobState, t: DateTime<Utc>) -> JobState {
     s
 }
 
-/// Sets every timestamp to `t` (clearing a finished state's `started_at`, which is server-owned).
-fn task_times(mut s: TaskState, t: DateTime<Utc>) -> TaskState {
+/// `s` with every timestamp set to `t` and a finished state's server-owned `started_at` cleared.
+fn with_task_times(mut s: TaskState, t: DateTime<Utc>) -> TaskState {
     set_task_started(&mut s, None);
     match &mut s {
         TaskState::Pending => {}

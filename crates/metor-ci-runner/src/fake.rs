@@ -11,7 +11,6 @@ use futures_util::StreamExt;
 use metor_ci_client::Error as ClientError;
 use metor_ci_types::api::CallerInfo;
 use metor_ci_types::api::{ApiError, AppendLogsResponse, JobFilter, LogChunkIn, Ref, ServerInfo};
-use metor_ci_types::derive::reconcile_job;
 use metor_ci_types::stamp::stamp_job_update;
 use metor_ci_types::validate::{JobUpdate, validate_job_update};
 use metor_ci_types::{
@@ -227,7 +226,7 @@ impl FakeCp {
             Ok(JobUpdate::NoOp) => return Ok(old),
             Ok(JobUpdate::Change) => {}
         }
-        reconcile_job(&mut new, now);
+        new.reconcile(now);
         st.seq += 1;
         let obj = Object {
             version: st.seq,

@@ -105,7 +105,7 @@ impl RunnerSelector {
 }
 
 /// JSON equality with numbers compared by value, so `1` equals `1.0`.
-pub fn json_eq(a: &Value, b: &Value) -> bool {
+fn json_eq(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Number(x), Value::Number(y)) => match (x.as_i64(), y.as_i64()) {
             (Some(x), Some(y)) => x == y,

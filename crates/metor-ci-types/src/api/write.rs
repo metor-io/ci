@@ -25,7 +25,7 @@ pub struct CreateJob {
     pub parent: Option<JobId>,
     #[serde(default, skip_serializing_if = "is_default_selector")]
     pub runner_selector: RunnerSelector,
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_failure: bool,
     /// Reserved; must be null.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -48,15 +48,11 @@ pub struct CreateTask {
     pub depends_on: Vec<TaskKey>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_secs: Option<u64>,
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_failure: bool,
     /// If present, must be `pending`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<TaskState>,
-}
-
-fn is_false(b: &bool) -> bool {
-    !b
 }
 
 fn is_default_selector(s: &RunnerSelector) -> bool {
@@ -69,7 +65,7 @@ impl CreateJob {
     pub fn into_parts(self) -> (String, Job) {
         let name = self.name.unwrap_or_else(|| DEFAULT_JOB_NAME.to_string());
         let job = Job {
-            tasks: self.tasks.into_iter().map(CreateTask::into_task).collect(),
+            tasks: self.tasks.into_iter().map(Task::from).collect(),
             state: self.state.unwrap_or_default(),
             depends_on: self.depends_on,
             parent: self.parent,
@@ -81,17 +77,18 @@ impl CreateJob {
     }
 }
 
-impl CreateTask {
-    pub fn into_task(self) -> Task {
+/// An omitted state becomes `pending`; an explicit one is kept so validation can reject it.
+impl From<CreateTask> for Task {
+    fn from(t: CreateTask) -> Self {
         Task {
-            id: self.id,
-            name: self.name,
-            env_vars: self.env_vars,
-            cmds: self.cmds,
-            depends_on: self.depends_on,
-            timeout_secs: self.timeout_secs,
-            allow_failure: self.allow_failure,
-            state: self.state.unwrap_or_default(),
+            id: t.id,
+            name: t.name,
+            env_vars: t.env_vars,
+            cmds: t.cmds,
+            depends_on: t.depends_on,
+            timeout_secs: t.timeout_secs,
+            allow_failure: t.allow_failure,
+            state: t.state.unwrap_or_default(),
         }
     }
 }

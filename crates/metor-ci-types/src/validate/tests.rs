@@ -557,7 +557,7 @@ fn reaper_finalize_validates_as_server() {
     let old = with_state(spec, running(R));
     assert_eq!(
         put(&old, Actor::Server, |j| {
-            finalize_lost_job(j, now());
+            j.finalize_lost(now());
         }),
         Ok(JobUpdate::Change)
     );
@@ -894,9 +894,9 @@ fn readiness_skip_beats_blocked() {
     let poisoned = job(vec![]).with(JobState::Cancelled {
         finished_at: earlier(),
     });
-    assert_eq!(job_readiness([&waiting, &poisoned]), Readiness::Skip);
-    assert_eq!(job_readiness([&waiting]), Readiness::Blocked);
-    assert_eq!(job_readiness([]), Readiness::Ready);
+    assert_eq!(Readiness::of([&waiting, &poisoned]), Readiness::Skip);
+    assert_eq!(Readiness::of([&waiting]), Readiness::Blocked);
+    assert_eq!(Readiness::of([]), Readiness::Ready);
 }
 
 #[test]
@@ -905,18 +905,18 @@ fn readiness_allow_failure_dep() {
         reason: JobFailure::TaskFailed,
         finished_at: earlier(),
     });
-    assert_eq!(job_readiness([&dep]), Readiness::Skip);
+    assert_eq!(Readiness::of([&dep]), Readiness::Skip);
     dep.allow_failure = true;
-    assert_eq!(job_readiness([&dep]), Readiness::Ready);
+    assert_eq!(Readiness::of([&dep]), Readiness::Ready);
 }
 
 #[test]
 fn apply_readiness_transitions() {
     let mut j = two_tasks().with(JobState::Blocked);
-    assert!(apply_readiness(&mut j, Readiness::Ready, now()));
+    assert!(j.apply_readiness(Readiness::Ready, now()));
     assert_eq!(j.state, JobState::Pending);
-    assert!(!apply_readiness(&mut j, Readiness::Ready, now()));
-    assert!(apply_readiness(&mut j, Readiness::Skip, now()));
+    assert!(!j.apply_readiness(Readiness::Ready, now()));
+    assert!(j.apply_readiness(Readiness::Skip, now()));
     assert_eq!(j.state, JobState::Skipped { finished_at: now() });
     assert!(j.tasks.iter().all(|t| t.state
         == TaskState::Skipped {
@@ -963,7 +963,7 @@ fn result_runner_error_only_when_all() {
         finished_at: earlier(),
     };
     assert!(matches!(
-        derive_job_result(&j, now()),
+        j.derive_result(now()),
         Some(JobState::Failed {
             reason: JobFailure::RunnerError,
             ..
@@ -971,7 +971,7 @@ fn result_runner_error_only_when_all() {
     ));
     j.tasks[1].state = failed(TaskFailure::ExitCode { code: 2 });
     assert!(matches!(
-        derive_job_result(&j, now()),
+        j.derive_result(now()),
         Some(JobState::Failed {
             reason: JobFailure::TaskFailed,
             ..
@@ -988,23 +988,23 @@ fn result_failed_beats_cancelled() {
         finished_at: earlier(),
     };
     assert!(matches!(
-        derive_job_result(&j, now()),
+        j.derive_result(now()),
         Some(JobState::Failed { .. })
     ));
     j.tasks[0].state = done(earlier());
     assert!(matches!(
-        derive_job_result(&j, now()),
+        j.derive_result(now()),
         Some(JobState::Cancelled { .. })
     ));
     j.tasks[1].state = done(earlier());
     assert!(matches!(
-        derive_job_result(&j, now()),
+        j.derive_result(now()),
         Some(JobState::Succeeded { .. })
     ));
     j.tasks[1].state = TaskState::Running {
         started_at: earlier(),
     };
-    assert_eq!(derive_job_result(&j, now()), None);
+    assert_eq!(j.derive_result(now()), None);
 }
 
 #[test]
@@ -1016,7 +1016,7 @@ fn reconcile_abandon_finalizes() {
     j.tasks[0].state = TaskState::Running {
         started_at: earlier(),
     };
-    let r = reconcile_job(&mut j, now());
+    let r = j.reconcile(now());
     assert!(r.became_terminal);
     assert!(matches!(
         j.tasks[0].state,
@@ -1041,7 +1041,7 @@ fn reconcile_setup_failure_cascades() {
         code: "MCI-4001".into(),
         message: "x".into(),
     });
-    let r = reconcile_job(&mut j, now());
+    let r = j.reconcile(now());
     assert_eq!(r.skipped_tasks, [TaskKey::new("b").unwrap()]);
     assert!(r.became_terminal);
     assert!(matches!(
@@ -1056,7 +1056,7 @@ fn reconcile_setup_failure_cascades() {
 #[test]
 fn reconcile_cancel_unclaimed() {
     let mut j = two_tasks().with(JobState::Cancelled { finished_at: now() });
-    assert!(reconcile_job(&mut j, now()).became_terminal);
+    assert!(j.reconcile(now()).became_terminal);
     assert!(
         j.tasks
             .iter()
@@ -1069,7 +1069,7 @@ fn finalize_lost_ignores_terminal() {
     let mut j = two_tasks().with(JobState::Succeeded {
         finished_at: earlier(),
     });
-    assert!(!finalize_lost_job(&mut j, now()));
+    assert!(!j.finalize_lost(now()));
 }
 
 // ---------- diagnostics ----------
@@ -1138,7 +1138,7 @@ fn finished_task_keeps_server_started_at() {
     );
 
     let mut lost = old.spec.clone();
-    finalize_lost_job(&mut lost, now());
+    lost.finalize_lost(now());
     assert_eq!(
         lost.tasks[0].state.started_at(),
         Some(earlier()),

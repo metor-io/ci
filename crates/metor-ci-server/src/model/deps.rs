@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use metor_ci_types::derive::{DepOutcome, apply_readiness, job_readiness};
+use metor_ci_types::derive::{DepOutcome, Readiness};
 use metor_ci_types::{Job, JobId, JobState, Object, ObjectType};
 use sea_orm::EntityTrait;
 use sea_orm::sea_query::LockType;
@@ -61,7 +61,7 @@ pub async fn propagate(tx: &mut MutationTx, finished: JobId) -> Result<()> {
             deps.push(dep_spec(tx, *d).await?);
         }
         let mut new = old.spec.clone();
-        if apply_readiness(&mut new, job_readiness(deps.iter().flatten()), tx.now) {
+        if new.apply_readiness(Readiness::of(deps.iter().flatten()), tx.now) {
             stage_job_update(tx, &old, old.name.clone(), new)?;
         }
     }

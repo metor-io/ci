@@ -1,3 +1,8 @@
+//! Object ids and task keys.
+//!
+//! Every object id comes from one global Postgres sequence, so the newtypes are plain `i64`s
+//! that appear as JSON numbers.
+
 use core::fmt;
 use core::str::FromStr;
 
@@ -40,25 +45,35 @@ macro_rules! id_newtype {
     };
 }
 
-id_newtype!(JobId);
-id_newtype!(RunnerId);
+id_newtype!(
+    /// The id of a [`Job`](crate::Job).
+    JobId
+);
+id_newtype!(
+    /// The id of a [`Runner`](crate::Runner).
+    RunnerId
+);
 id_newtype!(
     /// Reserved; queues are not implemented yet.
     QueueId
 );
 
-/// A task's key, unique within its job: `[a-z0-9_-]{1,64}`. Deserialization doesn't check the
-/// format; `validate_job_spec` reports `BadTaskKey`.
+/// A task's key, unique within its job and matching `[a-z0-9_-]{1,64}`.
+///
+/// Deserialization doesn't check the format, so a job read from the wire may hold invalid keys
+/// until `validate_job_spec` reports `BadTaskKey`. [`TaskKey::new`] and [`FromStr`] do check.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[serde(transparent)]
 pub struct TaskKey(String);
 
+/// The rejected key from [`TaskKey::new`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("invalid task key {0:?}")]
 pub struct InvalidTaskKey(pub String);
 coded_diagnostic!(InvalidTaskKey, |_e| Code::BadTaskKey);
 
 impl TaskKey {
+    /// Checks the format and wraps the key.
     pub fn new(s: impl Into<String>) -> Result<Self, InvalidTaskKey> {
         let s = s.into();
         if Self::is_valid(&s) {
@@ -68,6 +83,7 @@ impl TaskKey {
         }
     }
 
+    /// Whether `s` matches `[a-z0-9_-]{1,64}`.
     pub fn is_valid(s: &str) -> bool {
         (1..=64).contains(&s.len())
             && s.bytes()
@@ -76,6 +92,13 @@ impl TaskKey {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+impl FromStr for TaskKey {
+    type Err = InvalidTaskKey;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::new(s)
     }
 }
 
