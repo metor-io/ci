@@ -1,4 +1,5 @@
-//! The top-level clap tree: composes the role crates' `Args` (plan 04 §1, D42).
+//! The top-level clap tree: `serve`, `runner start` and every [`metor_ci_cli`] command, flattened
+//! into one binary (plan 04 §1, D42).
 
 use std::path::PathBuf;
 

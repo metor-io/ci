@@ -1,4 +1,4 @@
-//! `CliError`: every error the CLI raises, with registry codes and exit codes (plan 04 §8).
+//! [`CliError`]: every error the CLI raises, with registry codes and exit codes (plan 04 §8).
 
 use std::fmt::Display;
 
@@ -9,10 +9,14 @@ use miette::{Diagnostic, LabeledSpan, NamedSource, SourceSpan};
 
 use crate::config::ConfigError;
 
+/// Every error the CLI raises. Local errors carry their own registry code; wrapped errors from
+/// the config, client, auth and validation layers keep theirs.
 #[derive(Debug, thiserror::Error)]
 pub enum CliError {
+    /// Arguments that clap accepts but the command cannot act on.
     #[error("{0}")]
     Usage(String),
+    /// A job file that is not valid JSON or TOML, with a span into the source.
     #[error("cannot parse {name}: {message}")]
     JobFileParse {
         name: String,
@@ -20,24 +24,29 @@ pub enum CliError {
         src: Box<NamedSource<String>>,
         span: Option<SourceSpan>,
     },
+    /// A job file whose format cannot be told.
     #[error("{0}")]
     JobFileFormat(String),
     #[error("bad selector {0:?}")]
     BadSelector(String),
     #[error("expected KEY=VALUE, got {0:?}")]
     BadKv(String),
+    /// `job update --edit` ended without a usable edit.
     #[error("{0}")]
     EditAborted(String),
     #[error("timed out waiting for {0}")]
     WaitTimeout(String),
+    /// Ctrl-C while following or watching (exit 130).
     #[error("{0}")]
     Interrupted(String),
     #[error("i/o error: {0}")]
     Io(#[from] std::io::Error),
     #[error("job #{id} is {state}; only finished jobs can be deleted")]
     JobNotTerminal { id: JobId, state: String },
+    /// The followed job disappeared.
     #[error("job #{0} was deleted")]
     JobDeleted(JobId),
+    /// `job update` lost a version race.
     #[error("job changed since you opened it (v{from} → v{to})")]
     Conflict { from: i64, to: i64 },
     #[error(transparent)]
@@ -110,6 +119,8 @@ impl CliError {
     }
 }
 
+/// Exit codes for client errors: by HTTP status for server errors, 6 for anything that never got
+/// a response.
 fn client_exit(e: &metor_ci_client::Error) -> u8 {
     use metor_ci_client::Error as E;
     match e {

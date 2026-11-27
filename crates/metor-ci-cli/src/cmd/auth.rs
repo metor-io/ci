@@ -1,3 +1,5 @@
+//! `auth` commands: root keys and tokens, all local (plan 04 §6).
+
 use std::io::Write;
 use std::path::Path;
 use std::time::SystemTime;
@@ -102,6 +104,7 @@ pub fn run(ctx: &Ctx, cmd: AuthCmd) -> Result<u8> {
     Ok(0)
 }
 
+/// A token argument: the text itself, or stdin for `-`, trimmed.
 fn read_token_arg(t: &str) -> Result<String> {
     let t = if t == "-" {
         read_source("-")?

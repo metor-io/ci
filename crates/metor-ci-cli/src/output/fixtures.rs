@@ -61,10 +61,6 @@ pub fn one_task_job() -> Object<Job> {
     )
 }
 
-fn fin(s: i64) -> DateTime<Utc> {
-    ago(s)
-}
-
 /// One job per state, with every failure reason somewhere.
 pub fn jobs() -> Vec<Object<Job>> {
     let r1 = RunnerId(1);
@@ -80,14 +76,14 @@ pub fn jobs() -> Vec<Object<Job>> {
         "flaky",
         JobState::Failed {
             reason: JobFailure::TaskFailed,
-            finished_at: fin(30),
+            finished_at: ago(30),
         },
         vec![task(
             "t",
             TaskState::Failed {
-                started_at: Some(fin(95)),
+                started_at: Some(ago(95)),
                 reason: TaskFailure::Signal { signal: 9 },
-                finished_at: fin(30),
+                finished_at: ago(30),
                 artifacts: vec![],
             },
             &[],
@@ -113,8 +109,8 @@ pub fn jobs() -> Vec<Object<Job>> {
                 task(
                     "build",
                     TaskState::Succeeded {
-                        started_at: Some(fin(165)),
-                        finished_at: fin(100),
+                        started_at: Some(ago(165)),
+                        finished_at: ago(100),
                         artifacts: vec![],
                     },
                     &[],
@@ -157,13 +153,13 @@ pub fn jobs() -> Vec<Object<Job>> {
             4,
             "a-very-long-job-name-that-goes-on-and-on-and-on",
             JobState::Succeeded {
-                finished_at: fin(4000),
+                finished_at: ago(4000),
             },
             vec![task(
                 "a",
                 TaskState::Succeeded {
-                    started_at: Some(fin(4250)),
-                    finished_at: fin(4000),
+                    started_at: Some(ago(4250)),
+                    finished_at: ago(4000),
                     artifacts: vec![],
                 },
                 &[],
@@ -174,15 +170,15 @@ pub fn jobs() -> Vec<Object<Job>> {
             "bench",
             JobState::Failed {
                 reason: JobFailure::RunnerLost,
-                finished_at: fin(3600),
+                finished_at: ago(3600),
             },
             vec![
                 task(
                     "exit",
                     TaskState::Failed {
-                        started_at: Some(fin(3790)),
+                        started_at: Some(ago(3790)),
                         reason: TaskFailure::ExitCode { code: 101 },
-                        finished_at: fin(3700),
+                        finished_at: ago(3700),
                         artifacts: vec![],
                     },
                     &[],
@@ -190,9 +186,9 @@ pub fn jobs() -> Vec<Object<Job>> {
                 task(
                     "slow",
                     TaskState::Failed {
-                        started_at: Some(fin(4300)),
+                        started_at: Some(ago(4300)),
                         reason: TaskFailure::Timeout,
-                        finished_at: fin(3700),
+                        finished_at: ago(3700),
                         artifacts: vec![],
                     },
                     &[],
@@ -200,9 +196,9 @@ pub fn jobs() -> Vec<Object<Job>> {
                 task(
                     "lost",
                     TaskState::Failed {
-                        started_at: Some(fin(3720)),
+                        started_at: Some(ago(3720)),
                         reason: TaskFailure::RunnerLost,
-                        finished_at: fin(3600),
+                        finished_at: ago(3600),
                         artifacts: vec![],
                     },
                     &[],
@@ -215,7 +211,7 @@ pub fn jobs() -> Vec<Object<Job>> {
                             code: "MCI-4002".into(),
                             message: "spawn failed".into(),
                         },
-                        finished_at: fin(3600),
+                        finished_at: ago(3600),
                         artifacts: vec![],
                     },
                     &[],
@@ -224,7 +220,7 @@ pub fn jobs() -> Vec<Object<Job>> {
                     "skip",
                     TaskState::Skipped {
                         started_at: None,
-                        finished_at: fin(3600),
+                        finished_at: ago(3600),
                     },
                     &["exit"],
                 ),
@@ -232,7 +228,7 @@ pub fn jobs() -> Vec<Object<Job>> {
                     "stop",
                     TaskState::Cancelled {
                         started_at: None,
-                        finished_at: fin(3600),
+                        finished_at: ago(3600),
                     },
                     &[],
                 ),
@@ -244,13 +240,13 @@ pub fn jobs() -> Vec<Object<Job>> {
             "nope",
             JobState::Failed {
                 reason: JobFailure::RunnerError,
-                finished_at: fin(90000),
+                finished_at: ago(90000),
             },
             vec![task(
                 "a",
                 TaskState::Skipped {
                     started_at: None,
-                    finished_at: fin(90000),
+                    finished_at: ago(90000),
                 },
                 &[],
             )],
@@ -259,13 +255,13 @@ pub fn jobs() -> Vec<Object<Job>> {
             10,
             "gone",
             JobState::Cancelled {
-                finished_at: fin(10),
+                finished_at: ago(10),
             },
             vec![task(
                 "a",
                 TaskState::Cancelled {
                     started_at: None,
-                    finished_at: fin(10),
+                    finished_at: ago(10),
                 },
                 &[],
             )],
@@ -274,13 +270,13 @@ pub fn jobs() -> Vec<Object<Job>> {
             11,
             "skipped",
             JobState::Skipped {
-                finished_at: fin(10),
+                finished_at: ago(10),
             },
             vec![task(
                 "a",
                 TaskState::Skipped {
                     started_at: None,
-                    finished_at: fin(10),
+                    finished_at: ago(10),
                 },
                 &[],
             )],

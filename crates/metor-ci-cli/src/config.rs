@@ -14,6 +14,7 @@ use crate::{ColorChoice, OutputFormat};
 pub const ENV_CONFIG: &str = "METOR_CI_CONFIG";
 /// The job id injected by the runner into task envs (D8).
 pub const ENV_JOB_ID: &str = "METOR_CI_JOB_ID";
+/// The server URL when neither flag, environment nor config file names one.
 pub const DEFAULT_API_URL: &str = "http://127.0.0.1:8420";
 
 /// The `[cli]` block.
@@ -150,7 +151,8 @@ pub fn parse<T: DeserializeOwned>(path: &Path, text: String) -> Result<T, Config
     })
 }
 
-/// A whole config file as the CLI sees it; other blocks are ignored.
+/// A whole config file as the CLI sees it: only the `[cli]` block is read; other blocks are
+/// left for the server and runner roles.
 #[derive(Deserialize, Default, Debug)]
 pub struct CliOnly {
     #[serde(default)]
