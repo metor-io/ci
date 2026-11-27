@@ -1,3 +1,5 @@
+//! The `event_watermark` singleton: the seq through which events have been pruned.
+
 use sea_orm::entity::prelude::*;
 
 #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]

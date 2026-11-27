@@ -7,21 +7,20 @@ use axum::extract::{Path, State};
 use axum::response::Response;
 use metor_ci_auth::{Operation, ResourceKind};
 use metor_ci_types::api::{JobFilter, Ref, Resource, RunnerFilter, WatchParams};
-use metor_ci_types::{Job, JobId, Runner};
+use metor_ci_types::{Job, Runner};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, interval};
 use tokio_util::sync::CancellationToken;
 
-use super::ApiQuery;
+use super::{ApiQuery, job_id};
+use crate::AppState;
 use crate::auth::{Authed, Target};
-use crate::error::ServerError;
+use crate::error::Result;
 use crate::hub::{Out, Subscription, WatchFilter};
 use crate::model;
-use crate::state::AppState;
 
-type Result<T, E = ServerError> = std::result::Result<T, E>;
-
-const MAX_CLIENT_MESSAGE: usize = 64 << 10;
+/// The largest frame a client may send on a watch or tail socket.
+pub(super) const MAX_CLIENT_MESSAGE: usize = 64 << 10;
 const PING_EVERY: Duration = Duration::from_secs(30);
 const PONG_TIMEOUT: Duration = Duration::from_secs(90);
 
@@ -51,19 +50,9 @@ pub async fn watch_job(
     ApiQuery(q): ApiQuery<WatchParams>,
     ws: WebSocketUpgrade,
 ) -> Result<Response> {
-    let id = match Ref::<Job>::parse(&id) {
-        Ref::Id(id) => id,
-        Ref::Name(_) => return Err(ServerError::not_found(format!("job {id:?}"))),
-    };
-    authed.authorize(
-        Operation::Watch,
-        ResourceKind::Job,
-        Target {
-            object_id: Some(id.0),
-            ..Default::default()
-        },
-    )?;
-    model::job::get(&s.db, JobId(id.0)).await?;
+    let id = job_id(&id)?;
+    authed.authorize(Operation::Watch, ResourceKind::Job, Target::object(id.0))?;
+    model::job::get(&s.db, id).await?;
     let sub = s
         .hub
         .subscribe(WatchFilter::all::<Job>(Some(id.0)), q.since)
@@ -95,11 +84,7 @@ pub async fn watch_runner(
     authed.authorize(
         Operation::Watch,
         ResourceKind::Runner,
-        Target {
-            object_id: Some(runner.id.0),
-            object_name: Some(runner.name.clone()),
-            ..Default::default()
-        },
+        Target::runner(&runner),
     )?;
     let sub = s
         .hub

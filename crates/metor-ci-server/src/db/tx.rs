@@ -1,4 +1,4 @@
-//! The mutation pipeline (plan 03 §4). Every write to `objects`/`events` goes through
+//! The mutation pipeline (plan 03 §4). Every write to `objects` and `events` goes through
 //! [`MutationTx::commit`], the only caller of `nextval`.
 
 use std::collections::HashMap;
@@ -10,24 +10,21 @@ use metor_ci_types::codes::Code;
 use metor_ci_types::{Job, Object, ObjectType, Spec};
 use sea_orm::sea_query::LockType;
 use sea_orm::{
-    ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBackend, EntityTrait,
-    FromQueryResult, QueryFilter, QueryOrder, QuerySelect, Statement, TransactionTrait,
-    Value as DbValue,
+    ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction, EntityTrait,
+    FromQueryResult, QueryFilter, QueryOrder, QuerySelect, TransactionTrait, Value as DbValue,
 };
 use serde_json::Value;
 
-use super::convert::to_object;
+use super::convert::{ConvertError, event_payload, prev_state_of};
 use super::entities::{DbObjectType, objects};
-use super::sql;
-use crate::error::ServerError;
-
-pub type Result<T, E = ServerError> = std::result::Result<T, E>;
+use super::{sql, stmt};
+use crate::error::{Result, ServerError};
 
 const MAX_ATTEMPTS: u32 = 4;
 
-/// A pending write, applied in order by [`MutationTx::commit`].
+/// A pending write, applied in staging order by [`MutationTx::commit`].
 #[derive(Debug)]
-pub enum Staged {
+enum Staged {
     Insert {
         ty: ObjectType,
         name: String,
@@ -37,14 +34,14 @@ pub enum Staged {
         id: i64,
         name: String,
         payload: Value,
-        prev_state: Option<Value>,
+        prev_state: Value,
     },
-    /// A heartbeat: `last_seen`/`updated_at` only, no version bump, no event (D35).
+    /// A heartbeat: `last_seen` and `updated_at` only, no version bump, no event (D35).
     Touch { id: i64, last_seen: DateTime<Utc> },
     Delete {
         id: i64,
         ty: ObjectType,
-        prev_state: Option<Value>,
+        prev_state: Value,
     },
 }
 
@@ -59,16 +56,17 @@ pub struct MutationTx {
     locked_max: i64,
 }
 
-/// The row each staged op produced (`None` for deletes), in staging order.
+/// What [`MutationTx::commit`] wrote.
 #[derive(Debug, Default)]
 pub struct CommitOutcome {
+    /// The row each staged write produced, in staging order; `None` for deletes.
     pub rows: Vec<Option<objects::Model>>,
-    /// Highest event seq written, if any.
+    /// The highest event seq written, if any.
     pub max_seq: Option<i64>,
 }
 
 impl CommitOutcome {
-    /// The row produced by the staged op at `index`, converted.
+    /// The row produced by the staged write at `index`, converted.
     pub fn object<T: Spec>(&self, index: usize) -> Result<Object<T>> {
         let row = self
             .rows
@@ -76,7 +74,7 @@ impl CommitOutcome {
             .cloned()
             .flatten()
             .ok_or_else(|| ServerError::api(Code::Internal, "missing commit row"))?;
-        Ok(to_object(row)?)
+        Ok(Object::try_from(row)?)
     }
 }
 
@@ -87,15 +85,15 @@ where
     F: FnMut(MutationTx) -> Fut,
     Fut: Future<Output = Result<R>> + Send,
 {
-    let mut attempt = 0;
+    let mut attempt = 1;
     loop {
-        attempt += 1;
         let tx = MutationTx::begin(db).await?;
         match f(tx).await {
             Err(e) if e.is_retryable() && attempt < MAX_ATTEMPTS => {
                 let ms = rand::random_range(5..50) * u64::from(attempt);
                 tracing::debug!(attempt, error = %e, "retrying transaction");
                 tokio::time::sleep(Duration::from_millis(ms)).await;
+                attempt += 1;
             }
             Err(e) if e.is_retryable() => {
                 return Err(ServerError::api(
@@ -119,6 +117,7 @@ impl MutationTx {
         })
     }
 
+    /// The underlying transaction, for reads.
     pub fn conn(&self) -> &DatabaseTransaction {
         &self.txn
     }
@@ -139,18 +138,14 @@ impl MutationTx {
             .ok_or_else(|| ServerError::not_found(format!("{} {id}", ty.as_str())))
     }
 
-    /// Locks `ids` in ascending order in one statement (the global lock order, §4.3). Missing ids
-    /// are simply absent from the result.
+    /// Locks `ids` in ascending order in one statement (the global lock order, plan 03 §4.3).
+    /// Missing ids are absent from the result.
     pub async fn lock_many(&mut self, ids: &[i64], mode: LockType) -> Result<Vec<objects::Model>> {
-        if ids.is_empty() {
+        let (Some(&first), Some(&last)) = (ids.iter().min(), ids.iter().max()) else {
             return Ok(Vec::new());
-        }
-        if let Some(&first) = ids.iter().min() {
-            self.note_lock(first);
-        }
-        if let Some(&last) = ids.iter().max() {
-            self.locked_max = self.locked_max.max(last);
-        }
+        };
+        self.note_lock(first);
+        self.locked_max = self.locked_max.max(last);
         Ok(objects::Entity::find()
             .filter(objects::Column::Id.is_in(ids.iter().copied()))
             .order_by_asc(objects::Column::Id)
@@ -159,7 +154,8 @@ impl MutationTx {
             .await?)
     }
 
-    /// Locks taken out of ascending order (the §5.2 re-scan); 40P01 is retried.
+    /// Locks taken out of ascending order (the plan 03 §5.2 re-scan); a resulting deadlock
+    /// (`40P01`) is retried by [`with_retry`].
     pub async fn lock_many_unordered(
         &mut self,
         ids: &[i64],
@@ -181,12 +177,12 @@ impl MutationTx {
         self.locked_max = self.locked_max.max(id);
     }
 
-    /// 409 `version_conflict` with the current object, unless `row.version == expected`.
+    /// 409 `version_conflict` carrying the current object, unless `row.version == expected`.
     pub fn check_version<T: Spec>(row: &objects::Model, expected: i64) -> Result<()> {
         if row.version == expected {
             return Ok(());
         }
-        let current = to_object::<T>(row.clone())?;
+        let current = Object::<T>::try_from(row.clone())?;
         Err(ApiError::new(
             Code::VersionConflict,
             format!(
@@ -200,20 +196,56 @@ impl MutationTx {
         .into())
     }
 
-    /// Stages a write and returns its index in [`CommitOutcome::rows`].
-    pub fn stage(&mut self, s: Staged) -> usize {
+    fn stage(&mut self, s: Staged) -> usize {
         self.staged.push(s);
         self.staged.len() - 1
+    }
+
+    /// Stages a new object; returns its index in [`CommitOutcome::rows`].
+    pub fn stage_insert<T: Spec>(&mut self, name: String, spec: &T) -> Result<usize> {
+        let payload = serde_json::to_value(spec).map_err(ConvertError::Payload)?;
+        Ok(self.stage(Staged::Insert {
+            ty: T::TYPE,
+            name,
+            payload,
+        }))
+    }
+
+    /// Stages a new name and spec for `old`; returns its index in [`CommitOutcome::rows`].
+    pub fn stage_update<T: Spec>(
+        &mut self,
+        old: &Object<T>,
+        name: String,
+        new: &T,
+    ) -> Result<usize> {
+        let payload = serde_json::to_value(new).map_err(ConvertError::Payload)?;
+        Ok(self.stage(Staged::Update {
+            id: old.id.into(),
+            name,
+            payload,
+            prev_state: prev_state_of(&old.spec)?,
+        }))
+    }
+
+    /// Stages a heartbeat for runner `id`; returns its index in [`CommitOutcome::rows`].
+    pub fn stage_touch(&mut self, id: i64, last_seen: DateTime<Utc>) -> usize {
+        self.stage(Staged::Touch { id, last_seen })
+    }
+
+    /// Stages the deletion of `old`.
+    pub fn stage_delete<T: Spec>(&mut self, old: &Object<T>) -> Result<()> {
+        self.stage(Staged::Delete {
+            id: old.id.into(),
+            ty: T::TYPE,
+            prev_state: prev_state_of(&old.spec)?,
+        });
+        Ok(())
     }
 
     async fn scalar(&self, sql: &'static str, values: Vec<DbValue>) -> Result<i64> {
         let row = self
             .txn
-            .query_one_raw(Statement::from_sql_and_values(
-                DbBackend::Postgres,
-                sql,
-                values,
-            ))
+            .query_one_raw(stmt(sql, values))
             .await?
             .ok_or_else(|| ServerError::api(Code::Internal, "no row"))?;
         Ok(row.try_get_by_index(0)?)
@@ -222,11 +254,7 @@ impl MutationTx {
     async fn returning(&self, sql: &'static str, values: Vec<DbValue>) -> Result<objects::Model> {
         let row = self
             .txn
-            .query_one_raw(Statement::from_sql_and_values(
-                DbBackend::Postgres,
-                sql,
-                values,
-            ))
+            .query_one_raw(stmt(sql, values))
             .await?
             .ok_or_else(|| ServerError::api(Code::NotFound, "object vanished"))?;
         Ok(objects::Model::from_query_result(&row, "")?)
@@ -250,11 +278,7 @@ impl MutationTx {
             prev.into(),
         ];
         self.txn
-            .execute_raw(Statement::from_sql_and_values(
-                DbBackend::Postgres,
-                sql::INSERT_EVENT,
-                values,
-            ))
+            .execute_raw(stmt(sql::INSERT_EVENT, values))
             .await?;
         Ok(())
     }
@@ -301,7 +325,7 @@ impl MutationTx {
                         row.id,
                         "update",
                         Some(event_payload(&row)),
-                        prev_state.clone(),
+                        Some(prev_state.clone()),
                     )
                     .await?;
                     out.max_seq = Some(v);
@@ -314,13 +338,9 @@ impl MutationTx {
                 Staged::Delete { id, ty, prev_state } => {
                     let v = self.scalar(sql::NEXTVAL, vec![]).await?;
                     self.txn
-                        .execute_raw(Statement::from_sql_and_values(
-                            DbBackend::Postgres,
-                            sql::DELETE_OBJECT,
-                            vec![(*id).into()],
-                        ))
+                        .execute_raw(stmt(sql::DELETE_OBJECT, vec![(*id).into()]))
                         .await?;
-                    self.event(v, *ty, *id, "delete", None, prev_state.clone())
+                    self.event(v, *ty, *id, "delete", None, Some(prev_state.clone()))
                         .await?;
                     out.max_seq = Some(v);
                     None
@@ -330,34 +350,10 @@ impl MutationTx {
         }
         if let Some(seq) = out.max_seq {
             self.txn
-                .execute_raw(Statement::from_sql_and_values(
-                    DbBackend::Postgres,
-                    sql::NOTIFY_EVENTS,
-                    vec![seq.to_string().into()],
-                ))
+                .execute_raw(stmt(sql::NOTIFY_EVENTS, vec![seq.to_string().into()]))
                 .await?;
         }
         self.txn.commit().await?;
         Ok(out)
     }
-}
-
-/// `events.payload`: the object envelope plus spec, without `derived`.
-fn event_payload(row: &objects::Model) -> Value {
-    let mut m = match &row.payload {
-        Value::Object(m) => m.clone(),
-        _ => serde_json::Map::new(),
-    };
-    m.insert("id".into(), row.id.into());
-    m.insert("name".into(), row.name.clone().into());
-    m.insert("version".into(), row.version.into());
-    m.insert(
-        "created_at".into(),
-        serde_json::to_value(row.created_at).unwrap_or(Value::Null),
-    );
-    m.insert(
-        "updated_at".into(),
-        serde_json::to_value(row.updated_at).unwrap_or(Value::Null),
-    );
-    Value::Object(m)
 }

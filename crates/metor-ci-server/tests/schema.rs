@@ -1,10 +1,7 @@
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use metor_ci_server::db::convert::{
-    ConvertError, event_from_row, object_to_event_payload, prev_state_of, spec_to_payload,
-    to_object,
-};
+use metor_ci_server::db::convert::{ConvertError, event_payload, prev_state_of};
 use metor_ci_server::db::entities::{DbObjectType, event_watermark, events, log_chunks, objects};
 use metor_ci_server::db::{DEPENDS_ON_INDEX_PREDICATE, EVENTS_CHANNEL, Migrator};
 use metor_ci_types::{Code, Coded, Event, Job, JobId, JobState, Object, Runner, RunnerId};
@@ -171,20 +168,13 @@ async fn db_commit_sql_bumps_version(pool: PgPool) -> R {
     let row = fetch(
         &txn,
         "INSERT INTO objects (type, name, payload, version) VALUES ('job', $1, $2, $3) RETURNING *",
-        vec!["j".into(), spec_to_payload(&job)?.into(), v1.into()],
+        vec!["j".into(), serde_json::to_value(&job)?.into(), v1.into()],
     )
     .await?;
-    let created = to_object::<Job>(row)?;
+    let payload = event_payload(&row);
+    let created = Object::<Job>::try_from(row)?;
     let id: i64 = created.id.into();
-    insert_event(
-        &txn,
-        v1,
-        id,
-        "create",
-        Some(object_to_event_payload(&created)?),
-        None,
-    )
-    .await?;
+    insert_event(&txn, v1, id, "create", Some(payload), None).await?;
     txn.execute_unprepared(&format!("SELECT pg_notify('{EVENTS_CHANNEL}', '{v1}')"))
         .await?;
     txn.commit().await?;
@@ -206,24 +196,17 @@ async fn db_commit_sql_bumps_version(pool: PgPool) -> R {
          WHERE id = $4 RETURNING *",
         vec![
             "j".into(),
-            spec_to_payload(&running)?.into(),
+            serde_json::to_value(&running)?.into(),
             v2.into(),
             id.into(),
         ],
     )
     .await?;
-    let updated = to_object::<Job>(row)?;
+    let payload = event_payload(&row);
+    let updated = Object::<Job>::try_from(row)?;
     let prev = prev_state_of(&job)?;
     assert_eq!(prev, json!({"state": {"state": "pending"}}));
-    insert_event(
-        &txn,
-        v2,
-        id,
-        "update",
-        Some(object_to_event_payload(&updated)?),
-        Some(prev),
-    )
-    .await?;
+    insert_event(&txn, v2, id, "update", Some(payload), Some(prev)).await?;
     txn.commit().await?;
     assert!(v2 > v1);
     assert_eq!(updated.version, v2);
@@ -253,7 +236,7 @@ async fn db_commit_sql_bumps_version(pool: PgPool) -> R {
     );
     let decoded = evs
         .into_iter()
-        .map(event_from_row::<Job>)
+        .map(Event::<Job>::try_from)
         .collect::<Result<Vec<_>, _>>()?;
     assert_eq!(
         decoded[0],
@@ -284,7 +267,13 @@ async fn db_commit_sql_bumps_version(pool: PgPool) -> R {
 async fn db_touch_preserves_version(pool: PgPool) -> R {
     let db = setup(&pool).await?;
     let runner: Runner = serde_json::from_value(json!({"metadata": {"os": "linux"}}))?;
-    let row = insert_object(&db, DbObjectType::Runner, "r1", spec_to_payload(&runner)?).await?;
+    let row = insert_object(
+        &db,
+        DbObjectType::Runner,
+        "r1",
+        serde_json::to_value(&runner)?,
+    )
+    .await?;
     let now = ts("2026-11-27T12:34:56.123456Z");
     sqlx::query(
         "UPDATE objects SET payload = jsonb_set(payload, '{last_seen}', to_jsonb($1::timestamptz)), \
@@ -298,7 +287,7 @@ async fn db_touch_preserves_version(pool: PgPool) -> R {
         .one(&db)
         .await?
         .ok_or("missing")?;
-    let o = to_object::<Runner>(after)?;
+    let o = Object::<Runner>::try_from(after)?;
     assert_eq!(o.version, row.version);
     assert_eq!(o.updated_at, now);
     assert_eq!(o.spec.last_seen, now);
@@ -337,27 +326,27 @@ async fn db_job_object_roundtrip(pool: PgPool) -> R {
         "parent": 1,
         "runner_selector": {"kind": "exact", "key": "os", "value": "linux"},
     }))?;
-    let row = insert_object(&db, DbObjectType::Job, "build", spec_to_payload(&job)?).await?;
+    let row = insert_object(&db, DbObjectType::Job, "build", serde_json::to_value(&job)?).await?;
     let read = objects::Entity::find_by_id(row.id)
         .one(&db)
         .await?
         .ok_or("missing")?;
     assert_eq!(read, row);
-    let o: Object<Job> = to_object(read.clone())?;
+    let o = Object::<Job>::try_from(read.clone())?;
     assert_eq!(o.spec, job);
     assert_eq!(o.id, JobId::from(row.id));
     assert_eq!(o.version, row.version);
     assert_eq!(o.name, "build");
     assert_eq!(o.derived, Default::default());
 
-    let err = to_object::<Runner>(read.clone()).unwrap_err();
+    let err = Object::<Runner>::try_from(read.clone()).unwrap_err();
     assert!(matches!(err, ConvertError::WrongType { .. }));
     assert_eq!(err.code(), Code::DbWrongObjectType);
     let corrupt = objects::Model {
         payload: json!({"tasks": 5}),
         ..read
     };
-    let err = to_object::<Job>(corrupt).unwrap_err();
+    let err = Object::<Job>::try_from(corrupt).unwrap_err();
     assert_eq!(err.code(), Code::DbCorruptPayload);
     Ok(())
 }
@@ -366,9 +355,15 @@ async fn db_job_object_roundtrip(pool: PgPool) -> R {
 async fn db_event_roundtrip(pool: PgPool) -> R {
     let db = setup(&pool).await?;
     let runner: Runner = serde_json::from_value(json!({"last_seen": "2026-11-27T00:00:00Z"}))?;
-    let row = insert_object(&db, DbObjectType::Runner, "r", spec_to_payload(&runner)?).await?;
-    let obj = to_object::<Runner>(row.clone())?;
-    let payload = object_to_event_payload(&obj)?;
+    let row = insert_object(
+        &db,
+        DbObjectType::Runner,
+        "r",
+        serde_json::to_value(&runner)?,
+    )
+    .await?;
+    let obj = Object::<Runner>::try_from(row.clone())?;
+    let payload = event_payload(&row);
     assert!(payload.get("derived").is_none());
     assert_eq!(prev_state_of(&runner)?, json!({}));
 
@@ -385,7 +380,7 @@ async fn db_event_roundtrip(pool: PgPool) -> R {
         .insert(&db)
         .await?;
     assert_eq!(
-        event_from_row::<Runner>(created)?,
+        Event::<Runner>::try_from(created)?,
         Event::Create {
             seq: row.version,
             object: obj
@@ -417,15 +412,15 @@ async fn db_event_roundtrip(pool: PgPool) -> R {
     let seq = nextval(&db).await?;
     let deleted = ev(seq, "delete", None).insert(&db).await?;
     assert_eq!(
-        event_from_row::<Runner>(deleted.clone())?,
+        Event::<Runner>::try_from(deleted.clone())?,
         Event::Delete {
             seq,
             id: RunnerId::from(row.id)
         }
     );
-    let err = event_from_row::<Job>(deleted.clone()).unwrap_err();
+    let err = Event::<Job>::try_from(deleted.clone()).unwrap_err();
     assert_eq!(err.code(), Code::DbWrongObjectType);
-    let err = event_from_row::<Runner>(events::Model {
+    let err = Event::<Runner>::try_from(events::Model {
         op: "bogus".into(),
         ..deleted
     })

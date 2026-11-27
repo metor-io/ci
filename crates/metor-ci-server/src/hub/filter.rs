@@ -1,7 +1,6 @@
 //! Watch filters (plan 03 §7.4, D26).
 
 use metor_ci_types::api::{JobFilter, RunnerFilter};
-
 use metor_ci_types::{Job, JobStateKind, ObjectType, Runner, Spec};
 use serde_json::Value;
 
@@ -32,6 +31,7 @@ impl WatchFilter {
         }
     }
 
+    /// Job events matching `f`.
     pub fn jobs(f: &JobFilter) -> Self {
         Self {
             states: f.state.clone(),
@@ -42,6 +42,7 @@ impl WatchFilter {
         }
     }
 
+    /// Runner events matching `f`.
     pub fn runners(f: &RunnerFilter) -> Self {
         Self {
             name: f.name.clone(),
@@ -49,6 +50,7 @@ impl WatchFilter {
         }
     }
 
+    /// Whether a watch with this filter delivers `e`.
     pub fn matches(&self, e: &events::Model) -> bool {
         if ObjectType::from(e.object_type) != self.ty || self.id.is_some_and(|id| id != e.object_id)
         {

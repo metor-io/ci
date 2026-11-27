@@ -1,3 +1,5 @@
+//! The `object_type` Postgres enum.
+
 use metor_ci_types::ObjectType;
 use sea_orm::entity::prelude::*;
 

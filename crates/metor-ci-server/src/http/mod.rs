@@ -1,4 +1,4 @@
-//! The HTTP surface (plan 03 §11).
+//! The HTTP surface (plan 03 §11): the router and the handler modules.
 
 mod extract;
 mod info;
@@ -6,22 +6,20 @@ mod logs;
 mod objects;
 mod watch;
 
-use std::time::Duration;
-
 use axum::Router;
 use axum::routing::get;
+use metor_ci_types::api::Ref;
 use metor_ci_types::api::routes::{LOGS, LOGS_WATCH, PREFIX};
+use metor_ci_types::{Job, JobId};
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::trace::TraceLayer;
 
 pub use extract::{ApiJson, ApiQuery};
 
-use crate::state::AppState;
+use crate::AppState;
+use crate::error::{Result, ServerError};
 
-/// Timeout for non-WebSocket requests.
-pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// The full router. Watch and log routes are merged in from their modules.
+/// The full router.
 pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/info", get(info::info))
@@ -55,4 +53,12 @@ pub fn router(state: AppState) -> Router {
         .layer(RequestBodyLimitLayer::new(body_limit))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
+}
+
+/// The job id in a path segment. Jobs have no names, so anything but digits is a 404.
+fn job_id(segment: &str) -> Result<JobId> {
+    match Ref::<Job>::parse(segment) {
+        Ref::Id(id) => Ok(id),
+        Ref::Name(_) => Err(ServerError::not_found(format!("job {segment:?}"))),
+    }
 }

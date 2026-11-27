@@ -1,6 +1,6 @@
-//! Postgres schema, entities and row conversion.
-use sea_orm::{DatabaseConnection, DbErr, SqlxPostgresConnector};
-use sqlx::PgPool;
+//! Postgres schema, entities, raw SQL and row conversion.
+
+use sea_orm::{DbBackend, Statement, Value as DbValue};
 
 macro_rules! depends_on_index_predicate {
     () => {
@@ -27,13 +27,7 @@ pub const LOGS_CHANNEL: &str = "metor_logs";
 /// must include it verbatim, or the planner cannot use the index.
 pub const DEPENDS_ON_INDEX_PREDICATE: &str = depends_on_index_predicate!();
 
-/// Opens one sqlx pool and wraps it for SeaORM, so both share connections.
-pub async fn connect(url: &str) -> Result<(DatabaseConnection, PgPool), DbErr> {
-    let pool = PgPool::connect(url)
-        .await
-        .map_err(|e| DbErr::Conn(sea_orm::RuntimeErr::SqlxError(e.into())))?;
-    Ok((
-        SqlxPostgresConnector::from_sqlx_postgres_pool(pool.clone()),
-        pool,
-    ))
+/// A parameterized Postgres statement.
+pub(crate) fn stmt(sql: &'static str, values: Vec<DbValue>) -> Statement {
+    Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
 }

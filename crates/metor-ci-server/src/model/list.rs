@@ -7,10 +7,10 @@ use sea_orm::{
     ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, QuerySelect, Select,
 };
 
-use crate::db::convert::to_object;
 use crate::db::entities::{DbObjectType, objects};
-use crate::db::tx::Result;
+use crate::error::Result;
 
+/// `GET /jobs`: one page of jobs matching `f`.
 pub async fn jobs(
     db: &DatabaseConnection,
     f: &JobFilter,
@@ -45,6 +45,8 @@ pub async fn jobs(
     run(db, q, page, as_of).await
 }
 
+/// `GET /runners`: one page of runners matching `f`. `online` is judged against
+/// `stale_after_secs` in SQL, so the page and the filter agree.
 pub async fn runners(
     db: &DatabaseConnection,
     f: &RunnerFilter,
@@ -97,8 +99,8 @@ async fn run<T: Spec>(
     };
     let items = rows
         .into_iter()
-        .map(to_object)
-        .collect::<std::result::Result<_, _>>()?;
+        .map(Object::try_from)
+        .collect::<Result<_, _>>()?;
     Ok(ListResponse {
         items,
         next_after,

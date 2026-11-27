@@ -5,13 +5,14 @@ use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{FromRequest, FromRequestParts, Query, Request};
 use axum::http::StatusCode;
 use axum::http::request::Parts;
+use metor_ci_types::api::ApiError;
 use metor_ci_types::codes::Code;
 use serde::de::DeserializeOwned;
 use serde_json::json;
 
 use crate::error::ServerError;
 
-/// `Json<T>` whose rejections are `bad_request` (3001) or `payload_too_large` (3014).
+/// `Json<T>` whose rejections are `bad_request` or `payload_too_large`.
 pub struct ApiJson<T>(pub T);
 
 impl<S: Send + Sync, T: DeserializeOwned> FromRequest<S> for ApiJson<T> {
@@ -27,15 +28,12 @@ impl<S: Send + Sync, T: DeserializeOwned> FromRequest<S> for ApiJson<T> {
 
 fn json_rejection(e: JsonRejection) -> ServerError {
     if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
-        return metor_ci_types::api::ApiError::new(Code::PayloadTooLarge, "request body too large")
-            .into();
+        return ApiError::new(Code::PayloadTooLarge, "request body too large").into();
     }
-    metor_ci_types::api::ApiError::new(Code::BadRequest, e.body_text())
-        .with_details(json!({"reason": e.body_text()}))
-        .into()
+    bad_request(e.body_text())
 }
 
-/// `Query<T>` whose rejections are `bad_request` (3001).
+/// `Query<T>` whose rejections are `bad_request`.
 pub struct ApiQuery<T>(pub T);
 
 impl<S: Send + Sync, T: DeserializeOwned> FromRequestParts<S> for ApiQuery<T> {
@@ -50,7 +48,11 @@ impl<S: Send + Sync, T: DeserializeOwned> FromRequestParts<S> for ApiQuery<T> {
 }
 
 fn query_rejection(e: QueryRejection) -> ServerError {
-    metor_ci_types::api::ApiError::new(Code::BadRequest, e.body_text())
-        .with_details(json!({"reason": e.body_text()}))
+    bad_request(e.body_text())
+}
+
+fn bad_request(reason: String) -> ServerError {
+    ApiError::new(Code::BadRequest, reason.clone())
+        .with_details(json!({ "reason": reason }))
         .into()
 }

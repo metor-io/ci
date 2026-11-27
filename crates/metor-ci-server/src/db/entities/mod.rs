@@ -1,3 +1,5 @@
+//! SeaORM entities, one per table, plus the `object_type` enum.
+
 pub mod event_watermark;
 pub mod events;
 pub mod log_chunks;

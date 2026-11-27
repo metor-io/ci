@@ -17,7 +17,9 @@ use crate::db::Migrator;
 pub struct TestServer {
     /// Base URL, e.g. `http://127.0.0.1:41234`.
     pub url: String,
+    /// An admin token minted from `root`.
     pub admin_token: String,
+    /// The root key pair the server trusts.
     pub root: KeyPair,
     _guard: DropGuard,
 }
@@ -60,17 +62,12 @@ pub async fn spawn_test_server_with(
             tracing::error!(error = %e, "test server failed");
         }
     });
-    let admin_token = MintSpec {
-        role: Role::Admin,
-        runner_name: None,
-        ttl: None,
-    }
-    .mint(&root, SystemTime::now())
-    .expect("mint admin token");
-    TestServer {
+    let mut server = TestServer {
         url: format!("http://{addr}"),
-        admin_token,
+        admin_token: String::new(),
         root,
         _guard: shutdown.drop_guard(),
-    }
+    };
+    server.admin_token = server.mint(Role::Admin, None);
+    server
 }

@@ -18,7 +18,8 @@ impl LogHub {
         self.map.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Wakes on every append to `(job, task)` after this call.
+    /// Wakes on every append to `(job, task)` after this call. Channels nobody listens to any
+    /// more are dropped here, since this is the only place the map grows.
     pub fn subscribe(&self, job: i64, task: &str) -> watch::Receiver<u64> {
         let mut map = self.map();
         map.retain(|_, s| s.receiver_count() > 0);

@@ -1,3 +1,5 @@
+//! The `log_chunks` table: task output, keyed by `(job_id, task_key, seq)`.
+
 use sea_orm::entity::prelude::*;
 
 #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]

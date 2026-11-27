@@ -1,3 +1,5 @@
+//! The `events` table: one row per object create, update or delete, keyed by seq.
+
 use sea_orm::entity::prelude::*;
 
 use super::DbObjectType;

@@ -1,3 +1,5 @@
+//! Job create, update, delete and reap (plan 03 §5).
+
 use chrono::TimeDelta;
 use metor_ci_types::api::{ApiError, CreateJob, Put};
 use metor_ci_types::codes::Code;
@@ -7,21 +9,20 @@ use metor_ci_types::validate::{
     JobUpdate, validate_job_create, validate_job_delete, validate_job_update,
 };
 use metor_ci_types::{Actor, Job, JobId, Object, ObjectType, Runner, ValidationError, Violation};
+use sea_orm::ConnectionTrait;
 use sea_orm::sea_query::LockType;
-use sea_orm::{DatabaseConnection, EntityTrait};
 use serde_json::json;
 
-use super::{deps, ids};
-use crate::db::convert::{prev_state_of, spec_to_payload, to_object};
-use crate::db::entities::objects;
+use super::{deps, find, ids};
 use crate::db::sql;
-use crate::db::tx::{MutationTx, Result, Staged};
-use crate::error::ServerError;
+use crate::db::tx::MutationTx;
+use crate::error::{Result, ServerError};
 
 /// `POST /jobs`: validates, computes the initial state from dependencies, inserts.
 pub async fn create(mut tx: MutationTx, actor: &Actor, mut req: CreateJob) -> Result<Object<Job>> {
+    // A job token's parent defaults to its own job, before validation (D59).
     if let (Actor::Job(n), None) = (actor, req.parent) {
-        req.parent = Some(*n); // D59: before validation
+        req.parent = Some(*n);
     }
     let (name, mut job) = req.into_parts();
     validate_job_create(&name, &job, actor)?;
@@ -34,12 +35,13 @@ pub async fn create(mut tx: MutationTx, actor: &Actor, mut req: CreateJob) -> Re
         .collect();
     refs.sort_unstable();
     refs.dedup();
-    let rows = tx.lock_many(&refs, LockType::Share).await?;
-    let jobs: Vec<Object<Job>> = rows
+    let jobs: Vec<Object<Job>> = tx
+        .lock_many(&refs, LockType::Share)
+        .await?
         .into_iter()
         .filter(|r| ObjectType::from(r.r#type) == ObjectType::Job)
-        .map(to_object)
-        .collect::<std::result::Result<_, _>>()?;
+        .map(Object::try_from)
+        .collect::<Result<_, _>>()?;
     let mut missing = Vec::new();
     for (i, d) in job.depends_on.iter().enumerate() {
         if !jobs.iter().any(|j| j.id == *d) {
@@ -61,19 +63,13 @@ pub async fn create(mut tx: MutationTx, actor: &Actor, mut req: CreateJob) -> Re
     }
     ValidationError::check(missing)?;
 
-    let deps: Vec<&Job> = job
+    let deps = job
         .depends_on
         .iter()
         .filter_map(|d| jobs.iter().find(|j| j.id == *d))
-        .map(|j| &j.spec)
-        .collect();
+        .map(|j| &j.spec);
     job.apply_readiness(Readiness::of(deps), tx.now);
-    let payload = spec_to_payload(&job)?;
-    let i = tx.stage(Staged::Insert {
-        ty: ObjectType::Job,
-        name,
-        payload,
-    });
+    let i = tx.stage_insert(name, &job)?;
     tx.commit().await?.object(i)
 }
 
@@ -94,7 +90,7 @@ pub async fn update(
         .lock_one(id.0, ObjectType::Job, LockType::NoKeyUpdate)
         .await?;
     MutationTx::check_version::<Job>(&row, expected)?;
-    let old: Object<Job> = to_object(row)?;
+    let old = Object::<Job>::try_from(row)?;
     let name = put.name.unwrap_or_else(|| old.name.clone());
     let mut new = put.spec;
     stamp_job_update(&old.spec, &mut new, tx.now);
@@ -102,12 +98,11 @@ pub async fn update(
         return Ok(old);
     }
     let reconciled = new.reconcile(tx.now);
-    stage_job_update(&mut tx, &old, name, new)?;
+    let i = stage_job_update(&mut tx, &old, name, new)?;
     if reconciled.became_terminal {
         deps::propagate(&mut tx, id).await?;
     }
-    let out = tx.commit().await?;
-    out.object(0)
+    tx.commit().await?.object(i)
 }
 
 /// Stages a job update and records it in the overlay for propagation.
@@ -117,12 +112,7 @@ pub(crate) fn stage_job_update(
     name: String,
     new: Job,
 ) -> Result<usize> {
-    let i = tx.stage(Staged::Update {
-        id: old.id.0,
-        name: name.clone(),
-        payload: spec_to_payload(&new)?,
-        prev_state: Some(prev_state_of(&old.spec)?),
-    });
+    let i = tx.stage_update(old, name.clone(), &new)?;
     tx.overlay.insert(
         old.id.0,
         Object {
@@ -140,7 +130,7 @@ pub async fn delete(mut tx: MutationTx, id: JobId, expected: Option<i64>) -> Res
     if let Some(v) = expected {
         MutationTx::check_version::<Job>(&row, v)?;
     }
-    let old: Object<Job> = to_object(row)?;
+    let old = Object::<Job>::try_from(row)?;
     let dependents: Vec<JobId> = ids(tx.conn(), sql::NONTERMINAL_DEPENDENTS, vec![id.0.into()])
         .await?
         .into_iter()
@@ -155,11 +145,7 @@ pub async fn delete(mut tx: MutationTx, id: JobId, expected: Option<i64>) -> Res
         };
         return Err(err.into());
     }
-    tx.stage(Staged::Delete {
-        id: id.0,
-        ty: ObjectType::Job,
-        prev_state: Some(prev_state_of(&old.spec)?),
-    });
+    tx.stage_delete(&old)?;
     tx.commit().await?;
     Ok(())
 }
@@ -170,17 +156,13 @@ pub async fn reap(mut tx: MutationTx, id: JobId, stale_after: TimeDelta) -> Resu
     let row = tx
         .lock_one(id.0, ObjectType::Job, LockType::NoKeyUpdate)
         .await?;
-    let old: Object<Job> = to_object(row)?;
+    let old = Object::<Job>::try_from(row)?;
     let Some(owner) = old.spec.state.owner() else {
         return Ok(false);
     };
-    let runner = objects::Entity::find_by_id(owner.0).one(tx.conn()).await?;
-    let alive = match runner {
-        Some(r) if ObjectType::from(r.r#type) == ObjectType::Runner => {
-            to_object::<Runner>(r)?.spec.is_online(tx.now, stale_after)
-        }
-        _ => false,
-    };
+    let alive = find::<Runner>(tx.conn(), owner.0)
+        .await?
+        .is_some_and(|r| r.spec.is_online(tx.now, stale_after));
     if alive {
         return Ok(false);
     }
@@ -195,13 +177,9 @@ pub async fn reap(mut tx: MutationTx, id: JobId, stale_after: TimeDelta) -> Resu
     Ok(true)
 }
 
-pub async fn get(db: &DatabaseConnection, id: JobId) -> Result<Object<Job>> {
-    let row = objects::Entity::find_by_id(id.0)
-        .one(db)
+/// The job `id`; 404 if there is none.
+pub async fn get(conn: &impl ConnectionTrait, id: JobId) -> Result<Object<Job>> {
+    find(conn, id.0)
         .await?
-        .ok_or_else(|| ServerError::not_found(format!("job {id}")))?;
-    if ObjectType::from(row.r#type) != ObjectType::Job {
-        return Err(ServerError::not_found(format!("job {id}")));
-    }
-    Ok(to_object(row)?)
+        .ok_or_else(|| ServerError::not_found(format!("job {id}")))
 }

@@ -1,4 +1,8 @@
-//! The watch hub (plan 03 §7): delivers committed events in seq order, gap-free.
+//! The watch hub (plan 03 §7): delivers committed events to watchers in seq order, gap-free.
+//!
+//! `horizon` decides which seqs are final, `listener` broadcasts them, and `subscribe` backfills
+//! from the table and then follows the broadcast. [`LogHub`] carries the lighter wakeups for log
+//! tails.
 
 mod filter;
 mod horizon;
@@ -27,7 +31,7 @@ pub use logs::LogHub;
 pub use subscribe::Subscription;
 
 use crate::config::ServerConfig;
-use crate::db::convert::{ConvertError, event_from_row};
+use crate::db::convert::ConvertError;
 use crate::db::entities::events;
 use crate::db::sql;
 use crate::error::ServerError;
@@ -56,7 +60,8 @@ impl EventRecord {
         }
     }
 
-    /// The `event` frame with `derived` stamped; `None` if the row can't be converted.
+    /// The `event` frame with `derived` stamped; `None` if the row can't be converted. `derived`
+    /// is computed once, at first send, so every watcher sees the same values.
     pub fn frame(&self, ctx: &DeriveCtx) -> Option<Utf8Bytes> {
         self.frame
             .get_or_init(|| match event_frame(&self.row, ctx) {
@@ -72,7 +77,7 @@ impl EventRecord {
 
 fn event_frame(row: &events::Model, ctx: &DeriveCtx) -> Result<Utf8Bytes, ConvertError> {
     fn typed<T: Spec>(row: &events::Model, ctx: &DeriveCtx) -> Result<String, ConvertError> {
-        let event = match event_from_row::<T>(row.clone())? {
+        let event = match Event::<T>::try_from(row.clone())? {
             Event::Create { seq, object } => Event::Create {
                 seq,
                 object: object.with_derived(ctx),
@@ -98,8 +103,10 @@ pub(crate) fn control_frame(f: WatchFrame<Job>) -> Out {
     Out::Text(serde_json::to_string(&f).unwrap_or_default().into())
 }
 
+/// The hub's shared state.
 pub(crate) struct Inner {
     tx: broadcast::Sender<Arc<EventRecord>>,
+    /// Stored before a batch is broadcast: every event `<= head` is final.
     head: AtomicI64,
     /// Stored after a batch is broadcast: every event `<= sent` is in every receiver.
     sent: AtomicI64,
@@ -181,7 +188,8 @@ impl Hub {
         listener::start(self.inner.clone(), shutdown, tracker);
     }
 
-    /// Every event with `seq <= head()` is committed and visible: the safe resume cursor.
+    /// Every event with `seq <= head()` is final: the safe `as_of` for lists and resume cursor
+    /// for watches.
     pub fn head(&self) -> i64 {
         self.inner.head()
     }
@@ -220,9 +228,4 @@ pub(crate) fn resync_error(pruned_through: i64) -> ApiError {
         format!("events up to {pruned_through} were pruned; re-list and watch from as_of"),
     )
     .with_details(serde_json::json!({ "oldest_seq": oldest_seq }))
-}
-
-/// Starts the hub's background tasks.
-pub fn spawn(state: &crate::state::AppState, tracker: &TaskTracker) {
-    state.hub.start(state.shutdown.clone(), tracker);
 }
