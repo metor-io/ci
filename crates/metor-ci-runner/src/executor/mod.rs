@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 
 use bytes::Bytes;
-use metor_ci_types::{JobId, TaskKey};
+use metor_ci_types::{JobId, LogStream, TaskKey};
 use tokio::sync::mpsc;
 use url::Url;
 
@@ -70,10 +70,20 @@ pub struct TaskSpec {
     pub output: mpsc::Sender<OutputChunk>,
 }
 
+/// Which pipe a chunk of task output came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OutputStream {
     Stdout,
     Stderr,
+}
+
+impl From<OutputStream> for LogStream {
+    fn from(s: OutputStream) -> Self {
+        match s {
+            OutputStream::Stdout => LogStream::Stdout,
+            OutputStream::Stderr => LogStream::Stderr,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
