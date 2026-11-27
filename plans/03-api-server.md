@@ -781,3 +781,22 @@ sketches.
   sea-orm uses plain `runtime-tokio`, because sea-orm's `runtime-tokio-rustls` pulls in `ring`.
   Don't re-enable `ring`: with two providers compiled in, rustls panics unless one is installed
   explicitly.
+
+## Implementation notes from plan 03 itself (corrections found while building)
+
+- **§7.2 delivery has no held-back buffer.** Fetching from `max(cursor, buffer.last)` can skip a
+  lower seq that commits after a higher one was buffered. The loop instead reads exactly
+  `(cursor, safe]` once the horizon has advanced.
+- **§7.3 heartbeats use a `sent` watermark.** `head` is stored *before* broadcast, so a heartbeat
+  at `max(last, head)` could jump past events still queued in `rx`. The hub keeps a second
+  watermark, `sent`, stored after broadcast. A heartbeat drains `rx`, then advances to `sent`.
+- **Startup:** `subscribe` waits up to 10 s for the hub's first horizon, then returns 503, so an
+  early subscriber never sees `head = 0`. When `since > head`, backfill is skipped rather than
+  clamped.
+- **Reaper/pruner advisory locks** run on a dedicated connection. If unlocking fails, that
+  connection is closed instead of returned to the pool, so a lock can't leak.
+- **Auth liveness:** the `Authed` extractor rejects expired or scope-invalid tokens (2002/2003)
+  before any handler code. Otherwise `/info` would answer them 200, and a PUT to a missing object
+  would answer 404 instead of 401.
+- **Known gap (contract):** `events.prev_state` holds only `state`, so filtered watches deliver
+  deletes regardless of `parent`/`name` filters (a superset; never a miss).

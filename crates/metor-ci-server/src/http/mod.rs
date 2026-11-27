@@ -2,13 +2,15 @@
 
 mod extract;
 mod info;
+mod logs;
 mod objects;
+mod watch;
 
 use std::time::Duration;
 
 use axum::Router;
 use axum::routing::get;
-use metor_ci_types::api::routes::PREFIX;
+use metor_ci_types::api::routes::{LOGS, LOGS_WATCH, PREFIX};
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::trace::TraceLayer;
 
@@ -24,6 +26,12 @@ pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/info", get(info::info))
         .route("/jobs", get(objects::list_jobs).post(objects::create_job))
+        .route("/jobs/watch", get(watch::watch_jobs))
+        .route("/jobs/{id}/watch", get(watch::watch_job))
+        .route("/runners/watch", get(watch::watch_runners))
+        .route("/runners/{id}/watch", get(watch::watch_runner))
+        .route(LOGS, get(logs::read).post(logs::append))
+        .route(LOGS_WATCH, get(logs::tail))
         .route(
             "/jobs/{id}",
             get(objects::get_job)

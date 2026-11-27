@@ -123,3 +123,105 @@ pub async fn events_for(pool: &PgPool, id: i64) -> Vec<(i64, String)> {
         .await
         .unwrap()
 }
+
+// ---------- HTTP helpers (tests against `spawn_test_server`) ----------
+
+/// A raw HTTP response: status, lowercase headers and the JSON body (`Null` if empty).
+#[derive(Debug)]
+pub struct Resp {
+    pub status: u16,
+    pub headers: reqwest::header::HeaderMap,
+    pub body: serde_json::Value,
+}
+
+impl Resp {
+    /// The registry id in an error body, such as `"MCI-2001"` (`""` for success bodies).
+    pub fn code(&self) -> &str {
+        self.body["code"].as_str().unwrap_or("")
+    }
+}
+
+/// Sends one request. `token` is the bare token (no `Bearer `).
+pub async fn call(
+    base: &str,
+    method: reqwest::Method,
+    path: &str,
+    token: Option<&str>,
+    body: Option<serde_json::Value>,
+) -> Resp {
+    call_with(base, method, path, token, body, &[]).await
+}
+
+/// Like [`call`] with extra headers.
+pub async fn call_with(
+    base: &str,
+    method: reqwest::Method,
+    path: &str,
+    token: Option<&str>,
+    body: Option<serde_json::Value>,
+    headers: &[(&str, &str)],
+) -> Resp {
+    static HTTP: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    let http = HTTP.get_or_init(reqwest::Client::new);
+    let mut rb = http.request(method, format!("{base}{path}"));
+    if let Some(t) = token {
+        rb = rb.bearer_auth(t);
+    }
+    for (k, v) in headers {
+        rb = rb.header(*k, *v);
+    }
+    if let Some(b) = body {
+        rb = rb.json(&b);
+    }
+    let resp = rb.send().await.expect("send");
+    let status = resp.status().as_u16();
+    let headers = resp.headers().clone();
+    let text = resp.text().await.expect("body");
+    let body = if text.is_empty() {
+        serde_json::Value::Null
+    } else {
+        serde_json::from_str(&text).unwrap_or(serde_json::Value::String(text))
+    };
+    Resp {
+        status,
+        headers,
+        body,
+    }
+}
+
+/// A typed client for `server` with `token`.
+pub fn client(
+    server: &metor_ci_server::testing::TestServer,
+    token: &str,
+) -> metor_ci_client::Client {
+    metor_ci_client::Client::new(&server.url, token).unwrap()
+}
+
+/// Claims `job` for runner `r` and moves it to `running`, through the runner's client.
+pub async fn http_claim_running(
+    runner: &metor_ci_client::Client,
+    job: JobId,
+    r: RunnerId,
+) -> Object<Job> {
+    let jobs = runner.jobs();
+    let mut j = jobs.get(job).await.unwrap();
+    j.spec.state = JobState::Claimed {
+        runner_id: r,
+        claimed_at: Default::default(),
+    };
+    let mut j = jobs.update(&j).await.unwrap();
+    j.spec.state = JobState::Running {
+        runner_id: r,
+        started_at: Default::default(),
+    };
+    jobs.update(&j).await.unwrap()
+}
+
+/// Backdates a runner's `last_seen` so it is stale.
+pub async fn make_stale(pool: &PgPool, runner: RunnerId) {
+    sqlx::query("UPDATE objects SET payload = jsonb_set(payload, '{last_seen}', '\"2000-01-01T00:00:00Z\"') WHERE id = $1")
+        .bind(runner.0)
+        .execute(pool)
+        .await
+        .unwrap();
+}

@@ -99,10 +99,10 @@ pub async fn serve_on(
 ) -> Result<(), ServerError> {
     let state = AppState {
         pool: db.get_postgres_connection_pool().clone(),
+        hub: hub::Hub::new(db.clone(), &cfg),
         db,
         root: Arc::new(root),
         cfg: Arc::new(cfg),
-        hub: hub::Hub::default(),
         shutdown: shutdown.clone(),
     };
     let tracker = TaskTracker::new();

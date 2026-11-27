@@ -1,0 +1,334 @@
+//! `job watch` and `runner watch` (plan 04 §4.6, §5).
+
+use std::collections::{BTreeMap, HashMap};
+use std::io::{self, Write};
+use std::time::{Duration, Instant};
+
+use futures_util::future::BoxFuture;
+use futures_util::stream::BoxStream;
+use futures_util::{FutureExt, StreamExt, TryStreamExt};
+use metor_ci_client::ListWatchEvent;
+use metor_ci_types::api::{JobFilter, Order, Ref, RunnerFilter};
+use metor_ci_types::{Event, Job, JobStateKind, Object, Runner, Spec};
+use serde::Serialize;
+
+use crate::args::{JobWatchArgs, states};
+use crate::ctx::Ctx;
+use crate::error::{CliError, Result};
+use crate::follow::{JobOutcome, ctrl_c};
+use crate::output::{JobList, JobView, Printer, Render, RunnerList, RunnerView};
+
+/// Terminal jobs stay in the live list this long.
+const LINGER: Duration = Duration::from_secs(30);
+/// Pretty runner lists re-list this often, since heartbeats emit no events.
+const RELIST_TICKS: u32 = 10;
+
+enum Item<T: Spec> {
+    Snapshot(Vec<Object<T>>, i64),
+    Event(Event<T>),
+}
+
+type Items<T> = BoxStream<'static, Result<Item<T>>>;
+type Draw<T> = Box<dyn Fn(&Printer, Vec<Object<T>>) -> io::Result<Vec<u8>> + Send + Sync>;
+type ExitFn<T> = fn(&Object<T>) -> Option<u8>;
+type Relist<T> = Box<dyn Fn() -> BoxFuture<'static, Result<Vec<Object<T>>>> + Send + Sync>;
+
+struct View<T: Spec> {
+    state: fn(&Object<T>) -> String,
+    draw: Draw<T>,
+    /// Drop objects for which this holds after [`LINGER`].
+    linger: Option<fn(&Object<T>) -> bool>,
+    /// Single-object mode: exit with this code once it returns `Some`.
+    exit: Option<ExitFn<T>>,
+    relist: Option<Relist<T>>,
+}
+
+fn from_list_watch<T: Spec>(
+    s: impl futures_util::Stream<Item = metor_ci_client::Result<ListWatchEvent<T>>> + Send + 'static,
+) -> Items<T> {
+    s.map_ok(|e| match e {
+        ListWatchEvent::Snapshot { items, as_of } => Item::Snapshot(items, as_of),
+        ListWatchEvent::Event(e) => Item::Event(e),
+    })
+    .map_err(CliError::from)
+    .boxed()
+}
+
+fn from_events<T: Spec>(
+    s: impl futures_util::Stream<Item = metor_ci_client::Result<Event<T>>> + Send + 'static,
+) -> Items<T> {
+    s.map_ok(Item::Event).map_err(CliError::from).boxed()
+}
+
+/// A single object followed by its watch.
+fn single<T: Spec>(
+    obj: Object<T>,
+    s: impl futures_util::Stream<Item = metor_ci_client::Result<Event<T>>> + Send + 'static,
+) -> Items<T> {
+    let v = obj.version;
+    futures_util::stream::once(async move { Ok(Item::Snapshot(vec![obj], v)) })
+        .chain(from_events(s))
+        .boxed()
+}
+
+fn render<R: Render>(p: &Printer, r: &R) -> io::Result<Vec<u8>> {
+    let mut v = Vec::new();
+    p.render(r, &mut v)?;
+    Ok(v)
+}
+
+pub async fn jobs(ctx: &Ctx, a: JobWatchArgs) -> Result<u8> {
+    let client = ctx.client()?;
+    let api = client.jobs();
+    let runners = if ctx.p.is_pretty() {
+        ctx.runner_names(&client).await
+    } else {
+        HashMap::new()
+    };
+    let job_state: fn(&Object<Job>) -> String = |j| j.spec.state.kind().to_string();
+    let (stream, view) = match a.id {
+        Some(id) => {
+            let job = api.get(id).await?;
+            let since = a.since.or(Some(job.version));
+            let view = View {
+                state: job_state,
+                draw: Box::new(move |p, mut v| {
+                    let job = v.remove(0);
+                    render(
+                        p,
+                        &JobView {
+                            job,
+                            runners: runners.clone(),
+                        },
+                    )
+                }),
+                linger: None,
+                exit: Some(|j| JobOutcome::of(&j.spec.state).map(JobOutcome::exit_code)),
+                relist: None,
+            };
+            (single(job, api.watch_one(Ref::Id(id), since)), view)
+        }
+        None => {
+            let explicit = states(&a.state);
+            let filter = JobFilter {
+                state: explicit.clone().or_else(|| {
+                    Some(
+                        JobStateKind::ALL
+                            .iter()
+                            .copied()
+                            .filter(|k| !k.is_terminal())
+                            .collect(),
+                    )
+                }),
+                parent: a.parent,
+                ..Default::default()
+            };
+            let stream = match a.since {
+                Some(s) => from_events(api.watch(filter, Some(s))),
+                None => from_list_watch(api.list_watch(filter)),
+            };
+            let view = View {
+                state: job_state,
+                draw: Box::new(move |p, mut jobs| {
+                    jobs.reverse();
+                    render(
+                        p,
+                        &JobList {
+                            jobs,
+                            runners: runners.clone(),
+                        },
+                    )
+                }),
+                linger: explicit
+                    .is_none()
+                    .then_some(|j: &Object<Job>| j.spec.state.is_terminal()),
+                exit: None,
+                relist: None,
+            };
+            (stream, view)
+        }
+    };
+    drive(ctx, stream, view).await
+}
+
+pub async fn runners(ctx: &Ctx, runner: Option<String>, since: Option<i64>) -> Result<u8> {
+    let client = ctx.client()?;
+    let api = client.runners();
+    let state: fn(&Object<Runner>) -> String = |r| {
+        if r.derived.online {
+            "online"
+        } else {
+            "offline"
+        }
+        .into()
+    };
+    let (stream, view) = match runner {
+        Some(r) => {
+            let obj = api.get(Ref::<Runner>::parse(&r)).await?;
+            let s = api.watch_one(Ref::Id(obj.id), since.or(Some(obj.version)));
+            let view = View {
+                state,
+                draw: Box::new(|p, mut v| render(p, &RunnerView(v.remove(0)))),
+                linger: None,
+                exit: None,
+                relist: None,
+            };
+            (single(obj, s), view)
+        }
+        None => {
+            let stream = match since {
+                Some(s) => from_events(api.watch(RunnerFilter::default(), Some(s))),
+                None => from_list_watch(api.list_watch(RunnerFilter::default())),
+            };
+            let relist_api = api.clone();
+            let view = View {
+                state,
+                draw: Box::new(|p, mut v| {
+                    v.reverse();
+                    render(p, &RunnerList(v))
+                }),
+                linger: None,
+                exit: None,
+                relist: Some(Box::new(move || {
+                    let api = relist_api.clone();
+                    async move {
+                        Ok(api
+                            .list_all(RunnerFilter::default(), Order::Asc)
+                            .try_collect()
+                            .await?)
+                    }
+                    .boxed()
+                })),
+            };
+            (stream, view)
+        }
+    };
+    drive(ctx, stream, view).await
+}
+
+fn op<T: Spec>(e: &Event<T>) -> &'static str {
+    match e {
+        Event::Create { .. } => "create",
+        Event::Update { .. } => "update",
+        Event::Delete { .. } => "delete",
+    }
+}
+
+#[derive(Serialize)]
+struct SnapshotLine<'a, T: Spec> {
+    op: &'static str,
+    objects: &'a [Object<T>],
+}
+
+async fn drive<T: Spec>(ctx: &Ctx, mut stream: Items<T>, view: View<T>) -> Result<u8> {
+    let p = &ctx.p;
+    let mut items: BTreeMap<i64, (Object<T>, Option<Instant>)> = BTreeMap::new();
+    let mut seq: Option<i64> = None;
+    let term = console::Term::stdout();
+    let mut drawn = 0;
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    let mut ticks = 0u32;
+    let raw_row = |seq: Option<i64>, op: &str, o: &Object<T>| {
+        let id: i64 = o.id.into();
+        format!(
+            "{}\t{op}\t{id}\t{}\t{}",
+            seq.map_or("-".into(), |s| s.to_string()),
+            (view.state)(o),
+            o.name
+        )
+    };
+    let upsert = |items: &mut BTreeMap<i64, (Object<T>, Option<Instant>)>, o: Object<T>| {
+        let done = view.linger.is_some_and(|f| f(&o)).then(Instant::now);
+        items.insert(o.id.into(), (o, done));
+    };
+    loop {
+        let mut exit = None;
+        tokio::select! {
+            item = stream.next() => {
+                let Some(item) = item else { break };
+                match item? {
+                    Item::Snapshot(objs, as_of) => {
+                        seq = Some(as_of);
+                        items.clear();
+                        if p.is_json() {
+                            p.line(serde_json::to_string(&SnapshotLine { op: "snapshot", objects: &objs })
+                                .map_err(io::Error::other)?)?;
+                        }
+                        for o in objs {
+                            if !p.is_json() && !p.is_pretty() {
+                                p.line(raw_row(None, "create", &o))?;
+                            }
+                            exit = exit.or(view.exit.and_then(|f| f(&o)));
+                            upsert(&mut items, o);
+                        }
+                    }
+                    Item::Event(ev) => {
+                        seq = Some(ev.seq());
+                        if p.is_json() {
+                            p.line(serde_json::to_string(&ev).map_err(io::Error::other)?)?;
+                        }
+                        match &ev {
+                            Event::Delete { seq, id } => {
+                                let id: i64 = (*id).into();
+                                if !p.is_json() && !p.is_pretty() {
+                                    p.line(format!("{seq}\tdelete\t{id}\t-\t-"))?;
+                                }
+                                items.remove(&id);
+                                if view.exit.is_some() {
+                                    return Err(CliError::Usage(format!("#{id} was deleted")));
+                                }
+                            }
+                            Event::Create { seq, object } | Event::Update { seq, object } => {
+                                if !p.is_json() && !p.is_pretty() {
+                                    p.line(raw_row(Some(*seq), op(&ev), object))?;
+                                }
+                                exit = view.exit.and_then(|f| f(object));
+                                upsert(&mut items, object.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            _ = tick.tick() => {
+                ticks += 1;
+                items.retain(|_, (_, done)| done.is_none_or(|t| t.elapsed() < LINGER));
+                if p.is_pretty() && ticks.is_multiple_of(RELIST_TICKS) && let Some(relist) = &view.relist {
+                    let fresh = relist().await?;
+                    items.clear();
+                    for o in fresh {
+                        upsert(&mut items, o);
+                    }
+                }
+            }
+            () = ctrl_c() => {
+                if let Some(s) = seq {
+                    eprintln!("last seq: {s}");
+                }
+                return Err(CliError::Interrupted(format!(
+                    "watch stopped{}",
+                    seq.map_or(String::new(), |s| format!(" at seq {s}"))
+                )));
+            }
+        }
+        if p.is_pretty() {
+            let objs = items.values().map(|(o, _)| o.clone()).collect::<Vec<_>>();
+            if !objs.is_empty() || view.exit.is_none() {
+                let mut buf = (view.draw)(p, objs)?;
+                if view.exit.is_none() {
+                    buf.extend_from_slice(format!("seq {}\n", seq.unwrap_or_default()).as_bytes());
+                }
+                if drawn > 0 {
+                    term.clear_last_lines(drawn)?;
+                }
+                drawn = buf.iter().filter(|&&b| b == b'\n').count();
+                let mut out = io::stdout().lock();
+                out.write_all(&buf)?;
+                out.flush()?;
+            }
+        }
+        if let Some(code) = exit {
+            return Ok(code);
+        }
+    }
+    Ok(0)
+}

@@ -70,17 +70,39 @@ impl FromRequestParts<AppState> for Authed {
                 Some(JobId(n))
             }
         };
-        Ok(Self {
+        let authed = Self {
             token,
             runner_id,
             job_scope,
-        })
+        };
+        authed.check_live()?;
+        Ok(authed)
     }
 }
 
 impl Authed {
     pub fn role(&self) -> Role {
         self.token.role
+    }
+
+    /// Rejects an expired token (D32, D31) on every route, including ones such as `/info` that
+    /// authorize no specific operation, and before handlers load their target. Runs the token's
+    /// checks against a plain read; a policy denial there is left to the handler's own check.
+    fn check_live(&self) -> Result<(), ServerError> {
+        let facts = RequestFacts {
+            op: Operation::Read,
+            resource: ResourceKind::Job,
+            object_id: None,
+            object_name: None,
+            object_parent: None,
+            request_parent: None,
+            job_scope: self.job_scope.map(|j| j.0),
+            now: SystemTime::now(),
+        };
+        match metor_ci_auth::authorize(&self.token, &facts) {
+            Err(e @ (AuthError::TokenExpired | AuthError::TokenScopeInvalid(_))) => Err(e.into()),
+            _ => Ok(()),
+        }
     }
 
     /// Checks the policy for this request. Admins see the failing check in `details`.

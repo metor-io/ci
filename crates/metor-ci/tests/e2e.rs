@@ -1,0 +1,675 @@
+//! End-to-end tests: the real `metor-ci` binary against an in-process server (plan 04 §9).
+//! Execution is simulated by driving job state through the client as a fake runner.
+
+use std::collections::BTreeMap;
+use std::process::{Command, Output, Stdio};
+use std::time::Duration;
+
+use assert_cmd::cargo::cargo_bin;
+use chrono::DateTime;
+use metor_ci_auth::Role;
+use metor_ci_client::{Client, Mutate};
+use metor_ci_server::testing::{TestServer, spawn_test_server};
+use metor_ci_types::api::{CreateJob, CreateTask, JobFilter, LogChunkIn, PageParams};
+use metor_ci_types::{
+    JobId, JobState, JobStateKind, LogStream, Object, Runner, TaskFailure, TaskKey, TaskState,
+};
+use serde_json::Value;
+use sqlx::PgPool;
+use tempfile::TempDir;
+
+struct Env {
+    server: TestServer,
+    home: TempDir,
+}
+
+impl Env {
+    async fn new(pool: PgPool) -> Self {
+        Self {
+            server: spawn_test_server(pool).await,
+            home: TempDir::new().unwrap(),
+        }
+    }
+
+    fn cmd(&self, token: Option<&str>, args: &[&str]) -> Command {
+        let mut c = Command::new(cargo_bin!("metor-ci"));
+        c.args(args)
+            .env("METOR_CI_API_URL", &self.server.url)
+            .env("XDG_CONFIG_HOME", self.home.path())
+            .env("NO_COLOR", "1")
+            .env("RUST_LOG", "off")
+            .env_remove("METOR_CI_CONFIG")
+            .env_remove("METOR_CI_OUTPUT")
+            .env_remove("METOR_CI_JOB_ID")
+            .env_remove("METOR_CI_TOKEN")
+            .stdin(Stdio::null());
+        if let Some(t) = token {
+            c.env("METOR_CI_TOKEN", t);
+        }
+        c
+    }
+
+    /// Runs the binary off the async runtime so the in-process server keeps serving.
+    async fn run_with(&self, mut c: Command) -> Out {
+        let out = tokio::task::spawn_blocking(move || c.output().unwrap())
+            .await
+            .unwrap();
+        Out(out)
+    }
+
+    async fn admin(&self, args: &[&str]) -> Out {
+        self.run_with(self.cmd(Some(&self.server.admin_token), args))
+            .await
+    }
+
+    fn client(&self) -> Client {
+        Client::new(&self.server.url, &self.server.admin_token).unwrap()
+    }
+}
+
+struct Out(Output);
+
+impl Out {
+    fn code(&self) -> i32 {
+        self.0.status.code().unwrap_or(-1)
+    }
+    fn stdout(&self) -> String {
+        String::from_utf8_lossy(&self.0.stdout).into_owned()
+    }
+    fn stderr(&self) -> String {
+        String::from_utf8_lossy(&self.0.stderr).into_owned()
+    }
+    #[track_caller]
+    fn ok(&self) -> String {
+        assert_eq!(self.code(), 0, "stderr: {}", self.stderr());
+        self.stdout()
+    }
+    fn json(&self) -> Value {
+        serde_json::from_str(&self.ok()).unwrap()
+    }
+    #[track_caller]
+    fn fails(&self, code: i32, mci: &str) {
+        assert_eq!(
+            self.code(),
+            code,
+            "stdout: {} stderr: {}",
+            self.stdout(),
+            self.stderr()
+        );
+        assert!(self.stderr().contains(mci), "stderr: {}", self.stderr());
+    }
+}
+
+fn spec(tasks: &[&str]) -> CreateJob {
+    CreateJob {
+        name: Some("e2e".into()),
+        tasks: tasks
+            .iter()
+            .map(|k| CreateTask {
+                id: TaskKey::new(*k).unwrap(),
+                name: None,
+                env_vars: BTreeMap::new(),
+                cmds: vec!["true".into()],
+                depends_on: vec![],
+                timeout_secs: None,
+                allow_failure: false,
+                state: None,
+            })
+            .collect(),
+        depends_on: vec![],
+        parent: None,
+        runner_selector: Default::default(),
+        allow_failure: false,
+        queue: None,
+        state: None,
+    }
+}
+
+/// A runner simulated through the client with a runner token.
+struct FakeRunner {
+    c: Client,
+    me: Object<Runner>,
+}
+
+impl FakeRunner {
+    async fn new(env: &Env) -> Self {
+        let token = env.server.mint(Role::Runner, Some("fake-1"));
+        let c = Client::new(&env.server.url, token).unwrap();
+        let me = c
+            .runners()
+            .register("fake-1", serde_json::from_str(r#"{"os":"linux"}"#).unwrap())
+            .await
+            .unwrap();
+        Self { c, me }
+    }
+
+    /// Waits for a pending job to appear and returns its id.
+    async fn next_pending(&self) -> JobId {
+        let filter = JobFilter {
+            state: Some(vec![JobStateKind::Pending]),
+            ..Default::default()
+        };
+        for _ in 0..200 {
+            let page = self
+                .c
+                .jobs()
+                .list(&filter, &PageParams::default())
+                .await
+                .unwrap();
+            if let Some(j) = page.items.first() {
+                return j.id;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("no pending job appeared");
+    }
+
+    async fn put(&self, id: JobId, f: impl Fn(&mut Object<metor_ci_types::Job>)) {
+        self.c
+            .jobs()
+            .retry_on_conflict(id, |j| {
+                f(j);
+                Ok(Mutate::Write)
+            })
+            .await
+            .unwrap();
+    }
+
+    /// Claims and runs every task, appending `log` lines, then finishes each task with
+    /// `exit` (0 = success).
+    async fn run(&self, id: JobId, log: &str, exit: i32) {
+        let rid = self.me.id;
+        let t0 = DateTime::default();
+        self.put(id, |j| {
+            j.spec.state = JobState::Running {
+                runner_id: rid,
+                started_at: t0,
+            }
+        })
+        .await;
+        self.put(id, |j| {
+            for t in &mut j.spec.tasks {
+                t.state = TaskState::Running { started_at: t0 };
+            }
+        })
+        .await;
+        let job = self.c.jobs().get(id).await.unwrap();
+        for t in &job.spec.tasks {
+            let chunks = [
+                LogChunkIn {
+                    seq: 1,
+                    stream: LogStream::Stdout,
+                    data: format!("{log} from {}\npart", t.id),
+                },
+                LogChunkIn {
+                    seq: 2,
+                    stream: LogStream::Stdout,
+                    data: "ial\n".into(),
+                },
+            ];
+            self.c.logs(id, t.id.clone()).append(&chunks).await.unwrap();
+        }
+        self.put(id, |j| {
+            for t in &mut j.spec.tasks {
+                t.state = if exit == 0 {
+                    TaskState::Succeeded {
+                        finished_at: t0,
+                        artifacts: vec![],
+                    }
+                } else {
+                    TaskState::Failed {
+                        reason: TaskFailure::ExitCode { code: exit },
+                        finished_at: t0,
+                        artifacts: vec![],
+                    }
+                };
+            }
+        })
+        .await;
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn db_version_and_info(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let raw = env.admin(&["version"]).await.ok();
+    assert!(
+        raw.starts_with(concat!(env!("CARGO_PKG_VERSION"), "\t")),
+        "{raw}"
+    );
+    assert!(raw.contains("\t1\t"), "{raw}");
+    let json = env.admin(&["-o", "json", "version"]).await.json();
+    assert_eq!(json["server"]["api_version"], 1);
+    assert_eq!(json["server"]["caller"]["role"], "admin");
+    // Unreachable server: client version, a warning, exit 0.
+    let mut c = env.cmd(None, &["version"]);
+    c.env("METOR_CI_API_URL", "http://127.0.0.1:1");
+    let out = env.run_with(c).await;
+    assert!(out.ok().contains("\t-\t-\t-"));
+    assert!(out.stderr().contains("unreachable"));
+}
+
+#[sqlx::test(migrations = false)]
+async fn db_job_crud_cycle(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let id = env
+        .admin(&["job", "run", "-n", "hello", "--", "echo", "hi there"])
+        .await
+        .ok();
+    let id = id.trim();
+    assert!(
+        id.parse::<i64>().is_ok(),
+        "raw create prints only the id: {id:?}"
+    );
+
+    let job = env.admin(&["-o", "json", "job", "get", id]).await.json();
+    assert_eq!(job["name"], "hello");
+    assert_eq!(job["tasks"][0]["id"], "main");
+    assert_eq!(job["tasks"][0]["cmds"][0], "echo 'hi there'");
+
+    let list = env.admin(&["job", "list"]).await.ok();
+    assert!(
+        list.contains(&format!("{id}\tpending\thello\t-\t")),
+        "{list}"
+    );
+    assert!(!list.contains('\u{1b}'), "piped output has no ANSI");
+    let arr = env
+        .admin(&["-o", "json", "job", "list", "--state", "active"])
+        .await
+        .json();
+    assert_eq!(arr.as_array().unwrap().len(), 1);
+    let none = env.admin(&["job", "list", "--state", "done"]).await.ok();
+    assert_eq!(none, "");
+
+    env.admin(&["job", "delete", id, "-y"])
+        .await
+        .fails(4, "MCI-3007");
+    assert_eq!(
+        env.admin(&["job", "cancel", id]).await.ok(),
+        format!("{id}\tcancelled\n")
+    );
+    // Already terminal: reported, exit 0.
+    assert_eq!(
+        env.admin(&["job", "cancel", id]).await.ok(),
+        format!("{id}\tcancelled\n")
+    );
+    assert_eq!(env.admin(&["job", "wait", id]).await.code(), 21);
+    assert_eq!(
+        env.admin(&["job", "delete", id, "-y"]).await.ok(),
+        format!("{id}\n")
+    );
+    env.admin(&["job", "get", id]).await.fails(3, "MCI-3004");
+}
+
+#[sqlx::test(migrations = false)]
+async fn db_job_create_from_files_and_parent(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let dir = env.home.path();
+    let toml = dir.join("j.toml");
+    std::fs::write(
+        &toml,
+        "name = \"ci\"\n[[tasks]]\nid = \"build\"\ncmds = [\"make\"]\n[[tasks]]\nid = \"test\"\ndepends_on = [\"build\"]\ncmds = [\"make test\"]\n",
+    )
+    .unwrap();
+    let parent = env
+        .admin(&["job", "create", "-f", toml.to_str().unwrap()])
+        .await
+        .ok();
+    let parent = parent.trim();
+
+    // Stdin JSON, with the parent taken from $METOR_CI_JOB_ID (D8).
+    let mut c = env.cmd(
+        Some(&env.server.admin_token),
+        &["-o", "json", "job", "create", "-f", "-"],
+    );
+    c.env("METOR_CI_JOB_ID", parent)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+    let out = tokio::task::spawn_blocking(move || {
+        use std::io::Write;
+        let mut child = c.spawn().unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(br#"{"tasks":[{"id":"a","cmds":["x"]}]}"#)
+            .unwrap();
+        child.wait_with_output().unwrap()
+    })
+    .await
+    .unwrap();
+    let child = Out(out).json();
+    assert_eq!(child["parent"].as_i64(), parent.parse().ok());
+    assert_eq!(child["name"], "job");
+
+    // --no-parent opts out.
+    let mut c = env.cmd(
+        Some(&env.server.admin_token),
+        &[
+            "-o",
+            "json",
+            "job",
+            "create",
+            "-f",
+            toml.to_str().unwrap(),
+            "--no-parent",
+        ],
+    );
+    c.env("METOR_CI_JOB_ID", parent);
+    assert_eq!(env.run_with(c).await.json()["parent"], Value::Null);
+
+    // An unknown field is a local parse error.
+    std::fs::write(&toml, "bogus = 1\n[[tasks]]\nid='a'\ncmds=['x']\n").unwrap();
+    let out = env
+        .admin(&["job", "create", "-f", toml.to_str().unwrap()])
+        .await;
+    out.fails(2, "MCI-5102");
+    assert!(out.stderr().contains("bogus"));
+}
+
+#[sqlx::test(migrations = false)]
+async fn db_errors_render_with_registry_codes(pool: PgPool) {
+    let env = Env::new(pool).await;
+    // Local validation: same registry code the server would use.
+    let local = env
+        .admin(&["job", "run", "--task", "a=x", "--task", "a=y"])
+        .await;
+    local.fails(2, "MCI-1002");
+    // Remote validation (needs the database): unknown dependency.
+    let remote = env
+        .admin(&["job", "run", "--depends-on", "999999", "--", "true"])
+        .await;
+    remote.fails(7, "MCI-1017");
+    let json = env
+        .admin(&[
+            "-o",
+            "json",
+            "job",
+            "run",
+            "--depends-on",
+            "999999",
+            "--",
+            "true",
+        ])
+        .await;
+    assert_eq!(json.code(), 7);
+    assert_eq!(json.stdout(), "");
+    let wire: Value = serde_json::from_str(json.stderr().trim()).unwrap();
+    assert_eq!(wire["code"], "MCI-1017");
+    assert_eq!(wire["name"], "unknown_job_dependency");
+    // Unauthenticated and forbidden.
+    env.run_with(env.cmd(None, &["job", "list"]))
+        .await
+        .fails(5, "MCI-2001");
+    let user = env.server.mint(Role::User, None);
+    env.run_with(env.cmd(Some(&user), &["runner", "delete", "nope", "-y"]))
+        .await
+        .fails(3, "MCI-3004");
+    FakeRunner::new(&env).await;
+    let out = env
+        .run_with(env.cmd(Some(&user), &["runner", "delete", "fake-1", "-y"]))
+        .await;
+    assert_eq!(out.code(), 5, "{}", out.stderr());
+    // Unreachable server.
+    let mut c = env.cmd(None, &["job", "list"]);
+    c.env("METOR_CI_API_URL", "http://127.0.0.1:1");
+    env.run_with(c).await.fails(6, "MCI-5001");
+}
+
+#[sqlx::test(migrations = false)]
+async fn db_runner_commands(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let r = FakeRunner::new(&env).await;
+    let list = env.admin(&["runner", "list"]).await.ok();
+    assert!(
+        list.starts_with(&format!("{}\tfake-1\tonline\t", r.me.id)),
+        "{list}"
+    );
+    assert!(list.contains(r#"{"os":"linux"}"#));
+    assert_eq!(env.admin(&["runner", "list", "--offline"]).await.ok(), "");
+    let one = env
+        .admin(&["-o", "json", "runner", "get", "fake-1"])
+        .await
+        .json();
+    assert_eq!(one["metadata"]["os"], "linux");
+    assert_eq!(one["derived"]["online"], true);
+    let by_id = env
+        .admin(&["runner", "get", &r.me.id.to_string()])
+        .await
+        .ok();
+    assert!(by_id.contains("fake-1"));
+    // Runner filter on job list resolves names.
+    assert_eq!(
+        env.admin(&["job", "list", "--runner", "fake-1"]).await.ok(),
+        ""
+    );
+    env.admin(&["runner", "delete", "fake-1", "-y"]).await.ok();
+    env.admin(&["runner", "get", "fake-1"])
+        .await
+        .fails(3, "MCI-3004");
+}
+
+#[sqlx::test(migrations = false)]
+async fn db_job_wait_exit_codes(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let runner = FakeRunner::new(&env).await;
+    let c = env.client();
+    let ok = c.jobs().create(&spec(&["a", "b"])).await.unwrap().id;
+    let bad = c.jobs().create(&spec(&["a"])).await.unwrap().id;
+    let (ok_s, bad_s) = (ok.to_string(), bad.to_string());
+
+    let wait_ok = env.run_with(env.cmd(Some(&env.server.admin_token), &["job", "wait", &ok_s]));
+    let drive = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        runner.run(ok, "hello", 0).await;
+    };
+    let (out, ()) = tokio::join!(wait_ok, drive);
+    assert_eq!(out.ok(), format!("{ok}\tsucceeded\n"));
+
+    let wait_bad = env.run_with(env.cmd(
+        Some(&env.server.admin_token),
+        &["job", "wait", &ok_s, &bad_s],
+    ));
+    let drive = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        runner.run(bad, "oops", 3).await;
+    };
+    let (out, ()) = tokio::join!(wait_bad, drive);
+    assert_eq!(out.code(), 20, "worst result wins: {}", out.stderr());
+
+    let pending = c.jobs().create(&spec(&["a"])).await.unwrap().id.to_string();
+    env.admin(&["job", "wait", &pending, "--timeout", "500ms"])
+        .await
+        .fails(24, "MCI-5107");
+
+    // Logs of a finished job, in task order, with prefixes for several tasks.
+    let logs = env.admin(&["job", "logs", &ok_s]).await.ok();
+    assert_eq!(
+        logs,
+        "a\thello from a\na\tpartial\nb\thello from b\nb\tpartial\n"
+    );
+    let one = env.admin(&["job", "logs", &ok_s, "b"]).await.ok();
+    assert_eq!(one, "hello from b\npartial\n");
+    let json = env
+        .admin(&["-o", "json", "job", "logs", &ok_s, "a"])
+        .await
+        .ok();
+    let first: Value = serde_json::from_str(json.lines().next().unwrap()).unwrap();
+    assert_eq!(first["task_key"], "a");
+    assert_eq!(first["seq"], 1);
+    // -f on a finished job replays and exits at Eof.
+    let followed = env.admin(&["job", "logs", &ok_s, "a", "-f"]).await.ok();
+    assert_eq!(followed, "hello from a\npartial\n");
+}
+
+#[sqlx::test(migrations = false)]
+async fn db_job_run_wait_and_follow(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let runner = FakeRunner::new(&env).await;
+
+    let run = env.admin(&["job", "run", "--wait", "--", "true"]);
+    let drive = async {
+        let id = runner.next_pending().await;
+        runner.run(id, "x", 0).await;
+    };
+    let (out, ()) = tokio::join!(run, drive);
+    assert_eq!(out.code(), 0, "{}", out.stderr());
+
+    let run = env.admin(&["job", "run", "-F", "--task", "a=x", "--task", "b=y"]);
+    let drive = async {
+        let id = runner.next_pending().await;
+        runner.run(id, "boom", 1).await;
+        id
+    };
+    let (out, id) = tokio::join!(run, drive);
+    assert_eq!(out.code(), 20, "{}", out.stderr());
+    let stdout = out.stdout();
+    let mut lines: Vec<_> = stdout.lines().collect();
+    assert_eq!(lines.remove(0), id.to_string(), "the id comes first");
+    lines.sort();
+    assert_eq!(
+        lines,
+        [
+            "a\tboom from a",
+            "a\tpartial",
+            "b\tboom from b",
+            "b\tpartial"
+        ]
+    );
+
+    // Pretty mode puts transitions on stderr, never on stdout.
+    let run = env.admin(&["-o", "pretty", "job", "run", "-w", "--", "true"]);
+    let drive = async {
+        let id = runner.next_pending().await;
+        runner.run(id, "x", 0).await;
+    };
+    let (out, ()) = tokio::join!(run, drive);
+    assert!(out.ok().contains("created job"));
+    assert!(out.stderr().contains("succeeded"), "{}", out.stderr());
+    assert!(!out.stdout().contains('\u{1b}'), "NO_COLOR is honored");
+}
+
+#[tokio::test]
+async fn auth_keygen_mint_inspect_roundtrip() {
+    let home = TempDir::new().unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::new(cargo_bin!("metor-ci"))
+            .args(args)
+            .env("XDG_CONFIG_HOME", home.path())
+            .env_remove("METOR_CI_TOKEN")
+            .env_remove("METOR_CI_OUTPUT")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        Out(out)
+    };
+    let pubkey = run(&["auth", "keygen"]).ok();
+    assert!(pubkey.starts_with("ed25519/"), "{pubkey}");
+    let key = home.path().join("metor-ci/root.key");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&key).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    run(&["auth", "keygen"]).fails(2, "MCI-2008");
+    run(&["auth", "mint", "--role", "admin", "--runner-name", "x"]).fails(2, "MCI-2007");
+    run(&["auth", "mint", "--role", "runner", "--runner-name", "123"]).fails(2, "MCI-2007");
+    run(&["auth", "mint", "--role", "runner"]).fails(2, "--runner-name");
+
+    let token = run(&[
+        "auth",
+        "mint",
+        "--role",
+        "runner",
+        "--runner-name",
+        "gpu",
+        "--ttl",
+        "1h",
+    ])
+    .ok();
+    let token = token.trim();
+    let pubp = home.path().join("metor-ci/root.pub");
+    let info = run(&[
+        "-o",
+        "json",
+        "auth",
+        "inspect",
+        token,
+        "--public-key",
+        pubp.to_str().unwrap(),
+    ])
+    .json();
+    assert_eq!(info["role"], "runner");
+    assert_eq!(info["runner_name"], "gpu");
+    assert_eq!(info["verified"], true);
+    assert!(info["expires_at"].is_string());
+    run(&["auth", "inspect", "garbage"]).fails(2, "MCI-2005");
+
+    // save-token, then inspect reads the configured token.
+    let mut c = Command::new(cargo_bin!("metor-ci"));
+    c.args(["auth", "save-token", token])
+        .env("XDG_CONFIG_HOME", home.path())
+        .env_remove("METOR_CI_TOKEN");
+    assert!(c.output().unwrap().status.success());
+    let saved = home.path().join("metor-ci/token");
+    assert_eq!(std::fs::read_to_string(&saved).unwrap().trim(), token);
+    let raw = run(&["auth", "inspect"]).ok();
+    assert!(raw.starts_with("runner\tgpu\t-\t"), "{raw}");
+}
+
+#[tokio::test]
+async fn config_lookup_and_precedence() {
+    let home = TempDir::new().unwrap();
+    let cfg = home.path().join("c.toml");
+    std::fs::write(
+        &cfg,
+        "[server]\nwhatever = 1\n[cli]\napi_url = \"http://file:1\"\noutput = \"json\"\n",
+    )
+    .unwrap();
+    let run = |args: &[&str], env: &[(&str, &str)]| {
+        let mut c = Command::new(cargo_bin!("metor-ci"));
+        c.args(args)
+            .env("XDG_CONFIG_HOME", home.path())
+            .env_remove("METOR_CI_API_URL")
+            .env_remove("METOR_CI_TOKEN")
+            .env_remove("METOR_CI_OUTPUT")
+            .env_remove("METOR_CI_CONFIG");
+        for (k, v) in env {
+            c.env(k, v);
+        }
+        Out(c.output().unwrap())
+    };
+    let path = cfg.to_str().unwrap();
+    let show = run(&["--config", path, "config", "show"], &[]).ok();
+    assert!(
+        show.contains("api_url\thttp://file:1/\tconfig file"),
+        "{show}"
+    );
+    assert!(show.contains("output\tjson"), "{show}");
+    let show = run(
+        &["config", "show"],
+        &[
+            ("METOR_CI_CONFIG", path),
+            ("METOR_CI_API_URL", "http://env:2"),
+        ],
+    )
+    .ok();
+    assert!(show.contains("api_url\thttp://env:2/\tenv"), "{show}");
+    let show = run(
+        &["config", "show", "--api-url", "http://flag:3"],
+        &[("METOR_CI_CONFIG", path)],
+    )
+    .ok();
+    assert!(show.contains("api_url\thttp://flag:3/\tflag"), "{show}");
+    let show = run(&["config", "show"], &[("METOR_CI_TOKEN", "abcdefghijkl")]).ok();
+    assert!(show.contains("token\t…ghijkl\tenv"), "{show}");
+    run(&["--config", "/nonexistent.toml", "version"], &[]).fails(2, "MCI-5201");
+    std::fs::write(&cfg, "[cli]\nbogus = 1\n").unwrap();
+    run(&["--config", path, "version"], &[]).fails(2, "MCI-5202");
+    std::fs::write(&cfg, "[cli]\n").unwrap();
+    run(&["--config", path, "serve"], &[]).fails(2, "MCI-5203");
+    let mut c = Command::new(cargo_bin!("metor-ci"));
+    c.args(["--token-file", "/nonexistent", "job", "list"]);
+    Out(c.output().unwrap()).fails(5, "MCI-5204");
+}

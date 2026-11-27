@@ -1,0 +1,337 @@
+//! The output layer: format resolution, `Printer` and `Render` (plan 04 §2, §7).
+
+mod auth;
+mod job;
+mod logs;
+mod runner;
+mod version;
+
+use std::fmt::Display;
+use std::io::{self, IsTerminal, Write};
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use comfy_table::{ContentArrangement, Table, presets};
+use indicatif::{ProgressBar, ProgressStyle};
+use serde::Serialize;
+
+pub use auth::{KeygenOut, MintOut, TokenOut};
+pub use job::{JobCreated, JobList, JobView, job_row_raw};
+pub use logs::LogPrinter;
+pub use runner::{RunnerList, RunnerView};
+pub use version::VersionOut;
+
+use crate::style;
+use crate::{ColorChoice, OutputFormat};
+
+/// Something printable in all three formats. json is always the exact API object.
+pub trait Render {
+    type Json: Serialize + ?Sized;
+    fn json(&self) -> &Self::Json;
+    fn pretty(&self, p: &Printer, w: &mut dyn Write) -> io::Result<()>;
+    fn raw(&self, w: &mut dyn Write) -> io::Result<()>;
+}
+
+/// Renders to stdout/stderr with a resolved format and color decisions.
+#[derive(Clone, Debug)]
+pub struct Printer {
+    pub fmt: OutputFormat,
+    pub color_out: bool,
+    pub color_err: bool,
+    pub width: u16,
+    pub now: DateTime<Utc>,
+    pub tty_err: bool,
+}
+
+impl Printer {
+    /// Resolves the format (D43) and per-stream color for this process.
+    pub fn detect(explicit: Option<OutputFormat>, color: ColorChoice) -> Self {
+        let (out_tty, err_tty) = (io::stdout().is_terminal(), io::stderr().is_terminal());
+        let fmt = resolve_format(explicit, out_tty);
+        let no_color = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
+        let on = |tty: bool| match color {
+            ColorChoice::Always => true,
+            ColorChoice::Never => false,
+            ColorChoice::Auto => tty && !no_color,
+        };
+        let width = console::Term::stdout()
+            .size_checked()
+            .map_or(120, |(_, w)| w);
+        Self {
+            fmt,
+            color_out: fmt == OutputFormat::Pretty && on(out_tty),
+            color_err: fmt == OutputFormat::Pretty && on(err_tty),
+            width,
+            now: Utc::now(),
+            tty_err: err_tty,
+        }
+    }
+
+    /// A deterministic printer for tests.
+    pub fn fixed(fmt: OutputFormat, color: bool, width: u16, now: DateTime<Utc>) -> Self {
+        Self {
+            fmt,
+            color_out: color,
+            color_err: color,
+            width,
+            now,
+            tty_err: false,
+        }
+    }
+
+    pub fn is_pretty(&self) -> bool {
+        self.fmt == OutputFormat::Pretty
+    }
+
+    pub fn is_json(&self) -> bool {
+        self.fmt == OutputFormat::Json
+    }
+
+    /// Renders `v` into `w` in this printer's format.
+    pub fn render<T: Render + ?Sized>(&self, v: &T, w: &mut dyn Write) -> io::Result<()> {
+        match self.fmt {
+            OutputFormat::Pretty => v.pretty(self, w),
+            OutputFormat::Raw => v.raw(w),
+            OutputFormat::Json => {
+                serde_json::to_writer(&mut *w, v.json())?;
+                writeln!(w)
+            }
+        }
+    }
+
+    /// Prints `v` to stdout.
+    pub fn print<T: Render + ?Sized>(&self, v: &T) -> io::Result<()> {
+        let mut out = io::stdout().lock();
+        self.render(v, &mut out)?;
+        out.flush()
+    }
+
+    /// Writes one already-formatted line to stdout and flushes (NDJSON and streams).
+    pub fn line(&self, s: impl Display) -> io::Result<()> {
+        let mut out = io::stdout().lock();
+        writeln!(out, "{s}")?;
+        out.flush()
+    }
+
+    /// A status line on stderr, pretty only.
+    pub fn status(&self, msg: impl Display) {
+        if self.is_pretty() {
+            eprintln!("{msg}");
+        }
+    }
+
+    /// A warning on stderr in every format.
+    pub fn warn(&self, msg: impl Display) {
+        eprintln!("{} {msg}", self.err(style::WARN, "warning:"));
+    }
+
+    /// Paints for stderr.
+    pub fn err(&self, s: owo_colors::Style, t: impl Display) -> String {
+        style::paint(self.color_err, s, t)
+    }
+
+    /// Paints for stdout.
+    pub fn out(&self, s: owo_colors::Style, t: impl Display) -> String {
+        style::paint(self.color_out, s, t)
+    }
+
+    /// A spinner on stderr (pretty and a TTY only), shown after 150 ms.
+    pub fn spinner(&self, msg: &str) -> Option<ProgressBar> {
+        if !self.is_pretty() || !self.tty_err {
+            return None;
+        }
+        let pb = ProgressBar::hidden();
+        pb.set_style(ProgressStyle::with_template("{spinner} {msg}").ok()?);
+        pb.set_message(msg.to_string());
+        let shown = pb.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            if !shown.is_finished() {
+                shown.set_draw_target(indicatif::ProgressDrawTarget::stderr());
+                shown.enable_steady_tick(Duration::from_millis(100));
+            }
+        });
+        Some(pb)
+    }
+
+    /// A table in the house style, sized to the printer width.
+    pub fn table(&self, header: &[&str]) -> Table {
+        let mut t = Table::new();
+        t.load_style(presets::NOTHING)
+            .force_no_tty()
+            .set_content_arrangement(ContentArrangement::Dynamic)
+            .set_width(self.width)
+            .set_header(header.iter().map(|h| self.out(style::ACCENT, h)));
+        t
+    }
+}
+
+/// Explicit format wins; otherwise pretty on a TTY and raw when piped (D43).
+pub fn resolve_format(explicit: Option<OutputFormat>, stdout_tty: bool) -> OutputFormat {
+    explicit.unwrap_or(if stdout_tty {
+        OutputFormat::Pretty
+    } else {
+        OutputFormat::Raw
+    })
+}
+
+/// Writes a table, trimming the trailing spaces comfy-table pads with.
+pub(crate) fn write_table(w: &mut dyn Write, t: &Table) -> io::Result<()> {
+    for line in t.lines() {
+        writeln!(w, "{}", line.trim_end())?;
+    }
+    Ok(())
+}
+
+/// `-` for empty raw values.
+pub(crate) fn dash<T: Display>(v: Option<T>) -> String {
+    v.map_or_else(|| "-".into(), |v| v.to_string())
+}
+
+#[cfg(test)]
+pub(crate) mod fixtures;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_matrix() {
+        use OutputFormat::*;
+        assert_eq!(resolve_format(None, true), Pretty);
+        assert_eq!(resolve_format(None, false), Raw);
+        assert_eq!(resolve_format(Some(Json), true), Json);
+        assert_eq!(resolve_format(Some(Pretty), false), Pretty);
+    }
+}
+#[cfg(test)]
+mod snapshots {
+    use metor_ci_types::api::LogChunk;
+    use metor_ci_types::{Job, LogStream, Object, Runner, TaskKey};
+
+    use super::fixtures::*;
+    use super::*;
+
+    #[test]
+    fn job_list() {
+        let list = JobList {
+            jobs: jobs(),
+            runners: runner_names(),
+        };
+        insta::assert_snapshot!("job_list_120", all_formats(&list, 120));
+        insta::assert_snapshot!("job_list_80", all_formats(&list, 80));
+        assert_eq!(list.summary(), "11 jobs · 1 running · 3 failed");
+        let back: Vec<Object<Job>> =
+            serde_json::from_value(serde_json::to_value(list.json()).unwrap()).unwrap();
+        assert_eq!(back, list.jobs);
+    }
+
+    #[test]
+    fn job_views() {
+        for job in jobs() {
+            let name = format!("job_view_{}", job.id);
+            let mut job = job;
+            job.spec.parent = Some(metor_ci_types::JobId(1));
+            if job.id.0 == 7 {
+                job.spec.runner_selector = metor_ci_types::RunnerSelector::all([
+                    metor_ci_types::RunnerSelector::exact("os", "linux"),
+                    metor_ci_types::RunnerSelector::any([
+                        metor_ci_types::RunnerSelector::contains("tags", "gpu"),
+                        metor_ci_types::RunnerSelector::exact("core_count", 8),
+                    ]),
+                ]);
+            }
+            let view = JobView {
+                job,
+                runners: runner_names(),
+            };
+            insta::assert_snapshot!(name, all_formats(&view, 100));
+        }
+    }
+
+    #[test]
+    fn job_created() {
+        let mut j = jobs().remove(0);
+        j.spec.depends_on = vec![metor_ci_types::JobId(8), metor_ci_types::JobId(5)];
+        insta::assert_snapshot!(all_formats(&JobCreated(j), 100));
+    }
+
+    #[test]
+    fn runner_list() {
+        let list = RunnerList(runners());
+        insta::assert_snapshot!("runner_list_120", all_formats(&list, 120));
+        insta::assert_snapshot!("runner_list_80", all_formats(&list, 80));
+        let back: Vec<Object<Runner>> =
+            serde_json::from_value(serde_json::to_value(list.json()).unwrap()).unwrap();
+        assert_eq!(back, list.0);
+    }
+
+    #[test]
+    fn runner_view() {
+        insta::assert_snapshot!(all_formats(&RunnerView(runners().remove(0)), 100));
+    }
+
+    #[test]
+    fn version_offline() {
+        let v = VersionOut {
+            client_version: "0.1.0".into(),
+            server: None,
+            skew_secs: None,
+        };
+        insta::assert_snapshot!(all_formats(&v, 100));
+    }
+
+    fn chunk(seq: i32, stream: LogStream, data: &str) -> LogChunk {
+        LogChunk {
+            seq,
+            stream,
+            data: data.into(),
+            created_at: now(),
+        }
+    }
+
+    #[test]
+    fn logs_line_buffering_and_interleaving() {
+        let (b, t) = (TaskKey::new("build").unwrap(), TaskKey::new("t").unwrap());
+        let mut s = String::new();
+        for (label, fmt, color) in [
+            ("pretty", OutputFormat::Pretty, false),
+            ("pretty+ansi", OutputFormat::Pretty, true),
+            ("raw", OutputFormat::Raw, false),
+            ("json", OutputFormat::Json, false),
+        ] {
+            let p = Printer::fixed(fmt, color, 100, now());
+            let mut lp = LogPrinter::new(&p, &[b.clone(), t.clone()], None, vec![]);
+            let mut out = Vec::new();
+            lp.chunk(&b, &chunk(1, LogStream::Stdout, "Compil"), &mut out)
+                .unwrap();
+            lp.chunk(&t, &chunk(1, LogStream::Stderr, "warn: x\n"), &mut out)
+                .unwrap();
+            lp.chunk(&b, &chunk(2, LogStream::Stdout, "ing foo\nlast"), &mut out)
+                .unwrap();
+            lp.chunk(
+                &t,
+                &chunk(2, LogStream::System, "task t succeeded\n"),
+                &mut out,
+            )
+            .unwrap();
+            lp.eof(&b, &mut out).unwrap();
+            lp.eof(&t, &mut out).unwrap();
+            s.push_str(&format!(
+                "--- {label} ---\n{}",
+                String::from_utf8(out).unwrap()
+            ));
+        }
+        insta::assert_snapshot!(s);
+        // One task, raw: verbatim, no prefix.
+        let p = Printer::fixed(OutputFormat::Raw, false, 100, now());
+        let mut lp = LogPrinter::new(&p, std::slice::from_ref(&b), None, vec![LogStream::Stdout]);
+        let mut out = Vec::new();
+        lp.chunk(&b, &chunk(1, LogStream::Stdout, "a\nb"), &mut out)
+            .unwrap();
+        lp.chunk(&b, &chunk(2, LogStream::Stderr, "hidden"), &mut out)
+            .unwrap();
+        lp.eof(&b, &mut out).unwrap();
+        assert_eq!(String::from_utf8(out).unwrap(), "a\nb");
+    }
+}

@@ -1,0 +1,20 @@
+---
+source: crates/metor-ci-cli/src/output/mod.rs
+expression: "all_formats(&list, 120)"
+---
+--- pretty ---
+ ID  NAME       STATUS     LAST-SEEN  OS     ARCH     CORES  TAGS
+ #1  gpu-box-1  ● online   4s ago     linux  x86_64   32     gpu,x86
+ #2  mac-mini   ○ offline  2h ago     macos  aarch64  8      —
+ #3  bare       ○ offline  10m ago    —      —        —      —
+--- pretty+ansi ---
+ [38;2;255;95;175mID[0m  [38;2;255;95;175mNAME[0m       [38;2;255;95;175mSTATUS[0m     [38;2;255;95;175mLAST-SEEN[0m  [38;2;255;95;175mOS[0m     [38;2;255;95;175mARCH[0m     [38;2;255;95;175mCORES[0m  [38;2;255;95;175mTAGS[0m
+ [38;2;255;95;175m#1[0m  gpu-box-1  [32m● online[0m   4s ago     linux  x86_64   32     gpu,x86
+ [38;2;255;95;175m#2[0m  mac-mini   [2m○ offline[0m  2h ago     macos  aarch64  8      —
+ [38;2;255;95;175m#3[0m  bare       [2m○ offline[0m  10m ago    —      —        —      —
+--- raw ---
+1	gpu-box-1	online	2026-11-18T11:06:36Z	{"arch":"x86_64","core_count":32,"memory":68719476736,"os":"linux","tags":["gpu","x86"]}
+2	mac-mini	offline	2026-11-18T09:06:40Z	{"arch":"aarch64","core_count":8,"os":"macos"}
+3	bare	offline	2026-11-18T10:56:40Z	{}
+--- json ---
+[{"id":1,"name":"gpu-box-1","version":1,"created_at":"2026-11-15T11:06:40Z","updated_at":"2026-11-18T11:06:36Z","derived":{"online":true},"metadata":{"arch":"x86_64","core_count":32,"memory":68719476736,"os":"linux","tags":["gpu","x86"]},"last_seen":"2026-11-18T11:06:36Z"},{"id":2,"name":"mac-mini","version":2,"created_at":"2026-11-15T11:06:40Z","updated_at":"2026-11-18T09:06:40Z","derived":{"online":false},"metadata":{"arch":"aarch64","core_count":8,"os":"macos"},"last_seen":"2026-11-18T09:06:40Z"},{"id":3,"name":"bare","version":3,"created_at":"2026-11-15T11:06:40Z","updated_at":"2026-11-18T10:56:40Z","derived":{"online":false},"metadata":{},"last_seen":"2026-11-18T10:56:40Z"}]

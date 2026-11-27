@@ -1,0 +1,14 @@
+---
+source: crates/metor-ci-cli/src/output/mod.rs
+expression: "all_formats(&v, 100)"
+---
+--- pretty ---
+metor-ci 0.1.0 (client)
+server unreachable
+--- pretty+ansi ---
+[38;2;255;95;175mmetor-ci[0m 0.1.0 (client)
+[38;2;108;108;108mserver unreachable[0m
+--- raw ---
+0.1.0	-	-	-
+--- json ---
+{"client_version":"0.1.0","server":null}

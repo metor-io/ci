@@ -1,0 +1,35 @@
+---
+source: crates/metor-ci-cli/src/output/mod.rs
+expression: "all_formats(&view, 100)"
+---
+--- pretty ---
+#1  nope  ✗ failed (runner error)
+  runner         —
+  parent         #1
+  depends        —
+  selector       any runner
+  version        10
+  allow_failure  false
+  created        1m ago
+  finished       1d ago
+
+ TASK  STATE      DURATION  DEPENDS
+ a     ↷ skipped  —         —
+--- pretty+ansi ---
+[38;2;255;95;175m#1[0m  nope  [31;1m✗ failed (runner error)[0m
+  [38;2;108;108;108mrunner       [0m  —
+  [38;2;108;108;108mparent       [0m  #1
+  [38;2;108;108;108mdepends      [0m  —
+  [38;2;108;108;108mselector     [0m  any runner
+  [38;2;108;108;108mversion      [0m  10
+  [38;2;108;108;108mallow_failure[0m  false
+  [38;2;108;108;108mcreated      [0m  1m ago
+  [38;2;108;108;108mfinished     [0m  1d ago
+
+ [38;2;255;95;175mTASK[0m  [38;2;255;95;175mSTATE[0m      [38;2;255;95;175mDURATION[0m  [38;2;255;95;175mDEPENDS[0m
+ [34ma[0m     [2m↷ skipped[0m  —         [2m—[0m
+--- raw ---
+1	failed	nope	-	2026-11-18T11:05:40Z
+1/a	skipped	-	-	2026-11-17T10:06:40Z
+--- json ---
+{"id":1,"name":"nope","version":10,"created_at":"2026-11-18T11:05:40Z","updated_at":"2026-11-18T11:06:10Z","derived":{"task_counts":{"pending":0,"running":0,"succeeded":0,"failed":0,"cancelled":0,"skipped":1}},"tasks":[{"id":"a","name":null,"env_vars":{},"cmds":["./a.sh"],"depends_on":[],"timeout_secs":null,"allow_failure":false,"state":{"state":"skipped","finished_at":"2026-11-17T10:06:40Z"}}],"state":{"state":"failed","reason":{"kind":"runner_error"},"finished_at":"2026-11-17T10:06:40Z"},"depends_on":[],"parent":1,"queue":null,"runner_selector":{"kind":"all","selectors":[]},"allow_failure":false}

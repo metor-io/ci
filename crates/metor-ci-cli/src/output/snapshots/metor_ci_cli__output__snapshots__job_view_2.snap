@@ -1,0 +1,35 @@
+---
+source: crates/metor-ci-cli/src/output/mod.rs
+expression: "all_formats(&view, 100)"
+---
+--- pretty ---
+#2  flaky  ✗ failed (allowed, task failed)
+  runner         —
+  parent         #1
+  depends        —
+  selector       any runner
+  version        20
+  allow_failure  true
+  created        2m ago
+  finished       30s ago
+
+ TASK  STATE                DURATION  DEPENDS
+ t     ✗ failed (signal 9)  —         —
+--- pretty+ansi ---
+[38;2;255;95;175m#2[0m  flaky  [33m✗ failed (allowed, task failed)[0m
+  [38;2;108;108;108mrunner       [0m  —
+  [38;2;108;108;108mparent       [0m  #1
+  [38;2;108;108;108mdepends      [0m  —
+  [38;2;108;108;108mselector     [0m  any runner
+  [38;2;108;108;108mversion      [0m  20
+  [38;2;108;108;108mallow_failure[0m  true
+  [38;2;108;108;108mcreated      [0m  2m ago
+  [38;2;108;108;108mfinished     [0m  30s ago
+
+ [38;2;255;95;175mTASK[0m  [38;2;255;95;175mSTATE[0m                [38;2;255;95;175mDURATION[0m  [38;2;255;95;175mDEPENDS[0m
+ [91mt[0m     [31;1m✗ failed (signal 9)[0m  —         [2m—[0m
+--- raw ---
+2	failed	flaky	-	2026-11-18T11:04:40Z
+2/t	failed	signal 9	-	2026-11-18T11:06:10Z
+--- json ---
+{"id":2,"name":"flaky","version":20,"created_at":"2026-11-18T11:04:40Z","updated_at":"2026-11-18T11:05:40Z","derived":{"task_counts":{"pending":0,"running":0,"succeeded":0,"failed":1,"cancelled":0,"skipped":0}},"tasks":[{"id":"t","name":null,"env_vars":{},"cmds":["./t.sh"],"depends_on":[],"timeout_secs":null,"allow_failure":false,"state":{"state":"failed","reason":{"kind":"signal","signal":9},"finished_at":"2026-11-18T11:06:10Z","artifacts":[]}}],"state":{"state":"failed","reason":{"kind":"task_failed"},"finished_at":"2026-11-18T11:06:10Z"},"depends_on":[],"parent":1,"queue":null,"runner_selector":{"kind":"all","selectors":[]},"allow_failure":true}

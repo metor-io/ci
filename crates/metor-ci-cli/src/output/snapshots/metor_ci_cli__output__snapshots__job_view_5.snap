@@ -1,0 +1,33 @@
+---
+source: crates/metor-ci-cli/src/output/mod.rs
+expression: "all_formats(&view, 100)"
+---
+--- pretty ---
+#5  stopping  ⊘ cancelling
+  runner         gpu-box-1
+  parent         #1
+  depends        —
+  selector       any runner
+  version        50
+  allow_failure  false
+  created        5m ago
+
+ TASK  STATE      DURATION  DEPENDS
+ a     ● running  50s       —
+--- pretty+ansi ---
+[38;2;255;95;175m#5[0m  stopping  [35m⊘ cancelling[0m
+  [38;2;108;108;108mrunner       [0m  gpu-box-1
+  [38;2;108;108;108mparent       [0m  #1
+  [38;2;108;108;108mdepends      [0m  —
+  [38;2;108;108;108mselector     [0m  any runner
+  [38;2;108;108;108mversion      [0m  50
+  [38;2;108;108;108mallow_failure[0m  false
+  [38;2;108;108;108mcreated      [0m  5m ago
+
+ [38;2;255;95;175mTASK[0m  [38;2;255;95;175mSTATE[0m      [38;2;255;95;175mDURATION[0m  [38;2;255;95;175mDEPENDS[0m
+ [34ma[0m     [34;1m● running[0m  50s       [2m—[0m
+--- raw ---
+5	cancelling	stopping	1	2026-11-18T11:01:40Z
+5/a	running	-	2026-11-18T11:05:50Z	-
+--- json ---
+{"id":5,"name":"stopping","version":50,"created_at":"2026-11-18T11:01:40Z","updated_at":"2026-11-18T11:04:10Z","derived":{"task_counts":{"pending":0,"running":1,"succeeded":0,"failed":0,"cancelled":0,"skipped":0}},"tasks":[{"id":"a","name":null,"env_vars":{},"cmds":["./a.sh"],"depends_on":[],"timeout_secs":null,"allow_failure":false,"state":{"state":"running","started_at":"2026-11-18T11:05:50Z"}}],"state":{"state":"cancelling","runner_id":1,"requested_at":"2026-11-18T11:06:37Z"},"depends_on":[],"parent":1,"queue":null,"runner_selector":{"kind":"all","selectors":[]},"allow_failure":false}

@@ -1,0 +1,266 @@
+use std::collections::HashMap;
+use std::io::{self, Write};
+
+use metor_ci_types::{
+    Job, JobState, JobStateKind, Object, RunnerId, RunnerSelector, TaskCounts, TaskState,
+};
+
+use super::{Printer, Render, dash, write_table};
+use crate::style::{self, ACCENT, DIM, MUTED};
+
+/// Runner names by id, from one cached `runners().list`.
+pub type RunnerNames = HashMap<RunnerId, String>;
+
+pub struct JobList {
+    pub jobs: Vec<Object<Job>>,
+    pub runners: RunnerNames,
+}
+
+pub struct JobView {
+    pub job: Object<Job>,
+    pub runners: RunnerNames,
+}
+
+/// The result of `job create`/`job run`.
+pub struct JobCreated(pub Object<Job>);
+
+fn runner_label(names: &RunnerNames, id: Option<RunnerId>) -> String {
+    match id {
+        Some(id) => names.get(&id).cloned().unwrap_or_else(|| format!("#{id}")),
+        None => "—".into(),
+    }
+}
+
+fn counts(job: &Object<Job>) -> TaskCounts {
+    let c = job.derived.task_counts;
+    if c == TaskCounts::default() {
+        job.spec.task_counts()
+    } else {
+        c
+    }
+}
+
+fn task_progress(job: &Object<Job>) -> String {
+    let c = counts(job);
+    let done = c.succeeded + c.failed + c.cancelled + c.skipped;
+    format!("{done}/{}", done + c.pending + c.running)
+}
+
+/// `id state name runner_id created_at`.
+pub fn job_row_raw(j: &Object<Job>) -> String {
+    format!(
+        "{}\t{}\t{}\t{}\t{}",
+        j.id,
+        j.spec.state.kind(),
+        j.name,
+        dash(j.spec.state.owner()),
+        style::ts(j.created_at)
+    )
+}
+
+impl JobList {
+    /// `3 jobs · 1 running · 1 failed`.
+    pub fn summary(&self) -> String {
+        let n = |k: JobStateKind| {
+            self.jobs
+                .iter()
+                .filter(|j| j.spec.state.kind() == k)
+                .count()
+        };
+        let mut s = format!(
+            "{} job{}",
+            self.jobs.len(),
+            if self.jobs.len() == 1 { "" } else { "s" }
+        );
+        for k in [JobStateKind::Running, JobStateKind::Failed] {
+            if n(k) > 0 {
+                s.push_str(&format!(" · {} {k}", n(k)));
+            }
+        }
+        s
+    }
+}
+
+impl Render for JobList {
+    type Json = [Object<Job>];
+    fn json(&self) -> &Self::Json {
+        &self.jobs
+    }
+
+    fn pretty(&self, p: &Printer, w: &mut dyn Write) -> io::Result<()> {
+        let mut t = p.table(&["ID", "NAME", "STATE", "TASKS", "RUNNER", "AGE"]);
+        for j in &self.jobs {
+            t.add_row(vec![
+                p.out(ACCENT, format!("#{}", j.id)),
+                j.name.clone(),
+                style::job_state(p.color_out, &j.spec.state, j.spec.allow_failure),
+                task_progress(j),
+                runner_label(&self.runners, j.spec.state.owner()),
+                style::age(p.now, j.created_at),
+            ]);
+        }
+        write_table(w, &t)
+    }
+
+    fn raw(&self, w: &mut dyn Write) -> io::Result<()> {
+        for j in &self.jobs {
+            writeln!(w, "{}", job_row_raw(j))?;
+        }
+        Ok(())
+    }
+}
+
+/// `os = "linux" ∧ tags ∋ "gpu"`.
+pub fn selector(s: &RunnerSelector) -> String {
+    fn go(s: &RunnerSelector, nested: bool) -> String {
+        match s {
+            RunnerSelector::Exact { key, value } => format!("{key} = {value}"),
+            RunnerSelector::Contains { key, value } => format!("{key} ∋ {value}"),
+            RunnerSelector::All { selectors } if selectors.is_empty() => "any runner".into(),
+            RunnerSelector::Any { selectors } if selectors.is_empty() => "no runner".into(),
+            RunnerSelector::All { selectors } | RunnerSelector::Any { selectors } => {
+                let op = if matches!(s, RunnerSelector::All { .. }) {
+                    " ∧ "
+                } else {
+                    " ∨ "
+                };
+                let inner: Vec<_> = selectors.iter().map(|c| go(c, true)).collect();
+                let joined = inner.join(op);
+                if nested && selectors.len() > 1 {
+                    format!("({joined})")
+                } else {
+                    joined
+                }
+            }
+        }
+    }
+    go(s, false)
+}
+
+impl Render for JobView {
+    type Json = Object<Job>;
+    fn json(&self) -> &Self::Json {
+        &self.job
+    }
+
+    fn pretty(&self, p: &Printer, w: &mut dyn Write) -> io::Result<()> {
+        let j = &self.job;
+        let c = p.color_out;
+        writeln!(
+            w,
+            "{}  {}  {}",
+            p.out(ACCENT, format!("#{}", j.id)),
+            j.name,
+            style::job_state(c, &j.spec.state, j.spec.allow_failure)
+        )?;
+        let field = |w: &mut dyn Write, k: &str, v: String| {
+            writeln!(w, "  {}  {v}", style::paint(c, MUTED, format!("{k:<13}")))
+        };
+        field(
+            w,
+            "runner",
+            runner_label(&self.runners, j.spec.state.owner()),
+        )?;
+        field(
+            w,
+            "parent",
+            j.spec.parent.map_or("—".into(), |p| format!("#{p}")),
+        )?;
+        let deps: Vec<_> = j.spec.depends_on.iter().map(|d| format!("#{d}")).collect();
+        field(
+            w,
+            "depends",
+            if deps.is_empty() {
+                "—".into()
+            } else {
+                deps.join(", ")
+            },
+        )?;
+        field(w, "selector", selector(&j.spec.runner_selector))?;
+        field(w, "version", j.version.to_string())?;
+        field(w, "allow_failure", j.spec.allow_failure.to_string())?;
+        field(
+            w,
+            "created",
+            format!("{} ago", style::age(p.now, j.created_at)),
+        )?;
+        let (started, finished) = style::job_times(&j.spec.state);
+        if let Some(t) = started {
+            field(w, "started", format!("{} ago", style::age(p.now, t)))?;
+        }
+        if let Some(t) = finished {
+            field(w, "finished", format!("{} ago", style::age(p.now, t)))?;
+        }
+        writeln!(w)?;
+        let mut t = p.table(&["TASK", "STATE", "DURATION", "DEPENDS"]);
+        for task in &j.spec.tasks {
+            let dur = match &task.state {
+                TaskState::Running { started_at } => style::duration(p.now - *started_at),
+                _ => "—".into(),
+            };
+            let deps: Vec<_> = task.depends_on.iter().map(|d| d.as_str()).collect();
+            t.add_row(vec![
+                style::paint(c, style::task_color(task.id.as_str()), task.id.as_str()),
+                style::task_state(c, task),
+                dur,
+                if deps.is_empty() {
+                    style::paint(c, DIM, "—")
+                } else {
+                    deps.join(", ")
+                },
+            ]);
+        }
+        write_table(w, &t)
+    }
+
+    fn raw(&self, w: &mut dyn Write) -> io::Result<()> {
+        let j = &self.job;
+        writeln!(w, "{}", job_row_raw(j))?;
+        for t in &j.spec.tasks {
+            let reason = match &t.state {
+                TaskState::Failed { reason, .. } => Some(style::task_reason(reason)),
+                _ => None,
+            };
+            let (started, finished) = style::task_times(&t.state);
+            writeln!(
+                w,
+                "{}/{}\t{}\t{}\t{}\t{}",
+                j.id,
+                t.id,
+                t.state.kind(),
+                dash(reason),
+                dash(started.map(style::ts)),
+                dash(finished.map(style::ts)),
+            )?;
+        }
+        Ok(())
+    }
+}
+
+impl Render for JobCreated {
+    type Json = Object<Job>;
+    fn json(&self) -> &Self::Json {
+        &self.0
+    }
+
+    fn pretty(&self, p: &Printer, w: &mut dyn Write) -> io::Result<()> {
+        let j = &self.0;
+        let n = j.spec.tasks.len();
+        let mut s = format!(
+            " {} created job {} {:?} ({n} task{})",
+            p.out(style::OK, "✓"),
+            p.out(ACCENT, format!("#{}", j.id)),
+            j.name,
+            if n == 1 { "" } else { "s" }
+        );
+        if matches!(j.spec.state, JobState::Blocked) {
+            let deps: Vec<_> = j.spec.depends_on.iter().map(|d| format!("#{d}")).collect();
+            s.push_str(&format!(" · blocked on {}", deps.join(", ")));
+        }
+        writeln!(w, "{s}")
+    }
+
+    fn raw(&self, w: &mut dyn Write) -> io::Result<()> {
+        writeln!(w, "{}", self.0.id)
+    }
+}

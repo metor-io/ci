@@ -29,10 +29,15 @@ impl Violation {
 pub struct ValidationError {
     pub violations: Vec<Violation>,
 }
+// A lone violation is the error itself; list related diagnostics only when there are several.
 coded_diagnostic!(
     ValidationError,
     |e| e.code(),
-    related = |e| e.violations.iter()
+    related = |e| e.violations.iter().take(if e.violations.len() > 1 {
+        usize::MAX
+    } else {
+        0
+    })
 );
 
 impl ValidationError {

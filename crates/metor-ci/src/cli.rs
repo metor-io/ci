@@ -1,0 +1,158 @@
+//! The top-level clap tree: composes the role crates' `Args` (plan 04 §1, D42).
+
+use std::path::PathBuf;
+
+use clap::{ArgAction, Parser, Subcommand};
+
+#[derive(Parser, Debug)]
+#[command(name = "metor-ci", version, about = "Minimal, composable CI")]
+pub struct Cli {
+    #[command(flatten)]
+    pub global: metor_ci_cli::GlobalOpts,
+    /// Config file [default: $XDG_CONFIG_HOME/metor-ci/config.toml]
+    #[arg(long, global = true, env = "METOR_CI_CONFIG")]
+    pub config: Option<PathBuf>,
+    /// More logging on stderr (RUST_LOG overrides)
+    #[arg(short, long, action = ArgAction::Count, global = true)]
+    pub verbose: u8,
+    #[command(subcommand)]
+    pub cmd: Top,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum Top {
+    /// Run the API server ([server] block)
+    Serve(metor_ci_server::ServeArgs),
+    /// Manage runners
+    #[command(subcommand)]
+    Runner(RunnerCmd),
+    #[command(flatten)]
+    Cli(metor_ci_cli::Command),
+}
+
+#[derive(Subcommand, Debug)]
+pub enum RunnerCmd {
+    // Plan 05 adds `Start(metor_ci_runner::StartArgs)` here ([runner] block), dispatched in
+    // `main.rs` to `metor_ci_runner::start(args, cfg)`.
+    #[command(flatten)]
+    Manage(metor_ci_cli::RunnerManageCmd),
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory;
+    use metor_ci_cli::args::{AuthCmd, JobCmd};
+    use metor_ci_cli::{Command, OutputFormat, RunnerManageCmd};
+
+    use super::*;
+
+    fn parse(args: &str) -> Result<Cli, clap::Error> {
+        Cli::try_parse_from(std::iter::once("metor-ci").chain(args.split_whitespace()))
+    }
+
+    fn job(args: &str) -> JobCmd {
+        match parse(args).unwrap().cmd {
+            Top::Cli(Command::Job(j)) => j,
+            c => panic!("{c:?}"),
+        }
+    }
+
+    #[test]
+    fn tree_is_valid() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn run_trailing_command_and_flags() {
+        let JobCmd::Run(r) = job(
+            "job run -n gpu -s os=linux -s tags~gpu --task fmt=x -e A=1 --timeout 30m -F -- cargo test --all",
+        ) else {
+            panic!()
+        };
+        assert_eq!(r.command, ["cargo", "test", "--all"]);
+        assert_eq!(r.selectors, ["os=linux", "tags~gpu"]);
+        assert_eq!(r.tasks, ["fmt=x"]);
+        assert_eq!(r.timeout, Some(std::time::Duration::from_secs(1800)));
+        assert!(r.follow.follow);
+        assert_eq!(r.task_key, "main");
+    }
+
+    #[test]
+    fn follow_conflicts_with_wait() {
+        assert!(parse("job run -F -w -- true").is_err());
+        assert!(parse("job create -f j.toml --follow --wait").is_err());
+        assert!(parse("job create -f j.toml --wait --cancel-on-interrupt").is_ok());
+    }
+
+    #[test]
+    fn states_and_globals() {
+        let cli = parse("-o json job list --state active,failed --asc --limit 5").unwrap();
+        assert_eq!(cli.global.output, Some(OutputFormat::Json));
+        let Top::Cli(Command::Job(JobCmd::List(l))) = cli.cmd else {
+            panic!()
+        };
+        assert_eq!(
+            metor_ci_cli::args::states(&l.state).map(|s| s.len()),
+            Some(6)
+        );
+        assert!(parse("job list --state bogus").is_err());
+        assert!(parse("job list --limit 3 --all").is_err());
+        // Globals work after the subcommand too.
+        assert!(parse("job list -o raw --api-url http://x:1").is_ok());
+    }
+
+    #[test]
+    fn no_token_flag() {
+        assert!(parse("job list --token abc").is_err());
+        assert!(parse("job list --token-file /tmp/t").is_ok());
+    }
+
+    #[test]
+    fn runner_name_rules() {
+        assert!(parse("auth mint --role runner").is_err());
+        let cli = parse("auth mint --role runner --runner-name gpu --ttl 1h").unwrap();
+        let Top::Cli(Command::Auth(AuthCmd::Mint { ttl, .. })) = cli.cmd else {
+            panic!()
+        };
+        assert_eq!(ttl, Some(std::time::Duration::from_secs(3600)));
+        assert!(parse("auth mint --role admin").is_ok());
+    }
+
+    #[test]
+    fn runner_noun_and_serve() {
+        assert!(matches!(
+            parse("runner list --online").unwrap().cmd,
+            Top::Runner(RunnerCmd::Manage(RunnerManageCmd::List(_)))
+        ));
+        assert!(parse("runner list --online --offline").is_err());
+        assert!(matches!(
+            parse("runner delete a 3 -y").unwrap().cmd,
+            Top::Runner(RunnerCmd::Manage(RunnerManageCmd::Delete { yes: true, .. }))
+        ));
+        assert!(matches!(
+            parse("serve --listen 127.0.0.1:1").unwrap().cmd,
+            Top::Serve(_)
+        ));
+        assert!(matches!(
+            parse("version").unwrap().cmd,
+            Top::Cli(Command::Version)
+        ));
+    }
+
+    #[test]
+    fn update_needs_one_source() {
+        assert!(parse("job update 4").is_err());
+        assert!(parse("job update 4 -f a.toml --edit").is_err());
+        assert!(parse("job update 4 --edit").is_ok());
+    }
+
+    #[test]
+    fn logs_flags() {
+        let JobCmd::Logs(l) = job("job logs 4 build test -f --stream stderr --prefix") else {
+            panic!()
+        };
+        assert_eq!(l.tasks, ["build", "test"]);
+        assert!(l.follow && l.prefix);
+        assert!(parse("job logs 4 --prefix --no-prefix").is_err());
+    }
+}

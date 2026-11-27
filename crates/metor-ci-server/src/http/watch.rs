@@ -1,0 +1,165 @@
+//! WebSocket watch endpoints (plan 03 §7.5) and the shared socket pump.
+
+use std::time::Duration;
+
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path, State};
+use axum::response::Response;
+use metor_ci_auth::{Operation, ResourceKind};
+use metor_ci_types::api::{JobFilter, Ref, Resource, RunnerFilter, WatchParams};
+use metor_ci_types::{Job, JobId, Runner};
+use tokio::sync::mpsc;
+use tokio::time::{Instant, interval};
+use tokio_util::sync::CancellationToken;
+
+use super::ApiQuery;
+use crate::auth::{Authed, Target};
+use crate::error::ServerError;
+use crate::hub::{Out, Subscription, WatchFilter};
+use crate::model;
+use crate::state::AppState;
+
+type Result<T, E = ServerError> = std::result::Result<T, E>;
+
+const MAX_CLIENT_MESSAGE: usize = 64 << 10;
+const PING_EVERY: Duration = Duration::from_secs(30);
+const PONG_TIMEOUT: Duration = Duration::from_secs(90);
+
+fn upgrade(ws: WebSocketUpgrade, s: &AppState, sub: Subscription) -> Response {
+    let shutdown = s.shutdown.clone();
+    ws.max_message_size(MAX_CLIENT_MESSAGE)
+        .on_upgrade(move |sock| pump(sock, sub.into_inner(), shutdown))
+}
+
+pub async fn watch_jobs(
+    State(s): State<AppState>,
+    authed: Authed,
+    ApiQuery(q): ApiQuery<WatchParams>,
+    ApiQuery(f): ApiQuery<JobFilter>,
+    ws: WebSocketUpgrade,
+) -> Result<Response> {
+    authed.authorize(Operation::Watch, ResourceKind::Job, Target::default())?;
+    Job::check_watch_filter(&f)?;
+    let sub = s.hub.subscribe(WatchFilter::jobs(&f), q.since).await?;
+    Ok(upgrade(ws, &s, sub))
+}
+
+pub async fn watch_job(
+    State(s): State<AppState>,
+    authed: Authed,
+    Path(id): Path<String>,
+    ApiQuery(q): ApiQuery<WatchParams>,
+    ws: WebSocketUpgrade,
+) -> Result<Response> {
+    let id = match Ref::<Job>::parse(&id) {
+        Ref::Id(id) => id,
+        Ref::Name(_) => return Err(ServerError::not_found(format!("job {id:?}"))),
+    };
+    authed.authorize(
+        Operation::Watch,
+        ResourceKind::Job,
+        Target {
+            object_id: Some(id.0),
+            ..Default::default()
+        },
+    )?;
+    model::job::get(&s.db, JobId(id.0)).await?;
+    let sub = s
+        .hub
+        .subscribe(WatchFilter::all::<Job>(Some(id.0)), q.since)
+        .await?;
+    Ok(upgrade(ws, &s, sub))
+}
+
+pub async fn watch_runners(
+    State(s): State<AppState>,
+    authed: Authed,
+    ApiQuery(q): ApiQuery<WatchParams>,
+    ApiQuery(f): ApiQuery<RunnerFilter>,
+    ws: WebSocketUpgrade,
+) -> Result<Response> {
+    authed.authorize(Operation::Watch, ResourceKind::Runner, Target::default())?;
+    Runner::check_watch_filter(&f)?;
+    let sub = s.hub.subscribe(WatchFilter::runners(&f), q.since).await?;
+    Ok(upgrade(ws, &s, sub))
+}
+
+pub async fn watch_runner(
+    State(s): State<AppState>,
+    authed: Authed,
+    Path(r): Path<String>,
+    ApiQuery(q): ApiQuery<WatchParams>,
+    ws: WebSocketUpgrade,
+) -> Result<Response> {
+    let runner = model::runner::get(&s.db, &Ref::<Runner>::parse(&r)).await?;
+    authed.authorize(
+        Operation::Watch,
+        ResourceKind::Runner,
+        Target {
+            object_id: Some(runner.id.0),
+            object_name: Some(runner.name.clone()),
+            ..Default::default()
+        },
+    )?;
+    let sub = s
+        .hub
+        .subscribe(WatchFilter::all::<Runner>(Some(runner.id.0)), q.since)
+        .await?;
+    Ok(upgrade(ws, &s, sub))
+}
+
+async fn close(sock: &mut WebSocket, code: u16, reason: &'static str) {
+    let frame = CloseFrame {
+        code,
+        reason: reason.into(),
+    };
+    let _ = sock.send(Message::Close(Some(frame))).await;
+}
+
+/// Forwards frames to the socket. Pings every 30 s and gives up after 90 s of silence; on
+/// shutdown it sends Close 1001 explicitly (axum 0.8 has no `WebSocket::close`).
+pub(crate) async fn pump(
+    mut sock: WebSocket,
+    mut rx: mpsc::Receiver<Out>,
+    shutdown: CancellationToken,
+) {
+    let mut ping = interval(PING_EVERY);
+    ping.reset();
+    let mut heard = Instant::now();
+    loop {
+        tokio::select! {
+            _ = shutdown.cancelled() => {
+                close(&mut sock, 1001, "server shutting down").await;
+                return;
+            }
+            out = rx.recv() => match out {
+                Some(Out::Text(t)) => {
+                    if sock.send(Message::Text(t)).await.is_err() {
+                        return;
+                    }
+                }
+                Some(Out::Close(code, reason)) => {
+                    close(&mut sock, code, reason).await;
+                    return;
+                }
+                None => {
+                    close(&mut sock, 1011, "internal error").await;
+                    return;
+                }
+            },
+            msg = sock.recv() => match msg {
+                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return,
+                Some(Ok(_)) => heard = Instant::now(),
+            },
+            _ = ping.tick() => {
+                if heard.elapsed() > PONG_TIMEOUT {
+                    close(&mut sock, 1001, "no pong").await;
+                    return;
+                }
+                if sock.send(Message::Ping(Default::default())).await.is_err() {
+                    return;
+                }
+            }
+        }
+    }
+}

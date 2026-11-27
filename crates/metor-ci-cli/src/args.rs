@@ -1,0 +1,338 @@
+//! The clap command tree (plan 04 §3).
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use clap::{Args, Subcommand, ValueEnum};
+use metor_ci_types::{JobId, JobStateKind, LogStream};
+
+/// Top-level CLI commands; the binary flattens these next to `serve` and `runner`.
+#[derive(Subcommand, Debug)]
+pub enum Command {
+    /// Create, inspect, follow and cancel jobs
+    #[command(subcommand)]
+    Job(JobCmd),
+    /// Root keys and tokens (local only)
+    #[command(subcommand)]
+    Auth(AuthCmd),
+    /// Show the CLI configuration
+    #[command(subcommand)]
+    Config(ConfigCmd),
+    /// Client and server versions
+    Version,
+}
+
+/// `runner` commands other than `start`.
+#[derive(Subcommand, Debug)]
+pub enum RunnerManageCmd {
+    /// List runners
+    List(RunnerListArgs),
+    /// Show one runner
+    Get {
+        /// Runner id or name
+        runner: String,
+    },
+    /// Delete runners (admin only)
+    Delete {
+        #[arg(required = true)]
+        runners: Vec<String>,
+        /// Don't ask for confirmation
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Watch runner registrations, changes and deletes
+    Watch {
+        runner: Option<String>,
+        /// Resume after this event seq
+        #[arg(long)]
+        since: Option<i64>,
+    },
+}
+
+#[derive(Args, Debug, Default)]
+pub struct Paging {
+    /// Maximum number of items
+    #[arg(long, conflicts_with = "all")]
+    pub limit: Option<u32>,
+    /// Fetch every page
+    #[arg(long)]
+    pub all: bool,
+    /// Oldest first
+    #[arg(long)]
+    pub asc: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct RunnerListArgs {
+    #[arg(long, conflicts_with = "offline")]
+    pub online: bool,
+    #[arg(long)]
+    pub offline: bool,
+    /// Exact name
+    #[arg(long)]
+    pub name: Option<String>,
+    #[command(flatten)]
+    pub paging: Paging,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum JobCmd {
+    /// List jobs, newest first
+    List(JobListArgs),
+    /// Show one job and its tasks
+    Get { id: JobId },
+    /// Create a job from a JSON or TOML file
+    Create(JobCreateArgs),
+    /// Create a job from flags and a command line
+    Run(Box<JobRunArgs>),
+    /// Replace a job's states (admin plumbing)
+    Update(JobUpdateArgs),
+    /// Cancel jobs
+    Cancel {
+        #[arg(required = true)]
+        ids: Vec<JobId>,
+        /// Wait until each job is terminal
+        #[arg(long)]
+        wait: bool,
+    },
+    /// Delete finished jobs
+    Delete {
+        #[arg(required = true)]
+        ids: Vec<JobId>,
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Wait for jobs and exit with the worst result
+    Wait {
+        #[arg(required = true)]
+        ids: Vec<JobId>,
+        /// Give up after this long (exit 24), e.g. 10m
+        #[arg(long, value_parser = humantime::parse_duration)]
+        timeout: Option<Duration>,
+        #[arg(long)]
+        cancel_on_interrupt: bool,
+    },
+    /// Watch jobs live
+    Watch(JobWatchArgs),
+    /// Print task logs
+    Logs(JobLogsArgs),
+}
+
+#[derive(Args, Debug, Default)]
+pub struct JobListArgs {
+    /// States (comma separated); also `active` and `done`
+    #[arg(long, value_delimiter = ',', value_parser = parse_state)]
+    pub state: Vec<StateArg>,
+    #[arg(long)]
+    pub parent: Option<JobId>,
+    /// Owning runner id or name
+    #[arg(long)]
+    pub runner: Option<String>,
+    /// Exact name
+    #[arg(long)]
+    pub name: Option<String>,
+    #[command(flatten)]
+    pub paging: Paging,
+}
+
+/// A `--state` value: one state or a group.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StateArg(pub Vec<JobStateKind>);
+
+pub fn parse_state(s: &str) -> Result<StateArg, String> {
+    use JobStateKind as K;
+    Ok(StateArg(match s {
+        "active" => vec![
+            K::Blocked,
+            K::Pending,
+            K::Claimed,
+            K::Running,
+            K::Cancelling,
+        ],
+        "done" => K::TERMINAL.to_vec(),
+        s => vec![s.parse()?],
+    }))
+}
+
+/// Flattens `--state` values; `None` when empty.
+pub fn states(v: &[StateArg]) -> Option<Vec<JobStateKind>> {
+    let mut out: Vec<JobStateKind> = Vec::new();
+    for k in v.iter().flat_map(|s| &s.0) {
+        if !out.contains(k) {
+            out.push(*k);
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+#[derive(Args, Debug, Default, Clone, Copy)]
+pub struct FollowOpts {
+    /// Follow the job's transitions and logs; exit with its result
+    #[arg(short = 'F', long, conflicts_with = "wait")]
+    pub follow: bool,
+    /// Wait for the job without logs; exit with its result
+    #[arg(short = 'w', long)]
+    pub wait: bool,
+    /// Cancel the job on Ctrl-C instead of detaching
+    #[arg(long)]
+    pub cancel_on_interrupt: bool,
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileFormat {
+    Json,
+    Toml,
+}
+
+#[derive(Args, Debug)]
+pub struct JobCreateArgs {
+    /// Job file (.json or .toml), or - for stdin
+    #[arg(short = 'f', long = "file")]
+    pub file: String,
+    #[arg(long, value_enum)]
+    pub format: Option<FileFormat>,
+    /// Don't set parent from $METOR_CI_JOB_ID or a job token
+    #[arg(long)]
+    pub no_parent: bool,
+    #[command(flatten)]
+    pub follow: FollowOpts,
+}
+
+#[derive(Args, Debug, Default)]
+pub struct JobRunArgs {
+    /// Job name [default: job]
+    #[arg(long, short)]
+    pub name: Option<String>,
+    /// A parallel task, KEY=SHELL
+    #[arg(long = "task")]
+    pub tasks: Vec<String>,
+    /// Extra lines for the main task, run before CMD
+    #[arg(short = 'c', long = "cmd")]
+    pub cmds: Vec<String>,
+    /// KEY=VALUE for every task
+    #[arg(short, long = "env")]
+    pub env: Vec<String>,
+    /// Runner selector: key=value (exact) or key~value (contains)
+    #[arg(short = 's', long = "selector")]
+    pub selectors: Vec<String>,
+    #[arg(long = "depends-on")]
+    pub depends_on: Vec<JobId>,
+    #[arg(long)]
+    pub allow_failure: bool,
+    /// Timeout for every task, e.g. 30m
+    #[arg(long, value_parser = humantime::parse_duration)]
+    pub timeout: Option<Duration>,
+    /// Key of the main task
+    #[arg(long, default_value = "main")]
+    pub task_key: String,
+    #[arg(long)]
+    pub no_parent: bool,
+    #[command(flatten)]
+    pub follow: FollowOpts,
+    /// The main task's command line
+    #[arg(last = true)]
+    pub command: Vec<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct JobUpdateArgs {
+    pub id: JobId,
+    /// The edited object (.json or .toml), or - for stdin
+    #[arg(
+        short = 'f',
+        long = "file",
+        required_unless_present = "edit",
+        conflicts_with = "edit"
+    )]
+    pub file: Option<String>,
+    #[arg(long, value_enum)]
+    pub format: Option<FileFormat>,
+    /// Edit the job as TOML in $VISUAL / $EDITOR
+    #[arg(long)]
+    pub edit: bool,
+}
+
+#[derive(Args, Debug, Default)]
+pub struct JobWatchArgs {
+    pub id: Option<JobId>,
+    /// States to watch [default: active]
+    #[arg(long, value_delimiter = ',', value_parser = parse_state, conflicts_with = "id")]
+    pub state: Vec<StateArg>,
+    #[arg(long, conflicts_with = "id")]
+    pub parent: Option<JobId>,
+    /// Resume after this event seq
+    #[arg(long)]
+    pub since: Option<i64>,
+}
+
+#[derive(Args, Debug)]
+pub struct JobLogsArgs {
+    pub id: JobId,
+    /// Tasks to show [default: all]
+    pub tasks: Vec<String>,
+    /// Follow until every task has finished
+    #[arg(short = 'f', long)]
+    pub follow: bool,
+    /// Only these streams
+    #[arg(long)]
+    pub stream: Vec<LogStream>,
+    /// Always prefix lines with the task key
+    #[arg(long, conflicts_with = "no_prefix")]
+    pub prefix: bool,
+    #[arg(long)]
+    pub no_prefix: bool,
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoleArg {
+    Admin,
+    Runner,
+    User,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum AuthCmd {
+    /// Generate the root key pair
+    Keygen {
+        /// [default: $XDG_CONFIG_HOME/metor-ci]
+        #[arg(long)]
+        out_dir: Option<PathBuf>,
+        #[arg(long)]
+        force: bool,
+    },
+    /// Mint a token signed by the root key
+    Mint {
+        #[arg(long, value_enum)]
+        role: RoleArg,
+        /// Required for runner tokens
+        #[arg(long, required_if_eq("role", "runner"))]
+        runner_name: Option<String>,
+        /// Expire after this long; never expires by default
+        #[arg(long, value_parser = humantime::parse_duration)]
+        ttl: Option<Duration>,
+        /// [default: $XDG_CONFIG_HOME/metor-ci/root.key]
+        #[arg(long)]
+        private_key: Option<PathBuf>,
+    },
+    /// Decode a token (the configured one by default)
+    Inspect {
+        /// A token, or - for stdin
+        token: Option<String>,
+        /// Also verify the signature
+        #[arg(long)]
+        public_key: Option<PathBuf>,
+    },
+    /// Save a token to token_path (mode 0600)
+    SaveToken {
+        /// A token, or - for stdin [default: -]
+        token: Option<String>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ConfigCmd {
+    /// Print the config file path and whether it exists
+    Path,
+    /// Print the effective [cli] settings and their sources
+    Show,
+}

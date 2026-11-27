@@ -14,7 +14,7 @@ use serde_json::Value;
 use crate::backoff::Backoff;
 use crate::{Client, Result};
 
-const RETRY_ATTEMPTS: u32 = 10;
+const RETRY_ATTEMPTS: u32 = 20;
 const RETRY_BASE: Duration = Duration::from_millis(5);
 const RETRY_CAP: Duration = Duration::from_millis(500);
 
@@ -174,12 +174,16 @@ impl<R: Resource> Api<R> {
             }
             match self.update(&obj).await {
                 Err(e) if e.is_conflict() && attempt < RETRY_ATTEMPTS => {
-                    obj = match e.conflict_current() {
-                        Some(cur) => cur,
-                        None => self.get(Ref::Id(obj.id)).await?,
+                    // First conflict: retry at once with the server's current object. After that, back
+                    // off and re-read, since anything held across the sleep is likely stale again.
+                    obj = match (attempt, e.conflict_current()) {
+                        (1, Some(cur)) => cur,
+                        _ => {
+                            backoff.sleep().await;
+                            self.get(Ref::Id(obj.id)).await?
+                        }
                     };
                     tracing::debug!(id = %obj.id, version = obj.version, attempt, "version conflict; retrying");
-                    backoff.sleep().await;
                     attempt += 1;
                 }
                 res => return res,

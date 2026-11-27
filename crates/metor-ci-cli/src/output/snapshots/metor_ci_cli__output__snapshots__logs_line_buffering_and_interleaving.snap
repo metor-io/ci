@@ -1,0 +1,24 @@
+---
+source: crates/metor-ci-cli/src/output/mod.rs
+expression: s
+---
+--- pretty ---
+t     │ warn: x
+build │ Compiling foo
+t     │ task t succeeded
+build │ last
+--- pretty+ansi ---
+[91mt    [0m [31;2m│[0m warn: x
+[35mbuild[0m [2m│[0m Compiling foo
+[91mt    [0m [2m│[0m [2;3mtask t succeeded[0m
+[35mbuild[0m [2m│[0m last
+--- raw ---
+t	warn: x
+build	Compiling foo
+t	task t succeeded
+build	last
+--- json ---
+{"task_key":"build","seq":1,"stream":"stdout","data":"Compil","created_at":"2026-11-18T11:06:40Z"}
+{"task_key":"t","seq":1,"stream":"stderr","data":"warn: x\n","created_at":"2026-11-18T11:06:40Z"}
+{"task_key":"build","seq":2,"stream":"stdout","data":"ing foo\nlast","created_at":"2026-11-18T11:06:40Z"}
+{"task_key":"t","seq":2,"stream":"system","data":"task t succeeded\n","created_at":"2026-11-18T11:06:40Z"}

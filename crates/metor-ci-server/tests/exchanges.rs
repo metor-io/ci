@@ -86,6 +86,7 @@ scenarios! {
     db_x07_duplicate_runner => DUPLICATE_RUNNER,
     db_x08_touch => TOUCH,
     db_x09_delete_blocked => DELETE_BLOCKED,
+    db_x10_logs => LOGS,
     db_x11_paging => PAGING,
     db_x12_put_without_version => PUT_WITHOUT_VERSION,
 }

@@ -81,7 +81,7 @@ impl Error {
     }
 
     /// The `details.current` object of a `version_conflict`, if it decodes.
-    pub(crate) fn conflict_current<T: serde::de::DeserializeOwned>(&self) -> Option<T> {
+    pub fn conflict_current<T: serde::de::DeserializeOwned>(&self) -> Option<T> {
         match self {
             Self::Api { error, .. } if error.code == Code::VersionConflict => {
                 serde_json::from_value(error.details.get("current")?.clone()).ok()

@@ -1,0 +1,35 @@
+---
+source: crates/metor-ci-cli/src/output/mod.rs
+expression: "all_formats(&view, 100)"
+---
+--- pretty ---
+#6  claimed  ◔ claimed
+  runner         #99
+  parent         #1
+  depends        —
+  selector       any runner
+  version        60
+  allow_failure  false
+  created        6m ago
+  started        5s ago
+
+ TASK  STATE      DURATION  DEPENDS
+ a     ○ pending  —         —
+--- pretty+ansi ---
+[38;2;255;95;175m#6[0m  claimed  [36m◔ claimed[0m
+  [38;2;108;108;108mrunner       [0m  #99
+  [38;2;108;108;108mparent       [0m  #1
+  [38;2;108;108;108mdepends      [0m  —
+  [38;2;108;108;108mselector     [0m  any runner
+  [38;2;108;108;108mversion      [0m  60
+  [38;2;108;108;108mallow_failure[0m  false
+  [38;2;108;108;108mcreated      [0m  6m ago
+  [38;2;108;108;108mstarted      [0m  5s ago
+
+ [38;2;255;95;175mTASK[0m  [38;2;255;95;175mSTATE[0m      [38;2;255;95;175mDURATION[0m  [38;2;255;95;175mDEPENDS[0m
+ [34ma[0m     [33m○ pending[0m  —         [2m—[0m
+--- raw ---
+6	claimed	claimed	99	2026-11-18T11:00:40Z
+6/a	pending	-	-	-
+--- json ---
+{"id":6,"name":"claimed","version":60,"created_at":"2026-11-18T11:00:40Z","updated_at":"2026-11-18T11:03:40Z","derived":{"task_counts":{"pending":1,"running":0,"succeeded":0,"failed":0,"cancelled":0,"skipped":0}},"tasks":[{"id":"a","name":null,"env_vars":{},"cmds":["./a.sh"],"depends_on":[],"timeout_secs":null,"allow_failure":false,"state":{"state":"pending"}}],"state":{"state":"claimed","runner_id":99,"claimed_at":"2026-11-18T11:06:35Z"},"depends_on":[],"parent":1,"queue":null,"runner_selector":{"kind":"all","selectors":[]},"allow_failure":false}

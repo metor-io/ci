@@ -1,0 +1,132 @@
+use std::io::Write;
+use std::path::Path;
+use std::time::SystemTime;
+
+use chrono::{DateTime, Utc};
+use metor_ci_auth::{KeyPair, MintSpec, Role};
+
+use crate::args::{AuthCmd, RoleArg};
+use crate::config::config_dir;
+use crate::ctx::Ctx;
+use crate::error::{CliError, Result};
+use crate::input::read_source;
+use crate::output::{KeygenOut, MintOut, TokenOut};
+use crate::style::{DIM, OK};
+
+pub fn run(ctx: &Ctx, cmd: AuthCmd) -> Result<u8> {
+    let p = &ctx.p;
+    match cmd {
+        AuthCmd::Keygen { out_dir, force } => {
+            let dir = out_dir.unwrap_or_else(config_dir);
+            let kp = metor_ci_auth::generate_root();
+            let (private_key_path, public_key_path) = metor_ci_auth::write_root(&kp, &dir, force)?;
+            p.print(&KeygenOut {
+                private_key_path,
+                public_key_path: public_key_path.clone(),
+                public_key: kp.public().to_string(),
+            })?;
+            p.status(p.err(
+                DIM,
+                format!(
+                    "set [server].root_public_key_path = {:?}; the server needs only the public key",
+                    public_key_path.display().to_string()
+                ),
+            ));
+        }
+        AuthCmd::Mint {
+            role,
+            runner_name,
+            ttl,
+            private_key,
+        } => {
+            let key_path = private_key.unwrap_or_else(|| config_dir().join("root.key"));
+            let root = KeyPair::from(&metor_ci_auth::load_private_key(&key_path)?);
+            let role = match role {
+                RoleArg::Admin => Role::Admin,
+                RoleArg::Runner => Role::Runner,
+                RoleArg::User => Role::User,
+            };
+            let now = SystemTime::now();
+            let spec = MintSpec {
+                role,
+                runner_name: runner_name.clone(),
+                ttl,
+            };
+            let token = metor_ci_auth::mint(&root, &spec, now)?;
+            p.print(&MintOut {
+                token,
+                role: role.as_str(),
+                runner_name,
+                expires_at: ttl
+                    .and_then(|t| now.checked_add(t))
+                    .map(DateTime::<Utc>::from),
+            })?;
+            p.status(p.err(DIM, "pipe to: metor-ci auth save-token -"));
+        }
+        AuthCmd::Inspect { token, public_key } => {
+            let token = match token {
+                Some(t) => read_token_arg(&t)?,
+                None => ctx
+                    .token()?
+                    .map(|(t, _)| t)
+                    .ok_or_else(|| CliError::Usage("no token configured; pass one or -".into()))?,
+            };
+            let (info, verified) = match &public_key {
+                Some(k) => (
+                    metor_ci_auth::inspect_verified(&token, &metor_ci_auth::load_public_key(k)?)?,
+                    true,
+                ),
+                None => (metor_ci_auth::inspect(&token)?, false),
+            };
+            p.print(&TokenOut {
+                role: info.role.as_str(),
+                runner_name: info.runner_name,
+                job_scope: info.job_scope,
+                expires_at: info.expires_at.map(DateTime::<Utc>::from),
+                blocks: info.blocks,
+                verified,
+            })?;
+        }
+        AuthCmd::SaveToken { token } => {
+            let token = read_token_arg(token.as_deref().unwrap_or("-"))?;
+            metor_ci_auth::inspect(&token)?;
+            let (path, _) = ctx.token_path();
+            write_secret(&path, &token)?;
+            p.status(format!(
+                " {} saved token to {}",
+                p.err(OK, "✓"),
+                path.display()
+            ));
+        }
+    }
+    Ok(0)
+}
+
+fn read_token_arg(t: &str) -> Result<String> {
+    let t = if t == "-" {
+        read_source("-")?
+    } else {
+        t.into()
+    };
+    Ok(t.trim().to_string())
+}
+
+/// Writes `data` with mode 0600, creating parent directories.
+fn write_secret(path: &Path, data: &str) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        opts.mode(0o600);
+        if path.exists() {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        }
+    }
+    let mut f = opts.open(path)?;
+    writeln!(f, "{data}")?;
+    Ok(())
+}

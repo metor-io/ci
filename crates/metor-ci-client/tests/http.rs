@@ -368,7 +368,7 @@ async fn retry_on_conflict_refetches_when_current_missing_and_gives_up() {
         .await;
     Mock::given(method("PUT"))
         .respond_with(err(Code::VersionConflict, json!(null)))
-        .expect(10)
+        .expect(20)
         .mount(&server)
         .await;
     let e = client
