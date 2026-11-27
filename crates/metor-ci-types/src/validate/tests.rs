@@ -1,0 +1,1073 @@
+use chrono::{DateTime, TimeDelta, Utc};
+use proptest::prelude::*;
+
+use super::*;
+use crate::actor::{Actor, RunnerCreator};
+use crate::codes::Code;
+use crate::derive::*;
+use crate::ids::{JobId, RunnerId, TaskKey};
+use crate::job::{Job, JobFailure, JobState};
+use crate::object::Object;
+use crate::runner::Runner;
+use crate::stamp::{stamp_job_update, stamp_runner_update};
+use crate::task::{Task, TaskFailure, TaskState};
+
+const R: RunnerId = RunnerId(3);
+const OTHER: RunnerId = RunnerId(4);
+
+fn now() -> DateTime<Utc> {
+    "2026-11-26T12:00:00Z".parse().unwrap()
+}
+
+fn earlier() -> DateTime<Utc> {
+    now() - TimeDelta::minutes(5)
+}
+
+fn task(key: &str, deps: &[&str]) -> Task {
+    Task {
+        id: TaskKey::new(key).unwrap(),
+        name: None,
+        env_vars: Default::default(),
+        cmds: vec!["true".into()],
+        depends_on: deps.iter().map(|d| TaskKey::new(*d).unwrap()).collect(),
+        timeout_secs: None,
+        allow_failure: false,
+        state: TaskState::Pending,
+    }
+}
+
+fn job(tasks: Vec<Task>) -> Job {
+    Job {
+        tasks,
+        state: JobState::Pending,
+        depends_on: vec![],
+        parent: None,
+        queue: None,
+        runner_selector: Default::default(),
+        allow_failure: false,
+    }
+}
+
+fn obj(spec: Job) -> Object<Job> {
+    Object {
+        id: JobId(10),
+        name: "ci".into(),
+        version: 1,
+        created_at: earlier(),
+        updated_at: earlier(),
+        derived: Default::default(),
+        spec,
+    }
+}
+
+fn running(r: RunnerId) -> JobState {
+    JobState::Running {
+        runner_id: r,
+        started_at: earlier(),
+    }
+}
+
+fn cancelling(r: RunnerId) -> JobState {
+    JobState::Cancelling {
+        runner_id: r,
+        requested_at: earlier(),
+    }
+}
+
+fn claimed(r: RunnerId) -> JobState {
+    JobState::Claimed {
+        runner_id: r,
+        claimed_at: earlier(),
+    }
+}
+
+fn done(finished_at: DateTime<Utc>) -> TaskState {
+    TaskState::Succeeded {
+        finished_at,
+        artifacts: vec![],
+    }
+}
+
+fn failed(reason: TaskFailure) -> TaskState {
+    TaskState::Failed {
+        reason,
+        finished_at: earlier(),
+        artifacts: vec![],
+    }
+}
+
+/// Simulates the server's PUT pipeline up to validation: clone, mutate, stamp, validate.
+fn put(
+    old: &Object<Job>,
+    actor: Actor,
+    f: impl FnOnce(&mut Job),
+) -> Result<JobUpdate, ValidationError> {
+    let mut new = old.spec.clone();
+    f(&mut new);
+    stamp_job_update(&old.spec, &mut new, now());
+    validate_job_update(old, &old.name, &new, &actor)
+}
+
+fn code(r: Result<JobUpdate, ValidationError>) -> Code {
+    r.expect_err("expected a violation").code()
+}
+
+fn with_state(spec: Job, state: JobState) -> Object<Job> {
+    obj(Job { state, ..spec })
+}
+
+fn two_tasks() -> Job {
+    job(vec![task("a", &[]), task("b", &["a"])])
+}
+
+// ---------- dag ----------
+
+#[test]
+fn valid_diamond() {
+    let tasks = vec![
+        task("a", &[]),
+        task("b", &["a"]),
+        task("c", &["a"]),
+        task("d", &["b", "c"]),
+    ];
+    assert!(validate_task_graph(&tasks).is_empty());
+    let order = topo_order(&tasks).unwrap();
+    let pos = |k: &str| {
+        order
+            .iter()
+            .position(|&i| tasks[i].id.as_str() == k)
+            .unwrap()
+    };
+    assert!(pos("a") < pos("b") && pos("b") < pos("d") && pos("c") < pos("d"));
+}
+
+#[test]
+fn duplicate_key() {
+    let v = validate_task_graph(&[task("a", &[]), task("a", &[])]);
+    assert_eq!(v[0].code, Code::DuplicateTaskKey);
+    assert_eq!(v[0].path, "/tasks/1/id");
+}
+
+#[test]
+fn unknown_dep() {
+    let v = validate_task_graph(&[task("a", &["nope"])]);
+    assert_eq!(v[0].code, Code::UnknownTaskDependency);
+    assert_eq!(v[0].path, "/tasks/0/depends_on/0");
+}
+
+#[test]
+fn three_cycle_members() {
+    let tasks = vec![
+        task("a", &["c"]),
+        task("b", &["a"]),
+        task("c", &["b"]),
+        task("d", &["c"]),
+    ];
+    let v = validate_task_graph(&tasks);
+    assert_eq!(v.len(), 1);
+    assert_eq!(v[0].code, Code::TaskCycle);
+    assert_eq!(v[0].message, "tasks form a cycle: a, b, c");
+    let members: Vec<_> = topo_order(&tasks)
+        .unwrap_err()
+        .into_iter()
+        .map(|k| k.as_str().to_string())
+        .collect();
+    assert_eq!(members, ["a", "b", "c"]);
+}
+
+#[test]
+fn self_dependency_reported_once() {
+    let v = validate_task_graph(&[task("a", &["a"])]);
+    assert_eq!(v.len(), 1);
+    assert_eq!(v[0].code, Code::TaskCycle);
+}
+
+proptest! {
+    /// Edges only point to earlier tasks, so every generated graph is a DAG.
+    #[test]
+    fn random_dag_valid(edges in proptest::collection::vec(proptest::collection::vec(any::<prop::sample::Index>(), 0..4), 1..30)) {
+        let tasks = random_tasks(&edges);
+        prop_assert!(validate_task_graph(&tasks).is_empty());
+        let order = topo_order(&tasks).unwrap();
+        prop_assert_eq!(order.len(), tasks.len());
+    }
+
+    /// Adding an edge from the first task to the last one closes a cycle whenever a path exists.
+    #[test]
+    fn back_edge_is_cycle(n in 2usize..20) {
+        let mut tasks: Vec<Task> = (0..n).map(|i| {
+            let deps: Vec<String> = if i == 0 { vec![] } else { vec![format!("t{}", i - 1)] };
+            task(&format!("t{i}"), &deps.iter().map(String::as_str).collect::<Vec<_>>())
+        }).collect();
+        tasks[0].depends_on.push(TaskKey::new(format!("t{}", n - 1)).unwrap());
+        let v = validate_task_graph(&tasks);
+        prop_assert!(v.iter().any(|v| v.code == Code::TaskCycle));
+        prop_assert_eq!(topo_order(&tasks).unwrap_err().len(), n);
+    }
+}
+
+fn random_tasks(edges: &[Vec<prop::sample::Index>]) -> Vec<Task> {
+    edges
+        .iter()
+        .enumerate()
+        .map(|(i, es)| {
+            let mut deps: Vec<String> = if i == 0 {
+                vec![]
+            } else {
+                es.iter().map(|e| format!("t{}", e.index(i))).collect()
+            };
+            deps.sort();
+            deps.dedup();
+            task(
+                &format!("t{i}"),
+                &deps.iter().map(String::as_str).collect::<Vec<_>>(),
+            )
+        })
+        .collect()
+}
+
+// ---------- create ----------
+
+#[test]
+fn spec_validates_without_actor() {
+    assert!(validate_job_spec(DEFAULT_JOB_NAME, &two_tasks()).is_ok());
+}
+
+#[test]
+fn create_calls_spec() {
+    let err = validate_job_create("ci", &job(vec![]), &Actor::Admin).unwrap_err();
+    assert_eq!(err.code(), Code::NoTasks);
+}
+
+#[test]
+fn name_watch_reserved() {
+    assert_eq!(
+        validate_addressable_name("watch").unwrap().code,
+        Code::BadName
+    );
+    assert!(validate_addressable_name("gpu-box-1").is_none());
+    assert_eq!(
+        validate_addressable_name("Gpu").unwrap().code,
+        Code::BadName
+    );
+}
+
+#[test]
+fn rejects_zero_tasks() {
+    assert_eq!(
+        validate_job_spec("ci", &job(vec![])).unwrap_err().code(),
+        Code::NoTasks
+    );
+}
+
+#[test]
+fn rejects_reserved_env_prefix() {
+    let mut t = task("a", &[]);
+    t.env_vars.insert("METOR_CI_TOKEN".into(), "x".into());
+    t.env_vars.insert("9BAD".into(), "x".into());
+    let codes: Vec<Code> = validate_job_spec("ci", &job(vec![t]))
+        .unwrap_err()
+        .violations
+        .iter()
+        .map(|v| v.code)
+        .collect();
+    assert_eq!(codes, [Code::BadEnvKey, Code::ReservedEnvPrefix]);
+}
+
+#[test]
+fn job_actor_parent_must_be_self() {
+    let mut j = two_tasks();
+    j.parent = Some(JobId(7));
+    assert!(validate_job_create("ci", &j, &Actor::Job(JobId(7))).is_ok());
+    assert_eq!(
+        validate_job_create("ci", &j, &Actor::Job(JobId(8)))
+            .unwrap_err()
+            .code(),
+        Code::OutOfScope
+    );
+}
+
+#[test]
+fn runner_cannot_create_job() {
+    assert_eq!(
+        validate_job_create("ci", &two_tasks(), &Actor::Runner(R))
+            .unwrap_err()
+            .code(),
+        Code::RoleNotAllowed
+    );
+}
+
+#[test]
+fn runner_name_all_digits() {
+    let r = Runner {
+        metadata: Default::default(),
+        last_seen: Default::default(),
+    };
+    assert_eq!(
+        validate_runner_create("123", &r, RunnerCreator::Admin)
+            .unwrap_err()
+            .code(),
+        Code::NumericName
+    );
+    assert_eq!(
+        validate_runner_create(
+            "box-a",
+            &r,
+            RunnerCreator::Runner {
+                bound_name: "box-b"
+            }
+        )
+        .unwrap_err()
+        .code(),
+        Code::OutOfScope
+    );
+    assert!(
+        validate_runner_create(
+            "box-a",
+            &r,
+            RunnerCreator::Runner {
+                bound_name: "box-a"
+            }
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn collects_all_violations() {
+    let mut j = job(vec![task("a", &["zz"]), task("a", &[])]);
+    j.queue = Some(crate::ids::QueueId(1));
+    j.tasks[0].cmds.clear();
+    j.tasks[1].timeout_secs = Some(0);
+    let err = validate_job_create("", &j, &Actor::Runner(R)).unwrap_err();
+    let codes: Vec<Code> = err.violations.iter().map(|v| v.code).collect();
+    assert_eq!(codes[0], Code::RoleNotAllowed, "403 sorts first");
+    for c in [
+        Code::BadName,
+        Code::UnsupportedField,
+        Code::EmptyCmds,
+        Code::ZeroTimeout,
+        Code::DuplicateTaskKey,
+        Code::UnknownTaskDependency,
+    ] {
+        assert!(codes.contains(&c), "missing {c:?} in {codes:?}");
+    }
+}
+
+#[test]
+fn rejects_non_pending_initial_state() {
+    let mut j = two_tasks();
+    j.state = JobState::Blocked;
+    assert_eq!(
+        validate_job_spec("ci", &j).unwrap_err().code(),
+        Code::NonPendingInitialState
+    );
+}
+
+// ---------- update: job transitions ----------
+
+#[test]
+fn claim_pending() {
+    let old = obj(two_tasks());
+    assert_eq!(
+        put(&old, Actor::Runner(R), |j| j.state = claimed(R)),
+        Ok(JobUpdate::Change)
+    );
+    assert_eq!(
+        code(put(&old, Actor::Runner(R), |j| j.state = claimed(OTHER))),
+        Code::NotOwner
+    );
+    assert_eq!(
+        code(put(&old, Actor::User, |j| j.state = claimed(R))),
+        Code::RoleNotAllowed
+    );
+}
+
+#[test]
+fn start_claimed() {
+    let old = with_state(two_tasks(), claimed(R));
+    assert_eq!(
+        put(&old, Actor::Runner(R), |j| j.state = running(R)),
+        Ok(JobUpdate::Change)
+    );
+    assert_eq!(
+        code(put(&old, Actor::Runner(OTHER), |j| j.state = running(OTHER))),
+        Code::NotOwner
+    );
+}
+
+#[test]
+fn claim_and_start_tasks_same_put() {
+    let old = obj(two_tasks());
+    let r = put(&old, Actor::Runner(R), |j| {
+        j.state = running(R);
+        j.tasks[0].state = TaskState::Running {
+            started_at: earlier(),
+        };
+    });
+    assert_eq!(r, Ok(JobUpdate::Change));
+    let r = put(&old, Actor::Runner(R), |j| {
+        j.state = running(R);
+        j.tasks[1].state = TaskState::Running {
+            started_at: earlier(),
+        };
+    });
+    assert_eq!(code(r), Code::DependencyNotSatisfied);
+}
+
+#[test]
+fn abandon() {
+    let old = with_state(two_tasks(), running(R));
+    let lost = JobState::Failed {
+        reason: JobFailure::RunnerLost,
+        finished_at: earlier(),
+    };
+    assert_eq!(
+        put(&old, Actor::Runner(R), |j| j.state = lost.clone()),
+        Ok(JobUpdate::Change)
+    );
+    assert_eq!(
+        code(put(&old, Actor::Runner(OTHER), |j| j.state = lost.clone())),
+        Code::NotOwner
+    );
+}
+
+#[test]
+fn abandon_with_task_changes_rejected() {
+    let mut spec = two_tasks();
+    spec.tasks[0].state = TaskState::Running {
+        started_at: earlier(),
+    };
+    let old = with_state(spec, running(R));
+    let r = put(&old, Actor::Runner(R), |j| {
+        j.state = JobState::Failed {
+            reason: JobFailure::RunnerLost,
+            finished_at: earlier(),
+        };
+        j.tasks[0].state = done(earlier());
+    });
+    assert_eq!(code(r), Code::IllegalTransition);
+}
+
+#[test]
+fn cancel_unclaimed_with_cancelled() {
+    for state in [JobState::Blocked, JobState::Pending] {
+        let old = with_state(two_tasks(), state);
+        assert_eq!(
+            put(&old, Actor::User, |j| j.state = JobState::Cancelled {
+                finished_at: earlier()
+            }),
+            Ok(JobUpdate::Change)
+        );
+        let r = put(&old, Actor::Runner(R), |j| {
+            j.state = JobState::Cancelled {
+                finished_at: earlier(),
+            }
+        });
+        assert_eq!(r.unwrap_err().http_status(), 403, "runners cannot cancel");
+    }
+}
+
+#[test]
+fn cancel_running_with_cancelling() {
+    for state in [claimed(R), running(R)] {
+        let old = with_state(two_tasks(), state);
+        assert_eq!(
+            put(&old, Actor::Admin, |j| j.state = cancelling(R)),
+            Ok(JobUpdate::Change)
+        );
+        assert_eq!(
+            code(put(&old, Actor::Runner(R), |j| j.state = cancelling(R))),
+            Code::RoleNotAllowed
+        );
+    }
+}
+
+#[test]
+fn wrong_cancel_form_both_directions() {
+    let pending = obj(two_tasks());
+    assert_eq!(
+        code(put(&pending, Actor::User, |j| j.state = cancelling(R))),
+        Code::WrongCancelForm
+    );
+    let run = with_state(two_tasks(), running(R));
+    assert_eq!(
+        code(put(&run, Actor::User, |j| j.state = JobState::Cancelled {
+            finished_at: earlier()
+        })),
+        Code::WrongCancelForm
+    );
+}
+
+#[test]
+fn cancelling_owner_mismatch() {
+    let old = with_state(two_tasks(), running(R));
+    assert_eq!(
+        code(put(&old, Actor::User, |j| j.state = cancelling(OTHER))),
+        Code::OwnerMismatch
+    );
+}
+
+#[test]
+fn server_only_transitions_rejected_for_clients() {
+    let blocked = with_state(two_tasks(), JobState::Blocked);
+    assert_eq!(
+        code(put(&blocked, Actor::Admin, |j| j.state = JobState::Pending)),
+        Code::ServerOnlyTransition
+    );
+    assert_eq!(
+        put(&blocked, Actor::Server, |j| j.state = JobState::Pending),
+        Ok(JobUpdate::Change)
+    );
+    let run = with_state(two_tasks(), running(R));
+    let ok = JobState::Succeeded {
+        finished_at: earlier(),
+    };
+    assert_eq!(
+        code(put(&run, Actor::Runner(R), |j| j.state = ok.clone())),
+        Code::ServerOnlyTransition
+    );
+    assert_eq!(
+        put(&run, Actor::Server, |j| j.state = ok.clone()),
+        Ok(JobUpdate::Change)
+    );
+}
+
+#[test]
+fn reaper_finalize_validates_as_server() {
+    let mut spec = two_tasks();
+    spec.tasks[0].state = TaskState::Running {
+        started_at: earlier(),
+    };
+    let old = with_state(spec, running(R));
+    assert_eq!(
+        put(&old, Actor::Server, |j| {
+            finalize_lost_job(j, now());
+        }),
+        Ok(JobUpdate::Change)
+    );
+}
+
+#[test]
+fn illegal_and_immutable_state_changes() {
+    let done_job = with_state(
+        two_tasks(),
+        JobState::Succeeded {
+            finished_at: earlier(),
+        },
+    );
+    assert_eq!(
+        code(put(&done_job, Actor::Admin, |j| j.state = JobState::Pending)),
+        Code::IllegalTransition
+    );
+    let run = with_state(two_tasks(), running(R));
+    assert_eq!(
+        code(put(&run, Actor::Runner(R), |j| j.state = running(OTHER))),
+        Code::ImmutableField
+    );
+}
+
+#[test]
+fn job_token_cancel_scope() {
+    let mut child = two_tasks();
+    child.parent = Some(JobId(7));
+    let child = obj(child);
+    let cancel = |j: &mut Job| {
+        j.state = JobState::Cancelled {
+            finished_at: earlier(),
+        }
+    };
+    assert_eq!(
+        put(&child, Actor::Job(JobId(7)), cancel),
+        Ok(JobUpdate::Change)
+    );
+    assert_eq!(
+        put(&child, Actor::Job(JobId(10)), cancel),
+        Ok(JobUpdate::Change),
+        "a job may cancel itself"
+    );
+    assert_eq!(
+        code(put(&child, Actor::Job(JobId(8)), cancel)),
+        Code::OutOfScope
+    );
+}
+
+#[test]
+fn immutable_task_order() {
+    let old = obj(job(vec![task("a", &[]), task("b", &[])]));
+    let err = put(&old, Actor::Admin, |j| j.tasks.swap(0, 1)).unwrap_err();
+    assert_eq!(err.code(), Code::ImmutableField);
+    assert_eq!(err.violations[0].path, "/tasks/0");
+    let err = put(&old, Actor::Admin, |j| j.allow_failure = true).unwrap_err();
+    assert_eq!(err.violations[0].path, "/allow_failure");
+}
+
+#[test]
+fn forbidden_sorted_first() {
+    let mut spec = two_tasks();
+    spec.parent = Some(JobId(1));
+    let old = obj(spec);
+    let err = put(&old, Actor::Job(JobId(99)), |j| j.allow_failure = true).unwrap_err();
+    assert_eq!(err.code(), Code::OutOfScope);
+    assert_eq!(err.http_status(), 403);
+}
+
+#[test]
+fn noop_after_stamping() {
+    let old = with_state(two_tasks(), running(R));
+    let r = put(&old, Actor::Runner(R), |j| {
+        j.state = JobState::Running {
+            runner_id: R,
+            started_at: now(),
+        }
+    });
+    assert_eq!(
+        r,
+        Ok(JobUpdate::NoOp),
+        "a client timestamp alone is not a change"
+    );
+}
+
+#[test]
+fn noop_still_authorizes() {
+    let old = with_state(two_tasks(), running(R));
+    assert_eq!(
+        code(put(&old, Actor::Runner(OTHER), |_| {})),
+        Code::NotOwner
+    );
+}
+
+// ---------- update: task transitions ----------
+
+#[test]
+fn task_lifecycle() {
+    let old = with_state(two_tasks(), running(R));
+    assert_eq!(
+        put(&old, Actor::Runner(R), |j| j.tasks[0].state =
+            TaskState::Running {
+                started_at: earlier()
+            }),
+        Ok(JobUpdate::Change)
+    );
+    assert_eq!(
+        code(put(&old, Actor::User, |j| j.tasks[0].state =
+            TaskState::Running {
+                started_at: earlier()
+            })),
+        Code::RoleNotAllowed
+    );
+
+    let mut started = two_tasks();
+    started.tasks[0].state = TaskState::Running {
+        started_at: earlier(),
+    };
+    let old = with_state(started, running(R));
+    assert_eq!(
+        put(&old, Actor::Runner(R), |j| j.tasks[0].state =
+            done(earlier())),
+        Ok(JobUpdate::Change)
+    );
+    assert_eq!(
+        put(&old, Actor::Runner(R), |j| j.tasks[0].state =
+            failed(TaskFailure::ExitCode { code: 1 })),
+        Ok(JobUpdate::Change)
+    );
+    assert_eq!(
+        code(put(&old, Actor::Runner(OTHER), |j| j.tasks[0].state =
+            done(earlier()))),
+        Code::NotOwner
+    );
+    assert_eq!(
+        code(put(&old, Actor::Runner(R), |j| j.tasks[0].state =
+            failed(TaskFailure::RunnerLost))),
+        Code::ServerOnlyTransition
+    );
+}
+
+#[test]
+fn task_setup_failure() {
+    let old = with_state(two_tasks(), running(R));
+    let err = failed(TaskFailure::RunnerError {
+        code: "MCI-4001".into(),
+        message: "clone failed".into(),
+    });
+    assert_eq!(
+        put(&old, Actor::Runner(R), |j| j.tasks[0].state = err.clone()),
+        Ok(JobUpdate::Change)
+    );
+    assert_eq!(
+        code(put(&old, Actor::Runner(R), |j| j.tasks[0].state =
+            failed(TaskFailure::Timeout))),
+        Code::IllegalTransition
+    );
+}
+
+#[test]
+fn task_cancel_only_while_cancelling() {
+    let cancel = |j: &mut Job| {
+        j.tasks[0].state = TaskState::Cancelled {
+            finished_at: earlier(),
+        }
+    };
+    assert_eq!(
+        put(
+            &with_state(two_tasks(), cancelling(R)),
+            Actor::Runner(R),
+            cancel
+        ),
+        Ok(JobUpdate::Change)
+    );
+    assert_eq!(
+        code(put(
+            &with_state(two_tasks(), running(R)),
+            Actor::Runner(R),
+            cancel
+        )),
+        Code::IllegalTransition
+    );
+}
+
+#[test]
+fn task_skip_is_server_only() {
+    let old = with_state(two_tasks(), running(R));
+    let skip = |j: &mut Job| {
+        j.tasks[1].state = TaskState::Skipped {
+            finished_at: earlier(),
+        }
+    };
+    assert_eq!(
+        code(put(&old, Actor::Runner(R), skip)),
+        Code::ServerOnlyTransition
+    );
+    assert_eq!(put(&old, Actor::Server, skip), Ok(JobUpdate::Change));
+}
+
+// ---------- runner update ----------
+
+fn runner_obj() -> Object<Runner> {
+    Object {
+        id: R,
+        name: "box".into(),
+        version: 5,
+        created_at: earlier(),
+        updated_at: earlier(),
+        derived: Default::default(),
+        spec: Runner {
+            metadata: [("os".to_string(), "linux".into())].into(),
+            last_seen: earlier(),
+        },
+    }
+}
+
+fn put_runner(
+    actor: Actor,
+    name: &str,
+    f: impl FnOnce(&mut Runner),
+) -> Result<RunnerUpdate, ValidationError> {
+    let old = runner_obj();
+    let mut new = old.spec.clone();
+    f(&mut new);
+    stamp_runner_update(&old, &mut new, &actor, now());
+    validate_runner_update(&old, name, &new, &actor)
+}
+
+#[test]
+fn touch_detected() {
+    assert_eq!(
+        put_runner(Actor::Runner(R), "box", |_| {}),
+        Ok(RunnerUpdate::Touch)
+    );
+    assert_eq!(
+        put_runner(Actor::Runner(R), "box", |r| {
+            r.metadata.insert("tags".into(), "gpu".into());
+        }),
+        Ok(RunnerUpdate::Change)
+    );
+}
+
+#[test]
+fn runner_update_actors() {
+    assert_eq!(
+        put_runner(Actor::Runner(OTHER), "box", |_| {})
+            .unwrap_err()
+            .code(),
+        Code::NotOwner
+    );
+    assert_eq!(
+        put_runner(Actor::Admin, "box", |_| {}).unwrap_err().code(),
+        Code::RoleNotAllowed
+    );
+}
+
+#[test]
+fn runner_rename_rejected() {
+    assert_eq!(
+        put_runner(Actor::Runner(R), "other", |_| {})
+            .unwrap_err()
+            .code(),
+        Code::ImmutableField
+    );
+}
+
+// ---------- delete ----------
+
+#[test]
+fn job_delete_rules() {
+    let done_job = with_state(
+        two_tasks(),
+        JobState::Succeeded {
+            finished_at: earlier(),
+        },
+    );
+    assert!(validate_job_delete(&done_job, &[]).is_ok());
+    assert_eq!(
+        validate_job_delete(&done_job, &[JobId(11)])
+            .unwrap_err()
+            .code(),
+        Code::JobHasDependents
+    );
+    assert_eq!(
+        validate_job_delete(&obj(two_tasks()), &[])
+            .unwrap_err()
+            .code(),
+        Code::JobNotTerminal
+    );
+}
+
+// ---------- stamp ----------
+
+#[test]
+fn unchanged_states_keep_timestamps() {
+    let old = with_state(two_tasks(), running(R));
+    let mut new = old.spec.clone();
+    new.state = JobState::Running {
+        runner_id: R,
+        started_at: DateTime::<Utc>::default(),
+    };
+    stamp_job_update(&old.spec, &mut new, now());
+    assert_eq!(new.state, running(R));
+}
+
+#[test]
+fn client_timestamps_overwritten() {
+    let old = with_state(two_tasks(), running(R));
+    let mut new = old.spec.clone();
+    let bogus: DateTime<Utc> = "2000-01-01T00:00:00Z".parse().unwrap();
+    new.state = JobState::Cancelling {
+        runner_id: R,
+        requested_at: bogus,
+    };
+    new.tasks[0].state = TaskState::Running { started_at: bogus };
+    stamp_job_update(&old.spec, &mut new, now());
+    assert_eq!(
+        new.state,
+        JobState::Cancelling {
+            runner_id: R,
+            requested_at: now()
+        }
+    );
+    assert_eq!(new.tasks[0].state, TaskState::Running { started_at: now() });
+}
+
+// ---------- derive ----------
+
+#[test]
+fn readiness_skip_beats_blocked() {
+    let waiting = with_state(two_tasks(), running(R)).spec;
+    let poisoned = job(vec![]).with(JobState::Cancelled {
+        finished_at: earlier(),
+    });
+    assert_eq!(job_readiness([&waiting, &poisoned]), Readiness::Skip);
+    assert_eq!(job_readiness([&waiting]), Readiness::Blocked);
+    assert_eq!(job_readiness([]), Readiness::Ready);
+}
+
+#[test]
+fn readiness_allow_failure_dep() {
+    let mut dep = job(vec![]).with(JobState::Failed {
+        reason: JobFailure::TaskFailed,
+        finished_at: earlier(),
+    });
+    assert_eq!(job_readiness([&dep]), Readiness::Skip);
+    dep.allow_failure = true;
+    assert_eq!(job_readiness([&dep]), Readiness::Ready);
+}
+
+#[test]
+fn apply_readiness_transitions() {
+    let mut j = two_tasks().with(JobState::Blocked);
+    assert!(apply_readiness(&mut j, Readiness::Ready, now()));
+    assert_eq!(j.state, JobState::Pending);
+    assert!(!apply_readiness(&mut j, Readiness::Ready, now()));
+    assert!(apply_readiness(&mut j, Readiness::Skip, now()));
+    assert_eq!(j.state, JobState::Skipped { finished_at: now() });
+    assert!(
+        j.tasks
+            .iter()
+            .all(|t| t.state == TaskState::Skipped { finished_at: now() })
+    );
+}
+
+#[test]
+fn cascade_transitive() {
+    let mut tasks = vec![
+        task("a", &[]),
+        task("b", &["a"]),
+        task("c", &["b"]),
+        task("d", &[]),
+    ];
+    tasks[0].state = failed(TaskFailure::ExitCode { code: 1 });
+    let skipped: Vec<String> = task_skip_cascade(&mut tasks, now())
+        .iter()
+        .map(|k| k.to_string())
+        .collect();
+    assert_eq!(skipped, ["b", "c"]);
+    assert_eq!(tasks[3].state, TaskState::Pending);
+}
+
+#[test]
+fn cascade_respects_allow_failure() {
+    let mut tasks = vec![task("a", &[]), task("b", &["a"])];
+    tasks[0].allow_failure = true;
+    tasks[0].state = failed(TaskFailure::ExitCode { code: 1 });
+    assert!(task_skip_cascade(&mut tasks, now()).is_empty());
+}
+
+#[test]
+fn result_runner_error_only_when_all() {
+    let mut j = two_tasks().with(running(R));
+    let rerr = failed(TaskFailure::RunnerError {
+        code: "MCI-4001".into(),
+        message: "x".into(),
+    });
+    j.tasks[0].state = rerr.clone();
+    j.tasks[1].state = TaskState::Skipped {
+        finished_at: earlier(),
+    };
+    assert!(matches!(
+        derive_job_result(&j, now()),
+        Some(JobState::Failed {
+            reason: JobFailure::RunnerError,
+            ..
+        })
+    ));
+    j.tasks[1].state = failed(TaskFailure::ExitCode { code: 2 });
+    assert!(matches!(
+        derive_job_result(&j, now()),
+        Some(JobState::Failed {
+            reason: JobFailure::TaskFailed,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn result_failed_beats_cancelled() {
+    let mut j = two_tasks().with(cancelling(R));
+    j.tasks[0].state = failed(TaskFailure::ExitCode { code: 1 });
+    j.tasks[1].state = TaskState::Cancelled {
+        finished_at: earlier(),
+    };
+    assert!(matches!(
+        derive_job_result(&j, now()),
+        Some(JobState::Failed { .. })
+    ));
+    j.tasks[0].state = done(earlier());
+    assert!(matches!(
+        derive_job_result(&j, now()),
+        Some(JobState::Cancelled { .. })
+    ));
+    j.tasks[1].state = done(earlier());
+    assert!(matches!(
+        derive_job_result(&j, now()),
+        Some(JobState::Succeeded { .. })
+    ));
+    j.tasks[1].state = TaskState::Running {
+        started_at: earlier(),
+    };
+    assert_eq!(derive_job_result(&j, now()), None);
+}
+
+#[test]
+fn reconcile_abandon_finalizes() {
+    let mut j = two_tasks().with(JobState::Failed {
+        reason: JobFailure::RunnerLost,
+        finished_at: now(),
+    });
+    j.tasks[0].state = TaskState::Running {
+        started_at: earlier(),
+    };
+    let r = reconcile_job(&mut j, now());
+    assert!(r.became_terminal);
+    assert!(matches!(
+        j.tasks[0].state,
+        TaskState::Failed {
+            reason: TaskFailure::RunnerLost,
+            ..
+        }
+    ));
+    assert_eq!(j.tasks[1].state, TaskState::Skipped { finished_at: now() });
+}
+
+#[test]
+fn reconcile_setup_failure_cascades() {
+    let mut j = two_tasks().with(running(R));
+    j.tasks[0].state = failed(TaskFailure::RunnerError {
+        code: "MCI-4001".into(),
+        message: "x".into(),
+    });
+    let r = reconcile_job(&mut j, now());
+    assert_eq!(r.skipped_tasks, [TaskKey::new("b").unwrap()]);
+    assert!(r.became_terminal);
+    assert!(matches!(
+        j.state,
+        JobState::Failed {
+            reason: JobFailure::RunnerError,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn reconcile_cancel_unclaimed() {
+    let mut j = two_tasks().with(JobState::Cancelled { finished_at: now() });
+    assert!(reconcile_job(&mut j, now()).became_terminal);
+    assert!(
+        j.tasks
+            .iter()
+            .all(|t| matches!(t.state, TaskState::Cancelled { .. }))
+    );
+}
+
+#[test]
+fn finalize_lost_ignores_terminal() {
+    let mut j = two_tasks().with(JobState::Succeeded {
+        finished_at: earlier(),
+    });
+    assert!(!finalize_lost_job(&mut j, now()));
+}
+
+// ---------- diagnostics ----------
+
+#[test]
+fn validation_error_diagnostic() {
+    use miette::Diagnostic;
+    let err =
+        validate_job_spec("ci", &job(vec![task("a", &["a"]), task("b", &["zz"])])).unwrap_err();
+    assert_eq!(err.code().as_str(), "MCI-1004");
+    assert_eq!(Diagnostic::code(&err).unwrap().to_string(), "MCI-1004");
+    assert!(Diagnostic::help(&err).unwrap().to_string().contains("DAG"));
+    assert_eq!(err.related().unwrap().count(), 2);
+    assert!(err.to_string().ends_with("(and 1 more)"));
+}
+
+trait WithState {
+    fn with(self, state: JobState) -> Job;
+}
+
+impl WithState for Job {
+    fn with(mut self, state: JobState) -> Job {
+        self.state = state;
+        self
+    }
+}

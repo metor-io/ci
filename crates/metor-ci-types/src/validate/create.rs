@@ -1,0 +1,218 @@
+use std::collections::BTreeSet;
+
+use super::names::{validate_addressable_name, validate_job_name};
+use super::{ValidationError, Violation, validate_task_graph};
+use crate::actor::{Actor, RunnerCreator};
+use crate::codes::Code;
+use crate::job::{Job, JobState};
+use crate::runner::Runner;
+use crate::selector::RunnerSelector;
+use crate::task::{Task, TaskState};
+
+pub const DEFAULT_JOB_NAME: &str = "job";
+
+const MAX_TASKS: usize = 500;
+const MAX_CMDS: usize = 1000;
+const MAX_TASK_NAME: usize = 256;
+const MAX_JOB_DEPS: usize = 500;
+const MAX_SELECTOR_DEPTH: usize = 16;
+const MAX_SELECTOR_NODES: usize = 256;
+const MAX_METADATA_KEYS: usize = 64;
+const MAX_METADATA_KEY_LEN: usize = 64;
+const RESERVED_ENV_PREFIX: &str = "METOR_CI_";
+
+/// Shape checks that need no actor; the CLI runs these locally before POSTing (D59).
+pub fn validate_job_spec(name: &str, job: &Job) -> Result<(), ValidationError> {
+    ValidationError::check(job_spec_violations(name, job))
+}
+
+/// Actor checks plus [`validate_job_spec`]. The server fills `parent` for job tokens first (D59).
+/// Existence of dependencies and the parent is checked by the server.
+pub fn validate_job_create(name: &str, job: &Job, actor: &Actor) -> Result<(), ValidationError> {
+    let mut v = Vec::new();
+    match actor {
+        Actor::Admin | Actor::User | Actor::Server => {}
+        Actor::Job(n) if job.parent == Some(*n) => {}
+        Actor::Job(n) => v.push(Violation::new(
+            "/parent",
+            Code::OutOfScope,
+            format!("job tokens may only create children of job {n}"),
+        )),
+        Actor::Runner(_) => v.push(Violation::new(
+            "",
+            Code::RoleNotAllowed,
+            "runners may not create jobs",
+        )),
+    }
+    v.extend(job_spec_violations(name, job));
+    ValidationError::check(v)
+}
+
+pub fn validate_runner_create(
+    name: &str,
+    runner: &Runner,
+    creator: RunnerCreator<'_>,
+) -> Result<(), ValidationError> {
+    let mut v = Vec::new();
+    if let RunnerCreator::Runner { bound_name } = creator
+        && bound_name != name
+    {
+        v.push(Violation::new(
+            "/name",
+            Code::OutOfScope,
+            format!("this token may only register runner {bound_name:?}"),
+        ));
+    }
+    v.extend(validate_addressable_name(name));
+    if runner.metadata.len() > MAX_METADATA_KEYS
+        || runner
+            .metadata
+            .keys()
+            .any(|k| k.is_empty() || k.chars().count() > MAX_METADATA_KEY_LEN)
+    {
+        v.push(Violation::new(
+            "/metadata",
+            Code::TooManyMetadata,
+            "at most 64 keys of 1-64 characters",
+        ));
+    }
+    ValidationError::check(v)
+}
+
+fn job_spec_violations(name: &str, job: &Job) -> Vec<Violation> {
+    let mut v = Vec::new();
+    v.extend(validate_job_name(name));
+    if job.state != JobState::Pending {
+        v.push(Violation::new(
+            "/state",
+            Code::NonPendingInitialState,
+            "create jobs as pending",
+        ));
+    }
+    if job.queue.is_some() {
+        v.push(Violation::new(
+            "/queue",
+            Code::UnsupportedField,
+            "queues are not supported yet",
+        ));
+    }
+    match job.tasks.len() {
+        0 => v.push(Violation::new(
+            "/tasks",
+            Code::NoTasks,
+            "a job needs at least one task",
+        )),
+        n if n > MAX_TASKS => v.push(Violation::new(
+            "/tasks",
+            Code::TooMany,
+            format!("{n} tasks; the limit is {MAX_TASKS}"),
+        )),
+        _ => {}
+    }
+    for (i, t) in job.tasks.iter().enumerate() {
+        task_violations(i, t, &mut v);
+    }
+    v.extend(validate_task_graph(&job.tasks));
+    if job.depends_on.len() > MAX_JOB_DEPS {
+        v.push(Violation::new(
+            "/depends_on",
+            Code::TooMany,
+            format!(
+                "{} dependencies; the limit is {MAX_JOB_DEPS}",
+                job.depends_on.len()
+            ),
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    for (j, d) in job.depends_on.iter().enumerate() {
+        if !seen.insert(d) {
+            v.push(Violation::new(
+                format!("/depends_on/{j}"),
+                Code::DuplicateDependency,
+                format!("job {d} is listed twice"),
+            ));
+        }
+    }
+    v.extend(selector_violation(&job.runner_selector));
+    v
+}
+
+fn task_violations(i: usize, t: &Task, v: &mut Vec<Violation>) {
+    let at = |field: &str| format!("/tasks/{i}/{field}");
+    if t.state != TaskState::Pending {
+        v.push(Violation::new(
+            at("state"),
+            Code::NonPendingInitialState,
+            "create tasks as pending",
+        ));
+    }
+    match t.cmds.len() {
+        0 => v.push(Violation::new(
+            at("cmds"),
+            Code::EmptyCmds,
+            "a task needs at least one command",
+        )),
+        n if n > MAX_CMDS => v.push(Violation::new(
+            at("cmds"),
+            Code::TooMany,
+            format!("{n} commands; the limit is {MAX_CMDS}"),
+        )),
+        _ => {}
+    }
+    if t.name
+        .as_ref()
+        .is_some_and(|n| n.chars().count() > MAX_TASK_NAME)
+    {
+        v.push(Violation::new(
+            at("name"),
+            Code::TooLong,
+            format!("task names are at most {MAX_TASK_NAME} characters"),
+        ));
+    }
+    if t.timeout_secs == Some(0) {
+        v.push(Violation::new(
+            at("timeout_secs"),
+            Code::ZeroTimeout,
+            "timeout_secs must be positive",
+        ));
+    }
+    for key in t.env_vars.keys() {
+        let path = format!(
+            "/tasks/{i}/env_vars/{}",
+            key.replace('~', "~0").replace('/', "~1")
+        );
+        if !is_env_key(key) {
+            v.push(Violation::new(
+                path,
+                Code::BadEnvKey,
+                format!("invalid env var name {key:?}"),
+            ));
+        } else if key.starts_with(RESERVED_ENV_PREFIX) {
+            v.push(Violation::new(
+                path,
+                Code::ReservedEnvPrefix,
+                format!("{key} is set by the runner"),
+            ));
+        }
+    }
+}
+
+fn is_env_key(k: &str) -> bool {
+    let b = k.as_bytes();
+    b.first()
+        .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
+        && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
+}
+
+fn selector_violation(s: &RunnerSelector) -> Option<Violation> {
+    let too_complex = s.depth() > MAX_SELECTOR_DEPTH
+        || s.node_count() > MAX_SELECTOR_NODES
+        || s.keys().iter().any(|k| k.is_empty());
+    too_complex.then(|| {
+        Violation::new(
+            "/runner_selector",
+            Code::SelectorTooComplex,
+            "selectors allow depth <= 16, <= 256 nodes, and non-empty keys",
+        )
+    })
+}

@@ -14,7 +14,9 @@ pub mod log;
 pub mod object;
 pub mod runner;
 pub mod selector;
+pub mod stamp;
 pub mod task;
+pub mod validate;
 
 pub use actor::{Actor, RunnerCreator};
 pub use codes::{Code, Coded};
@@ -26,3 +28,4 @@ pub use object::{DeriveCtx, Object, ObjectType, Spec};
 pub use runner::{Runner, RunnerDerived};
 pub use selector::RunnerSelector;
 pub use task::{Task, TaskFailure, TaskState, TaskStateKind};
+pub use validate::{ValidationError, Violation};
