@@ -144,9 +144,13 @@ fn run<R: Spec>(
                     continue;
                 }
             };
+            let mut heard = false;
             let reason = loop {
                 let text = match ws::read(&mut socket).await {
-                    Read::Text(t) => t,
+                    Read::Text(t) => {
+                        heard = true;
+                        t
+                    }
                     Read::Lost(reason) => break reason,
                 };
                 let frame = match serde_json::from_str::<WatchFrame<R>>(&text) {
@@ -185,6 +189,10 @@ fn run<R: Spec>(
                     }
                 }
             };
+            if !heard && let Some(e) = ws::rejected(&client).await {
+                yield Err(e);
+                return;
+            }
             tracing::warn!(%reason, since = ?cursor.get(), "watch disconnected; reconnecting");
             backoff.sleep().await;
         }

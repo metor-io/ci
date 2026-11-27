@@ -2,8 +2,8 @@
 //!
 //! Browsers can't set `Authorization` on a WebSocket, so the socket offers
 //! `["metor-ci.v1", "bearer.<token>"]`. A rejected upgrade is only a failed connection here, not
-//! an HTTP status, so it surfaces as [`Frame::Closed`] and the caller's reconnect policy applies.
-//! Apps check the token with `GET /info` first.
+//! an HTTP status, so it surfaces as [`Frame::Closed`]; the caller then probes `GET /info` to
+//! tell a bad token from a network failure (see [`super::rejected`]).
 //!
 //! This backend is not covered by the native test suite; everything above the [`Frame`] stream
 //! is shared with the native one.

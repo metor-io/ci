@@ -38,16 +38,9 @@ pub const BLOCKED_DEPENDENT_CLOSURE: &str = concat!(
     " AND o.payload->'state'->>'state' = 'blocked') SELECT id FROM c ORDER BY id LIMIT $2"
 );
 
-/// List filter: jobs depending directly on `$1`, in any state (D79). The GIN index covers only
-/// non-terminal jobs (D54), so the first branch repeats its predicate and the second covers
-/// finished jobs without an index. Both placeholders take the same id.
-pub const FILTER_DEPENDS_ON: &str = concat!(
-    "((",
-    depends_on_index_predicate!(),
-    ") AND payload->'depends_on' @> jsonb_build_array($1::bigint)) \
-     OR (payload->'state'->>'state' IN ('succeeded','failed','cancelled','skipped') \
-     AND payload->'depends_on' @> jsonb_build_array($2::bigint))"
-);
+/// List filter: jobs depending directly on `$1`, in any state (D79). Uses the full
+/// `objects_job_depends_on_all` index, not the D54 one, which covers only non-terminal jobs.
+pub const FILTER_DEPENDS_ON: &str = "payload->'depends_on' @> jsonb_build_array($1::bigint)";
 
 /// List filter: jobs whose current owner is `$1`. Finished jobs keep their `runner_id` (D78), so
 /// the state is checked too.

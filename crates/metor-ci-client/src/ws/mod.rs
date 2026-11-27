@@ -73,6 +73,37 @@ pub(crate) async fn read(socket: &mut Socket) -> Read {
     }
 }
 
+/// The error that ends a watch or tail whose connection was lost before its first frame, if the
+/// server rejected it; `None` keeps the reconnect policy.
+///
+/// Natively a rejected upgrade is already an HTTP error from [`connect`]. Browsers hide the
+/// upgrade's status, so on wasm the client asks `GET /info` and classifies the answer with
+/// [`rejection`].
+#[cfg(not(target_family = "wasm"))]
+pub(crate) async fn rejected(_client: &Client) -> Option<Error> {
+    None
+}
+
+/// The error that ends a watch or tail whose connection was lost before its first frame, if the
+/// server rejected it; `None` keeps the reconnect policy.
+///
+/// Browsers hide the upgrade's HTTP status, so the client asks `GET /info` and classifies the
+/// answer with [`rejection`].
+#[cfg(target_family = "wasm")]
+pub(crate) async fn rejected(client: &Client) -> Option<Error> {
+    rejection(client.info().await.map(drop))
+}
+
+/// Classifies a `GET /info` probe: a 401 is the real reason the socket failed and ends the
+/// stream; anything else, success or another error, is left to the backoff.
+#[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+pub(crate) fn rejection(probe: Result<()>) -> Option<Error> {
+    match probe {
+        Err(e @ Error::Api { status: 401, .. }) => Some(e),
+        _ => None,
+    }
+}
+
 /// The reason text of a close frame.
 fn close_reason(code: u16, reason: &str) -> String {
     format!("closed ({code}): {reason}")
@@ -87,5 +118,34 @@ pub(crate) fn is_terminal(e: &Error) -> bool {
         Error::Unexpected { status, .. } => matches!(status, 400 | 401 | 403 | 404),
         Error::ResyncRequired { .. } | Error::Decode(_) | Error::Url(_) => true,
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use metor_ci_types::api::ApiError;
+
+    use super::*;
+
+    fn api(status: u16, code: Code) -> Error {
+        Error::Api {
+            status,
+            error: ApiError::new(code, "x"),
+        }
+    }
+
+    #[test]
+    fn only_a_401_probe_ends_the_stream() {
+        let e = rejection(Err(api(401, Code::Unauthenticated))).expect("401 ends");
+        assert!(e.is(Code::Unauthenticated));
+        assert!(rejection(Err(api(401, Code::TokenExpired))).is_some());
+        assert!(rejection(Ok(())).is_none());
+        assert!(rejection(Err(api(403, Code::Forbidden))).is_none());
+        assert!(rejection(Err(api(503, Code::Unavailable))).is_none());
+        let other = Error::Unexpected {
+            status: 502,
+            body: String::new(),
+        };
+        assert!(rejection(Err(other)).is_none());
     }
 }

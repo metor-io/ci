@@ -431,6 +431,8 @@ and as a WARN naming the blocking backend. The README documents
 >
 > The set is bounded by the subscription's matches. Watches without fixed criteria (state and
 > runner filters only, or a single id) keep no set and behave as before.
+>
+> The set has no cap in v1, even for broad filters such as `root=true` (decided with the user).
 
 ### 7.5 WebSocket handler (axum 0.8)
 

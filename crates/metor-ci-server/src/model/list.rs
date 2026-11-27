@@ -63,7 +63,7 @@ pub fn job_query(f: &JobFilter) -> Select<objects::Entity> {
         q = q.filter(Expr::cust(format!("(payload->>'parent')::bigint {op}")));
     }
     if let Some(d) = f.depends_on {
-        q = q.filter(Expr::cust_with_values(sql::FILTER_DEPENDS_ON, [d.0, d.0]));
+        q = q.filter(Expr::cust_with_values(sql::FILTER_DEPENDS_ON, [d.0]));
     }
     if let Some(r) = f.runner_id {
         q = q.filter(Expr::cust_with_values(sql::FILTER_OWNER, [r.0]));

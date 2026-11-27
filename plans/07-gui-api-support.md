@@ -173,9 +173,12 @@ The full suite passes after each milestone. Wire changes (1, 2) are reviewed as 
 - **`root`:** `(payload->>'parent')::bigint IS [NOT] NULL`, which the parent index covers.
 - **`depends_on`:** the D54 GIN index covers non-terminal jobs only, so repeating its predicate
   verbatim would hide finished dependents. That conflicts with the watch semantics ("never
-  changes") and plan 08's downstream view. The query is `(<D54 predicate> AND depends_on @> $1)
-  OR (<terminal> AND depends_on @> $1)`: indexed for active jobs, unindexed for finished ones.
-  See the open question below.
+  changes") and plan 08's downstream view. Resolved with the user: migration
+  `m20261127_000002_depends_on_all` adds `objects_job_depends_on_all`, a GIN index
+  (`jsonb_path_ops`) on `payload->'depends_on'` for every job (`WHERE type = 'job'`, no state
+  predicate). The filter is plain `payload->'depends_on' @> jsonb_build_array($1)`, and
+  `db_depends_on_filter_uses_full_index` checks with EXPLAIN that it can use the new index. The
+  D54 partial index stays for the readiness and delete-guard queries.
 - **Watch filter:** it now holds the typed `JobFilter`/`RunnerFilter` and separates state
   criteria (D26 old-or-new) from fixed criteria (`parent`, `root`, `depends_on`, `name`).
 - **Delete gap:** see the note in plan 03 §7.4. The "snapshot" that seeds the set is the list
@@ -211,9 +214,11 @@ The full suite passes after each milestone. Wire changes (1, 2) are reviewed as 
   leakage, and a test pins it.
 - **Public API:** `Error::WebSocket` now wraps `Box<dyn Error + Send + Sync>` instead of
   `tungstenite::Error`.
-- **Rejected upgrades in the browser:** they show up only as a closed socket, so a wasm watch
-  with a bad token keeps reconnecting with backoff. The GUI must check the token with `/info`,
-  as planned.
+- **Rejected upgrades in the browser:** they show up only as a closed socket. Resolved with the
+  user: when a wasm watch or tail loses its connection before the first frame, the client calls
+  `GET /info`. A 401 there ends the stream with that error (no more retries); any other result
+  keeps the backoff. The decision is `ws::rejection`, unit-tested natively; native builds skip
+  the probe, since the upgrade's own HTTP status is visible there.
 
 **Milestone 5 (D66).**
 - **Unknown API routes:** these now return a coded JSON `not_found` (`api_not_found`). Before,
@@ -235,10 +240,8 @@ The full suite passes after each milestone. Wire changes (1, 2) are reviewed as 
   `wasm-bindgen-cli` 0.2.130 is built with `buildWasmBindgenCli`, since nixpkgs stops at 0.2.118.
   `binaryen` and `brotli` are in the devshell.
 
-**Open questions for the user.**
-1. **`depends_on` over finished jobs:** should finished dependents be indexed too, for example
-   with a second, full GIN index on `depends_on` or by widening D54's index? Or should
-   `depends_on` only list non-terminal dependents?
-2. **Seeding the delete-gap set:** for broad filters such as `root=true` with terminal states,
-   seeding loads every matching id per subscription. Is that acceptable, or should the seed
-   be capped, with the payload lookup as the fallback?
+**Questions answered by the user.**
+1. **`depends_on` over finished jobs:** index them with a second, full GIN index; the D54
+   partial index stays (see milestone 2).
+2. **Seeding the delete-gap set:** no cap for v1 (plan 03 §7.4).
+3. **Rejected browser sockets:** probe `GET /info` and stop on a 401 (see milestone 4).
