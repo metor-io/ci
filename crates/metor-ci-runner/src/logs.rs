@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
-use metor_ci_client::Error as ClientError;
+use metor_ci_client::{Backoff, Error as ClientError};
 use metor_ci_types::api::logs::{MAX_APPEND_BYTES, MAX_CHUNKS_PER_APPEND};
 use metor_ci_types::api::{AppendLogsResponse, LogChunkIn};
 use metor_ci_types::{Code, Coded, JobId, LogStream, TaskKey};
@@ -16,7 +16,6 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use crate::api::Backoff;
 use crate::executor::{OutputChunk, OutputStream};
 
 /// Where log chunks go: `POST /jobs/{id}/tasks/{key}/logs`. Implemented for the real client and

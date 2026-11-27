@@ -1,12 +1,11 @@
 //! The slice of the API the control loop uses (plan 05 §9), as a trait so tests can swap in a
-//! fake, plus the retry policy for calls against it.
+//! fake.
 
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::time::Duration;
 
 use futures_util::stream::{BoxStream, StreamExt};
-use metor_ci_client::{Client, Error as ClientError};
+use metor_ci_client::{Backoff, Client, Error as ClientError};
 use metor_ci_types::api::{JobFilter, Order, PageParams, Ref, ServerInfo, list};
 use metor_ci_types::{Event, Job, JobId, Object, Runner};
 use serde_json::Value;
@@ -104,51 +103,6 @@ impl ControlPlane for Client {
 
     async fn update_job(&self, job: &Object<Job>) -> Result<Object<Job>, ClientError> {
         self.jobs().update(job).await
-    }
-}
-
-/// Exponential backoff with full jitter: each delay is drawn from the upper half of the current
-/// ceiling, which doubles from `base` up to `cap`.
-#[derive(Debug)]
-pub(crate) struct Backoff {
-    base: Duration,
-    cap: Duration,
-    attempt: u32,
-}
-
-impl Default for Backoff {
-    /// The policy for API calls mid-run (plan 05 §5.4): 250 ms to 30 s.
-    fn default() -> Self {
-        Self::new(Duration::from_millis(250), Duration::from_secs(30))
-    }
-}
-
-impl Backoff {
-    pub(crate) const fn new(base: Duration, cap: Duration) -> Self {
-        Self {
-            base,
-            cap,
-            attempt: 0,
-        }
-    }
-
-    /// Starts over from `base` after a success.
-    pub(crate) fn reset(&mut self) {
-        self.attempt = 0;
-    }
-
-    pub(crate) fn next_delay(&mut self) -> Duration {
-        let ceil = self
-            .base
-            .saturating_mul(1 << self.attempt.min(20))
-            .min(self.cap);
-        self.attempt = self.attempt.saturating_add(1);
-        let ms = u64::try_from(ceil.as_millis()).unwrap_or(u64::MAX);
-        Duration::from_millis(rand::random_range(ms / 2..=ms))
-    }
-
-    pub(crate) async fn sleep(&mut self) {
-        tokio::time::sleep(self.next_delay()).await;
     }
 }
 

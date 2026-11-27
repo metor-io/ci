@@ -6,12 +6,13 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use futures_util::StreamExt;
+use metor_ci_client::Backoff;
 use metor_ci_types::api::JobFilter;
 use metor_ci_types::{Job, JobId, Object, RunnerId};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-use crate::api::{Backoff, ControlPlane};
+use crate::api::ControlPlane;
 
 /// Each live actor's event channel. A channel holds only the newest version; events for jobs
 /// without an actor are dropped.

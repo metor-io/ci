@@ -7,13 +7,13 @@ use std::collections::{HashSet, VecDeque};
 
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
-use metor_ci_client::Error as ClientError;
+use metor_ci_client::{Backoff, Error as ClientError};
 use metor_ci_types::{
     Code, Coded, Job, JobFailure, JobState, Object, RunnerId, TaskFailure, TaskKey, TaskState,
 };
 
 use super::schedule::ready;
-use crate::api::{Backoff, ControlPlane, get_job_retrying};
+use crate::api::{ControlPlane, get_job_retrying};
 
 /// One mutation of the job.
 #[derive(Clone, Debug, PartialEq)]

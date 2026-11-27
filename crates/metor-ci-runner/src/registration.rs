@@ -4,9 +4,10 @@
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
+use metor_ci_client::Backoff;
 use metor_ci_types::api::{Ref, ServerInfo};
 
-use crate::api::{Backoff, ControlPlane};
+use crate::api::ControlPlane;
 use crate::error::RunnerError;
 
 /// `GET /info`, retrying with backoff (1 s to 30 s) until the API answers.

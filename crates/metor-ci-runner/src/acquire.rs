@@ -6,13 +6,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use metor_ci_client::Error as ClientError;
+use metor_ci_client::{Backoff, Error as ClientError};
 use metor_ci_types::api::JobFilter;
 use metor_ci_types::{Coded, Event, Job, JobId, JobState, JobStateKind, Object, RunnerId};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
-use crate::api::{Backoff, ControlPlane, JobEvents};
+use crate::api::{ControlPlane, JobEvents};
 use crate::metadata::Metadata;
 use crate::own_jobs::Router;
 

@@ -22,6 +22,7 @@ use serde::de::DeserializeOwned;
 use url::Url;
 
 pub use api::{Api, Mutate};
+pub use backoff::Backoff;
 pub use error::{Error, Result};
 pub use logs::LogsApi;
 pub use watch::{ListWatchEvent, WatchStream};
