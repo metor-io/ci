@@ -1,15 +1,21 @@
 //! Orphaned-job recovery at startup (plan 05 §7.2, D27).
+//!
+//! Jobs a previous process of this runner left `claimed`, `running` or `cancelling` are abandoned
+//! (`failed{runner_lost}`); the server finalizes their tasks. The reaper would never do it if the
+//! restart happened within the stale window, so this runs before the first claim.
 
 use metor_ci_types::api::JobFilter;
-use metor_ci_types::{JobFailure, JobState, JobStateKind, Object, RunnerId};
+use metor_ci_types::{Job, JobStateKind, Object, RunnerId};
 
 use crate::api::ControlPlane;
 use crate::error::RunnerError;
+use crate::job::sync::Op;
 
+/// How many 409s one abandon tolerates before startup fails.
 const ATTEMPTS: usize = 20;
 
-/// Abandons every job this runner still owns (`→ failed{runner_lost}`). Returns the list's
-/// `as_of`, a gap-free starting point for the own-jobs watch.
+/// Abandons every job this runner still owns. Returns the list's `as_of`, a gap-free starting
+/// point for the own-jobs watch.
 pub(crate) async fn abandon_orphans<C: ControlPlane>(
     cp: &C,
     me: RunnerId,
@@ -37,20 +43,18 @@ pub(crate) async fn abandon_orphans<C: ControlPlane>(
     Ok(as_of)
 }
 
+/// PUTs `failed{runner_lost}` unless the job is already terminal or someone else's, re-reading on
+/// 409. Unlike a job actor's writes, a transient failure here fails startup.
 async fn abandon<C: ControlPlane>(
     cp: &C,
-    mut job: Object<metor_ci_types::Job>,
+    mut job: Object<Job>,
     me: RunnerId,
 ) -> Result<(), metor_ci_client::Error> {
     for _ in 0..ATTEMPTS {
-        if job.spec.state.is_terminal() || job.spec.state.owner() != Some(me) {
+        let mut body = job.clone();
+        if Op::Abandon.apply(&mut body.spec, me).is_none() {
             return Ok(());
         }
-        let mut body = job.clone();
-        body.spec.state = JobState::Failed {
-            reason: JobFailure::RunnerLost,
-            finished_at: Default::default(),
-        };
         match cp.update_job(&body).await {
             Ok(_) => return Ok(()),
             Err(e) if e.is_conflict() => {
@@ -67,12 +71,12 @@ async fn abandon<C: ControlPlane>(
 
 #[cfg(test)]
 mod tests {
-    use metor_ci_types::{Actor, TaskStateKind};
+    use metor_ci_types::{Actor, JobFailure, JobState, TaskStateKind};
 
     use super::*;
     use crate::fake::{FakeCp, job_spec, task};
 
-    fn owned(cp: &FakeCp, me: RunnerId, state: JobStateKind) -> Object<metor_ci_types::Job> {
+    fn owned(cp: &FakeCp, me: RunnerId, state: JobStateKind) -> Object<Job> {
         let mut j = cp.insert_job(job_spec(vec![task("a", &[]), task("b", &["a"])]));
         j.spec.state = JobState::Claimed {
             runner_id: me,

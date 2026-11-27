@@ -199,18 +199,18 @@ impl<C: ControlPlane> JobSync<C> {
     }
 
     /// Drives the in-flight PUT, starting the next batch if none is in flight. Cancel-safe.
-    /// Never resolves while [`Self::idle`].
+    /// Never resolves while [`idle`](Self::idle).
     pub(crate) async fn next(&mut self) -> Result<Applied, ClientError> {
-        if self.inflight.is_none() {
-            let batch = self.take_batch();
-            if batch.is_empty() {
-                return std::future::pending().await;
+        let fut = match &mut self.inflight {
+            Some(fut) => fut,
+            None => {
+                let batch = self.take_batch();
+                if batch.is_empty() {
+                    return std::future::pending().await;
+                }
+                let put = put_batch(self.cp.clone(), self.job.clone(), batch, self.me);
+                self.inflight.insert(put.boxed())
             }
-            let cp = self.cp.clone();
-            self.inflight = Some(put_batch(cp, self.job.clone(), batch, self.me).boxed());
-        }
-        let Some(fut) = self.inflight.as_mut() else {
-            return std::future::pending().await;
         };
         let res = fut.await;
         self.inflight = None;
@@ -220,6 +220,7 @@ impl<C: ControlPlane> JobSync<C> {
         res
     }
 
+    /// Everything queued up to the next `Abandon`, which always goes out alone.
     fn take_batch(&mut self) -> Vec<Op> {
         if self.queue.front() == Some(&Op::Abandon) {
             return self.queue.pop_front().into_iter().collect();

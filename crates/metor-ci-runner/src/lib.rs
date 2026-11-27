@@ -29,3 +29,12 @@ pub use executor::Executor;
 pub use executor::local::LocalExecutor;
 pub use logs::LogSink;
 pub use runner::{Runner, Shutdown, Stopped, start};
+
+/// Sleeps until `at`, or forever if there is no deadline; for `select!` branches whose deadline
+/// is optional.
+pub(crate) async fn sleep_until(at: Option<tokio::time::Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
