@@ -13,6 +13,10 @@ workspace = true
 name = "metor-ci"
 path = "src/main.rs"
 
+[features]
+# Serves the web GUI from `/` (D66); build the bundle with `just web` first.
+web = ["metor-ci-server/web"]
+
 [dependencies]
 metor-ci-cli.workspace = true
 metor-ci-server.workspace = true
