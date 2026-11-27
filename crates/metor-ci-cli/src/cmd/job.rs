@@ -144,13 +144,12 @@ async fn update(ctx: &Ctx, a: JobUpdateArgs) -> Result<u8> {
     let cur = client.jobs().get(a.id).await?;
     let edited: Put<Job> = match &a.file {
         Some(f) => input::parse_doc(f, input::read_source(f)?, a.format)?,
-        None => edit(&cur)?,
+        None => edit(&cur, &editor())?,
     };
-    let mut obj = cur.clone();
+    let mut obj = cur;
     obj.spec = edited.spec;
-    if a.file.is_some() {
-        obj.version = edited.version.unwrap_or(cur.version);
-    }
+    // An edited version is sent as is, so a stale one gets the server's 409 (D33).
+    obj.version = edited.version.unwrap_or(obj.version);
     match client.jobs().update(&obj).await {
         Ok(job) => {
             ctx.p.print(&JobView {
@@ -169,28 +168,30 @@ async fn update(ctx: &Ctx, a: JobUpdateArgs) -> Result<u8> {
     }
 }
 
-/// Opens the job (without `derived`) as TOML in `$VISUAL`/`$EDITOR`/`vi`.
-fn edit(cur: &Object<Job>) -> Result<Put<Job>> {
+/// `$VISUAL`, else `$EDITOR`, else `vi`.
+fn editor() -> String {
+    std::env::var("VISUAL")
+        .or_else(|_| std::env::var("EDITOR"))
+        .unwrap_or_else(|_| "vi".into())
+}
+
+/// Opens the job (without `derived`) as TOML in `editor`, a shell command the file path is
+/// appended to, and parses what comes back.
+fn edit(cur: &Object<Job>, editor: &str) -> Result<Put<Job>> {
     let before = toml::to_string(&Put::from(cur))
         .map_err(|e| CliError::Usage(format!("cannot render the job as TOML: {e}")))?;
-    let path = std::env::temp_dir().join(format!(
-        "metor-ci-job-{}-{}.toml",
-        cur.id,
-        std::process::id()
-    ));
-    std::fs::write(&path, &before)?;
-    let editor = std::env::var("VISUAL")
-        .or_else(|_| std::env::var("EDITOR"))
-        .unwrap_or_else(|_| "vi".into());
+    let file = tempfile::Builder::new()
+        .prefix(&format!("metor-ci-job-{}-", cur.id))
+        .suffix(".toml")
+        .tempfile()?;
+    std::fs::write(file.path(), &before)?;
     let status = Process::new("sh")
         .arg("-c")
         .arg(format!("{editor} \"$1\""))
         .arg("sh")
-        .arg(&path)
+        .arg(file.path())
         .status()?;
-    let after = std::fs::read_to_string(&path);
-    let _ = std::fs::remove_file(&path);
-    let after = after?;
+    let after = std::fs::read_to_string(file.path())?;
     if !status.success() {
         return Err(CliError::EditAborted(format!(
             "{editor} exited with {status}"
@@ -199,7 +200,7 @@ fn edit(cur: &Object<Job>) -> Result<Put<Job>> {
     if after == before {
         return Err(CliError::EditAborted("no changes".into()));
     }
-    input::parse_doc(&path.display().to_string(), after, None)
+    input::parse_doc(&file.path().display().to_string(), after, None)
 }
 
 async fn cancel(ctx: &Ctx, ids: &[JobId], wait: bool) -> Result<u8> {
@@ -359,4 +360,31 @@ async fn logs(ctx: &Ctx, a: JobLogsArgs) -> Result<u8> {
         }
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use metor_ci_types::{Code, Coded};
+
+    use super::*;
+    use crate::output::fixtures;
+
+    #[test]
+    fn edit_returns_the_edited_version() {
+        let cur = fixtures::one_task_job();
+        let edited = edit(&cur, "sed -i 's/^version = .*/version = 7/'").unwrap();
+        assert_eq!(edited.version, Some(7));
+        assert_eq!(edited.spec, cur.spec);
+        let edited = edit(&cur, "sed -i '/^version = /d'").unwrap();
+        assert_eq!(edited.version, None);
+    }
+
+    #[test]
+    fn edit_without_changes_or_with_a_failing_editor_aborts() {
+        let cur = fixtures::one_task_job();
+        for editor in ["true", "false"] {
+            let e = edit(&cur, editor).unwrap_err();
+            assert_eq!(e.code(), Code::EditAborted, "{editor}: {e}");
+        }
+    }
 }
