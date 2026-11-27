@@ -1,4 +1,8 @@
-//! Heartbeat (plan 05 §4.1, D35): a CAS touch every `heartbeat_secs`.
+//! Heartbeat (plan 05 §4.1, D35): the runner PUTs its own object every `heartbeat_secs`, which
+//! the server treats as a touch of `last_seen`.
+//!
+//! A successful touch leaves `version` alone, so the cached object stays valid until someone
+//! else edits it; a 409 re-reads it. The merged metadata is not re-asserted until the next start.
 
 use std::time::Duration;
 
@@ -10,7 +14,8 @@ use tokio_util::sync::CancellationToken;
 use crate::api::ControlPlane;
 use crate::error::RunnerError;
 
-/// One touch. Only a deleted runner object is fatal.
+/// One touch. Only a deleted runner object is fatal: it is never re-created, because jobs
+/// reference its id.
 pub(crate) async fn beat<C: ControlPlane>(
     cp: &C,
     cached: &mut Object<Runner>,

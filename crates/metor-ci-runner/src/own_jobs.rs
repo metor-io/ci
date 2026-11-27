@@ -1,4 +1,6 @@
-//! The own-jobs watcher (plan 05 §4.4): routes `runner_id = me` events to job actors.
+//! The own-jobs watch (plan 05 §4.4): one watch on `runner_id = me` feeds every job actor the
+//! newest version of its job. The filter covers `claimed`, `running` and `cancelling`, and the
+//! watch also reports the event that leaves it (D26), so actors see their job turn terminal.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -11,35 +13,36 @@ use tokio_util::sync::CancellationToken;
 
 use crate::api::{Backoff, ControlPlane};
 
-/// Each live actor's event channel, which keeps only the newest version.
+/// Each live actor's event channel. A channel holds only the newest version; events for jobs
+/// without an actor are dropped.
 #[derive(Clone, Default)]
 pub(crate) struct Router {
     inner: Arc<Mutex<HashMap<JobId, watch::Sender<Object<Job>>>>>,
 }
 
 impl Router {
-    fn map(&self) -> std::sync::MutexGuard<'_, HashMap<JobId, watch::Sender<Object<Job>>>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<JobId, watch::Sender<Object<Job>>>> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Opens a channel for `job`, starting at `job`.
+    /// Opens the channel for `job`, starting at `job`.
     pub(crate) fn register(&self, job: &Object<Job>) -> watch::Receiver<Object<Job>> {
         let (tx, rx) = watch::channel(job.clone());
-        self.map().insert(job.id, tx);
+        self.lock().insert(job.id, tx);
         rx
     }
 
     fn ids(&self) -> Vec<JobId> {
-        self.map().keys().copied().collect()
+        self.lock().keys().copied().collect()
     }
 
     pub(crate) fn remove(&self, id: JobId) {
-        self.map().remove(&id);
+        self.lock().remove(&id);
     }
 
     /// Delivers `obj` if an actor owns it and it is newer than the last delivery.
     pub(crate) fn route(&self, obj: &Object<Job>) {
-        if let Some(tx) = self.map().get(&obj.id) {
+        if let Some(tx) = self.lock().get(&obj.id) {
             tx.send_if_modified(|cur| {
                 let newer = obj.version > cur.version;
                 if newer {
@@ -51,7 +54,9 @@ impl Router {
     }
 }
 
-/// Watches this runner's jobs from `since` until `stop`, re-listing after any watch failure.
+/// Routes this runner's job events from `since` until `stop`. After a watch failure it re-lists
+/// with backoff and re-reads any routed job the list no longer contains, since that job turned
+/// terminal while the watch was down.
 pub(crate) async fn run<C: ControlPlane>(
     cp: C,
     me: RunnerId,

@@ -1,14 +1,17 @@
-//! Runner metadata detection and merge (plan 05 §3.2, D34).
+//! Runner metadata (plan 05 §3.2): what the runner detects about its host, merged with what the
+//! executor detects and what the config overrides. The runner is authoritative (D34): every
+//! start replaces the server's copy.
 
 use std::collections::BTreeMap;
 
 use metor_ci_types::runner::well_known;
 use serde_json::{Value, json};
 
-/// Metadata as a map of top-level keys.
-pub type Metadata = BTreeMap<String, Value>;
+/// Runner metadata as a map of top-level keys.
+pub(crate) type Metadata = BTreeMap<String, Value>;
 
-/// The detected well-known keys plus `hostname`, `runner_version` and `executor`.
+/// The well-known keys (`os`, `arch`, `core_count`, `memory`) plus `hostname`, `runner_version`
+/// and `executor`.
 pub(crate) fn detect(executor_kind: &str) -> Metadata {
     let mut m = Metadata::new();
     m.insert(well_known::OS.into(), json!(std::env::consts::OS));
@@ -28,8 +31,12 @@ pub(crate) fn detect(executor_kind: &str) -> Metadata {
     m
 }
 
-/// Merges per top-level key, later layers winning (no deep merge), then drops `omit`.
-pub(crate) fn merge(layers: [&Metadata; 3], omit: &[String]) -> Metadata {
+/// Merges `layers` per top-level key, later layers winning (no deep merge, so a `tags` override
+/// replaces the list), then drops the `omit` keys.
+pub(crate) fn merge<'a>(
+    layers: impl IntoIterator<Item = &'a Metadata>,
+    omit: &[String],
+) -> Metadata {
     let mut m: Metadata = layers.into_iter().flat_map(|l| l.clone()).collect();
     for k in omit {
         m.remove(k);

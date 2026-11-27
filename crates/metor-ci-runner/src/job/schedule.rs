@@ -1,4 +1,5 @@
-//! Pure in-job scheduling (plan 05 §5.2).
+//! Pure in-job scheduling (plan 05 §5.2): which tasks may start, and which terminal state a
+//! finished process maps to.
 
 use std::collections::HashSet;
 
@@ -8,15 +9,16 @@ use metor_ci_types::{Code, Coded, Job, JobState, TaskFailure, TaskKey, TaskState
 use crate::error::ExecError;
 use crate::executor::ExitOutcome;
 
-/// Why the runner killed a task.
+/// Why the runner killed a task. It decides the terminal state regardless of the exit status.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum KillReason {
     Timeout,
     Cancel,
 }
 
-/// Pending tasks whose dependencies are all satisfied, not already handled locally, in
-/// declaration order. Empty unless the job is running.
+/// Pending tasks whose dependencies are all satisfied (succeeded, or failed with
+/// `allow_failure`), excluding `local` ones, in declaration order. Empty unless the job is
+/// running.
 pub(crate) fn ready(job: &Job, local: &HashSet<TaskKey>) -> Vec<TaskKey> {
     if !matches!(job.state, JobState::Running { .. }) {
         return Vec::new();
@@ -43,6 +45,7 @@ pub(crate) fn pending_roots(job: &Job) -> Vec<TaskKey> {
         .collect()
 }
 
+/// A `runner_error` failure carrying `code` as its `MCI-4xxx` string (D47).
 pub(crate) fn runner_error(code: Code, message: impl Into<String>) -> TaskFailure {
     TaskFailure::RunnerError {
         code: code.as_str().into(),

@@ -318,6 +318,7 @@ pub struct LocalTask {
     killed: bool,
 }
 
+/// `killpg`, treating an already gone group as success.
 fn killpg_quiet(pgid: Pid, sig: Signal) -> Result<(), ExecError> {
     match killpg(pgid, sig) {
         Ok(()) | Err(Errno::ESRCH) => Ok(()),
@@ -400,6 +401,7 @@ impl Drop for LocalTask {
     }
 }
 
+/// `remove_dir_all`, treating a missing dir as success.
 fn remove_dir_if_exists(p: &Path) -> io::Result<()> {
     match std::fs::remove_dir_all(p) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
@@ -473,6 +475,8 @@ fn group_belongs_to(_pgid: i32, _job: &str) -> bool {
     false
 }
 
+/// §7.1: kills every leftover task group whose pgid file still names a live process of its job,
+/// removes `meta/*` and applies workspace retention.
 fn recover_blocking(work_dir: &Path, max_kept: usize) -> io::Result<RecoveryReport> {
     let mut report = RecoveryReport::default();
     let meta = work_dir.join("meta");

@@ -1,7 +1,9 @@
+//! The runner's error types and their `MCI-4xxx` codes (plan 05 §7.7, D47).
+
 use metor_ci_types::coded_diagnostic;
 use metor_ci_types::codes::Code;
 
-/// Errors from an [`Executor`](crate::executor::Executor) (plan 05 §7.7).
+/// Errors from an [`Executor`](crate::executor::Executor).
 #[derive(Debug, thiserror::Error)]
 pub enum ExecError {
     #[error("preparing the job environment failed: {0}")]
@@ -26,7 +28,8 @@ coded_diagnostic!(ExecError, |e| match e {
     ExecError::Recover(_) => Code::RecoveryFailed,
 });
 
-/// Errors that stop the runner or a job actor.
+/// Errors that end a run: startup, heartbeat and config failures, plus executor and client
+/// errors passed through with their own codes.
 #[derive(Debug, thiserror::Error)]
 pub enum RunnerError {
     #[error("runner {0:?} is live elsewhere (pass --takeover to override)")]

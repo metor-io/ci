@@ -53,6 +53,7 @@ pub trait TaskHandle: Send + 'static {
     fn signal(&self, sig: StopSignal) -> impl Future<Output = Result<(), ExecError>> + Send;
 }
 
+/// What an executor knows about a job when preparing its environment.
 #[derive(Clone, Debug)]
 pub struct JobContext {
     pub job_id: JobId,
@@ -60,6 +61,7 @@ pub struct JobContext {
     pub task_keys: Vec<TaskKey>,
 }
 
+/// One task to run.
 #[derive(Debug)]
 pub struct TaskSpec {
     pub key: TaskKey,
@@ -67,6 +69,7 @@ pub struct TaskSpec {
     pub script: String,
     /// The complete environment; the executor adds nothing.
     pub env: BTreeMap<String, String>,
+    /// Where stdout and stderr go. Bounded: a full channel blocks the task (D40).
     pub output: mpsc::Sender<OutputChunk>,
 }
 
@@ -86,24 +89,29 @@ impl From<OutputStream> for LogStream {
     }
 }
 
+/// Raw bytes a task wrote to one of its pipes.
 #[derive(Clone, Debug)]
 pub struct OutputChunk {
     pub stream: OutputStream,
     pub bytes: Bytes,
 }
 
+/// How a task's root process ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExitOutcome {
     Exited(i32),
     Signaled(i32),
 }
 
+/// A stop request for a task: `Terminate` asks (SIGTERM for local tasks), `Kill` does not
+/// (SIGKILL).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StopSignal {
     Terminate,
     Kill,
 }
 
+/// What [`Executor::recover`] cleaned up.
 #[derive(Clone, Debug, Default)]
 pub struct RecoveryReport {
     pub killed_groups: usize,

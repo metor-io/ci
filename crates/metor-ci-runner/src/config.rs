@@ -19,6 +19,7 @@ pub struct StartArgs {
     pub takeover: bool,
 }
 
+/// The `executor` config key; the fat binary picks the concrete [`Executor`](crate::Executor).
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ExecutorKind {
@@ -26,6 +27,7 @@ pub enum ExecutorKind {
     Local,
 }
 
+/// The `[runner]` block. Unknown keys are rejected; every key but `api_url` has a default.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunnerConfig {
@@ -112,20 +114,39 @@ mod d {
 }
 
 impl RunnerConfig {
-    /// A config with defaults for everything optional (tests, embedding).
+    /// A config with the defaults for everything else (tests, embedding).
     pub fn new(
         api_url: impl Into<String>,
         name: impl Into<String>,
         work_dir: impl Into<PathBuf>,
     ) -> Self {
-        let mut cfg: Self = toml::from_str(&format!("api_url = {:?}", api_url.into()))
-            .expect("minimal runner config parses");
-        cfg.name = Some(name.into());
-        cfg.work_dir = Some(work_dir.into());
-        cfg
+        Self {
+            api_url: api_url.into(),
+            token_path: None,
+            name: Some(name.into()),
+            executor: ExecutorKind::default(),
+            work_dir: Some(work_dir.into()),
+            max_concurrent_jobs: d::one(),
+            max_concurrent_tasks: 0,
+            heartbeat_secs: d::heartbeat(),
+            claim_jitter_ms: d::jitter(),
+            kill_grace_secs: d::grace(),
+            max_kept_work_dirs: d::kept(),
+            shutdown_timeout_secs: 0,
+            bash_path: d::bash(),
+            task_api_url: None,
+            env_strip: Vec::new(),
+            metadata_omit: Vec::new(),
+            log_chunk_max_bytes: d::chunk(),
+            log_flush_ms: d::flush(),
+            log_buffer_max_bytes: d::buffer(),
+            env: BTreeMap::new(),
+            metadata: BTreeMap::new(),
+        }
     }
 
-    /// Applies flags, fills defaults that need the environment, and validates.
+    /// Applies the flags, fills the defaults that need the environment (name, work dir) and
+    /// validates. [`Runner::new`](crate::Runner::new) expects a finalized config.
     pub fn finalize(mut self, args: &StartArgs) -> Result<Self, RunnerError> {
         if let Some(n) = &args.name {
             self.name = Some(n.clone());

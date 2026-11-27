@@ -9,11 +9,11 @@ use metor_ci_types::JobId;
 use crate::error::RunnerError;
 
 /// Prefix of the variables withheld from the host env and injected by the runner.
-pub const METOR_CI_PREFIX: &str = "METOR_CI_";
+pub(crate) const METOR_CI_PREFIX: &str = "METOR_CI_";
 
 /// The values of the injected `METOR_CI_*` layer.
 #[derive(Clone, Debug)]
-pub struct Injected {
+pub(crate) struct Injected {
     pub api_url: String,
     pub job_id: i64,
     pub task_key: String,
@@ -25,7 +25,7 @@ pub struct Injected {
 /// Builds a task's environment from four layers, later ones winning: the host env minus
 /// `METOR_CI_*` and `env_strip`; `[runner.env]`; the task's `env_vars`; and the injected
 /// variables (`CI`, `METOR_CI`, `METOR_CI_*`).
-pub fn task_env(
+pub(crate) fn task_env(
     host: impl IntoIterator<Item = (String, String)>,
     env_strip: &[String],
     runner_env: &BTreeMap<String, String>,
