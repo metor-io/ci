@@ -1,0 +1,357 @@
+# metor-ci Implementation Plans — Overview & Decisions
+
+This is the source of truth that plans 01–05 build on. It records every major design
+decision made during planning, plus the canonical shapes of the core types. Where a later
+plan disagrees with this file, this file wins until someone changes it deliberately.
+
+Base design: [`../DESIGN.md`](../DESIGN.md).
+
+## Plan index & ordering
+
+| # | Plan | Crates touched | Depends on |
+|---|------|----------------|------------|
+| 01 | [Shared models & schemas](01-models-and-schema.md) | `metor-ci-types`, `metor-ci-server` (migrations, entities) | — |
+| 02 | [API contract & typed client](02-api-contract-and-client.md) | `metor-ci-types` (api module), `metor-ci-client` | 01 |
+| 03 | [API server (Axum)](03-api-server.md) | `metor-ci-server`, `metor-ci-auth` (owns the token vocabulary), `metor-ci` | 01, 02 |
+| 04 | [CLI](04-cli.md) | `metor-ci-cli`, `metor-ci` | 02 (parallel with 03) |
+| 05 | [Initial runner](05-runner.md) | `metor-ci-runner`, `metor-ci` | 02, 03 (for e2e) |
+
+Plans 03 and 04 run in parallel. Both code against the contract and client from plan 02.
+
+**Scope for the first pass:** the core primitives only (Job, Task, Runner), auth, events and
+watch, and logs. **Webhooks and Queues are explicitly deferred.** `ObjectType` reserves
+variants for them, and `Job.queue` exists in the schema, but the server rejects a non-null
+`queue` for now.
+
+## Decision log
+
+| ID | Topic | Decision |
+|----|-------|----------|
+| D1 | Task storage | Tasks are **embedded in the Job payload** and keyed by a user-chosen string `TaskKey`, unique within the job. `depends_on` refers to keys. |
+| D2 | API style | **Pure CRUD with server-side validation.** No action endpoints. Claiming a job is a `PUT` that changes `state`. After creation, everything about a job is immutable except `state` and each task's `state`. The server validates every transition against a transition table (who may move what from where to where). |
+| D3 | Concurrency | Every object row carries a **global `version`** (bigint from one Postgres sequence) plus `created_at`/`updated_at`. `PUT` requires the expected version (`If-Match` header or `version` in the body) and returns **409** on mismatch. |
+| D4 | Events | Each mutation appends to an **`events` table** in the same transaction and sends `NOTIFY metor_events, '<seq>'`. Watchers can resume from a seq. Events are pruned by age. `event.seq == object.version` for that mutation, because they come from the same sequence. |
+| D5 | Failure semantics | **Skip cascade + `allow_failure`.** Dependents of a failed or cancelled node go to `Skipped`. Tasks and jobs both have `allow_failure: bool`. When it is true, a failure counts as success for dependents and for the job result. |
+| D6 | Logs | Runners POST **log chunks to Postgres** (`log_chunks` table, outside `objects`). Clients read them or tail them over a WebSocket. An S3 backend can be added later behind the same API. |
+| D7 | Runner liveness | Runners send a heartbeat by `PUT`ting their Runner object with a new `last_seen`. A **PUT that changes only `last_seen` is a "touch"**: the row and version are updated but **no event is written**. A reaper in the server marks jobs owned by stale runners `Failed { reason: runner_lost }`. Nothing is requeued automatically. |
+| D8 | Child jobs | `Job.parent: Option<JobId>`. The runner injects `METOR_CI_API_URL`, `METOR_CI_JOB_ID` and an attenuated `METOR_CI_TOKEN` into the task env, and `metor-ci job create` uses the parent automatically. **The parent's state does not depend on its children.** A job that needs to wait uses `depends_on`. |
+| D9 | Scheduling | **Runner-side pull.** Runners watch for `Pending` jobs, evaluate `runner_selector` locally, and claim with a `PUT` carrying `If-Match`. A runner that loses the race gets 409 and moves on. The server never assigns jobs. |
+| D10 | Selector | Runner `metadata: BTreeMap<String, serde_json::Value>`. `Exact`: JSON equality. `Contains`: array membership, or substring when the value is a string. `All([])` matches every runner and is the default selector. |
+| D11 | Execution (initial runner) | A task's `cmds` are joined into one script and run with `bash -eo pipefail`. Each job gets a fresh working directory, shared by all its tasks. Tasks whose dependencies are satisfied run concurrently. |
+| D12 | Crates | Virtual workspace: `metor-ci-types` (serde models and pure logic, **no DB/axum, wasm-safe** for the future gpui_web GUI), `metor-ci-server`, `metor-ci-client`, `metor-ci-cli`, `metor-ci-runner`, and `metor-ci` (the binary). |
+| D13 | Auth | **Coarse biscuits from the start**, using `biscuit-auth` **pinned at 6.0** (7.0 is an alpha with breaking changes). Facts are `role(admin|runner|job)` plus right checks on (object_type, operation). Child-job tokens are attenuations of the runner token. The CLI has `auth keygen` and `auth mint`. Per-object policies come later. |
+| D14 | DB layer | **SeaORM 2.0** (on sqlx 0.9) with entities for `objects`, `events` and `log_chunks`, and `sea-orm-migration` for migrations. LISTEN/NOTIFY uses the underlying sqlx `PgPool` (`PgListener`). |
+| D15 | Test DB | `#[sqlx::test]` with `DATABASE_URL`, wrapping the per-test pool into a SeaORM connection. Postgres comes from the nix devshell. |
+| D16 | CLI style | Composable crates: `owo-colors`, `comfy-table` or `tabled`, `indicatif`, `cliclack`. A local `style` module holds the palette. Output formats are `pretty`, `raw` and `json`. |
+| D17 | Job terminal state | **Derived by the server.** Runners move jobs `Pending→Claimed→Running` and update task states. When every task is terminal, the update handler computes the job's result in the same transaction and then unblocks or skips dependent jobs. |
+| D18 | Cancel & timeouts | A user PUTs `state=cancelling`; a job that hasn't been claimed goes straight to `cancelled`. The runner watches its jobs, kills process groups and marks the tasks `cancelled`, and the server derives `cancelled` for the job. `Task.timeout_secs: Option<u64>` is enforced by the runner and produces `Failed { reason: timeout }`. |
+| D19 | Names | A partial unique index on `(type, name) WHERE type <> 'job'`. Runners, webhooks and queues can be addressed by name. Job names are display labels only. |
+| D20 | Plan split | **Contract-first.** Plan 01 covers domain types, pure validation and the DB schema. Plan 02 covers the API contract and the typed client. Plan 03 implements the contract on the server. |
+| D21 | CLI grammar | Noun-first: `metor-ci job list`, `metor-ci job run -- cargo test`, `metor-ci serve`, `metor-ci runner start`. |
+| D22 | Tooling | Match the metor repo: nix flake (crane + rust-overlay) with Postgres and sqlx-cli/sea-orm-cli in the devshell, a `justfile`, `rust-toolchain.toml`, edition 2024, `[workspace.lints.clippy] all = "warn"`, thiserror in libraries, miette in the binary, clap derive, and tracing. |
+| D23 | Artifacts | **Deferred.** Terminal task states carry `artifacts: Vec<serde_json::Value>` (default empty) and the shape is designed later. |
+| D24 | Binary name | `metor-ci`. |
+
+### Decisions from plan review (round 2)
+
+These were settled after the five plan drafts came back. **Where one of these conflicts with an earlier row, it supersedes that row.**
+
+| ID | Topic | Decision |
+|----|-------|----------|
+| D25 | Event gaps (amends D4) | Use an **xid8 snapshot horizon**. Each event row stores `xid xid8 DEFAULT pg_current_xact_id()`. The watch hub delivers events in seq order, but only those whose transaction is no longer in flight (`xid < pg_snapshot_xmin(pg_current_snapshot())`). Later seqs wait in a held-back buffer while an earlier one is still uncommitted. Writes stay fully concurrent, with no global advisory lock. |
+| D26 | Watch filters | Add `events.prev_state jsonb`. A filtered watch delivers an event if **either the old or the new** state/runner_id matches the filter, so watchers see objects leave a filter. |
+| D27 | Runner self-fail (amends D17) | The owning runner may move a task `pending → failed{runner_error}`, for example on a setup failure; the rest of the task DAG skip-cascades and the server derives the job result as usual. The owning runner may also **abandon** a job (`claimed/running/cancelling → failed{runner_lost}`) when it restarts and finds jobs it owned before; the server finalizes the non-terminal tasks. `JobFailure` = `task_failed | runner_lost | runner_error`. |
+| D28 | Timestamps | **The server stamps every timestamp** in a changed job/task state, plus `last_seen`, using its own clock. Clients may omit these fields; any value they send is overwritten. `metor-ci-types` stays clock-free (functions take `now`). |
+| D29 | Auth crate (amends D12) | A new **`metor-ci-auth`** crate holds the biscuit vocabulary, `mint`, `attenuate_for_job` and verification helpers. It is shared by server, CLI and runner, which keeps biscuit out of `metor-ci-types`. |
+| D30 | Roles (amends D13) | The mintable roles are **`admin`**, **`runner`** (bound by `runner("name")`) and **`user`** (humans: create/read/cancel jobs, read runners). There is **no mintable `job` role**. A job token is a runner token with an appended block: `check if job_scope(N)`. The server supplies `job_scope(N)` only while that runner owns non-terminal job N. |
+| D31 | Job-token powers | A job token can create jobs whose `parent == N`, read anything, and cancel only job N or its direct children. Once job N is terminal the token is dead, and it also carries a 24h TTL as a backstop. |
+| D32 | Token expiry | `auth mint --ttl` is optional and adds a datalog time check; without it the token never expires. A **DB revocation table is deferred** to a later plan; v1 has no revocation. |
+| D33 | PUT version | **The body `version` is canonical and required.** `If-Match` is optional; if it is present it must match. |
+| D34 | Runner registration | `POST /runners` returns 409 if the name already exists. The client helper `register()` does GET → POST or PUT. **The runner owns its metadata:** each start replaces it with detected values plus config. Runner names may not be all digits, so `/runners/{id-or-name}` is never ambiguous. |
+| D35 | Touch (amends D7) | A heartbeat PUT must carry the current version, which is checked as a CAS. On success **only `last_seen`/`updated_at` change: no version bump and no event.** This keeps `version == seq of the object's last event`. |
+| D36 | Derived fields | Inspired by k8s: `Object<T>` has a `derived: T::Derived` block that the server **computes on read, ignores on write and never persists**. Runner: `online: bool`. Job: room for summaries such as task counts. A read-only endpoint, `GET /api/v1/info`, also exposes the API and server version, `runner_stale_after_secs`, event retention and server time. |
+| D37 | DAG scheduling | **In-job scheduling lives in the runner's shared control loop.** The `Executor` trait only prepares a per-job environment and runs/kills single task scripts in it. |
+| D38 | Host env | Tasks **inherit the runner's full environment except secrets**: `METOR_CI_TOKEN` and the runner's config token are stripped. On top of that come `[runner.env]`, then the task's `env_vars`, then the injected `METOR_CI_*` vars. |
+| D39 | Bg processes | SIGKILL the task's process group when its bash exits. |
+| D40 | Shutdown & backpressure | On the first SIGINT/SIGTERM the runner drains: it finishes running jobs and claims nothing new. A second signal or `shutdown_timeout_secs` kills and abandons (D27). Logs buffer in memory up to 16 MiB per task; after that the task's output pipe blocks, so nothing is lost. |
+| D41 | Log rules | `seq` must strictly increase per (job, task). Re-sending the same seq with identical content is a no-op; different content gets 409. Appends after the task is terminal are rejected, because the runner flushes before its final PUT. Logs live until their job is deleted. |
+| D42 | Packaging (amends D12) | v1 builds one **fat binary** with no server/runner cargo features. **No fake server crate.** Plan 04 writes most of the CLI against the plan 02 client and saves integration testing until plan 03 lands. Unit and snapshot tests of the output formatting can start right away. |
+| D43 | Piped output | When nothing explicit is set (`-o`, env or config) and stdout isn't a TTY, `pretty` downgrades to `raw`. |
+| D44 | Small defaults (all accepted) | (1) Runner DELETE returns 409 while the runner owns active jobs. (2) Deleting a job is rejected while a non-terminal job depends on it. (3) A job needs at least one task. (4) No idempotency keys in v1. (5) Lists default to newest first, with `?order=asc`. (6) Migrations auto-run on `serve` (`run_migrations = true`). (7) Work dirs are deleted on success, kept on failure, at most 10. (8) Claims go oldest first with 0–200 ms jitter. (9) A partial GIN index on `payload->'depends_on'` for blocked jobs. (10) An `event_watermark(pruned_through)` table detects when a watcher must resync. (11) `--wait` exit codes: 0 ok, 20 failed, 21 cancelled, 22 skipped. (12) `job create -f` accepts JSON and TOML. (13) Crates live under `crates/`; `rust-toolchain.toml` is pinned to 1.98.0. |
+| D45 | Selector wire shape (fixes the D10 sketch) | `RunnerSelector` is internally tagged with `kind`, and its list variants are struct-like: `{"kind":"all","selectors":[...]}`, `{"kind":"any","selectors":[...]}`, `{"kind":"exact","key":"os","value":"linux"}`. |
+| D47 | Errors & codes | **thiserror + miette everywhere, with globally registered numeric codes**, following metor-fsw-3's `framework_errors!` pattern. A single macro-generated registry in `metor_ci_types::codes` gives every error variant in every crate a stable `MCI-NNNN` code. Ranges: 1xxx validation/domain, 2xxx auth, 3xxx server/db/API transport, 4xxx runner, 5xxx CLI/config/client. Each error enum derives `thiserror::Error` + `miette::Diagnostic` with `#[diagnostic(code(...), help(...))]`, where the code comes from the registry. A test asserts codes are unique and listed in the registry, and retired codes are never reused. `docs/errors.md` is generated from the registry. API errors on the wire: `{"code":"MCI-1004","name":"task_cycle","message":"...","details":{...}}`. The HTTP status is a property of each registry entry. The client rebuilds the same diagnostic, so the CLI shows identical codes for local and server-side errors. |
+| D48 | Duplicate runner guard | At startup, if the runner's `last_seen` is recent, wait 2×`heartbeat_secs`. If `last_seen` moved forward, exit with an error. `--takeover` skips the wait. |
+| D49 | Ctrl-C while following | Detach: stop following, exit 130, and leave the job running. `--cancel-on-interrupt` opts in to cancelling. |
+| D50 | Watch stalls | Accept xid-horizon stalls caused by long transactions elsewhere. Surface them in `/healthz` and logs, and document `idle_in_transaction_session_timeout`. |
+| D51 | Cancel forms (clarifies D18/D46) | A user cancels an **unclaimed** job (`blocked`/`pending`) by PUTting `cancelled`, and a **claimed/running** job by PUTting `cancelling` with the job's current `runner_id`. The client helper `jobs().cancel()` picks the right form, retrying on conflict. |
+| D46 | Cancelling | `Cancelling { runner_id: RunnerId, requested_at }`. `runner_id` is not optional, because only claimed/running jobs can enter `cancelling`. |
+
+## Canonical type sketches
+
+> **Note:** the sketches below are the round-1 shapes. Decisions D25–D46 amend them: the selector shape (D45), `Cancelling` (D46), `JobFailure.runner_error` (D27), the `derived` block on the envelope (D36), and the extra event columns (D25, D26). Plan 01 holds the authoritative definitions.
+
+These sketches are deliberately rough. Plan 01 settles the exact serde attributes. The
+wire JSON uses snake_case, and enums are internally tagged with `"state"` or `"kind"`.
+
+```rust
+// ---------- IDs ----------
+// All IDs come from objects.id (bigint identity, a single global sequence).
+// The typed newtypes are #[serde(transparent)] and appear as JSON numbers.
+pub struct JobId(i64);
+pub struct RunnerId(i64);
+pub struct TaskKey(String);       // validated as [a-z0-9_-]{1,64}
+
+pub enum ObjectType { Job, Runner, Webhook /*reserved*/, Queue /*reserved*/ }
+
+// ---------- Object envelope ----------
+// Columns hold the metadata and the payload holds T. On the wire they are flattened:
+// { "id": 42, "name": "ci", "version": 1031, "created_at": ..., "updated_at": ..., ...T }
+pub struct Object<T> { id, name: String, version: i64, created_at, updated_at, #[flatten] spec: T }
+
+// ---------- Job ----------
+pub struct Job {
+    tasks: Vec<Task>,
+    state: JobState,
+    depends_on: Vec<JobId>,
+    parent: Option<JobId>,
+    queue: Option<QueueId>,          // reserved; must be None for now
+    runner_selector: RunnerSelector, // default All([])
+    allow_failure: bool,             // default false
+}
+
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum JobState {
+    Blocked,                                   // waiting on depends_on
+    Pending,                                   // claimable
+    Claimed    { runner_id: RunnerId, claimed_at },
+    Running    { runner_id: RunnerId, started_at },
+    Cancelling { runner_id: Option<RunnerId>, requested_at },
+    Succeeded  { finished_at },
+    Failed     { reason: JobFailure, finished_at },   // task_failed | runner_lost
+    Cancelled  { finished_at },
+    Skipped    { finished_at },                       // a dependency failed or was cancelled
+}
+
+// ---------- Task ----------
+pub struct Task {
+    id: TaskKey,
+    name: Option<String>,            // display; defaults to id
+    env_vars: BTreeMap<String, String>,
+    cmds: Vec<String>,
+    depends_on: Vec<TaskKey>,
+    timeout_secs: Option<u64>,
+    allow_failure: bool,
+    state: TaskState,
+}
+
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum TaskState {
+    Pending,
+    Running   { started_at },
+    Succeeded { finished_at, artifacts: Vec<serde_json::Value> },
+    Failed    { reason: TaskFailure, finished_at, artifacts: Vec<serde_json::Value> },
+              // TaskFailure: exit_code{code} | signal{signal} | timeout | runner_lost | runner_error{message}
+    Cancelled { finished_at },
+    Skipped   { finished_at },
+}
+
+// ---------- Runner ----------
+pub struct Runner {
+    metadata: BTreeMap<String, serde_json::Value>, // well-known: os, arch, core_count, memory, tags
+    last_seen: DateTime<Utc>,
+    // online/offline is derived from last_seen against the server's stale threshold
+}
+
+pub enum RunnerSelector {
+    Exact    { key: String, value: serde_json::Value },
+    Contains { key: String, value: serde_json::Value },
+    Any(Vec<RunnerSelector>),
+    All(Vec<RunnerSelector>),
+}
+
+// ---------- Events ----------
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Event<T> {
+    Create { seq: i64, object: Object<T> },
+    Update { seq: i64, object: Object<T> },
+    Delete { seq: i64, id: i64 },
+}
+```
+
+### Job transition table (who may do what)
+
+"Server" means the transition happens only as a side effect inside a transaction. A client
+PUT that tries it is rejected with 422.
+
+| From | To | Actor |
+|------|----|-------|
+| (create) | `blocked` if any `depends_on` isn't terminal-success, otherwise `pending` (`skipped` if a dependency already failed) | server (the client must create with state `pending` or omit it) |
+| `blocked` | `pending` / `skipped` | server, when dependencies finish |
+| `pending` | `claimed{runner_id = caller}` | runner, with If-Match |
+| `claimed` | `running` | owning runner |
+| `blocked`/`pending` | `cancelled` | user (admin or job role) |
+| `claimed`/`running` | `cancelling` | user |
+| `running`/`cancelling` | `succeeded`/`failed`/`cancelled` | server, derived when all tasks are terminal |
+| `claimed`/`running`/`cancelling` | `failed{runner_lost}` | server reaper |
+
+**Task transitions** (only by the runner that owns the job): `pending→running` (allowed only
+once every dependency is succeeded or allow-failed); `running→succeeded|failed|cancelled`;
+`pending→cancelled` when the job is cancelling. `pending→skipped` happens only on the
+server, as part of the cascade.
+
+## Storage sketch
+
+```sql
+CREATE SEQUENCE metor_version_seq;
+CREATE TYPE object_type AS ENUM ('job', 'runner', 'webhook', 'queue');
+CREATE TABLE objects (
+  id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  type       object_type NOT NULL,
+  name       text NOT NULL,
+  version    bigint NOT NULL DEFAULT nextval('metor_version_seq'),
+  payload    jsonb NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX objects_type_name_uniq ON objects (type, name) WHERE type <> 'job';
+CREATE INDEX objects_job_state ON objects ((payload->'state'->>'state')) WHERE type = 'job';
+
+CREATE TABLE events (
+  seq         bigint PRIMARY KEY,            -- the same value as the object's new version
+  object_type object_type NOT NULL,
+  object_id   bigint NOT NULL,
+  op          text NOT NULL,                 -- create | update | delete
+  payload     jsonb,                         -- the full Object<T> after the change; null on delete
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE log_chunks (
+  job_id     bigint NOT NULL,
+  task_key   text NOT NULL,
+  seq        integer NOT NULL,               -- assigned by the runner, monotonic per (job, task)
+  stream     text NOT NULL,                  -- stdout | stderr | system
+  data       text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (job_id, task_key, seq)
+);
+-- NOTIFY channels: metor_events ('<seq>'), metor_logs ('<job_id>:<task_key>:<seq>')
+```
+
+Deviation from DESIGN.md: the design says every object gets its own NOTIFY channel. This plan
+uses **one `metor_events` channel carrying the seq**. The API server fans events out to
+watchers in memory, filtering by type, id and query. Postgres sees one listener connection
+instead of one per watched object.
+
+## API surface sketch (`/api/v1`)
+
+```
+GET    /{type}                    list (filters: ?state= ?parent= ?runner_id= ?name=; ?limit= ?after=<id>)
+POST   /{type}                    create
+GET    /{type}/{id}               get (Runner also accepts a name in place of the id)
+PUT    /{type}/{id}               full replace + validation; If-Match: <version>
+DELETE /{type}/{id}               delete (jobs: terminal states only)
+GET    /{type}/watch              WebSocket; ?since=<seq> plus the same filters as list
+GET    /{type}/{id}/watch         WebSocket for one object
+POST   /jobs/{id}/tasks/{key}/logs        append chunks (owning runner only)
+GET    /jobs/{id}/tasks/{key}/logs        read (?after=<seq>)
+GET    /jobs/{id}/tasks/{key}/logs/watch  WebSocket tail
+```
+`{type}` is `jobs` or `runners` for now. Auth is `Authorization: Bearer <base64 biscuit>`.
+Errors are returned as `{ "code": "...", "message": "...", "details": ... }`.
+
+## Config sketch (one TOML file, one block per role)
+
+```toml
+[server]
+listen = "0.0.0.0:8420"
+database_url = "postgres://..."
+root_public_key_path = "/etc/metor-ci/root.pub"   # the server only verifies; minting happens in the CLI (D52)
+runner_stale_after_secs = 60
+event_retention_hours = 72
+
+[runner]
+api_url = "http://ci:8420"
+token_path = "/etc/metor-ci/runner.token"
+name = "gpu-box-1"
+work_dir = "/var/lib/metor-ci/work"
+max_concurrent_jobs = 2
+heartbeat_secs = 10
+[runner.metadata]
+tags = ["gpu", "x86"]
+
+[cli]
+api_url = "http://ci:8420"
+token_path = "~/.config/metor-ci/token"
+output = "pretty"
+```
+Config is looked up in this order: `--config`, then `$METOR_CI_CONFIG`, then `$XDG_CONFIG_HOME/metor-ci/config.toml`.
+Env vars override individual fields (`METOR_CI_API_URL`, `METOR_CI_TOKEN`), which is how
+tasks running inside a job reach the API.
+
+## Review amendments (cross-plan consistency pass)
+
+| ID | Amends | Decision |
+|----|--------|----------|
+| D52 | D25 | The literal per-event `xid < xmin` rule isn't sufficient on its own. **Each write transaction calls `pg_current_xact_id()` before an explicit `nextval`, inside one `commit()` path** (plan 03 §4). No write path may rely on `DEFAULT nextval`. The hub advances a horizon from (seq, xid) pairs, as described in plan 03 §7. Plan 01's SQL follows plan 03. |
+| D53 | D47 | Registry strings can't go into `#[diagnostic(code(...))]` directly. Every error enum uses plan 01's **`coded_diagnostic!`** macro instead of `derive(Diagnostic)`. The allocation table below is authoritative. |
+| D54 | D44(9) | The GIN index on `payload->'depends_on'` covers **all non-terminal jobs**, because the delete check (D44(2)) needs it too. Queries repeat plan 01's index predicate verbatim. |
+| D55 | D36 | The `/info` field is `now`, not `server_time`. |
+| D56 | config | The server needs only `root_public_key_path`. It never mints, because job tokens are attenuated by runners and other tokens are minted by the CLI. |
+| D57 | D30 | Deleting a runner is **admin-only**. |
+| D58 | API | A PUT that changes nothing after stamping is a **no-op**: it returns the current object with no version bump and no event. |
+| D59 | create | Job `name` defaults to the constant `"job"` (names are display-only, D19). When a job token creates a job, the server fills `parent` **before** validation. At most 500 tasks per job. |
+| D60 | names | `watch` is a reserved name for runners (and other addressable types). |
+
+The type sketches and the transition table near the top of this file are superseded by D25–D60 wherever they conflict. That includes If-Match (now D33), the "job role" (now D30) and the cancel forms (now D51).
+
+## Error code allocation (authoritative; plan 01 §3 holds the registry)
+
+| Code(s) | Name | HTTP | Owner |
+|---|---|---|---|
+| 0 | unknown | 500 | 01 |
+| 1001–1020, 1100–1108 | as in plan 01 §3 (create validation, transitions) | 422 (1106–1108: 403) | 01 |
+| 2001 | unauthenticated | 401 | auth |
+| 2002 | token_expired | 401 | auth |
+| 2003 | token_scope_invalid | 401 | auth |
+| 2004 | forbidden | 403 | auth |
+| 2005 | token_malformed | — | auth |
+| 2006 | key_file_invalid | — | auth |
+| 2007 | mint_invalid | — | auth |
+| 2008 | key_exists | — | auth |
+| 3001 | bad_request | 400 | 02 |
+| 3002 | if_match_mismatch | 400 | 02 |
+| 3003 | filter_not_watchable | 400 | 02 |
+| 3004 | not_found | 404 | 02 |
+| 3005 | version_conflict | 409 | 02 |
+| 3006 | already_exists | 409 | 02 |
+| 3007 | job_not_terminal | 409 | 02 |
+| 3008 | job_has_dependents | 409 | 02 |
+| 3009 | runner_busy | 409 | 02 |
+| 3010 | log_seq_conflict | 409 | 02 |
+| 3011 | log_seq_not_increasing | 400 | 02 |
+| 3012 | task_terminal | 409 | 02 |
+| 3013 | resync_required | 410 | 02 |
+| 3014 | payload_too_large | 413 | 02 |
+| 3015 | precondition_required | 428 | 02 |
+| 3020 | migration_failed | — | 03 |
+| 3021 | bind_failed | — | 03 |
+| 3090 | internal | 500 | 02 |
+| 3091 | unavailable | 503 | 02 |
+| 3095 | db_wrong_object_type | 500 | 01 |
+| 3096 | db_corrupt_payload | 500 | 01 |
+| 3097 | db_bad_event_op | 500 | 01 |
+| 4001 | executor_prepare_failed | — | 05 |
+| 4002 | task_spawn_failed | — | 05 |
+| 4003 | task_wait_failed | — | 05 |
+| 4004 | runner_name_live_elsewhere | — | 05 |
+| 4005 | runner_object_deleted | — | 05 |
+| 4006 | unexpected_transition_rejected | — | 05 |
+| 4007 | work_dir_unusable | — | 05 |
+| 4008 | recovery_failed | — | 05 |
+| 4009 | job_token_mint_failed | — | 05 |
+| 5001–5010 | client_connect, client_timeout, client_http, client_ws_closed, client_unexpected_response, client_decode, client_invalid_url, client_missing_env, client_aborted, client_unknown_code | — | 02 (client) |
+| 5101–5104 | usage, job_file_parse, job_file_format, bad_selector | — | 04 |
+| 5105–5109 | bad_kv, edit_aborted, wait_timeout, interrupted, io | — | 04 |
+| 5201–5205 | config_not_found, config_parse, config_block_missing, token_file_unreadable, config_invalid | — | 04 (used by 03 and 05) |
+
+The numbering is compacted, with no unissued gaps, because `codes.lock` doesn't exist yet. The CLI exit code for 50xx client errors is 6. A job found locally to be non-terminal raises 3007.
