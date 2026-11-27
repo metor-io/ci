@@ -1,15 +1,20 @@
 //! The `metor-ci` binary: server, runner and CLI in one (D42).
+//!
+//! `serve` and `runner start` are daemons that read their own config block and report through
+//! miette; every other command is handed to [`metor_ci_cli`] with the `[cli]` block.
 #![forbid(unsafe_code)]
 
 mod cli;
 
 use std::io::IsTerminal;
+use std::path::Path;
 use std::process::ExitCode;
 
 use clap::Parser;
 use metor_ci_cli::config::{self, CliOnly, ConfigError};
 use metor_ci_cli::{CliError, ColorChoice, Invocation, OutputFormat};
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 
 use cli::{Cli, RunnerCmd, Top};
 
@@ -36,43 +41,46 @@ async fn main() -> ExitCode {
     init_tracing(cli.verbose, daemon);
     match cli.cmd {
         Top::Serve(args) => {
-            let cfg = match config::load::<ServerOnly>(path.as_deref()).and_then(|c| {
-                c.server
-                    .ok_or(ConfigError::BlockMissing { block: "server" })
-            }) {
+            let cfg = match load_block(path.as_deref(), "server", |c: ServerOnly| c.server) {
                 Ok(c) => c,
                 Err(e) => return fail(e.into(), false),
             };
             install_hook(cli.global.color.unwrap_or_default());
-            match metor_ci_server::serve(args, cfg).await {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(report) => {
-                    eprintln!("{report:?}");
-                    ExitCode::FAILURE
-                }
-            }
+            daemon_exit(metor_ci_server::serve(args, cfg).await)
         }
         Top::Runner(RunnerCmd::Start(args)) => {
-            let cfg = match config::load::<RunnerOnly>(path.as_deref()).and_then(|c| {
-                c.runner
-                    .ok_or(ConfigError::BlockMissing { block: "runner" })
-            }) {
+            let cfg = match load_block(path.as_deref(), "runner", |c: RunnerOnly| c.runner) {
                 Ok(c) => c,
                 Err(e) => return fail(e.into(), false),
             };
             install_hook(cli.global.color.unwrap_or_default());
-            match metor_ci_runner::start(args, cfg).await {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(report) => {
-                    eprintln!("{report:?}");
-                    ExitCode::FAILURE
-                }
-            }
+            daemon_exit(metor_ci_runner::start(args, cfg).await)
         }
         Top::Runner(RunnerCmd::Manage(c)) => {
             cli_main(Invocation::Runner(c), cli.global, path).await
         }
         Top::Cli(c) => cli_main(Invocation::Cmd(c), cli.global, path).await,
+    }
+}
+
+/// Loads the config file and picks one required block out of it.
+fn load_block<F: DeserializeOwned + Default, T>(
+    path: Option<&Path>,
+    block: &'static str,
+    pick: impl FnOnce(F) -> Option<T>,
+) -> Result<T, ConfigError> {
+    let file: F = config::load(path)?;
+    pick(file).ok_or(ConfigError::BlockMissing { block })
+}
+
+/// A daemon's exit: its report goes to stderr as miette renders it.
+fn daemon_exit(result: Result<(), miette::Report>) -> ExitCode {
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(report) => {
+            eprintln!("{report:?}");
+            ExitCode::FAILURE
+        }
     }
 }
 
@@ -112,12 +120,7 @@ fn init_tracing(verbose: u8, daemon: bool) {
 
 /// The miette graphical handler, honoring `--color` and `NO_COLOR`.
 fn install_hook(choice: ColorChoice) {
-    let no_color = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
-    let color = match choice {
-        ColorChoice::Always => true,
-        ColorChoice::Never => false,
-        ColorChoice::Auto => !no_color && std::io::stderr().is_terminal(),
-    };
+    let color = choice.enabled(std::io::stderr().is_terminal());
     let _ = miette::set_hook(Box::new(move |_| {
         Box::new(miette::MietteHandlerOpts::new().color(color).build())
     }));
