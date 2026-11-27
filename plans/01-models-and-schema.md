@@ -626,8 +626,9 @@ CREATE TABLE log_chunks (
 `prev_state`.
 
 **Visibility (D25/D52)** uses **horizon pairs**, not a per-event `xid < xmin` test. The hub
-samples `M = pg_sequence_last_value(seq)`, then `X = pg_snapshot_xmax(current snapshot)`. Once a
-later snapshot has `xmin ≥ X`, every seq ≤ M is final (plan 03 §7.1). This is sound only because
+samples `M = pg_sequence_last_value(seq)`, then assigns a fresh xid `X = pg_current_xact_id()` in a
+separate autocommit probe (not `pg_snapshot_xmax`, which is only latest-completed + 1 and can
+equal a still-open writer's xid). Once a snapshot has `xmin ≥ X`, every seq ≤ M is final (plan 03 §7.1). This is sound only because
 every writer takes its xid before its first `nextval` (§5.3). `events.xid` serves diagnostics
 (finding the backends that block the horizon).
 

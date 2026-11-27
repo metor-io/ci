@@ -301,6 +301,7 @@ tasks running inside a job reach the API.
 | D58 | API | A PUT that changes nothing after stamping is a **no-op**: it returns the current object with no version bump and no event. |
 | D59 | create | Job `name` defaults to the constant `"job"` (names are display-only, D19). When a job token creates a job, the server fills `parent` **before** validation. At most 500 tasks per job. |
 | D60 | names | `watch` is a reserved name for runners (and other addressable types). |
+| D61 | D52 | The horizon probe uses a **freshly assigned xid** (`pg_current_xact_id()` in its own autocommit statement), not `pg_snapshot_xmax`. xmax is latest-completed + 1, so it can equal a still-open writer's xid. Verified against Postgres 17: with writer 1722 open, the snapshot read `1722:1722:`. Plan 03 §7.1 has the corrected algorithm. |
 
 The type sketches and the transition table near the top of this file are superseded by D25–D60 wherever they conflict. That includes If-Match (now D33), the "job role" (now D30) and the cancel forms (now D51).
 

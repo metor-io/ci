@@ -9,3 +9,15 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+metor-ci-types.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+sqlx.workspace = true
+sea-orm.workspace = true
+sea-orm-migration.workspace = true
+
+[dev-dependencies]
+chrono.workspace = true
+sqlx = { workspace = true, features = ["migrate"] }
+tokio = { workspace = true, features = ["time"] }

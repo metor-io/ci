@@ -298,30 +298,39 @@ received 105 must not later be handed 104. Testing each visible event's own `xid
 **not enough** (D52): T2 can have the *older* xid, so 105 passes the test while 104 is
 still in flight and invisible.
 
-**Horizon pairs.** The hub samples `(M, X)` with two consecutive statements:
+**Horizon pairs.** The hub samples `(M, X)` with two consecutive autocommit statements:
 ```sql
 -- sql::HORIZON_SEQ  (statement A)
 SELECT coalesce(pg_sequence_last_value('metor_version_seq'), 0) AS m;
--- sql::HORIZON_SNAP (statement B, strictly after A)
-SELECT pg_snapshot_xmin(s)::text::bigint AS xmin, pg_snapshot_xmax(s)::text::bigint AS xmax FROM pg_current_snapshot() s;
+-- sql::HORIZON_PROBE (statement B, strictly after A, in its own transaction)
+SELECT pg_current_xact_id()::text::bigint AS x,
+       pg_snapshot_xmin(pg_current_snapshot())::text::bigint AS xmin;
 ```
-Any transaction that took a seq ≤ M already had its xid before that nextval (§4.2), and so
-before statement B's snapshot. Its xid is therefore **< X = xmax(B)**. As soon as some later
-(or the same) snapshot has `xmin ≥ X`, every such transaction has finished, and **every seq ≤
-M is final**: committed and visible, or never to appear. So `safe_seq = M`.
+Any transaction that took a seq ≤ M already had its xid before that nextval (§4.2), so before
+statement B assigned its own xid. Its xid is therefore **< X**, B's freshly assigned xid. As
+soon as some snapshot has `xmin ≥ X`, every such transaction has finished, and **every seq ≤ M
+is final**: committed and visible, or never to appear. So `safe_seq = M`.
+
+**Why not `pg_snapshot_xmax`** (found while implementing plan 01's `db_horizon_pair`):
+Postgres computes a snapshot's xmax as *latest completed xid + 1*, not as the next xid to be
+assigned. A writer holding the newest xid sits at exactly xmax and doesn't appear in `xip`, so
+a snapshot `996:996:` with writer 996 still open would wrongly release its seq. Assigning a real
+xid in the probe gives a true upper bound. It costs one xid per probe, which is negligible with
+64-bit xids at probe rates of a few per second.
 
 ```rust
 struct Horizon { pending: VecDeque<(i64 /*M*/, u64 /*X*/)>, safe_seq: i64 }
 async fn advance(&mut self, conn) -> Result<i64> {
-    let m = query(HORIZON_SEQ); let (xmin, xmax) = query(HORIZON_SNAP);
-    if self.pending.back().map_or(true, |&(pm, _)| m > pm) { self.pending.push_back((m, xmax)); }
+    let m = query(HORIZON_SEQ); let (x, xmin) = query(HORIZON_PROBE);
+    if self.pending.back().map_or(true, |&(pm, _)| m > pm) { self.pending.push_back((m, x)); }
     while let Some(&(pm, px)) = self.pending.front() { if xmin >= px { self.safe_seq = pm; self.pending.pop_front(); } else { break } }
     Ok(self.safe_seq)
 }
 ```
-When nothing is in flight, `xmin == xmax` and the new pair is released at once, so delivery
-latency is one probe. Under load, delivery waits until every transaction that was in flight
-at sample time has ended. Server transactions last milliseconds.
+B's snapshot is taken at statement start, before B's own xid exists. So when nothing is in
+flight, `xmin == X` and the new pair is released at once: delivery latency is one probe. Under
+load, delivery waits until every transaction that was in flight at sample time has ended.
+Server transactions last milliseconds.
 
 The held-back buffer is `BTreeMap<i64, Arc<EventRecord>>`. It holds visible events with
 `seq > safe_seq`, fetched early so they are not fetched twice. Events go from the buffer to
