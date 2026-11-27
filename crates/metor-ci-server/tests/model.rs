@@ -692,3 +692,37 @@ async fn db_list_root_and_depends_on(pool: PgPool) {
     };
     assert_eq!(list(both).await, [b.id]);
 }
+
+/// The `depends_on` filter can use the full GIN index, so finished dependents are indexed too.
+#[sqlx::test(migrations = false)]
+async fn db_depends_on_filter_uses_full_index(pool: PgPool) {
+    use metor_ci_types::api::JobFilter;
+    use sea_orm::{DbBackend, QueryTrait};
+
+    db(pool.clone()).await;
+    let f = JobFilter {
+        depends_on: Some(JobId(7)),
+        ..Default::default()
+    };
+    let query = model::list::job_query(&f)
+        .build(DbBackend::Postgres)
+        .to_string();
+    let mut tx = pool.begin().await.unwrap();
+    // Enough finished jobs, each with its own dependency, that the GIN index is the selective
+    // choice once analyzed.
+    for stmt in [
+        "INSERT INTO objects (type, name, version, payload) \
+         SELECT 'job', 'j', g, jsonb_build_object('depends_on', jsonb_build_array(g), \
+         'state', jsonb_build_object('state', 'succeeded')) FROM generate_series(1, 5000) g",
+        "ANALYZE objects",
+        "SET LOCAL enable_seqscan = off",
+    ] {
+        sqlx::query(stmt).execute(&mut *tx).await.unwrap();
+    }
+    let plan: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("EXPLAIN {query}")))
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+    let plan = plan.join("\n");
+    assert!(plan.contains("objects_job_depends_on_all"), "{plan}");
+}
