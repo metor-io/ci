@@ -1,3 +1,5 @@
+//! Runner registration, heartbeat and removal (plan 03 §5).
+
 use metor_ci_types::api::{ApiError, CreateRunner, Put, Ref};
 use metor_ci_types::codes::Code;
 use metor_ci_types::stamp::{stamp_runner_create, stamp_runner_update};
@@ -8,11 +10,10 @@ use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter};
 use serde_json::json;
 
 use super::ids;
-use crate::db::convert::{prev_state_of, spec_to_payload, to_object};
 use crate::db::entities::{DbObjectType, objects};
 use crate::db::sql;
-use crate::db::tx::{MutationTx, Result, Staged};
-use crate::error::ServerError;
+use crate::db::tx::MutationTx;
+use crate::error::{Result, ServerError};
 
 /// `POST /runners`: registration. 409 `already_exists` with the id if the name is taken (D34).
 pub async fn create(
@@ -29,13 +30,10 @@ pub async fn create(
         return Err(already_exists(&req.name, Some(existing.id)));
     }
     stamp_runner_create(&mut runner, tx.now);
-    let i = tx.stage(Staged::Insert {
-        ty: ObjectType::Runner,
-        name: req.name.clone(),
-        payload: spec_to_payload(&runner)?,
-    });
+    let i = tx.stage_insert(req.name.clone(), &runner)?;
     match tx.commit().await {
         Ok(out) => out.object(i),
+        // A concurrent registration won the unique index race.
         Err(e) if e.is_unique_violation() => Err(already_exists(&req.name, None)),
         Err(e) => Err(e),
     }
@@ -68,22 +66,14 @@ pub async fn update(
         .lock_one(id.0, ObjectType::Runner, LockType::NoKeyUpdate)
         .await?;
     MutationTx::check_version::<Runner>(&row, expected)?;
-    let old: Object<Runner> = to_object(row)?;
+    let old = Object::<Runner>::try_from(row)?;
     let name = put.name.unwrap_or_else(|| old.name.clone());
     let mut new = put.spec;
     stamp_runner_update(&old, &mut new, actor, tx.now);
     let i = match validate_runner_update(&old, &name, &new, actor)? {
         RunnerUpdate::NoOp => return Ok(old),
-        RunnerUpdate::Touch => tx.stage(Staged::Touch {
-            id: id.0,
-            last_seen: new.last_seen,
-        }),
-        RunnerUpdate::Change => tx.stage(Staged::Update {
-            id: id.0,
-            name,
-            payload: spec_to_payload(&new)?,
-            prev_state: Some(prev_state_of(&old.spec)?),
-        }),
+        RunnerUpdate::Touch => tx.stage_touch(id.0, new.last_seen),
+        RunnerUpdate::Change => tx.stage_update(&old, name, &new)?,
     };
     tx.commit().await?.object(i)
 }
@@ -105,17 +95,12 @@ pub async fn delete(mut tx: MutationTx, r: &Ref<Runner>, expected: Option<i64>) 
                 .into(),
         );
     }
-    let old: Object<Runner> = to_object(row)?;
-    tx.stage(Staged::Delete {
-        id: id.0,
-        ty: ObjectType::Runner,
-        prev_state: Some(prev_state_of(&old.spec)?),
-    });
+    tx.stage_delete(&Object::<Runner>::try_from(row)?)?;
     tx.commit().await?;
     Ok(())
 }
 
-/// Looks up a runner by id or name.
+/// The runner's row, by id or name.
 pub async fn find(conn: &impl ConnectionTrait, r: &Ref<Runner>) -> Result<Option<objects::Model>> {
     let q = objects::Entity::find().filter(objects::Column::Type.eq(DbObjectType::Runner));
     let q = match r {
@@ -125,14 +110,15 @@ pub async fn find(conn: &impl ConnectionTrait, r: &Ref<Runner>) -> Result<Option
     Ok(q.one(conn).await?)
 }
 
+/// The runner `r`; 404 if there is none.
 pub async fn get(conn: &impl ConnectionTrait, r: &Ref<Runner>) -> Result<Object<Runner>> {
     let row = find(conn, r)
         .await?
         .ok_or_else(|| ServerError::not_found(format!("runner {r}")))?;
-    Ok(to_object(row)?)
+    Ok(Object::try_from(row)?)
 }
 
-/// The id behind a ref; 404 if unknown.
+/// The id behind `r`; 404 if unknown.
 pub async fn resolve(conn: &impl ConnectionTrait, r: &Ref<Runner>) -> Result<RunnerId> {
     match r {
         Ref::Id(id) => Ok(*id),

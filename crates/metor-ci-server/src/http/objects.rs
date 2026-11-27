@@ -19,11 +19,9 @@ use serde::Deserialize;
 use super::{ApiJson, ApiQuery};
 use crate::auth::{Authed, Target};
 use crate::db::tx::with_retry;
-use crate::error::ServerError;
+use crate::error::{Result, ServerError};
 use crate::model;
 use crate::state::AppState;
-
-type Result<T, E = ServerError> = std::result::Result<T, E>;
 
 #[derive(Deserialize, Default)]
 pub struct DeleteParams {

@@ -25,12 +25,10 @@ use super::ApiQuery;
 use super::watch::pump;
 use crate::auth::{Authed, Target};
 use crate::db::sql;
-use crate::error::ServerError;
+use crate::error::{Result, ServerError};
 use crate::hub::{Out, Subscription, WatchFilter};
 use crate::model;
 use crate::state::AppState;
-
-type Result<T, E = ServerError> = std::result::Result<T, E>;
 
 const TAIL_PAGE: i64 = 1000;
 

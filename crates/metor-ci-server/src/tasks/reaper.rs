@@ -14,7 +14,8 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use crate::db::sql;
-use crate::db::tx::{Result, with_retry};
+use crate::db::tx::with_retry;
+use crate::error::Result;
 use crate::model;
 use crate::state::AppState;
 

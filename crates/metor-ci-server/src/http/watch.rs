@@ -14,12 +14,10 @@ use tokio_util::sync::CancellationToken;
 
 use super::ApiQuery;
 use crate::auth::{Authed, Target};
-use crate::error::ServerError;
+use crate::error::{Result, ServerError};
 use crate::hub::{Out, Subscription, WatchFilter};
 use crate::model;
 use crate::state::AppState;
-
-type Result<T, E = ServerError> = std::result::Result<T, E>;
 
 const MAX_CLIENT_MESSAGE: usize = 64 << 10;
 const PING_EVERY: Duration = Duration::from_secs(30);

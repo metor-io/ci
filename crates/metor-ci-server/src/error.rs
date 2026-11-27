@@ -1,12 +1,18 @@
+//! The server's error type and its mapping to coded HTTP responses.
+
+use std::borrow::Cow;
+
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use metor_ci_types::api::ApiError;
 use metor_ci_types::codes::{Code, Coded};
-use metor_ci_types::{ValidationError, coded_diagnostic};
+use metor_ci_types::{DeriveCtx, Object, Spec, ValidationError, coded_diagnostic};
 use sea_orm::DbErr;
 
 use crate::db::convert::ConvertError;
+
+pub type Result<T, E = ServerError> = std::result::Result<T, E>;
 
 /// Every error the server produces. Its code comes from the registry (D47).
 #[derive(Debug, thiserror::Error)]
@@ -20,9 +26,10 @@ pub enum ServerError {
     Convert(#[from] ConvertError),
     #[error(transparent)]
     Auth(#[from] metor_ci_auth::AuthError),
-    /// A database error; classified by SQLSTATE.
+    /// A SeaORM error; classified by SQLSTATE.
     #[error("database error: {0}")]
     Db(#[from] DbErr),
+    /// A raw sqlx error; classified by SQLSTATE.
     #[error("database error: {0}")]
     Sqlx(#[from] sqlx::Error),
     #[error("invalid config: {0}")]
@@ -39,10 +46,12 @@ pub enum ServerError {
 coded_diagnostic!(ServerError, |e| e.code());
 
 impl ServerError {
+    /// A wire error with `code` and `message` and no details.
     pub fn api(code: Code, message: impl Into<String>) -> Self {
         Self::Api(ApiError::new(code, message))
     }
 
+    /// 404 `not_found` for `what`, e.g. `job 7`.
     pub fn not_found(what: impl std::fmt::Display) -> Self {
         Self::api(Code::NotFound, format!("{what} not found"))
     }
@@ -53,39 +62,57 @@ impl ServerError {
             Self::Validation(e) => e.code(),
             Self::Convert(e) => e.code(),
             Self::Auth(e) => Coded::code(e),
-            Self::Db(e) => db_code(sqlstate(e).as_deref()),
-            Self::Sqlx(e) => db_code(sqlx_state(e).as_deref()),
+            Self::Db(_) | Self::Sqlx(_) => match self.sqlstate().as_deref() {
+                Some("23505") => Code::AlreadyExists,
+                Some("40P01" | "40001" | "55P03" | "57P01" | "08006" | "08001") => {
+                    Code::Unavailable
+                }
+                _ => Code::Internal,
+            },
             Self::Config(_) => Code::ConfigInvalid,
             Self::Migration(_) => Code::MigrationFailed,
             Self::Bind { .. } => Code::BindFailed,
         }
     }
 
-    /// Serialization failures and deadlocks: the whole transaction can be retried.
+    /// Serialization failures, deadlocks and lock timeouts: the whole transaction can be retried.
     pub fn is_retryable(&self) -> bool {
-        let state = match self {
-            Self::Db(e) => sqlstate(e),
-            Self::Sqlx(e) => sqlx_state(e),
-            _ => None,
-        };
-        matches!(state.as_deref(), Some("40P01" | "40001" | "55P03"))
+        matches!(
+            self.sqlstate().as_deref(),
+            Some("40P01" | "40001" | "55P03")
+        )
     }
 
-    /// Unique-constraint violation (`23505`).
+    /// A unique-constraint violation (`23505`).
     pub fn is_unique_violation(&self) -> bool {
-        matches!(self, Self::Db(e) if sqlstate(e).as_deref() == Some("23505"))
+        matches!(self, Self::Db(_)) && self.sqlstate().as_deref() == Some("23505")
     }
 
-    /// Fills `derived` on the `current` object of a `version_conflict` (D36), which is raised where
-    /// the derive inputs aren't available.
-    pub fn with_derived_current<T: metor_ci_types::Spec>(
-        self,
-        ctx: &metor_ci_types::DeriveCtx,
-    ) -> Self {
+    /// The SQLSTATE of a database error, if any.
+    fn sqlstate(&self) -> Option<Cow<'_, str>> {
+        use sea_orm::RuntimeErr;
+        let sqlx: &sqlx::Error = match self {
+            Self::Db(
+                DbErr::Exec(RuntimeErr::SqlxError(e))
+                | DbErr::Query(RuntimeErr::SqlxError(e))
+                | DbErr::Conn(RuntimeErr::SqlxError(e)),
+            ) => e,
+            Self::Sqlx(e) => e,
+            _ => return None,
+        };
+        match sqlx {
+            sqlx::Error::Database(d) => d.code(),
+            _ => None,
+        }
+    }
+
+    /// Fills `derived` on the `current` object of a `version_conflict` (D36), which is raised
+    /// where the derive inputs aren't available.
+    pub fn with_derived_current<T: Spec>(self, ctx: &DeriveCtx) -> Self {
         match self {
             Self::Api(mut e) if e.code == Code::VersionConflict => {
                 if let Some(cur) = e.details.get("current").cloned()
-                    && let Ok(obj) = serde_json::from_value::<metor_ci_types::Object<T>>(cur)
+                    && let Ok(obj) = serde_json::from_value::<Object<T>>(cur)
                     && let Ok(v) = serde_json::to_value(obj.with_derived(ctx))
                 {
                     e.details["current"] = v;
@@ -96,6 +123,7 @@ impl ServerError {
         }
     }
 
+    /// The wire form. Errors with a 5xx code are reported as a bare `internal error`.
     fn to_api(&self) -> ApiError {
         match self {
             Self::Api(e) => e.clone(),
@@ -109,32 +137,6 @@ impl ServerError {
                 }
             }
         }
-    }
-}
-
-fn db_code(state: Option<&str>) -> Code {
-    match state {
-        Some("23505") => Code::AlreadyExists,
-        Some("40P01" | "40001" | "55P03" | "57P01" | "08006" | "08001") => Code::Unavailable,
-        _ => Code::Internal,
-    }
-}
-
-fn sqlx_state(e: &sqlx::Error) -> Option<String> {
-    match e {
-        sqlx::Error::Database(d) => d.code().map(|c| c.into_owned()),
-        _ => None,
-    }
-}
-
-/// The SQLSTATE of a database error, if any.
-pub fn sqlstate(e: &DbErr) -> Option<String> {
-    use sea_orm::RuntimeErr;
-    match e {
-        DbErr::Exec(RuntimeErr::SqlxError(s))
-        | DbErr::Query(RuntimeErr::SqlxError(s))
-        | DbErr::Conn(RuntimeErr::SqlxError(s)) => sqlx_state(s),
-        _ => None,
     }
 }
 

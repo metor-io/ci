@@ -3,16 +3,14 @@
 use std::collections::BTreeSet;
 
 use metor_ci_types::derive::{DepOutcome, Readiness};
-use metor_ci_types::{Job, JobId, JobState, Object, ObjectType};
-use sea_orm::EntityTrait;
+use metor_ci_types::{Job, JobId, JobState, Object};
 use sea_orm::sea_query::LockType;
 
-use super::ids;
 use super::job::stage_job_update;
-use crate::db::convert::to_object;
-use crate::db::entities::objects;
+use super::{find, ids};
 use crate::db::sql;
-use crate::db::tx::{MutationTx, Result};
+use crate::db::tx::MutationTx;
+use crate::error::Result;
 
 const CLOSURE_CAP: i64 = 10_000;
 
@@ -52,7 +50,7 @@ pub async fn propagate(tx: &mut MutationTx, finished: JobId) -> Result<()> {
         rows.sort_by_key(|r| r.id);
     }
     for row in rows {
-        let old: Object<Job> = to_object(row)?;
+        let old = Object::<Job>::try_from(row)?;
         if old.spec.state != JobState::Blocked {
             continue;
         }
@@ -73,9 +71,5 @@ async fn dep_spec(tx: &MutationTx, id: JobId) -> Result<Option<Job>> {
     if let Some(o) = tx.overlay.get(&id.0) {
         return Ok(Some(o.spec.clone()));
     }
-    let row = objects::Entity::find_by_id(id.0).one(tx.conn()).await?;
-    Ok(match row {
-        Some(r) if ObjectType::from(r.r#type) == ObjectType::Job => Some(to_object::<Job>(r)?.spec),
-        _ => None,
-    })
+    Ok(find::<Job>(tx.conn(), id.0).await?.map(|o| o.spec))
 }

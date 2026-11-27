@@ -27,7 +27,7 @@ pub use logs::LogHub;
 pub use subscribe::Subscription;
 
 use crate::config::ServerConfig;
-use crate::db::convert::{ConvertError, event_from_row};
+use crate::db::convert::ConvertError;
 use crate::db::entities::events;
 use crate::db::sql;
 use crate::error::ServerError;
@@ -72,7 +72,7 @@ impl EventRecord {
 
 fn event_frame(row: &events::Model, ctx: &DeriveCtx) -> Result<Utf8Bytes, ConvertError> {
     fn typed<T: Spec>(row: &events::Model, ctx: &DeriveCtx) -> Result<String, ConvertError> {
-        let event = match event_from_row::<T>(row.clone())? {
+        let event = match Event::<T>::try_from(row.clone())? {
             Event::Create { seq, object } => Event::Create {
                 seq,
                 object: object.with_derived(ctx),
