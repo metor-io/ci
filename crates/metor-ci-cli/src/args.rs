@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use clap::{Args, Subcommand, ValueEnum};
 use metor_ci_types::api::Order;
-use metor_ci_types::{JobId, JobStateKind, LogStream};
+use metor_ci_types::{JobId, JobStateKind, LogStream, UnknownJobState};
 
 /// Top-level CLI commands; the binary flattens these next to `serve` and `runner`.
 #[derive(Subcommand, Debug)]
@@ -152,7 +152,7 @@ pub struct JobListArgs {
 pub struct StateArg(pub Vec<JobStateKind>);
 
 /// The clap value parser for [`StateArg`].
-pub fn parse_state(s: &str) -> Result<StateArg, String> {
+pub fn parse_state(s: &str) -> Result<StateArg, UnknownJobState> {
     use JobStateKind as K;
     Ok(StateArg(match s {
         "active" => vec![
@@ -242,7 +242,7 @@ pub struct JobRunArgs {
     pub no_parent: bool,
     #[command(flatten)]
     pub follow: FollowOpts,
-    /// The main task's command line
+    /// The main task's command line; a single argument is run as a shell line, like -c
     #[arg(last = true)]
     pub command: Vec<String>,
 }

@@ -4,7 +4,7 @@ use std::fmt::Display;
 
 use metor_ci_auth::AuthError;
 use metor_ci_types::api::ApiError;
-use metor_ci_types::{Code, Coded, JobId, ValidationError};
+use metor_ci_types::{Code, Coded, JobId, ObjectType, ValidationError};
 use miette::{Diagnostic, LabeledSpan, NamedSource, SourceSpan};
 
 use crate::config::ConfigError;
@@ -43,9 +43,9 @@ pub enum CliError {
     Io(#[from] std::io::Error),
     #[error("job #{id} is {state}; only finished jobs can be deleted")]
     JobNotTerminal { id: JobId, state: String },
-    /// The followed job disappeared.
-    #[error("job #{0} was deleted")]
-    JobDeleted(JobId),
+    /// A followed or watched object disappeared.
+    #[error("{} #{id} was deleted", kind.as_str())]
+    Deleted { kind: ObjectType, id: i64 },
     /// `job update` lost a version race.
     #[error("job changed since you opened it (v{from} → v{to})")]
     Conflict { from: i64, to: i64 },
@@ -74,7 +74,7 @@ impl Coded for CliError {
             Self::Interrupted(_) => Code::Interrupted,
             Self::Io(_) => Code::Io,
             Self::JobNotTerminal { .. } => Code::JobNotTerminal,
-            Self::JobDeleted(_) => Code::NotFound,
+            Self::Deleted { .. } => Code::NotFound,
             Self::Conflict { .. } => Code::VersionConflict,
             Self::Config(e) => Coded::code(e),
             Self::Client(e) => Coded::code(e),
@@ -98,7 +98,7 @@ impl CliError {
             Self::WaitTimeout(_) => 24,
             Self::Interrupted(_) => 130,
             Self::JobNotTerminal { .. } | Self::Conflict { .. } => 4,
-            Self::JobDeleted(_) => 3,
+            Self::Deleted { .. } => 3,
             Self::Config(ConfigError::TokenUnreadable { .. }) => 5,
             Self::Config(_) => 2,
             Self::Auth(e) => match Coded::code(e).http_status_opt() {
@@ -217,6 +217,13 @@ mod tests {
                     state: "running".into(),
                 },
                 4,
+            ),
+            (
+                CliError::Deleted {
+                    kind: ObjectType::Runner,
+                    id: 3,
+                },
+                3,
             ),
             (api(404, Code::NotFound), 3),
             (api(409, Code::JobHasDependents), 4),

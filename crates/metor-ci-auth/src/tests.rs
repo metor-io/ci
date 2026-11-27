@@ -414,3 +414,13 @@ fn appended_blocks_cannot_widen() {
         Code::Forbidden
     );
 }
+
+#[test]
+fn role_parses_its_datalog_value() {
+    for role in Role::ALL {
+        assert_eq!(role.as_str().parse::<Role>().unwrap(), role);
+    }
+    let e = "job".parse::<Role>().unwrap_err();
+    assert_eq!(e, UnknownRole("job".into()));
+    assert_eq!(e.to_string(), "unknown role \"job\"");
+}

@@ -1,9 +1,10 @@
 //! The top-level clap tree: `serve`, `runner start` and every [`metor_ci_cli`] command, flattened
 //! into one binary (plan 04 §1, D42).
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 
-use clap::{ArgAction, Parser, Subcommand};
+use clap::{ArgAction, CommandFactory, FromArgMatches, Parser, Subcommand};
 
 #[derive(Parser, Debug)]
 #[command(name = "metor-ci", version, about = "Minimal, composable CI")]
@@ -18,6 +19,21 @@ pub struct Cli {
     pub verbose: u8,
     #[command(subcommand)]
     pub cmd: Top,
+}
+
+impl Cli {
+    /// Parses `args` like [`Parser::try_parse_from`], then records which env-backed global
+    /// options came from the environment, which the derive API alone can't report.
+    pub fn try_parse_args<I, T>(args: I) -> Result<Self, clap::Error>
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<OsString> + Clone,
+    {
+        let matches = Self::command().try_get_matches_from(args)?;
+        let mut cli = Self::from_arg_matches(&matches)?;
+        cli.global.record_sources(&matches);
+        Ok(cli)
+    }
 }
 
 #[derive(Subcommand, Debug)]
@@ -48,7 +64,19 @@ mod tests {
     use super::*;
 
     fn parse(args: &str) -> Result<Cli, clap::Error> {
-        Cli::try_parse_from(std::iter::once("metor-ci").chain(args.split_whitespace()))
+        Cli::try_parse_args(std::iter::once("metor-ci").chain(args.split_whitespace()))
+    }
+
+    /// The env case needs `METOR_CI_API_URL` set, which the e2e `config show` test covers.
+    #[test]
+    fn api_url_source_is_recorded() {
+        let cli = parse("job list --api-url http://x:1").unwrap();
+        assert_eq!(cli.global.api_url.unwrap().as_str(), "http://x:1/");
+        assert!(!cli.global.api_url_from_env);
+        let cli = parse("--api-url http://x:1 job list").unwrap();
+        assert!(cli.global.api_url.is_some());
+        assert!(!cli.global.api_url_from_env);
+        assert!(!parse("job list").unwrap().global.api_url_from_env);
     }
 
     fn job(args: &str) -> JobCmd {
@@ -96,7 +124,10 @@ mod tests {
             metor_ci_cli::args::states(&l.state).map(|s| s.len()),
             Some(6)
         );
-        assert!(parse("job list --state bogus").is_err());
+        let e = parse("job list --state bogus").unwrap_err().to_string();
+        assert!(e.contains("unknown job state \"bogus\""), "{e}");
+        let e = parse("job logs 4 --stream out").unwrap_err().to_string();
+        assert!(e.contains("unknown log stream \"out\""), "{e}");
         assert!(parse("job list --limit 3 --all").is_err());
         // Globals work after the subcommand too.
         assert!(parse("job list -o raw --api-url http://x:1").is_ok());

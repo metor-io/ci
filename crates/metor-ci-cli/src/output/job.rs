@@ -3,9 +3,7 @@
 use std::collections::HashMap;
 use std::io::{self, Write};
 
-use metor_ci_types::{
-    Job, JobState, JobStateKind, Object, RunnerId, RunnerSelector, TaskCounts, TaskState,
-};
+use metor_ci_types::{Job, JobState, JobStateKind, Object, RunnerId, RunnerSelector, TaskState};
 
 use super::{Printer, Render, dash, write_table};
 use crate::style::{self, ACCENT, DIM, MUTED};
@@ -35,17 +33,8 @@ fn runner_label(names: &RunnerNames, id: Option<RunnerId>) -> String {
     }
 }
 
-fn counts(job: &Object<Job>) -> TaskCounts {
-    let c = job.derived.task_counts;
-    if c == TaskCounts::default() {
-        job.spec.task_counts()
-    } else {
-        c
-    }
-}
-
 fn task_progress(job: &Object<Job>) -> String {
-    let c = counts(job);
+    let c = job.derived.task_counts;
     let done = c.succeeded + c.failed + c.cancelled + c.skipped;
     format!("{done}/{}", done + c.pending + c.running)
 }

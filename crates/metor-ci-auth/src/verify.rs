@@ -82,7 +82,7 @@ impl VerifiedToken {
         let roles: Vec<(String,)> = authorizer.query("data($r) <- role($r)").map_err(unauth)?;
         let runners: Vec<(String,)> = authorizer.query("data($n) <- runner($n)").map_err(unauth)?;
         let role = match roles.as_slice() {
-            [(r,)] => Role::parse(r).ok_or_else(|| unauth(format!("unknown role {r:?}")))?,
+            [(r,)] => r.parse::<Role>().map_err(unauth)?,
             _ => return Err(unauth("the token must carry exactly one role")),
         };
         let runner_name = match (role, runners.as_slice()) {

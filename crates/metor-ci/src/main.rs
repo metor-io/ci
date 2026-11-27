@@ -10,7 +10,6 @@ use std::io::IsTerminal;
 use std::path::Path;
 use std::process::ExitCode;
 
-use clap::Parser;
 use metor_ci_cli::config::{self, CliOnly, ConfigError};
 use metor_ci_cli::{CliError, ColorChoice, Invocation, OutputFormat};
 use serde::Deserialize;
@@ -32,7 +31,7 @@ struct RunnerOnly {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = Cli::try_parse_args(std::env::args_os()).unwrap_or_else(|e| e.exit());
     let path = match config::locate(cli.config.as_deref()) {
         Ok(p) => p,
         Err(e) => return fail(e.into(), false),

@@ -69,12 +69,12 @@ impl Ctx {
     /// The API URL (flag/env, then file, then default) and its source.
     pub fn api_url(&self) -> (Url, Source) {
         if let Some(u) = &self.global.api_url {
-            // clap fills this from METOR_CI_API_URL too; tell them apart for `config show`.
-            let from_env = std::env::var(metor_ci_client::ENV_API_URL)
-                .ok()
-                .and_then(|v| Url::parse(&v).ok())
-                .is_some_and(|v| &v == u);
-            return (u.clone(), if from_env { Source::Env } else { Source::Flag });
+            let src = if self.global.api_url_from_env {
+                Source::Env
+            } else {
+                Source::Flag
+            };
+            return (u.clone(), src);
         }
         match &self.cfg.api_url {
             Some(u) => (u.clone(), Source::File),

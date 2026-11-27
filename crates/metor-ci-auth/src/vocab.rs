@@ -1,5 +1,6 @@
 //! The datalog vocabulary shared by minting, the policy and the server's request facts.
 
+use std::str::FromStr;
 use std::time::Duration;
 
 /// A mintable token role (D30). There is no job role: job tokens are attenuated runner tokens.
@@ -9,6 +10,11 @@ pub enum Role {
     Runner,
     User,
 }
+
+/// A string that names no [`Role`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("unknown role {0:?}")]
+pub struct UnknownRole(pub String);
 
 impl Role {
     /// Every role, for iteration in tests and CLIs.
@@ -22,10 +28,16 @@ impl Role {
             Role::User => "user",
         }
     }
+}
 
-    /// Parses the datalog value; `None` for anything unknown.
-    pub fn parse(s: &str) -> Option<Role> {
-        Role::ALL.into_iter().find(|r| r.as_str() == s)
+/// Parses the datalog value, such as `"runner"`.
+impl FromStr for Role {
+    type Err = UnknownRole;
+    fn from_str(s: &str) -> Result<Self, UnknownRole> {
+        Role::ALL
+            .into_iter()
+            .find(|r| r.as_str() == s)
+            .ok_or_else(|| UnknownRole(s.to_owned()))
     }
 }
 

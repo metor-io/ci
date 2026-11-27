@@ -49,6 +49,7 @@ metor-ci runner list
 ```sh
 metor-ci job run --follow -- echo hello                 # one task, streams logs, exits with the job's result
 metor-ci job run --wait -c 'echo a shell line; exit 3'  # -c takes a shell line; exits 20 (failed)
+metor-ci job run --wait -- 'echo a shell line; exit 3'  # a lone argument after -- is a shell line too
 
 metor-ci job create -f example/jobs/hello.toml --follow
 metor-ci job create -f example/jobs/diamond.json --follow   # a DAG; lint may fail without failing the job

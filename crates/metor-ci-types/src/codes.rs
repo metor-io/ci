@@ -52,10 +52,11 @@ macro_rules! codes {
                 }
             }
 
-            /// One line of advice shown under the error message.
+            /// One line of advice shown under the error message. `Unknown` shares the advice of
+            /// [`Code::ClientUnknownCode`], the registered code for the same situation.
             pub const fn help(self) -> &'static str {
                 match self {
-                    Self::Unknown => "unrecognized error code; upgrade metor-ci",
+                    Self::Unknown => Self::ClientUnknownCode.help(),
                     $(Self::$v => $help,)*
                 }
             }
