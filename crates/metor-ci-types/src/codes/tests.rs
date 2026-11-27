@@ -59,6 +59,7 @@ fn parse_roundtrip() {
 fn unknown_code_deserializes_to_unknown() {
     let c: Code = serde_json::from_str("\"MCI-4999\"").unwrap();
     assert_eq!(c, Code::Unknown);
+    assert_eq!(Code::Unknown.help(), Code::ClientUnknownCode.help());
     let c: Code = serde_json::from_str("\"MCI-1004\"").unwrap();
     assert_eq!(c, Code::TaskCycle);
     assert_eq!(

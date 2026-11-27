@@ -96,10 +96,6 @@ impl miette::Diagnostic for ApiError {
     }
 
     fn help<'a>(&'a self) -> Option<Box<dyn core::fmt::Display + 'a>> {
-        let help = match self.code {
-            Code::Unknown => Code::ClientUnknownCode.help(),
-            c => c.help(),
-        };
-        Some(Box::new(help))
+        Some(Box::new(self.code.help()))
     }
 }
