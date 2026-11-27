@@ -8,9 +8,6 @@ license.workspace = true
 [lints]
 workspace = true
 
-[features]
-testing = []
-
 [dependencies]
 metor-ci-types.workspace = true
 metor-ci-auth.workspace = true

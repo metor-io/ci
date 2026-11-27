@@ -19,6 +19,7 @@ pub struct StartArgs {
     pub takeover: bool,
 }
 
+/// The `executor` config key; the fat binary picks the concrete [`Executor`](crate::Executor).
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ExecutorKind {
@@ -26,6 +27,7 @@ pub enum ExecutorKind {
     Local,
 }
 
+/// The `[runner]` block. Unknown keys are rejected; every key but `api_url` has a default.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunnerConfig {
@@ -112,20 +114,39 @@ mod d {
 }
 
 impl RunnerConfig {
-    /// A config with defaults for everything optional (tests, embedding).
+    /// A config with the defaults for everything else (tests, embedding).
     pub fn new(
         api_url: impl Into<String>,
         name: impl Into<String>,
         work_dir: impl Into<PathBuf>,
     ) -> Self {
-        let mut cfg: Self = toml::from_str(&format!("api_url = {:?}", api_url.into()))
-            .expect("minimal runner config parses");
-        cfg.name = Some(name.into());
-        cfg.work_dir = Some(work_dir.into());
-        cfg
+        Self {
+            api_url: api_url.into(),
+            token_path: None,
+            name: Some(name.into()),
+            executor: ExecutorKind::default(),
+            work_dir: Some(work_dir.into()),
+            max_concurrent_jobs: d::one(),
+            max_concurrent_tasks: 0,
+            heartbeat_secs: d::heartbeat(),
+            claim_jitter_ms: d::jitter(),
+            kill_grace_secs: d::grace(),
+            max_kept_work_dirs: d::kept(),
+            shutdown_timeout_secs: 0,
+            bash_path: d::bash(),
+            task_api_url: None,
+            env_strip: Vec::new(),
+            metadata_omit: Vec::new(),
+            log_chunk_max_bytes: d::chunk(),
+            log_flush_ms: d::flush(),
+            log_buffer_max_bytes: d::buffer(),
+            env: BTreeMap::new(),
+            metadata: BTreeMap::new(),
+        }
     }
 
-    /// Applies flags, fills defaults that need the environment, and validates.
+    /// Applies the flags, fills the defaults that need the environment (name, work dir) and
+    /// validates. [`Runner::new`](crate::Runner::new) expects a finalized config.
     pub fn finalize(mut self, args: &StartArgs) -> Result<Self, RunnerError> {
         if let Some(n) = &args.name {
             self.name = Some(n.clone());
@@ -185,5 +206,87 @@ impl RunnerConfig {
 
     pub fn kill_grace(&self) -> Duration {
         Duration::from_secs(self.kill_grace_secs)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_roundtrip() {
+        let cfg: RunnerConfig = toml::from_str(r#"api_url = "http://ci:8420""#).unwrap();
+        assert_eq!(cfg.max_concurrent_jobs, 1);
+        assert_eq!(cfg.max_concurrent_tasks, 0);
+        assert_eq!(cfg.heartbeat_secs, 10);
+        assert_eq!(cfg.claim_jitter_ms, 200);
+        assert_eq!(cfg.kill_grace_secs, 10);
+        assert_eq!(cfg.max_kept_work_dirs, 10);
+        assert_eq!(cfg.shutdown_timeout_secs, 0);
+        assert_eq!(cfg.bash_path, "bash");
+        assert_eq!(cfg.log_chunk_max_bytes, 65536);
+        assert_eq!(cfg.log_flush_ms, 250);
+        assert_eq!(cfg.log_buffer_max_bytes, 16 * 1024 * 1024);
+        let full = r#"
+            api_url = "http://ci:8420"
+            name = "gpu-box-1"
+            work_dir = "/w"
+            env_strip = ["AWS_SECRET"]
+            [env]
+            A = "1"
+            [metadata]
+            tags = ["gpu"]
+        "#;
+        let cfg: RunnerConfig = toml::from_str(full).unwrap();
+        let cfg = cfg.finalize(&StartArgs::default()).unwrap();
+        assert_eq!(cfg.name(), "gpu-box-1");
+        assert_eq!(cfg.work_dir().to_str(), Some("/w"));
+        assert_eq!(cfg.env["A"], "1");
+        assert_eq!(cfg.metadata["tags"], serde_json::json!(["gpu"]));
+    }
+
+    #[test]
+    fn rejects_unknown_fields() {
+        let err =
+            toml::from_str::<RunnerConfig>("api_url = \"http://x\"\nmax_jobs = 3").unwrap_err();
+        assert!(err.to_string().contains("max_jobs"), "{err}");
+    }
+
+    #[test]
+    fn name_defaults_to_hostname() {
+        let cfg: RunnerConfig = toml::from_str(r#"api_url = "http://x""#).unwrap();
+        let host = gethostname::gethostname().to_string_lossy().to_lowercase();
+        match cfg.clone().finalize(&StartArgs::default()) {
+            Ok(cfg) => assert_eq!(cfg.name(), host),
+            // A hostname that isn't a valid runner name is rejected rather than used.
+            Err(e) => assert!(matches!(e, RunnerError::Config(_))),
+        }
+        let args = StartArgs {
+            name: Some("flag-name".into()),
+            takeover: false,
+        };
+        assert_eq!(cfg.finalize(&args).unwrap().name(), "flag-name");
+    }
+
+    #[test]
+    fn rejects_all_digit_name() {
+        use metor_ci_types::{Code, Coded};
+
+        let cfg = RunnerConfig::new("http://x", "12345", "/w");
+        let err = cfg.finalize(&StartArgs::default()).unwrap_err();
+        assert!(matches!(err, RunnerError::Config(_)));
+        assert_eq!(err.code(), Code::ConfigInvalid);
+    }
+
+    #[test]
+    fn relative_work_dir_made_absolute() {
+        let cfg = RunnerConfig::new("http://x", "box", "example/work")
+            .finalize(&StartArgs::default())
+            .unwrap();
+        assert!(cfg.work_dir().is_absolute());
+        assert_eq!(
+            cfg.work_dir(),
+            std::env::current_dir().unwrap().join("example/work")
+        );
     }
 }

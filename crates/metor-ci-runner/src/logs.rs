@@ -1,12 +1,13 @@
-//! Log shipping (plan 05 §5.6): one [`TaskLog`] per running task chunks output, assigns seqs and
-//! ships them with retries and backpressure. **Interface owned by the control loop; bodies owned
-//! by the logs implementation.**
+//! Log shipping (plan 05 §5.6): one [`TaskLog`] per running task cuts the task's output into
+//! chunks, assigns seqs and ships them in order, retrying forever and blocking the task when the
+//! buffer is full (D40, D41).
 
 use std::collections::VecDeque;
 use std::future::Future;
-use std::pin::Pin;
 use std::time::Duration;
 
+use futures_util::FutureExt;
+use futures_util::future::BoxFuture;
 use metor_ci_client::Error as ClientError;
 use metor_ci_types::api::logs::{MAX_APPEND_BYTES, MAX_CHUNKS_PER_APPEND};
 use metor_ci_types::api::{AppendLogsResponse, LogChunkIn};
@@ -15,9 +16,11 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
+use crate::api::Backoff;
 use crate::executor::{OutputChunk, OutputStream};
 
-/// Where chunks go. Implemented for the real client and for test fakes.
+/// Where log chunks go: `POST /jobs/{id}/tasks/{key}/logs`. Implemented for the real client and
+/// for test fakes.
 pub trait LogSink: Clone + Send + Sync + 'static {
     fn append(
         &self,
@@ -38,8 +41,9 @@ impl LogSink for metor_ci_client::Client {
     }
 }
 
+/// The `log_*` settings of the runner config.
 #[derive(Clone, Copy, Debug)]
-pub struct LogConfig {
+pub(crate) struct LogConfig {
     pub chunk_max_bytes: usize,
     pub flush_after: Duration,
     pub buffer_max_bytes: usize,
@@ -47,27 +51,27 @@ pub struct LogConfig {
 
 /// How a flush ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FlushOutcome {
+pub(crate) enum FlushOutcome {
     /// Every chunk was accepted.
     Complete,
     /// The server said the task is terminal (`MCI-3012`, only after a reap); the rest was dropped.
     TaskTerminal,
 }
 
-/// Capacity of the executor → pipeline channel (§5.6).
-pub const OUTPUT_CHANNEL_CAPACITY: usize = 64;
-const BACKOFF_MIN: Duration = Duration::from_millis(250);
-const BACKOFF_MAX: Duration = Duration::from_secs(10);
+/// Capacity of the channel from the executor's output readers into the pipeline.
+pub(crate) const OUTPUT_CHANNEL_CAPACITY: usize = 64;
+/// Retry policy for appends (§5.6): 250 ms to 10 s.
+const BACKOFF: Backoff = Backoff::new(Duration::from_millis(250), Duration::from_secs(10));
 
 /// The log pipeline of one task.
-pub struct TaskLog {
+pub(crate) struct TaskLog {
     system: mpsc::UnboundedSender<String>,
     task: JoinHandle<FlushOutcome>,
 }
 
 impl TaskLog {
-    /// Starts the pipeline. Pass the returned sender as `TaskSpec::output`.
-    pub fn start<S: LogSink>(
+    /// Starts the pipeline. The returned sender is the task's `TaskSpec::output`.
+    pub(crate) fn start<S: LogSink>(
         sink: S,
         job: JobId,
         task: TaskKey,
@@ -86,17 +90,18 @@ impl TaskLog {
         )
     }
 
-    /// Appends a runner-generated line to the `system` stream (seq shared with stdout/stderr).
+    /// Appends a runner-generated line to the `system` stream, which shares the seq counter with
+    /// stdout and stderr.
     ///
-    /// Output already queued by the executor is chunked first, so a line written after `wait()`
+    /// Output the executor already queued is chunked first, so a line written after `wait()`
     /// returned follows all of the task's output.
-    pub fn system(&self, line: &str) {
+    pub(crate) fn system(&self, line: &str) {
         // Fails only after the pipeline ended, when nothing can be shipped anyway.
         let _ = self.system.send(line.to_owned());
     }
 
-    /// Closes the input and waits until every chunk is acked, retrying forever (D40/D41).
-    pub async fn flush(self) -> FlushOutcome {
+    /// Closes the input and waits until every chunk is acked, retrying forever (D40, D41).
+    pub(crate) async fn flush(self) -> FlushOutcome {
         drop(self.system);
         self.task.await.unwrap_or_else(|e| {
             tracing::error!(error = %e, "log pipeline task failed");
@@ -116,32 +121,44 @@ enum Cut {
     Close,
 }
 
+/// The not yet chunked bytes of one output stream.
 #[derive(Default)]
 struct StreamBuf {
     data: Vec<u8>,
+    /// When the oldest buffered byte arrived.
     first_at: Option<Instant>,
+}
+
+impl StreamBuf {
+    /// Removes `data[..end]`, decodes it and appends the pieces, capped at `max` bytes, to `out`.
+    fn take(
+        &mut self,
+        end: usize,
+        now: Instant,
+        stream: LogStream,
+        max: usize,
+        out: &mut Vec<(LogStream, String)>,
+    ) {
+        let raw: Vec<u8> = self.data.drain(..end).collect();
+        self.first_at = if self.data.is_empty() {
+            None
+        } else {
+            Some(now)
+        };
+        out.extend(
+            split_capped(decode(&raw), max)
+                .into_iter()
+                .map(|s| (stream, s)),
+        );
+    }
 }
 
 /// Splits raw stream bytes into UTF-8 chunk payloads of at most `max` bytes (§5.6).
 struct Chunker {
     max: usize,
     flush_after: Duration,
-    bufs: [StreamBuf; 2],
-}
-
-fn idx(s: OutputStream) -> usize {
-    match s {
-        OutputStream::Stdout => 0,
-        OutputStream::Stderr => 1,
-    }
-}
-
-fn stream_of(i: usize) -> LogStream {
-    if i == 0 {
-        LogStream::Stdout
-    } else {
-        LogStream::Stderr
-    }
+    stdout: StreamBuf,
+    stderr: StreamBuf,
 }
 
 impl Chunker {
@@ -149,24 +166,35 @@ impl Chunker {
         Self {
             max: max.max(4),
             flush_after,
-            bufs: Default::default(),
+            stdout: StreamBuf::default(),
+            stderr: StreamBuf::default(),
         }
     }
 
-    fn pending_bytes(&self) -> usize {
-        self.bufs.iter().map(|b| b.data.len()).sum()
+    fn bufs_mut(&mut self) -> [(LogStream, &mut StreamBuf); 2] {
+        [
+            (LogStream::Stdout, &mut self.stdout),
+            (LogStream::Stderr, &mut self.stderr),
+        ]
     }
 
-    /// Appends bytes and returns every chunk the size limit forces out.
+    fn pending_bytes(&self) -> usize {
+        self.stdout.data.len() + self.stderr.data.len()
+    }
+
+    /// Appends bytes and returns every chunk the size limit forces out, each cut at the last
+    /// newline within the limit, or at a char boundary if there is none.
     fn push(
         &mut self,
         stream: OutputStream,
         bytes: &[u8],
         now: Instant,
     ) -> Vec<(LogStream, String)> {
-        let i = idx(stream);
         let max = self.max;
-        let buf = &mut self.bufs[i];
+        let buf = match stream {
+            OutputStream::Stdout => &mut self.stdout,
+            OutputStream::Stderr => &mut self.stderr,
+        };
         if bytes.is_empty() {
             return Vec::new();
         }
@@ -180,16 +208,16 @@ impl Chunker {
                 None => max - incomplete_tail(window),
             };
             let end = if end == 0 { max } else { end };
-            take(buf, end, now, stream_of(i), max, &mut out);
+            buf.take(end, now, stream.into(), max, &mut out);
         }
         out
     }
 
     /// When the oldest buffered byte reaches the flush latency.
     fn deadline(&self) -> Option<Instant> {
-        self.bufs
-            .iter()
-            .filter_map(|b| b.first_at)
+        [self.stdout.first_at, self.stderr.first_at]
+            .into_iter()
+            .flatten()
             .min()
             .map(|t| t + self.flush_after)
     }
@@ -198,7 +226,7 @@ impl Chunker {
     fn flush(&mut self, cut: Cut, now: Instant) -> Vec<(LogStream, String)> {
         let mut out = Vec::new();
         let (max, flush_after) = (self.max, self.flush_after);
-        for (i, buf) in self.bufs.iter_mut().enumerate() {
+        for (stream, buf) in self.bufs_mut() {
             if buf.data.is_empty()
                 || (cut == Cut::Latency && buf.first_at.is_none_or(|t| t + flush_after > now))
             {
@@ -214,7 +242,7 @@ impl Chunker {
                 _ => buf.data.len() - incomplete_tail(&buf.data),
             };
             if end > 0 {
-                take(buf, end, now, stream_of(i), max, &mut out);
+                buf.take(end, now, stream, max, &mut out);
             } else if cut == Cut::Latency {
                 // Only an incomplete code point is buffered; wait for the rest.
                 buf.first_at = Some(now);
@@ -222,24 +250,6 @@ impl Chunker {
         }
         out
     }
-}
-
-/// Removes `buf.data[..end]`, decodes it and appends the capped pieces to `out`.
-fn take(
-    buf: &mut StreamBuf,
-    end: usize,
-    now: Instant,
-    stream: LogStream,
-    max: usize,
-    out: &mut Vec<(LogStream, String)>,
-) {
-    let raw: Vec<u8> = buf.data.drain(..end).collect();
-    buf.first_at = if buf.data.is_empty() { None } else { Some(now) };
-    out.extend(
-        split_capped(decode(&raw), max)
-            .into_iter()
-            .map(|s| (stream, s)),
-    );
 }
 
 /// Lossy UTF-8 with NUL replaced, since the API rejects NUL bytes.
@@ -287,7 +297,7 @@ fn incomplete_tail(s: &[u8]) -> usize {
     0
 }
 
-type AppendFuture = Pin<Box<dyn Future<Output = Result<AppendLogsResponse, ClientError>> + Send>>;
+type AppendFuture = BoxFuture<'static, Result<AppendLogsResponse, ClientError>>;
 
 /// The chunker plus the shipper: one task owns the seq counter and the unacked FIFO.
 struct Pipeline<S> {
@@ -297,13 +307,17 @@ struct Pipeline<S> {
     cfg: LogConfig,
     chunker: Chunker,
     next_seq: i32,
+    /// Chunks not yet acked, in seq order. A failed append re-sends the same chunks (D41).
     queue: VecDeque<LogChunkIn>,
     queued_bytes: usize,
     /// The in-flight append and how many queue entries it carries.
     inflight: Option<(usize, AppendFuture)>,
+    /// No append goes out before this instant.
     retry_at: Option<Instant>,
-    backoff: Duration,
+    backoff: Backoff,
+    /// The task is terminal on the server; nothing more is accepted or queued.
     terminal: bool,
+    /// Backpressure is on; logged once per episode.
     lagging: bool,
 }
 
@@ -312,13 +326,6 @@ async fn opt_future(
 ) -> Result<AppendLogsResponse, ClientError> {
     match f {
         Some((_, f)) => f.await,
-        None => std::future::pending().await,
-    }
-}
-
-async fn opt_sleep(at: Option<Instant>) {
-    match at {
-        Some(at) => tokio::time::sleep_until(at).await,
         None => std::future::pending().await,
     }
 }
@@ -336,12 +343,13 @@ impl<S: LogSink> Pipeline<S> {
             queued_bytes: 0,
             inflight: None,
             retry_at: None,
-            backoff: BACKOFF_MIN,
+            backoff: BACKOFF,
             terminal: false,
             lagging: false,
         }
     }
 
+    /// Pulls output and system lines until both inputs close and the queue is empty.
     async fn run(
         mut self,
         mut out: mpsc::Receiver<OutputChunk>,
@@ -368,7 +376,7 @@ impl<S: LogSink> Pipeline<S> {
             tokio::select! {
                 biased;
                 r = opt_future(&mut self.inflight) => self.on_result(r),
-                () = opt_sleep(retry_at) => self.retry_at = None,
+                () = crate::sleep_until(retry_at) => self.retry_at = None,
                 line = sys.recv(), if sys_open => match line {
                     Some(line) => {
                         while let Ok(c) = out.try_recv() {
@@ -397,7 +405,7 @@ impl<S: LogSink> Pipeline<S> {
                         self.enqueue(flushed);
                     }
                 },
-                () = opt_sleep(deadline) => {
+                () = crate::sleep_until(deadline) => {
                     let flushed = self.chunker.flush(Cut::Latency, Instant::now());
                     self.enqueue(flushed);
                 }
@@ -426,6 +434,7 @@ impl<S: LogSink> Pipeline<S> {
         }
     }
 
+    /// Starts an append of the queue head (at most 256 chunks or 1 MiB) if none is in flight.
     fn maybe_send(&mut self) {
         if self.inflight.is_some() || self.retry_at.is_some() || self.queue.is_empty() {
             return;
@@ -442,7 +451,7 @@ impl<S: LogSink> Pipeline<S> {
         let (sink, job, task) = (self.sink.clone(), self.job, self.task.clone());
         self.inflight = Some((
             n,
-            Box::pin(async move { sink.append(job, &task, &batch).await }),
+            async move { sink.append(job, &task, &batch).await }.boxed(),
         ));
     }
 
@@ -459,7 +468,7 @@ impl<S: LogSink> Pipeline<S> {
         let err = match r {
             Ok(_) => {
                 self.pop(n);
-                self.backoff = BACKOFF_MIN;
+                self.backoff.reset();
                 return;
             }
             Err(e) => e,
@@ -497,8 +506,7 @@ impl<S: LogSink> Pipeline<S> {
                 } else {
                     tracing::error!(%job, task, error = %err, "log append rejected; retrying");
                 }
-                self.retry_at = Some(Instant::now() + self.backoff);
-                self.backoff = (self.backoff * 2).min(BACKOFF_MAX);
+                self.retry_at = Some(Instant::now() + self.backoff.next_delay());
             }
         }
     }
@@ -509,7 +517,7 @@ mod tests {
     use bytes::Bytes;
 
     use super::*;
-    use crate::testing::FakeLogSink;
+    use crate::fake::FakeLogSink;
 
     const MS: Duration = Duration::from_millis(1);
 
@@ -575,7 +583,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn chunk_flushes_after_latency() {
-        let sink = FakeLogSink::new();
+        let sink = FakeLogSink::default();
         let (log, tx) = TaskLog::start(sink.clone(), JobId(1), key(), cfg(1024, 1 << 20));
         tx.send(chunk(OutputStream::Stdout, b"partial"))
             .await
@@ -590,7 +598,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn seq_strictly_increasing_across_streams() {
-        let sink = FakeLogSink::new();
+        let sink = FakeLogSink::default();
         let (log, tx) = TaskLog::start(sink.clone(), JobId(1), key(), cfg(1024, 1 << 20));
         log.system("started");
         tokio::time::sleep(MS).await;
@@ -617,7 +625,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn retry_resends_identical_chunk() {
-        let sink = FakeLogSink::new();
+        let sink = FakeLogSink::default();
         sink.fail_transient(3);
         let (log, tx) = TaskLog::start(sink.clone(), JobId(1), key(), cfg(1024, 1 << 20));
         tx.send(chunk(OutputStream::Stdout, b"hello\n"))
@@ -633,7 +641,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn conflict_drops_chunk_and_terminal_drops_rest() {
-        let sink = FakeLogSink::new();
+        let sink = FakeLogSink::default();
         sink.fail_next(FakeLogSink::api_error(Code::LogSeqConflict, Some(0)));
         let (log, tx) = TaskLog::start(sink.clone(), JobId(1), key(), cfg(1024, 1 << 20));
         log.system("a");
@@ -643,7 +651,7 @@ mod tests {
         assert_eq!(log.flush().await, FlushOutcome::Complete);
         assert_eq!(sink.text(LogStream::System), "b\n");
 
-        let sink = FakeLogSink::new();
+        let sink = FakeLogSink::default();
         sink.fail_next(FakeLogSink::api_error(Code::TaskTerminal, None));
         let (log, tx) = TaskLog::start(sink.clone(), JobId(1), key(), cfg(1024, 1 << 20));
         log.system("a");
@@ -656,7 +664,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn backpressure_blocks_at_buffer_limit() {
-        let sink = FakeLogSink::new();
+        let sink = FakeLogSink::default();
         sink.hold();
         let (log, tx) = TaskLog::start(sink.clone(), JobId(1), key(), cfg(100, 1000));
         let line = [b'x'; 99].iter().chain(b"\n").copied().collect::<Vec<u8>>();
@@ -694,7 +702,7 @@ mod tests {
 
     #[tokio::test]
     async fn batches_respect_limits() {
-        let sink = FakeLogSink::new();
+        let sink = FakeLogSink::default();
         sink.hold();
         let (log, tx) = TaskLog::start(sink.clone(), JobId(1), key(), cfg(65536, 64 << 20));
         for _ in 0..40 {

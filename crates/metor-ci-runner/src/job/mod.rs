@@ -1,8 +1,12 @@
-//! The JobActor (plan 05 §5.1): the sole writer of one claimed job.
+//! The job actor (plan 05 §5.1): the sole writer of one claimed job.
+//!
+//! One actor runs per claimed job. It moves the job to `running`, prepares the executor's
+//! environment, starts tasks as their dependencies finish ([`schedule`]), reports every state
+//! change through one serialized write path ([`sync`]), and reacts to cancellation, timeouts,
+//! a reaped job and the runner's own abort.
 
 pub(crate) mod schedule;
 pub(crate) mod sync;
-pub(crate) mod task;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -12,7 +16,9 @@ use futures_util::future::BoxFuture;
 use futures_util::stream::FuturesUnordered;
 use futures_util::{FutureExt, StreamExt};
 use metor_ci_client::Error as ClientError;
-use metor_ci_types::{Code, Coded, Job, JobId, JobState, Object, RunnerId, TaskKey, TaskState};
+use metor_ci_types::{
+    Code, Coded, Job, JobId, JobState, JobStateKind, Object, RunnerId, TaskKey, TaskState,
+};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
@@ -23,12 +29,14 @@ use self::schedule::{KillReason, map_result, pending_roots, ready, runner_error}
 use self::sync::{Applied, JobSync, Op};
 use crate::api::ControlPlane;
 use crate::config::RunnerConfig;
-use crate::env::{Injected, task_env};
+use crate::env::{Injected, job_token, task_env};
 use crate::error::ExecError;
-use crate::executor::{Executor, ExitOutcome, JobContext, JobEnv, StopSignal, TaskSpec};
+use crate::executor::{
+    Executor, ExitOutcome, JobContext, JobEnv, StopSignal, TaskHandle, TaskSpec,
+};
 use crate::logs::{LogConfig, TaskLog};
 
-/// Bound on log flushing and the abandon PUT once aborting (§7.5).
+/// Bound on log flushing and on the abandon PUT once aborting (§7.5).
 const ABORT_FLUSH: Duration = Duration::from_secs(5);
 
 /// Everything a job actor needs from its runner.
@@ -37,10 +45,12 @@ pub(crate) struct JobCtx<E, C> {
     pub executor: Arc<E>,
     pub me: RunnerId,
     pub runner_name: Arc<str>,
+    /// Job tokens are derived from it.
     pub runner_token: Arc<str>,
-    /// The API URL tasks get before the executor rewrites it.
+    /// The API URL tasks get, before the executor rewrites it.
     pub task_api_url: Url,
     pub cfg: Arc<RunnerConfig>,
+    /// The runner's abort signal (D40).
     pub abort: CancellationToken,
 }
 
@@ -69,23 +79,39 @@ impl<E, C> JobCtx<E, C> {
     }
 }
 
-struct Local {
+/// Runs one claimed job to its end. `events` carries the newest object from the own-jobs watch.
+pub(crate) async fn run_job<E: Executor, C: ControlPlane>(
+    ctx: JobCtx<E, C>,
+    job: Object<Job>,
+    events: watch::Receiver<Object<Job>>,
+) {
+    let id = job.id;
+    let state = JobActor::new(ctx, job, events).run().await;
+    tracing::info!(job = %id, state = %state.kind(), "job finished");
+}
+
+/// What the actor tracks for a task it started.
+struct RunningTask {
     signals: mpsc::UnboundedSender<StopSignal>,
     log: TaskLog,
+    /// Set by the first stop request; decides the terminal state (§5.2).
     killed_for: Option<KillReason>,
     started: Instant,
+    /// When `timeout_secs` runs out.
     timeout: Option<Instant>,
+    /// When the grace period after SIGTERM ends and SIGKILL follows.
     grace: Option<Instant>,
     hard_killed: bool,
 }
 
-impl Local {
+impl RunningTask {
     fn send(&self, sig: StopSignal) {
+        // Fails only once the driver is gone, when the task has exited anyway.
         let _ = self.signals.send(sig);
     }
 
-    /// Sends SIGTERM for `reason` unless already stopping, then arms the grace deadline.
-    fn stop(&mut self, reason: KillReason, grace: Duration, note: &str) {
+    /// Sends SIGTERM for `reason` and arms the grace deadline, unless already stopping.
+    fn terminate(&mut self, reason: KillReason, grace: Duration, note: &str) {
         if self.killed_for.is_some() {
             return;
         }
@@ -95,7 +121,7 @@ impl Local {
         self.grace = Some(Instant::now() + grace);
     }
 
-    fn kill_now(&mut self) {
+    fn kill(&mut self) {
         if !self.hard_killed {
             self.hard_killed = true;
             self.send(StopSignal::Kill);
@@ -109,43 +135,23 @@ impl Local {
 
 type Exit = (TaskKey, Result<ExitOutcome, ExecError>);
 
+/// What woke the actor.
 enum Wake {
+    /// The runner is aborting.
     Abort,
+    /// Aborting took too long.
     AbortTimeout,
+    /// A PUT batch finished.
     Put(Result<Applied, ClientError>),
-    Event(Option<Object<Job>>),
-    Exit(Option<Exit>),
-    Finished(TaskKey, TaskState),
+    /// A newer object arrived from the own-jobs watch.
+    Event(Object<Job>),
+    EventsClosed,
+    /// A task's process exited.
+    Exit(TaskKey, Result<ExitOutcome, ExecError>),
+    /// A finished task's log is flushed; its terminal state can go out.
+    Flushed(TaskKey, TaskState),
+    /// A timeout or grace deadline passed.
     Deadline,
-}
-
-/// Runs one claimed job to the end. `events` carries the newest object from the own-jobs watch.
-pub(crate) async fn run_job<E: Executor, C: ControlPlane>(
-    ctx: JobCtx<E, C>,
-    job: Object<Job>,
-    events: watch::Receiver<Object<Job>>,
-) {
-    let id = job.id;
-    let actor = JobActor {
-        sync: JobSync::new(ctx.cp.clone(), ctx.me, job),
-        ctx,
-        events,
-        events_open: true,
-        env: None,
-        token: None,
-        setup_done: false,
-        busy: HashSet::new(),
-        starting: 0,
-        local: HashMap::new(),
-        drivers: JoinSet::new(),
-        driver_keys: HashMap::new(),
-        finishing: FuturesUnordered::new(),
-        cancelling: false,
-        aborting: None,
-        abandon_queued: false,
-    };
-    let state = actor.run().await;
-    tracing::info!(job = %id, state = %state.kind(), "job finished");
 }
 
 struct JobActor<E: Executor, C> {
@@ -155,23 +161,47 @@ struct JobActor<E: Executor, C> {
     events_open: bool,
     env: Option<E::Env>,
     token: Option<String>,
-    /// Prepare ran (or failed); never retried.
+    /// `prepare` ran, or failed; it is never retried.
     setup_done: bool,
     /// Tasks this actor started or queued to start; never scheduled again.
     busy: HashSet<TaskKey>,
     /// Tasks in queued or in-flight `Start` ops.
     starting: usize,
-    local: HashMap<TaskKey, Local>,
+    running: HashMap<TaskKey, RunningTask>,
+    /// One driver per running task; it owns the executor's handle.
     drivers: JoinSet<Exit>,
+    /// Maps a driver that panicked back to its task.
     driver_keys: HashMap<tokio::task::Id, TaskKey>,
-    finishing: FuturesUnordered<BoxFuture<'static, (TaskKey, TaskState)>>,
+    /// Finished tasks whose logs are still flushing (D41: the terminal PUT follows the last chunk).
+    flushing: FuturesUnordered<BoxFuture<'static, (TaskKey, TaskState)>>,
     cancelling: bool,
-    /// Set when aborting: give up after this instant.
+    /// Set when aborting: give up on the job at this instant.
     aborting: Option<Instant>,
     abandon_queued: bool,
 }
 
 impl<E: Executor, C: ControlPlane> JobActor<E, C> {
+    fn new(ctx: JobCtx<E, C>, job: Object<Job>, events: watch::Receiver<Object<Job>>) -> Self {
+        Self {
+            sync: JobSync::new(ctx.cp.clone(), ctx.me, job),
+            ctx,
+            events,
+            events_open: true,
+            env: None,
+            token: None,
+            setup_done: false,
+            busy: HashSet::new(),
+            starting: 0,
+            running: HashMap::new(),
+            drivers: JoinSet::new(),
+            driver_keys: HashMap::new(),
+            flushing: FuturesUnordered::new(),
+            cancelling: false,
+            aborting: None,
+            abandon_queued: false,
+        }
+    }
+
     fn job(&self) -> &Object<Job> {
         self.sync.job()
     }
@@ -180,46 +210,51 @@ impl<E: Executor, C: ControlPlane> JobActor<E, C> {
         self.job().id
     }
 
+    /// The server still shows the job as ours and not terminal.
     fn owned(&self) -> bool {
         let s = &self.job().spec.state;
         !s.is_terminal() && s.owner() == Some(self.ctx.me)
     }
 
+    /// No task is running or flushing its log.
+    fn quiet(&self) -> bool {
+        self.running.is_empty() && self.flushing.is_empty()
+    }
+
+    fn kill_all(&mut self) {
+        for t in self.running.values_mut() {
+            t.kill();
+        }
+    }
+
+    /// Returns the job's final state as the server shows it.
     async fn run(mut self) -> JobState {
         self.sync.push(Op::Run);
         loop {
             if !self.owned() {
-                for l in self.local.values_mut() {
-                    l.kill_now();
-                }
-                if self.local.is_empty() && self.finishing.is_empty() {
+                // Reaped, cancelled by an admin or abandoned: the server has the last word.
+                self.kill_all();
+                if self.quiet() {
                     break;
                 }
             } else if self.aborting.is_some() {
-                if self.local.is_empty()
-                    && self.finishing.is_empty()
-                    && self.sync.idle()
-                    && !self.abandon_queued
-                {
+                if self.quiet() && self.sync.idle() && !self.abandon_queued {
                     self.abandon_queued = true;
                     self.sync.push(Op::Abandon);
                 }
             } else {
-                let state = self.job().spec.state.clone();
-                if matches!(state, JobState::Cancelling { .. }) && !self.cancelling {
+                let kind = self.job().spec.state.kind();
+                if kind == JobStateKind::Cancelling && !self.cancelling {
                     self.begin_cancel();
                 }
-                if matches!(state, JobState::Running { .. }) && !self.cancelling && !self.setup_done
-                {
+                if kind == JobStateKind::Running && !self.cancelling && !self.setup_done {
                     self.setup().await;
-                    continue;
                 }
                 if self.env.is_some() && !self.cancelling {
                     self.schedule();
                 }
             }
-            let wake = self.wait().await;
-            match wake {
+            match self.wait().await {
                 Wake::Abort => self.begin_abort(),
                 Wake::AbortTimeout => {
                     tracing::warn!(job = %self.id(), "abort timed out; leaving the job to the reaper");
@@ -228,18 +263,15 @@ impl<E: Executor, C: ControlPlane> JobActor<E, C> {
                 Wake::Put(Ok(applied)) => self.on_put(applied).await,
                 Wake::Put(Err(e)) => {
                     tracing::error!(job = %self.id(), error = %e, "job update failed; giving up on the job");
-                    for l in self.local.values_mut() {
-                        l.kill_now();
-                    }
+                    self.kill_all();
                     break;
                 }
-                Wake::Event(Some(obj)) => {
+                Wake::Event(obj) => {
                     self.sync.observe(obj);
                 }
-                Wake::Event(None) => self.events_open = false,
-                Wake::Exit(Some((key, res))) => self.on_exit(key, res),
-                Wake::Exit(None) => {}
-                Wake::Finished(key, state) => {
+                Wake::EventsClosed => self.events_open = false,
+                Wake::Exit(key, res) => self.on_exit(key, res),
+                Wake::Flushed(key, state) => {
                     if self.aborting.is_none() {
                         self.sync.push(Op::Finish(key, state));
                     }
@@ -250,6 +282,7 @@ impl<E: Executor, C: ControlPlane> JobActor<E, C> {
         while self.drivers.join_next().await.is_some() {}
         let state = self.job().spec.state.clone();
         if let Some(env) = self.env.take() {
+            // D44.7: the workspace is kept unless the job succeeded.
             let keep = !matches!(state, JobState::Succeeded { .. });
             if let Err(e) = env.cleanup(keep).await {
                 tracing::warn!(job = %self.id(), error = %e, "job cleanup failed");
@@ -259,31 +292,45 @@ impl<E: Executor, C: ControlPlane> JobActor<E, C> {
     }
 
     async fn wait(&mut self) -> Wake {
-        let deadline = self.local.values().filter_map(Local::next_deadline).min();
-        let abort_at = self.aborting;
-        let aborting = abort_at.is_some();
-        let busy = !self.sync.idle();
-        tokio::select! {
-            _ = self.ctx.abort.cancelled(), if !aborting => Wake::Abort,
-            _ = sleep_until(abort_at), if aborting => Wake::AbortTimeout,
-            res = self.sync.next(), if busy => Wake::Put(res),
-            changed = self.events.changed(), if self.events_open => {
-                Wake::Event(changed.ok().map(|()| self.events.borrow_and_update().clone()))
-            }
-            res = self.drivers.join_next_with_id(), if !self.drivers.is_empty() => Wake::Exit(match res {
-                Some(Ok((_, exit))) => Some(exit),
-                Some(Err(e)) => self.driver_keys.remove(&e.id()).map(|k| (k, Err(ExecError::Wait(e.to_string())))),
-                None => None,
-            }),
-            Some((key, state)) = self.finishing.next(), if !self.finishing.is_empty() => Wake::Finished(key, state),
-            _ = sleep_until(deadline), if deadline.is_some() => Wake::Deadline,
+        loop {
+            let deadline = self
+                .running
+                .values()
+                .filter_map(RunningTask::next_deadline)
+                .min();
+            let abort_at = self.aborting;
+            let put_pending = !self.sync.idle();
+            return tokio::select! {
+                _ = self.ctx.abort.cancelled(), if abort_at.is_none() => Wake::Abort,
+                _ = crate::sleep_until(abort_at), if abort_at.is_some() => {
+                    Wake::AbortTimeout
+                }
+                res = self.sync.next(), if put_pending => Wake::Put(res),
+                changed = self.events.changed(), if self.events_open => match changed {
+                    Ok(()) => Wake::Event(self.events.borrow_and_update().clone()),
+                    Err(_) => Wake::EventsClosed,
+                },
+                Some(res) = self.drivers.join_next_with_id(), if !self.drivers.is_empty() => match res {
+                    Ok((_, (key, exit))) => Wake::Exit(key, exit),
+                    Err(e) => match self.driver_keys.remove(&e.id()) {
+                        Some(key) => Wake::Exit(key, Err(ExecError::Wait(e.to_string()))),
+                        None => continue,
+                    },
+                },
+                Some((key, state)) = self.flushing.next(), if !self.flushing.is_empty() => {
+                    Wake::Flushed(key, state)
+                }
+                _ = crate::sleep_until(deadline), if deadline.is_some() => {
+                    Wake::Deadline
+                }
+            };
         }
     }
 
     /// Mints the job token and prepares the environment; fails the root tasks if either fails.
     async fn setup(&mut self) {
         self.setup_done = true;
-        let token = match crate::token::job_token(&self.ctx.runner_token, self.id()) {
+        let token = match job_token(&self.ctx.runner_token, self.id()) {
             Ok(t) => t,
             Err(e) => {
                 return self
@@ -333,12 +380,13 @@ impl<E: Executor, C: ControlPlane> JobActor<E, C> {
             .push(Op::FailSetup(roots, runner_error(code, message)));
     }
 
+    /// Queues one `Start` for every ready task, within `max_concurrent_tasks`.
     fn schedule(&mut self) {
         let mut keys = ready(&self.job().spec, &self.busy);
         let max = self.ctx.cfg.max_concurrent_tasks;
         if max > 0 {
             keys.truncate(
-                max.saturating_sub(self.local.len() + self.finishing.len() + self.starting),
+                max.saturating_sub(self.running.len() + self.flushing.len() + self.starting),
             );
         }
         if keys.is_empty() {
@@ -349,6 +397,8 @@ impl<E: Executor, C: ControlPlane> JobActor<E, C> {
         self.sync.push(Op::Start(keys));
     }
 
+    /// Spawns exactly the tasks the PUT moved to `running` (§5.2); a key the server skipped
+    /// meanwhile becomes schedulable again.
     async fn on_put(&mut self, applied: Applied) {
         for (op, changed) in applied.ops {
             let Op::Start(keys) = op else { continue };
@@ -367,11 +417,11 @@ impl<E: Executor, C: ControlPlane> JobActor<E, C> {
 
     /// Starts a task the server just moved to `running`.
     async fn spawn(&mut self, key: TaskKey) {
-        let cancelled = TaskState::Cancelled {
-            started_at: None,
-            finished_at: Default::default(),
-        };
         if self.cancelling || self.aborting.is_some() {
+            let cancelled = TaskState::Cancelled {
+                started_at: None,
+                finished_at: Default::default(),
+            };
             self.sync.push(Op::Finish(key, cancelled));
             return;
         }
@@ -391,7 +441,7 @@ impl<E: Executor, C: ControlPlane> JobActor<E, C> {
         let script = task.cmds.join("\n");
         log.system(&format!(
             "[metor-ci] starting task {key}\n{}\n",
-            prefixed(&script)
+            shell_echo(&script)
         ));
         let injected = Injected {
             api_url: env.task_api_url(&self.ctx.task_api_url).to_string(),
@@ -423,10 +473,10 @@ impl<E: Executor, C: ControlPlane> JobActor<E, C> {
                 let k = key.clone();
                 let id = self
                     .drivers
-                    .spawn(async move { (k, task::drive(handle, rx).await) })
+                    .spawn(async move { (k, drive(handle, rx).await) })
                     .id();
                 self.driver_keys.insert(id, key.clone());
-                let local = Local {
+                let running = RunningTask {
                     signals: tx,
                     log,
                     killed_for: None,
@@ -435,7 +485,7 @@ impl<E: Executor, C: ControlPlane> JobActor<E, C> {
                     grace: None,
                     hard_killed: false,
                 };
-                self.local.insert(key, local);
+                self.running.insert(key, running);
             }
             Err(e) => {
                 let code = Code::TaskSpawnFailed;
@@ -446,14 +496,16 @@ impl<E: Executor, C: ControlPlane> JobActor<E, C> {
                     finished_at: Default::default(),
                     artifacts: vec![],
                 };
-                self.finish(key, log, state);
+                self.finish_after_flush(key, log, state);
             }
         }
     }
 
-    fn finish(&mut self, key: TaskKey, log: TaskLog, state: TaskState) {
+    /// Flushes the task's log, then wakes with [`Wake::Flushed`] so the terminal PUT follows the
+    /// last accepted chunk (D41). While aborting the flush is bounded.
+    fn finish_after_flush(&mut self, key: TaskKey, log: TaskLog, state: TaskState) {
         let bounded = self.aborting.is_some();
-        self.finishing.push(
+        self.flushing.push(
             async move {
                 if bounded {
                     let _ = tokio::time::timeout(ABORT_FLUSH, log.flush()).await;
@@ -468,39 +520,39 @@ impl<E: Executor, C: ControlPlane> JobActor<E, C> {
 
     fn on_exit(&mut self, key: TaskKey, res: Result<ExitOutcome, ExecError>) {
         self.driver_keys.retain(|_, k| *k != key);
-        let Some(local) = self.local.remove(&key) else {
+        let Some(task) = self.running.remove(&key) else {
             return;
         };
-        let elapsed = humanize(local.started.elapsed());
+        let elapsed = task.started.elapsed().as_secs_f64();
         let line = match &res {
             Ok(ExitOutcome::Exited(c)) => {
-                format!("[metor-ci] exited with code {c} after {elapsed}\n")
+                format!("[metor-ci] exited with code {c} after {elapsed:.1}s\n")
             }
             Ok(ExitOutcome::Signaled(s)) => {
-                format!("[metor-ci] killed by signal {s} after {elapsed}\n")
+                format!("[metor-ci] killed by signal {s} after {elapsed:.1}s\n")
             }
             Err(e) => format!("[metor-ci] {}: {e}\n", e.code().as_str()),
         };
-        local.log.system(&line);
-        let state = map_result(local.killed_for, &res);
-        self.finish(key, local.log, state);
+        task.log.system(&line);
+        let state = map_result(task.killed_for, &res);
+        self.finish_after_flush(key, task.log, state);
     }
 
+    /// §6.2: SIGKILL tasks whose grace period ended, SIGTERM tasks that timed out.
     fn on_deadline(&mut self) {
         let now = Instant::now();
         let grace = self.ctx.cfg.kill_grace();
-        for local in self.local.values_mut() {
-            if local.grace.is_some_and(|g| g <= now) {
-                local.grace = None;
-                local
-                    .log
+        for task in self.running.values_mut() {
+            if task.grace.is_some_and(|g| g <= now) {
+                task.grace = None;
+                task.log
                     .system("[metor-ci] grace period over; sending SIGKILL\n");
-                local.kill_now();
+                task.kill();
             }
-            if let Some(t) = local.timeout.filter(|t| *t <= now) {
-                local.timeout = None;
-                let secs = (t - local.started).as_secs();
-                local.stop(
+            if let Some(t) = task.timeout.filter(|t| *t <= now) {
+                task.timeout = None;
+                let secs = (t - task.started).as_secs();
+                task.terminate(
                     KillReason::Timeout,
                     grace,
                     &format!("[metor-ci] timed out after {secs}s; sending SIGTERM\n"),
@@ -514,8 +566,8 @@ impl<E: Executor, C: ControlPlane> JobActor<E, C> {
         self.cancelling = true;
         self.sync.push(Op::CancelPending);
         let grace = self.ctx.cfg.kill_grace();
-        for local in self.local.values_mut() {
-            local.stop(
+        for task in self.running.values_mut() {
+            task.terminate(
                 KillReason::Cancel,
                 grace,
                 "[metor-ci] job cancelled; sending SIGTERM\n",
@@ -528,8 +580,8 @@ impl<E: Executor, C: ControlPlane> JobActor<E, C> {
         let grace = self.ctx.cfg.kill_grace();
         self.aborting = Some(Instant::now() + grace + ABORT_FLUSH * 2);
         self.sync.clear_queue();
-        for local in self.local.values_mut() {
-            local.stop(
+        for task in self.running.values_mut() {
+            task.terminate(
                 KillReason::Cancel,
                 grace,
                 "[metor-ci] runner shutting down; sending SIGTERM\n",
@@ -538,23 +590,34 @@ impl<E: Executor, C: ControlPlane> JobActor<E, C> {
     }
 }
 
-async fn sleep_until(at: Option<Instant>) {
-    match at {
-        Some(at) => tokio::time::sleep_until(at).await,
-        None => std::future::pending().await,
+/// Waits for the task, delivering the stop signals sent on `signals` meanwhile.
+async fn drive<T: TaskHandle>(
+    mut handle: T,
+    mut signals: mpsc::UnboundedReceiver<StopSignal>,
+) -> Result<ExitOutcome, ExecError> {
+    let mut open = true;
+    loop {
+        tokio::select! {
+            res = handle.wait() => return res,
+            sig = signals.recv(), if open => match sig {
+                Some(sig) => {
+                    if let Err(e) = handle.signal(sig).await {
+                        tracing::warn!(error = %e, ?sig, "signalling task failed");
+                    }
+                }
+                None => open = false,
+            },
+        }
     }
 }
 
-fn prefixed(script: &str) -> String {
+/// The script as a shell session would echo it: `$ ` before every line.
+fn shell_echo(script: &str) -> String {
     script
         .lines()
         .map(|l| format!("$ {l}"))
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-fn humanize(d: Duration) -> String {
-    format!("{:.1}s", d.as_secs_f64())
 }
 
 #[cfg(test)]

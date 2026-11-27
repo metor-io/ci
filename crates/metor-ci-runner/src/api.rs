@@ -1,4 +1,5 @@
-//! The narrow slice of the API the control loop uses (plan 05 §9), so tests can swap in a fake.
+//! The slice of the API the control loop uses (plan 05 §9), as a trait so tests can swap in a
+//! fake, plus the retry policy for calls against it.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -12,10 +13,10 @@ use serde_json::Value;
 
 use crate::logs::LogSink;
 
-/// A resuming stream of job events.
+/// A gap-free, resuming stream of job events.
 pub type JobEvents = BoxStream<'static, Result<Event<Job>, ClientError>>;
 
-/// The API calls the runner makes. Also its [`LogSink`].
+/// The API calls the runner makes. Implemented for [`Client`]; tests use an in-memory fake.
 pub trait ControlPlane: LogSink {
     /// `GET /info`.
     fn info(&self) -> impl Future<Output = Result<ServerInfo, ClientError>> + Send;
@@ -30,21 +31,22 @@ pub trait ControlPlane: LogSink {
         name: &str,
         metadata: BTreeMap<String, Value>,
     ) -> impl Future<Output = Result<Object<Runner>, ClientError>> + Send;
-    /// Heartbeat (D35).
+    /// The heartbeat: a PUT of the stored object, which only stamps `last_seen` (D35).
     fn touch(
         &self,
         me: &Object<Runner>,
     ) -> impl Future<Output = Result<Object<Runner>, ClientError>> + Send;
-    /// Every job matching `filter`, oldest first, with the event high-water mark of the first page.
+    /// Every job matching `filter`, oldest first, with the event high-water mark of the first
+    /// page (the `since` for a gap-free watch).
     fn list_jobs(
         &self,
         filter: JobFilter,
     ) -> impl Future<Output = Result<(Vec<Object<Job>>, i64), ClientError>> + Send;
-    /// Watches jobs from `since` (gap-free, resuming).
+    /// Watches jobs matching `filter` from `since`.
     fn watch_jobs(&self, filter: JobFilter, since: Option<i64>) -> JobEvents;
     /// `GET /jobs/{id}`.
     fn job(&self, id: JobId) -> impl Future<Output = Result<Object<Job>, ClientError>> + Send;
-    /// `PUT /jobs/{id}` with the body version.
+    /// `PUT /jobs/{id}`; the body's `version` is the CAS precondition (D33).
     fn update_job(
         &self,
         job: &Object<Job>,
@@ -105,12 +107,20 @@ impl ControlPlane for Client {
     }
 }
 
-/// Exponential backoff with full jitter.
+/// Exponential backoff with full jitter: each delay is drawn from the upper half of the current
+/// ceiling, which doubles from `base` up to `cap`.
 #[derive(Debug)]
 pub(crate) struct Backoff {
     base: Duration,
     cap: Duration,
     attempt: u32,
+}
+
+impl Default for Backoff {
+    /// The policy for API calls mid-run (plan 05 §5.4): 250 ms to 30 s.
+    fn default() -> Self {
+        Self::new(Duration::from_millis(250), Duration::from_secs(30))
+    }
 }
 
 impl Backoff {
@@ -122,6 +132,7 @@ impl Backoff {
         }
     }
 
+    /// Starts over from `base` after a success.
     pub(crate) fn reset(&mut self) {
         self.attempt = 0;
     }
@@ -141,12 +152,12 @@ impl Backoff {
     }
 }
 
-/// GETs a job, retrying transient failures forever.
+/// `GET /jobs/{id}`, retrying transient failures forever.
 pub(crate) async fn get_job_retrying<C: ControlPlane>(
     cp: &C,
     id: JobId,
 ) -> Result<Object<Job>, ClientError> {
-    let mut backoff = Backoff::new(Duration::from_millis(250), Duration::from_secs(30));
+    let mut backoff = Backoff::default();
     loop {
         match cp.job(id).await {
             Err(e) if e.is_transient() => {
