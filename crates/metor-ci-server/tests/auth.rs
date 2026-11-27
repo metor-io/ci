@@ -214,7 +214,7 @@ impl Fixture {
             a_token,
             ra,
             rb,
-            other_root: metor_ci_auth::generate_root(),
+            other_root: metor_ci_auth::KeyPair::new(),
         }
     }
 
@@ -263,26 +263,20 @@ impl Fixture {
             Tok::Job => attenuate_for_job(&self.a_token, w.job_a.0, now).unwrap(),
             Tok::JobTerminal => attenuate_for_job(&self.a_token, w.job_terminal.0, now).unwrap(),
             Tok::JobLying => attenuate_for_job(&self.a_token, w.job_b.0, now).unwrap(),
-            Tok::Expired => metor_ci_auth::mint(
-                &s.root,
-                &MintSpec {
-                    role: Role::Admin,
-                    runner_name: None,
-                    ttl: Some(Duration::from_secs(60)),
-                },
-                now - Duration::from_secs(3600),
-            )
+            Tok::Expired => MintSpec {
+                role: Role::Admin,
+                runner_name: None,
+                ttl: Some(Duration::from_secs(60)),
+            }
+            .mint(&s.root, now - Duration::from_secs(3600))
             .unwrap(),
             Tok::Garbage => "not-a-biscuit".into(),
-            Tok::OtherRoot => metor_ci_auth::mint(
-                &self.other_root,
-                &MintSpec {
-                    role: Role::Admin,
-                    runner_name: None,
-                    ttl: None,
-                },
-                now,
-            )
+            Tok::OtherRoot => MintSpec {
+                role: Role::Admin,
+                runner_name: None,
+                ttl: None,
+            }
+            .mint(&self.other_root, now)
             .unwrap(),
             Tok::Missing => return None,
         })

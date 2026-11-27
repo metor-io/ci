@@ -2422,6 +2422,7 @@ name = "metor-ci-auth"
 version = "0.1.0"
 dependencies = [
  "biscuit-auth",
+ "chrono",
  "metor-ci-types",
  "miette",
  "thiserror 2.0.21",

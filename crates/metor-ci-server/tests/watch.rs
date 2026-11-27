@@ -537,16 +537,13 @@ async fn db_unauthorized_rejected_before_upgrade(pool: PgPool) {
         status(ws(&server, "/jobs/watch", Some("garbage")).await),
         401
     );
-    let other_root = metor_ci_auth::generate_root();
-    let foreign = metor_ci_auth::mint(
-        &other_root,
-        &metor_ci_auth::MintSpec {
-            role: Role::Admin,
-            runner_name: None,
-            ttl: None,
-        },
-        std::time::SystemTime::now(),
-    )
+    let other_root = metor_ci_auth::KeyPair::new();
+    let foreign = metor_ci_auth::MintSpec {
+        role: Role::Admin,
+        runner_name: None,
+        ttl: None,
+    }
+    .mint(&other_root, std::time::SystemTime::now())
     .unwrap();
     assert_eq!(
         status(ws(&server, "/runners/watch", Some(&foreign)).await),

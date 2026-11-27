@@ -1,3 +1,5 @@
+//! Signature verification and the authorization policy (D30, D31).
+
 use std::time::{Duration, SystemTime};
 
 use biscuit_auth::builder::{date, fact, int, string};
@@ -6,8 +8,8 @@ use biscuit_auth::{AuthorizerBuilder, AuthorizerLimits, Biscuit, PublicKey};
 
 use crate::{AuthError, JOB_CONTEXT_PREFIX, Operation, ResourceKind, Role};
 
-/// The server's authorization policy (§9.4). Policies only see authority and authorizer facts,
-/// so appended blocks can restrict a token but never widen it.
+/// The server's authorization policy. Policies only see authority and authorizer facts, so an
+/// appended block can restrict a token but never widen it.
 pub const POLICY: &str = r#"
 // the only rule granting "delete" (runner delete is admin-only, D57)
 allow if role("admin");
@@ -25,8 +27,8 @@ allow if role("runner"), job_scope($j), resource("job"), operation("update"), ob
 deny if true;
 "#;
 
-/// Datalog limits for every authorizer run. The default 1 ms time budget is too tight for
-/// loaded CI machines; the policy is tiny, so a larger budget costs nothing in practice.
+/// Datalog limits for every authorizer run. The default 1 ms time budget is too tight for loaded
+/// CI machines; the policy is tiny, so a larger budget costs nothing in practice.
 fn limits() -> AuthorizerLimits {
     AuthorizerLimits {
         max_time: Duration::from_millis(50),
@@ -40,8 +42,8 @@ pub struct VerifiedToken {
     biscuit: Biscuit,
     pub role: Role,
     pub runner_name: Option<String>,
-    /// The job id named by job-token block contexts; only a hint until the server checks
-    /// ownership and passes it back as [`RequestFacts::job_scope`].
+    /// The job id named by job-token block contexts. Only a hint: the server checks that the
+    /// runner owns that job and, if so, passes it back as [`RequestFacts::job_scope`].
     pub job_scope_hint: Option<i64>,
 }
 
@@ -53,8 +55,9 @@ pub struct RequestFacts {
     pub object_id: Option<i64>,
     pub object_name: Option<String>,
     pub object_parent: Option<i64>,
+    /// The `parent` of a job being created.
     pub request_parent: Option<i64>,
-    /// Set only after the server-side ownership check of the job-scope hint.
+    /// Set only after the server has checked ownership of [`VerifiedToken::job_scope_hint`].
     pub job_scope: Option<i64>,
     pub now: SystemTime,
 }
@@ -63,96 +66,101 @@ fn unauth(e: impl std::fmt::Display) -> AuthError {
     AuthError::Unauthenticated(e.to_string())
 }
 
-/// Verifies the signature chain against `root` and reads the authority facts (`role`,
-/// `runner`) and the job-scope hint from block contexts. Any parse or signature failure is
-/// `unauthenticated`; contexts naming two different jobs are `token_scope_invalid`.
-pub fn verify(token_b64: &str, root: &PublicKey) -> Result<VerifiedToken, AuthError> {
-    let biscuit = Biscuit::from_base64(token_b64, root).map_err(unauth)?;
-    let mut authorizer = AuthorizerBuilder::new()
-        .set_limits(limits())
-        .build(&biscuit)
-        .map_err(unauth)?;
-    // Queries see only authority and authorizer facts, never appended blocks.
-    let roles: Vec<(String,)> = authorizer.query("data($r) <- role($r)").map_err(unauth)?;
-    let runners: Vec<(String,)> = authorizer.query("data($n) <- runner($n)").map_err(unauth)?;
-    let role = match roles.as_slice() {
-        [(r,)] => Role::parse(r).ok_or_else(|| unauth(format!("unknown role {r:?}")))?,
-        _ => return Err(unauth("the token must carry exactly one role")),
-    };
-    let runner_name = match (role, runners.as_slice()) {
-        (Role::Runner, [(n,)]) => Some(n.clone()),
-        (Role::Runner, _) => return Err(unauth("runner tokens must name exactly one runner")),
-        (_, []) => None,
-        (_, _) => return Err(unauth("only runner tokens may name a runner")),
-    };
-    let mut job_scope_hint = None;
-    for ctx in biscuit.context().into_iter().skip(1).flatten() {
-        let Some(id) = ctx.strip_prefix(JOB_CONTEXT_PREFIX) else {
-            continue;
+impl VerifiedToken {
+    /// Verifies the signature chain against `root` and reads the authority facts (`role`,
+    /// `runner`) and the job-scope hint from block contexts.
+    ///
+    /// Any parse or signature failure is `unauthenticated`; contexts naming two different jobs
+    /// are `token_scope_invalid`.
+    pub fn verify(token_b64: &str, root: &PublicKey) -> Result<Self, AuthError> {
+        let biscuit = Biscuit::from_base64(token_b64, root).map_err(unauth)?;
+        let mut authorizer = AuthorizerBuilder::new()
+            .set_limits(limits())
+            .build(&biscuit)
+            .map_err(unauth)?;
+        // Queries see only authority and authorizer facts, never appended blocks.
+        let roles: Vec<(String,)> = authorizer.query("data($r) <- role($r)").map_err(unauth)?;
+        let runners: Vec<(String,)> = authorizer.query("data($n) <- runner($n)").map_err(unauth)?;
+        let role = match roles.as_slice() {
+            [(r,)] => Role::parse(r).ok_or_else(|| unauth(format!("unknown role {r:?}")))?,
+            _ => return Err(unauth("the token must carry exactly one role")),
         };
-        let id: i64 = id
-            .parse()
-            .map_err(|_| unauth(format!("bad job context {ctx:?}")))?;
-        if job_scope_hint.is_some_and(|h| h != id) {
-            return Err(AuthError::TokenScopeInvalid(
-                "the token names more than one job".into(),
-            ));
+        let runner_name = match (role, runners.as_slice()) {
+            (Role::Runner, [(n,)]) => Some(n.clone()),
+            (Role::Runner, _) => return Err(unauth("runner tokens must name exactly one runner")),
+            (_, []) => None,
+            (_, _) => return Err(unauth("only runner tokens may name a runner")),
+        };
+        let mut job_scope_hint = None;
+        for ctx in biscuit.context().into_iter().skip(1).flatten() {
+            let Some(id) = ctx.strip_prefix(JOB_CONTEXT_PREFIX) else {
+                continue;
+            };
+            let id: i64 = id
+                .parse()
+                .map_err(|_| unauth(format!("bad job context {ctx:?}")))?;
+            if job_scope_hint.is_some_and(|h| h != id) {
+                return Err(AuthError::TokenScopeInvalid(
+                    "the token names more than one job".into(),
+                ));
+            }
+            job_scope_hint = Some(id);
         }
-        job_scope_hint = Some(id);
+        Ok(Self {
+            biscuit,
+            role,
+            runner_name,
+            job_scope_hint,
+        })
     }
-    Ok(VerifiedToken {
-        biscuit,
-        role,
-        runner_name,
-        job_scope_hint,
-    })
-}
 
-/// Runs [`POLICY`] and the token's own checks against `facts`. A failed time check is
-/// `token_expired`, a failed `job_scope` check `token_scope_invalid`, anything else `forbidden`
-/// (with the failing checks in [`AuthError::forbidden_detail`]).
-pub fn authorize(tok: &VerifiedToken, facts: &RequestFacts) -> Result<(), AuthError> {
-    let forbidden = |e: Token| AuthError::Forbidden {
-        detail: e.to_string(),
-    };
-    let mut b = AuthorizerBuilder::new().code(POLICY).map_err(forbidden)?;
-    let mut add = |name: &str, term| -> Result<(), AuthError> {
-        b = std::mem::take(&mut b)
-            .fact(fact(name, &[term]))
-            .map_err(forbidden)?;
-        Ok(())
-    };
-    add("operation", string(facts.op.as_str()))?;
-    add("resource", string(facts.resource.as_str()))?;
-    add("time", date(&facts.now))?;
-    if let Some(n) = &facts.object_name {
-        add("object_name", string(n))?;
-    }
-    for (name, v) in [
-        ("object_id", facts.object_id),
-        ("object_parent", facts.object_parent),
-        ("request_parent", facts.request_parent),
-        ("job_scope", facts.job_scope),
-    ] {
-        if let Some(v) = v {
-            add(name, int(v))?;
+    /// Runs [`POLICY`] and the token's own checks against `facts`.
+    ///
+    /// A failed time check is `token_expired`, a failed `job_scope` check `token_scope_invalid`,
+    /// anything else `forbidden` with the failing checks in [`AuthError::forbidden_detail`].
+    pub fn authorize(&self, facts: &RequestFacts) -> Result<(), AuthError> {
+        let forbidden = |e: Token| AuthError::Forbidden {
+            detail: e.to_string(),
+        };
+        let mut b = AuthorizerBuilder::new().code(POLICY).map_err(forbidden)?;
+        let mut add = |name: &str, term| -> Result<(), AuthError> {
+            b = std::mem::take(&mut b)
+                .fact(fact(name, &[term]))
+                .map_err(forbidden)?;
+            Ok(())
+        };
+        add("operation", string(facts.op.as_str()))?;
+        add("resource", string(facts.resource.as_str()))?;
+        add("time", date(&facts.now))?;
+        if let Some(n) = &facts.object_name {
+            add("object_name", string(n))?;
         }
-    }
-    let mut authorizer = b
-        .set_limits(limits())
-        .build(&tok.biscuit)
-        .map_err(forbidden)?;
-    match authorizer.authorize() {
-        Ok(_) => Ok(()),
-        Err(Token::FailedLogic(
-            Logic::Unauthorized { ref checks, .. } | Logic::NoMatchingPolicy { ref checks },
-        )) if failed(checks, "check if time(") => Err(AuthError::TokenExpired),
-        Err(Token::FailedLogic(
-            Logic::Unauthorized { ref checks, .. } | Logic::NoMatchingPolicy { ref checks },
-        )) if failed(checks, "check if job_scope(") => Err(AuthError::TokenScopeInvalid(
-            "job scope not established for this request".into(),
-        )),
-        Err(e) => Err(forbidden(e)),
+        for (name, v) in [
+            ("object_id", facts.object_id),
+            ("object_parent", facts.object_parent),
+            ("request_parent", facts.request_parent),
+            ("job_scope", facts.job_scope),
+        ] {
+            if let Some(v) = v {
+                add(name, int(v))?;
+            }
+        }
+        let mut authorizer = b
+            .set_limits(limits())
+            .build(&self.biscuit)
+            .map_err(forbidden)?;
+        match authorizer.authorize() {
+            Ok(_) => Ok(()),
+            Err(Token::FailedLogic(
+                Logic::Unauthorized { ref checks, .. } | Logic::NoMatchingPolicy { ref checks },
+            )) if failed(checks, "check if time(") => Err(AuthError::TokenExpired),
+            Err(Token::FailedLogic(
+                Logic::Unauthorized { ref checks, .. } | Logic::NoMatchingPolicy { ref checks },
+            )) if failed(checks, "check if job_scope(") => Err(AuthError::TokenScopeInvalid(
+                "job scope not established for this request".into(),
+            )),
+            Err(e) => Err(forbidden(e)),
+        }
     }
 }
 

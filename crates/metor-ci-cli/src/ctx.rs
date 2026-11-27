@@ -128,7 +128,10 @@ impl Ctx {
             return Some(id);
         }
         let (token, _) = self.token().ok()??;
-        metor_ci_auth::inspect(&token).ok()?.job_scope.map(JobId)
+        metor_ci_auth::TokenInfo::inspect(&token)
+            .ok()?
+            .job_scope
+            .map(JobId)
     }
 
     /// Runner names by id, for tables. Best effort: failures yield an empty map.

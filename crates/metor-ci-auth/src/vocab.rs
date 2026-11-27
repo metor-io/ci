@@ -1,3 +1,5 @@
+//! The datalog vocabulary shared by minting, the policy and the server's request facts.
+
 use std::time::Duration;
 
 /// A mintable token role (D30). There is no job role: job tokens are attenuated runner tokens.

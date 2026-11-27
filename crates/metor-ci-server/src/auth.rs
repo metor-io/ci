@@ -45,7 +45,7 @@ impl FromRequestParts<AppState> for Authed {
         let b64 = header.strip_prefix("Bearer ").ok_or_else(|| {
             AuthError::Unauthenticated("expected Authorization: Bearer <token>".into())
         })?;
-        let token = metor_ci_auth::verify(b64.trim(), &state.root).map_err(|e| match e {
+        let token = VerifiedToken::verify(b64.trim(), &state.root).map_err(|e| match e {
             AuthError::TokenMalformed(m) => AuthError::Unauthenticated(m),
             e => e,
         })?;
@@ -99,7 +99,7 @@ impl Authed {
             job_scope: self.job_scope.map(|j| j.0),
             now: SystemTime::now(),
         };
-        match metor_ci_auth::authorize(&self.token, &facts) {
+        match self.token.authorize(&facts) {
             Err(e @ (AuthError::TokenExpired | AuthError::TokenScopeInvalid(_))) => Err(e.into()),
             _ => Ok(()),
         }
@@ -126,14 +126,16 @@ impl Authed {
             job_scope: self.job_scope.map(|j| j.0),
             now: SystemTime::now(),
         };
-        metor_ci_auth::authorize(&self.token, &facts).map_err(|e| match (&e, self.role()) {
-            (AuthError::Forbidden { detail }, Role::Admin) => {
-                ApiError::new(Code::Forbidden, e.to_string())
-                    .with_details(json!({ "check": detail }))
-                    .into()
-            }
-            _ => e.into(),
-        })
+        self.token
+            .authorize(&facts)
+            .map_err(|e| match (&e, self.role()) {
+                (AuthError::Forbidden { detail }, Role::Admin) => {
+                    ApiError::new(Code::Forbidden, e.to_string())
+                        .with_details(json!({ "check": detail }))
+                        .into()
+                }
+                _ => e.into(),
+            })
     }
 
     /// The actor for plan 01's validators.

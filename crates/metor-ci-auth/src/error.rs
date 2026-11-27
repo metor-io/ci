@@ -1,33 +1,36 @@
+//! The auth error type (codes 2001–2008).
+
 use std::path::PathBuf;
 
 use metor_ci_types::{Code, coded_diagnostic};
 
-/// Errors from minting, loading, inspecting, verifying and authorizing tokens (codes 2001–2008).
+/// Errors from minting, loading, inspecting, verifying and authorizing tokens.
 #[derive(Debug, thiserror::Error)]
 pub enum AuthError {
-    /// Missing, unparseable or wrongly signed token, or one with invalid authority facts.
+    /// The token is missing, unparseable or wrongly signed, or its authority facts are invalid.
     #[error("unauthenticated: {0}")]
     Unauthenticated(String),
-    /// A time check (mint `--ttl` or the 24h job-token backstop) failed.
+    /// A time check (mint `--ttl` or the job-token backstop) failed.
     #[error("token expired")]
     TokenExpired,
-    /// The job scope of a job token is not valid for this request.
+    /// A job token's scope is not valid for this request.
     #[error("job token scope invalid: {0}")]
     TokenScopeInvalid(String),
     /// The policy or a token check denied the request. `detail` holds the failing checks and is
     /// meant for admins only.
     #[error("your token does not grant this operation")]
     Forbidden { detail: String },
-    /// The token could not be parsed (local use: CLI, runner).
+    /// The token could not be parsed, in local use (CLI, runner).
     #[error("malformed token: {0}")]
     TokenMalformed(String),
     /// A key file could not be read, written or parsed.
     #[error("invalid key file {}: {reason}", path.display())]
     KeyFileInvalid { path: PathBuf, reason: String },
-    /// `mint` was given an invalid role / runner name combination.
+    /// [`MintSpec::mint`](crate::MintSpec::mint) was given an invalid role and runner name
+    /// combination.
     #[error("invalid mint request: {0}")]
     MintInvalid(String),
-    /// `write_root` would overwrite an existing key.
+    /// [`write_root`](crate::write_root) would overwrite an existing key.
     #[error("key file already exists: {}", .0.display())]
     KeyExists(PathBuf),
 }

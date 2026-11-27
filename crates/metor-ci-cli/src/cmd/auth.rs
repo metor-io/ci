@@ -3,7 +3,7 @@ use std::path::Path;
 use std::time::SystemTime;
 
 use chrono::{DateTime, Utc};
-use metor_ci_auth::{KeyPair, MintSpec, Role};
+use metor_ci_auth::{KeyPair, MintSpec, Role, TokenInfo};
 
 use crate::args::{AuthCmd, RoleArg};
 use crate::config::config_dir;
@@ -18,7 +18,7 @@ pub fn run(ctx: &Ctx, cmd: AuthCmd) -> Result<u8> {
     match cmd {
         AuthCmd::Keygen { out_dir, force } => {
             let dir = out_dir.unwrap_or_else(config_dir);
-            let kp = metor_ci_auth::generate_root();
+            let kp = KeyPair::new();
             let (private_key_path, public_key_path) = metor_ci_auth::write_root(&kp, &dir, force)?;
             p.print(&KeygenOut {
                 private_key_path,
@@ -52,7 +52,7 @@ pub fn run(ctx: &Ctx, cmd: AuthCmd) -> Result<u8> {
                 runner_name: runner_name.clone(),
                 ttl,
             };
-            let token = metor_ci_auth::mint(&root, &spec, now)?;
+            let token = spec.mint(&root, now)?;
             p.print(&MintOut {
                 token,
                 role: role.as_str(),
@@ -73,10 +73,10 @@ pub fn run(ctx: &Ctx, cmd: AuthCmd) -> Result<u8> {
             };
             let (info, verified) = match &public_key {
                 Some(k) => (
-                    metor_ci_auth::inspect_verified(&token, &metor_ci_auth::load_public_key(k)?)?,
+                    TokenInfo::inspect_verified(&token, &metor_ci_auth::load_public_key(k)?)?,
                     true,
                 ),
-                None => (metor_ci_auth::inspect(&token)?, false),
+                None => (TokenInfo::inspect(&token)?, false),
             };
             p.print(&TokenOut {
                 role: info.role.as_str(),
@@ -89,7 +89,7 @@ pub fn run(ctx: &Ctx, cmd: AuthCmd) -> Result<u8> {
         }
         AuthCmd::SaveToken { token } => {
             let token = read_token_arg(token.as_deref().unwrap_or("-"))?;
-            metor_ci_auth::inspect(&token)?;
+            TokenInfo::inspect(&token)?;
             let (path, _) = ctx.token_path();
             write_secret(&path, &token)?;
             p.status(format!(

@@ -1,7 +1,9 @@
-//! Root key files. `root.key` is a PKCS#8 PEM private key (mode 0600) and `root.pub` an SPKI PEM
-//! public key. The loaders also accept hex: biscuit's prefixed form (`ed25519-private/<hex>`,
-//! `ed25519/<hex>`) or bare Ed25519 hex (read as a private key by `load_private_key` and as a
-//! public key by `load_public_key`).
+//! Root key files.
+//!
+//! `root.key` is a PKCS#8 PEM private key (mode 0600) and `root.pub` an SPKI PEM public key. The
+//! loaders also accept hex: biscuit's prefixed form (`ed25519-private/<hex>`, `ed25519/<hex>`) or
+//! bare Ed25519 hex, which [`load_private_key`] reads as a private key and [`load_public_key`] as
+//! a public one. A fresh root key is [`KeyPair::new`].
 
 use std::fmt::Display;
 use std::fs;
@@ -12,13 +14,8 @@ use biscuit_auth::{Algorithm, KeyPair, PrivateKey, PublicKey};
 
 use crate::AuthError;
 
-/// Generates a fresh Ed25519 root key pair.
-pub fn generate_root() -> KeyPair {
-    KeyPair::new()
-}
-
-/// Writes `dir/root.key` (0600) and `dir/root.pub`, creating `dir` if needed. Fails with
-/// `key_exists` if either file exists, unless `force`. Returns `(private, public)` paths.
+/// Writes `dir/root.key` (mode 0600) and `dir/root.pub`, creating `dir` if needed, and returns
+/// their paths. Fails with `key_exists` if either file exists, unless `force`.
 pub fn write_root(kp: &KeyPair, dir: &Path, force: bool) -> Result<(PathBuf, PathBuf), AuthError> {
     let (key_path, pub_path) = (dir.join("root.key"), dir.join("root.pub"));
     if !force && let Some(p) = [&key_path, &pub_path].into_iter().find(|p| p.exists()) {
@@ -77,8 +74,8 @@ pub fn load_private_key(path: &Path) -> Result<PrivateKey, AuthError> {
     parse_private(&read(path)?).map_err(|e| key_err(path, e))
 }
 
-/// Loads a public key file (PEM or hex). A private key file is accepted too, and its public key
-/// is derived.
+/// Loads a public key file (PEM or hex). A private key file is accepted too; its public key is
+/// derived.
 pub fn load_public_key(path: &Path) -> Result<PublicKey, AuthError> {
     let s = read(path)?;
     let res = if s.contains("PRIVATE KEY") || s.contains("-private/") {

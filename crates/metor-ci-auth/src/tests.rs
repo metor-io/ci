@@ -37,28 +37,31 @@ fn code<T: std::fmt::Debug>(r: Result<T, AuthError>) -> Code {
 
 #[test]
 fn mint_verify_roundtrip_each_role() {
-    let root = generate_root();
+    let root = KeyPair::new();
     for role in Role::ALL {
         let name = (role == Role::Runner).then_some("gpu-box-1");
-        let tok = mint(&root, &spec(role, name), now()).unwrap();
-        let v = verify(&tok, &root.public()).unwrap();
+        let tok = spec(role, name).mint(&root, now()).unwrap();
+        let v = VerifiedToken::verify(&tok, &root.public()).unwrap();
         assert_eq!(
             (v.role, v.runner_name.as_deref(), v.job_scope_hint),
             (role, name, None)
         );
-        let info = inspect(&tok).unwrap();
+        let info = TokenInfo::inspect(&tok).unwrap();
         assert_eq!((info.role, info.runner_name.as_deref()), (role, name));
         assert_eq!(
             (info.job_scope, info.expires_at, info.blocks),
             (None, None, 1)
         );
-        assert_eq!(inspect_verified(&tok, &root.public()).unwrap(), info);
+        assert_eq!(
+            TokenInfo::inspect_verified(&tok, &root.public()).unwrap(),
+            info
+        );
     }
 }
 
 #[test]
 fn mint_runner_requires_name() {
-    let root = generate_root();
+    let root = KeyPair::new();
     let bad = [
         spec(Role::Runner, None),
         spec(Role::Runner, Some("Bad Name")),
@@ -67,30 +70,27 @@ fn mint_runner_requires_name() {
         spec(Role::User, Some("box")),
     ];
     for s in bad {
-        assert_eq!(code(mint(&root, &s, now())), Code::MintInvalid, "{s:?}");
+        assert_eq!(code(s.mint(&root, now())), Code::MintInvalid, "{s:?}");
     }
 }
 
 #[test]
 fn ttl_enforced_absent_by_default() {
-    let root = generate_root();
+    let root = KeyPair::new();
     let read = |tok: &str, at: SystemTime| {
-        let v = verify(tok, &root.public()).unwrap();
-        authorize(
-            &v,
-            &RequestFacts {
-                now: at,
-                ..req(Operation::Read, ResourceKind::Job)
-            },
-        )
+        let v = VerifiedToken::verify(tok, &root.public()).unwrap();
+        v.authorize(&RequestFacts {
+            now: at,
+            ..req(Operation::Read, ResourceKind::Job)
+        })
     };
     let ttl = MintSpec {
         ttl: Some(Duration::from_secs(3600)),
         ..spec(Role::User, None)
     };
-    let tok = mint(&root, &ttl, now()).unwrap();
+    let tok = ttl.mint(&root, now()).unwrap();
     assert_eq!(
-        inspect(&tok).unwrap().expires_at,
+        TokenInfo::inspect(&tok).unwrap().expires_at,
         Some(now() + Duration::from_secs(3600))
     );
     read(&tok, now() + Duration::from_secs(3599)).unwrap();
@@ -99,17 +99,17 @@ fn ttl_enforced_absent_by_default() {
         Code::TokenExpired
     );
 
-    let forever = mint(&root, &spec(Role::User, None), now()).unwrap();
+    let forever = spec(Role::User, None).mint(&root, now()).unwrap();
     read(&forever, now() + Duration::from_secs(100 * 365 * 86_400)).unwrap();
 }
 
 #[test]
 fn attenuate_needs_no_root_key() {
-    let root = generate_root();
-    let tok = mint(&root, &spec(Role::Runner, Some("a")), now()).unwrap();
+    let root = KeyPair::new();
+    let tok = spec(Role::Runner, Some("a")).mint(&root, now()).unwrap();
     // Only the token is passed; the root key is not involved.
     let job = attenuate_for_job(&tok, 42, now()).unwrap();
-    let v = verify(&job, &root.public()).unwrap();
+    let v = VerifiedToken::verify(&job, &root.public()).unwrap();
     assert_eq!(
         (v.role, v.runner_name.as_deref(), v.job_scope_hint),
         (Role::Runner, Some("a"), Some(42))
@@ -122,23 +122,20 @@ fn attenuate_needs_no_root_key() {
 
 #[test]
 fn attenuate_adds_24h_ttl_and_context() {
-    let root = generate_root();
-    let tok = mint(&root, &spec(Role::Runner, Some("a")), now()).unwrap();
+    let root = KeyPair::new();
+    let tok = spec(Role::Runner, Some("a")).mint(&root, now()).unwrap();
     let job = attenuate_for_job(&tok, 42, now()).unwrap();
-    let info = inspect(&job).unwrap();
+    let info = TokenInfo::inspect(&job).unwrap();
     assert_eq!((info.job_scope, info.blocks), (Some(42), 2));
     assert_eq!(info.expires_at, Some(now() + JOB_TOKEN_TTL));
 
-    let v = verify(&job, &root.public()).unwrap();
+    let v = VerifiedToken::verify(&job, &root.public()).unwrap();
     let read_at = |at| {
-        authorize(
-            &v,
-            &RequestFacts {
-                job_scope: Some(42),
-                now: at,
-                ..req(Operation::Read, ResourceKind::Job)
-            },
-        )
+        v.authorize(&RequestFacts {
+            job_scope: Some(42),
+            now: at,
+            ..req(Operation::Read, ResourceKind::Job)
+        })
     };
     read_at(now() + JOB_TOKEN_TTL - Duration::from_secs(1)).unwrap();
     assert_eq!(
@@ -149,30 +146,35 @@ fn attenuate_adds_24h_ttl_and_context() {
     // Contexts naming two different jobs are rejected; the same job twice is fine.
     let twice = attenuate_for_job(&job, 42, now()).unwrap();
     assert_eq!(
-        verify(&twice, &root.public()).unwrap().job_scope_hint,
+        VerifiedToken::verify(&twice, &root.public())
+            .unwrap()
+            .job_scope_hint,
         Some(42)
     );
     let other = attenuate_for_job(&job, 43, now()).unwrap();
     assert_eq!(
-        code(verify(&other, &root.public())),
+        code(VerifiedToken::verify(&other, &root.public())),
         Code::TokenScopeInvalid
     );
 }
 
 #[test]
 fn verify_rejects_other_root() {
-    let (root, other) = (generate_root(), generate_root());
-    let tok = mint(&root, &spec(Role::Admin, None), now()).unwrap();
-    assert_eq!(code(verify(&tok, &other.public())), Code::Unauthenticated);
+    let (root, other) = (KeyPair::new(), KeyPair::new());
+    let tok = spec(Role::Admin, None).mint(&root, now()).unwrap();
     assert_eq!(
-        code(inspect_verified(&tok, &other.public())),
+        code(VerifiedToken::verify(&tok, &other.public())),
         Code::Unauthenticated
     );
     assert_eq!(
-        code(verify("garbage", &root.public())),
+        code(TokenInfo::inspect_verified(&tok, &other.public())),
         Code::Unauthenticated
     );
-    assert_eq!(code(inspect("garbage")), Code::TokenMalformed);
+    assert_eq!(
+        code(VerifiedToken::verify("garbage", &root.public())),
+        Code::Unauthenticated
+    );
+    assert_eq!(code(TokenInfo::inspect("garbage")), Code::TokenMalformed);
 }
 
 #[test]
@@ -186,7 +188,7 @@ fn key_files_roundtrip() {
             .unwrap()
             .as_nanos()
     ));
-    let kp = generate_root();
+    let kp = KeyPair::new();
     let (key, public) = write_root(&kp, &dir, false).unwrap();
     assert_eq!(
         std::fs::metadata(&key).unwrap().permissions().mode() & 0o777,
@@ -202,10 +204,10 @@ fn key_files_roundtrip() {
     assert_eq!(load_public_key(&key).unwrap(), kp.public());
 
     assert_eq!(
-        code(write_root(&generate_root(), &dir, false)),
+        code(write_root(&KeyPair::new(), &dir, false)),
         Code::KeyExists
     );
-    let kp2 = generate_root();
+    let kp2 = KeyPair::new();
     write_root(&kp2, &dir, true).unwrap();
     assert_eq!(load_public_key(&public).unwrap(), kp2.public());
 
@@ -262,14 +264,17 @@ fn verified_token_is_send_sync() {
 fn policy_matrix() {
     use Operation::*;
     use ResourceKind::{Job, Runner};
-    let root = generate_root();
+    let root = KeyPair::new();
     let pk = root.public();
-    let tok = |role, name| verify(&mint(&root, &spec(role, name), now()).unwrap(), &pk).unwrap();
+    let tok = |role, name| {
+        VerifiedToken::verify(&spec(role, name).mint(&root, now()).unwrap(), &pk).unwrap()
+    };
     let admin = tok(Role::Admin, None);
     let user = tok(Role::User, None);
     let runner = tok(Role::Runner, Some("a"));
-    let runner_b64 = mint(&root, &spec(Role::Runner, Some("a")), now()).unwrap();
-    let job = verify(&attenuate_for_job(&runner_b64, 42, now()).unwrap(), &pk).unwrap();
+    let runner_b64 = spec(Role::Runner, Some("a")).mint(&root, now()).unwrap();
+    let job =
+        VerifiedToken::verify(&attenuate_for_job(&runner_b64, 42, now()).unwrap(), &pk).unwrap();
 
     let reads = [Read, Watch, LogsRead];
     let check = |t: &VerifiedToken, f: RequestFacts, want: Option<Code>| {
@@ -277,7 +282,7 @@ fn policy_matrix() {
             job_scope: t.job_scope_hint,
             ..f
         };
-        let got = authorize(t, &f).err().map(|e| e.code());
+        let got = t.authorize(&f).err().map(|e| e.code());
         assert_eq!(got, want, "{:?}/{:?} {f:?}", t.role, t.job_scope_hint);
     };
     let ok = None;
@@ -362,31 +367,26 @@ fn policy_matrix() {
         check(&job, named(op, "a"), deny);
     }
     // job token without the server-established job_scope fact
-    let unscoped = authorize(&job, &req(Read, Job));
+    let unscoped = job.authorize(&req(Read, Job));
     assert_eq!(code(unscoped), Code::TokenScopeInvalid);
-    let lying = authorize(
-        &job,
-        &RequestFacts {
-            job_scope: Some(7),
-            ..req(Read, Job)
-        },
-    );
+    let lying = job.authorize(&RequestFacts {
+        job_scope: Some(7),
+        ..req(Read, Job)
+    });
     assert_eq!(code(lying), Code::TokenScopeInvalid);
 
     // admins can see why a request was denied
-    let e = authorize(&user, &req(Delete, Job)).unwrap_err();
+    let e = user.authorize(&req(Delete, Job)).unwrap_err();
     assert!(
         e.forbidden_detail().is_some_and(|d| d.contains("deny")),
         "{e:?}"
     );
-    let e = authorize(
-        &job,
-        &RequestFacts {
+    let e = job
+        .authorize(&RequestFacts {
             job_scope: Some(42),
             ..req(LogsAppend, Job)
-        },
-    )
-    .unwrap_err();
+        })
+        .unwrap_err();
     assert!(
         e.forbidden_detail()
             .is_some_and(|d| d.contains("operation(\"read\")")),
@@ -396,8 +396,8 @@ fn policy_matrix() {
 
 #[test]
 fn appended_blocks_cannot_widen() {
-    let root = generate_root();
-    let tok = mint(&root, &spec(Role::User, None), now()).unwrap();
+    let root = KeyPair::new();
+    let tok = spec(Role::User, None).mint(&root, now()).unwrap();
     let block = biscuit_auth::BlockBuilder::new()
         .code(r#"role("admin"); runner("x");"#)
         .unwrap();
@@ -407,10 +407,10 @@ fn appended_blocks_cannot_widen() {
         .unwrap()
         .to_base64()
         .unwrap();
-    let v = verify(&widened, &root.public()).unwrap();
+    let v = VerifiedToken::verify(&widened, &root.public()).unwrap();
     assert_eq!((v.role, v.runner_name.as_deref()), (Role::User, None));
     assert_eq!(
-        code(authorize(&v, &req(Operation::Delete, ResourceKind::Job))),
+        code(v.authorize(&req(Operation::Delete, ResourceKind::Job))),
         Code::Forbidden
     );
 }

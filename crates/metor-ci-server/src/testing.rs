@@ -30,7 +30,8 @@ impl TestServer {
             runner_name: runner_name.map(Into::into),
             ttl: None,
         };
-        metor_ci_auth::mint(&self.root, &spec, SystemTime::now()).expect("mint test token")
+        spec.mint(&self.root, SystemTime::now())
+            .expect("mint test token")
     }
 }
 
@@ -46,7 +47,7 @@ pub async fn spawn_test_server_with(
 ) -> TestServer {
     let db = SqlxPostgresConnector::from_sqlx_postgres_pool(pool);
     Migrator::up(&db, None).await.expect("migrate");
-    let root = metor_ci_auth::generate_root();
+    let root = KeyPair::new();
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr: SocketAddr = listener.local_addr().expect("local addr");
     let mut cfg = ServerConfig::new(addr, "unused", "unused");
@@ -59,15 +60,12 @@ pub async fn spawn_test_server_with(
             tracing::error!(error = %e, "test server failed");
         }
     });
-    let admin_token = metor_ci_auth::mint(
-        &root,
-        &MintSpec {
-            role: Role::Admin,
-            runner_name: None,
-            ttl: None,
-        },
-        SystemTime::now(),
-    )
+    let admin_token = MintSpec {
+        role: Role::Admin,
+        runner_name: None,
+        ttl: None,
+    }
+    .mint(&root, SystemTime::now())
     .expect("mint admin token");
     TestServer {
         url: format!("http://{addr}"),

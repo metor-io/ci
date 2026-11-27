@@ -13,3 +13,4 @@ metor-ci-types.workspace = true
 biscuit-auth.workspace = true
 thiserror.workspace = true
 miette.workspace = true
+chrono.workspace = true

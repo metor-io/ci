@@ -30,13 +30,13 @@ fn harness() -> H {
 }
 
 fn runner_token() -> String {
-    let root = metor_ci_auth::generate_root();
+    let root = metor_ci_auth::KeyPair::new();
     let spec = MintSpec {
         role: Role::Runner,
         runner_name: Some("r".into()),
         ttl: None,
     };
-    metor_ci_auth::mint(&root, &spec, SystemTime::now()).unwrap()
+    spec.mint(&root, SystemTime::now()).unwrap()
 }
 
 impl H {

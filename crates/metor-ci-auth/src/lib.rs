@@ -1,6 +1,16 @@
-//! Biscuit tokens for metor-ci (D29): the shared vocabulary, key files, minting, job-token
-//! attenuation, verification and the authorization policy. Used by the server, the CLI and the
-//! runner; nothing else in the workspace depends on `biscuit-auth` directly.
+//! Biscuit tokens for metor-ci (D29): the datalog vocabulary, root key files, minting, job-token
+//! attenuation, verification and the authorization policy.
+//!
+//! The server, the CLI and the runner all use this crate; nothing else in the workspace depends on
+//! `biscuit-auth` directly. A token's life:
+//!
+//! 1. The CLI mints it from a root key: [`MintSpec::mint`].
+//! 2. A runner attenuates its own token to one job: [`attenuate_for_job`].
+//! 3. The server verifies the signature chain against the root public key
+//!    ([`VerifiedToken::verify`]) and runs [`POLICY`] against each request
+//!    ([`VerifiedToken::authorize`]).
+//!
+//! [`TokenInfo`] summarizes a token for display without any key.
 
 mod error;
 mod inspect;
@@ -11,10 +21,10 @@ mod vocab;
 
 pub use biscuit_auth::{KeyPair, PrivateKey, PublicKey};
 pub use error::AuthError;
-pub use inspect::{TokenInfo, inspect, inspect_verified};
-pub use keys::{generate_root, load_private_key, load_public_key, write_root};
-pub use mint::{MintSpec, attenuate_for_job, mint};
-pub use verify::{POLICY, RequestFacts, VerifiedToken, authorize, verify};
+pub use inspect::TokenInfo;
+pub use keys::{load_private_key, load_public_key, write_root};
+pub use mint::{MintSpec, attenuate_for_job};
+pub use verify::{POLICY, RequestFacts, VerifiedToken};
 pub use vocab::{JOB_CONTEXT_PREFIX, JOB_TOKEN_TTL, Operation, ResourceKind, Role};
 
 #[cfg(test)]
