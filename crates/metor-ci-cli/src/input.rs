@@ -126,8 +126,11 @@ pub fn parse_selector(s: &str) -> Result<RunnerSelector> {
     })
 }
 
-/// The `job run` flags as a job: the main task runs every `-c` line, then the `--` command
-/// (shell-quoted into one line); each `--task KEY=SHELL` is a parallel task.
+/// The `job run` flags as a job: the main task runs every `-c` line, then the `--` command;
+/// each `--task KEY=SHELL` is a parallel task.
+///
+/// A lone argument after `--` is a shell line, exactly like `-c`. Two or more are a program
+/// and its arguments, shell-quoted into one line.
 impl TryFrom<&JobRunArgs> for CreateJob {
     type Error = CliError;
 
@@ -148,11 +151,13 @@ impl TryFrom<&JobRunArgs> for CreateJob {
         };
         let mut tasks = Vec::new();
         let mut main = a.cmds.clone();
-        if !a.command.is_empty() {
-            main.push(
-                shlex::try_join(a.command.iter().map(String::as_str))
+        match a.command.as_slice() {
+            [] => {}
+            [line] => main.push(line.clone()),
+            words => main.push(
+                shlex::try_join(words.iter().map(String::as_str))
                     .map_err(|e| CliError::Usage(format!("cannot quote the command: {e}")))?,
-            );
+            ),
         }
         if !main.is_empty() {
             tasks.push(task(key(&a.task_key)?, main));
@@ -348,6 +353,22 @@ timeout_secs = 1800
             ..Default::default()
         };
         assert_eq!(CreateJob::try_from(&empty).unwrap_err().code(), Code::Usage);
+    }
+
+    #[test]
+    fn lone_command_argument_is_a_shell_line() {
+        let cmds = |command: &[&str]| {
+            let a = JobRunArgs {
+                task_key: "main".into(),
+                command: command.iter().map(|s| s.to_string()).collect(),
+                ..Default::default()
+            };
+            CreateJob::try_from(&a).unwrap().tasks.remove(0).cmds
+        };
+        assert_eq!(cmds(&["echo a; exit 3"]), ["echo a; exit 3"]);
+        assert_eq!(cmds(&["echo", "a;", "exit", "3"]), ["echo 'a;' exit 3"]);
+        assert_eq!(cmds(&["echo hi"]), ["echo hi"]);
+        assert_eq!(cmds(&["echo", "hi"]), ["echo hi"]);
     }
 
     #[test]

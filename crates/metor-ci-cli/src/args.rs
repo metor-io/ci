@@ -242,7 +242,7 @@ pub struct JobRunArgs {
     pub no_parent: bool,
     #[command(flatten)]
     pub follow: FollowOpts,
-    /// The main task's command line
+    /// The main task's command line; a single argument is run as a shell line, like -c
     #[arg(last = true)]
     pub command: Vec<String>,
 }
