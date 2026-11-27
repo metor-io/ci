@@ -9,7 +9,7 @@ use tokio::task::JoinHandle;
 
 use super::*;
 use crate::executor::StopSignal;
-use crate::fake::{Behavior, FakeCp, FakeExecutor, job_spec, net_err, task};
+use crate::fake::{Behavior, FakeCp, FakeExecutor, api_err, job_spec, net_err, task};
 
 const ME: RunnerId = RunnerId(1000);
 
@@ -228,6 +228,60 @@ async fn spawn_error_marks_runner_error() {
             ..
         }
     ));
+}
+
+/// A 422 the server has no reason to send: the PUT is rejected and the object re-read unchanged.
+fn rejection() -> ClientError {
+    api_err(Code::IllegalTransition, "nope", serde_json::Value::Null)
+}
+
+#[tokio::test]
+async fn rejected_start_is_rescheduled() {
+    let h = harness();
+    // The `claimed → running` PUT succeeds; the first `Start` is rejected.
+    h.cp.lock().update_errors.extend([None, Some(rejection())]);
+    let j = h.claim(job_spec(vec![task("a", &[])]));
+    let done = h.run(j).await;
+    assert_eq!(done.spec.state.kind(), JobStateKind::Succeeded);
+    assert_eq!(h.spawned(), ["a"]);
+    assert_eq!(
+        h.cp.lock().puts.len(),
+        4,
+        "run, rejected start, start, finish"
+    );
+}
+
+#[tokio::test]
+async fn repeated_rejections_fail_tasks() {
+    let h = harness();
+    h.cp.lock()
+        .update_errors
+        .extend(std::iter::once(None).chain((0..MAX_REJECTIONS).map(|_| Some(rejection()))));
+    let j = h.claim(job_spec(vec![task("a", &[]), task("b", &["a"])]));
+    let id = j.id;
+    let done = h.run(j).await;
+    match &done.spec.task("a").unwrap().state {
+        TaskState::Failed {
+            reason: TaskFailure::RunnerError { code, message },
+            ..
+        } => {
+            assert_eq!(code, "MCI-4006");
+            assert!(message.contains("nope"), "{message}");
+        }
+        s => panic!("{s:?}"),
+    }
+    assert_eq!(kind(&done, "b"), TaskStateKind::Skipped);
+    assert!(matches!(
+        done.spec.state,
+        JobState::Failed {
+            reason: JobFailure::RunnerError,
+            ..
+        }
+    ));
+    assert!(h.spawned().is_empty());
+    assert!(h.cp.log_text(id, "a").contains("MCI-4006"));
+    let starts = h.cp.lock().puts.len() - 2;
+    assert_eq!(starts, MAX_REJECTIONS as usize, "one start per rejection");
 }
 
 #[tokio::test]

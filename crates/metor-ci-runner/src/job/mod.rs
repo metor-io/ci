@@ -9,6 +9,7 @@ pub(crate) mod schedule;
 pub(crate) mod sync;
 
 use std::collections::{HashMap, HashSet};
+use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -38,6 +39,11 @@ use crate::logs::{LogConfig, TaskLog};
 
 /// Bound on log flushing and on the abandon PUT once aborting (§7.5).
 const ABORT_FLUSH: Duration = Duration::from_secs(5);
+
+/// Rejected PUTs in a row after which the actor stops retrying and fails the tasks they were
+/// about. One rejection is a race with another writer; this many means the server will not take
+/// what the runner keeps sending.
+const MAX_REJECTIONS: u32 = 3;
 
 /// Everything a job actor needs from its runner.
 pub(crate) struct JobCtx<E, C> {
@@ -167,6 +173,8 @@ struct JobActor<E: Executor, C> {
     busy: HashSet<TaskKey>,
     /// Tasks in queued or in-flight `Start` ops.
     starting: usize,
+    /// PUTs the server rejected since the last one it accepted.
+    rejections: u32,
     running: HashMap<TaskKey, RunningTask>,
     /// One driver per running task; it owns the executor's handle.
     drivers: JoinSet<Exit>,
@@ -192,6 +200,7 @@ impl<E: Executor, C: ControlPlane> JobActor<E, C> {
             setup_done: false,
             busy: HashSet::new(),
             starting: 0,
+            rejections: 0,
             running: HashMap::new(),
             drivers: JoinSet::new(),
             driver_keys: HashMap::new(),
@@ -260,7 +269,12 @@ impl<E: Executor, C: ControlPlane> JobActor<E, C> {
                     tracing::warn!(job = %self.id(), "abort timed out; leaving the job to the reaper");
                     break;
                 }
-                Wake::Put(Ok(applied)) => self.on_put(applied).await,
+                Wake::Put(Ok(applied)) => {
+                    if self.on_put(applied).await.is_break() {
+                        self.kill_all();
+                        break;
+                    }
+                }
                 Wake::Put(Err(e)) => {
                     tracing::error!(job = %self.id(), error = %e, "job update failed; giving up on the job");
                     self.kill_all();
@@ -364,8 +378,13 @@ impl<E: Executor, C: ControlPlane> JobActor<E, C> {
     async fn fail_setup(&mut self, code: Code, message: String) {
         tracing::error!(job = %self.id(), code = code.as_str(), %message, "job setup failed");
         let roots = pending_roots(&self.job().spec);
+        self.fail_tasks(roots, code, message).await;
+    }
+
+    /// Fails `keys` with `runner_error{code, message}` (D27), with the message in each log.
+    async fn fail_tasks(&mut self, keys: Vec<TaskKey>, code: Code, message: String) {
         let note = format!("[metor-ci] {}: {message}\n", code.as_str());
-        let flushes = roots.iter().map(|k| {
+        let flushes = keys.iter().map(|k| {
             let (log, _tx) = TaskLog::start(
                 self.ctx.cp.clone(),
                 self.id(),
@@ -376,8 +395,7 @@ impl<E: Executor, C: ControlPlane> JobActor<E, C> {
             log.flush()
         });
         futures_util::future::join_all(flushes).await;
-        self.sync
-            .push(Op::FailSetup(roots, runner_error(code, message)));
+        self.sync.push(Op::Fail(keys, runner_error(code, message)));
     }
 
     /// Queues one `Start` for every ready task, within `max_concurrent_tasks`.
@@ -397,22 +415,64 @@ impl<E: Executor, C: ControlPlane> JobActor<E, C> {
         self.sync.push(Op::Start(keys));
     }
 
-    /// Spawns exactly the tasks the PUT moved to `running` (§5.2); a key the server skipped
-    /// meanwhile becomes schedulable again.
-    async fn on_put(&mut self, applied: Applied) {
-        for (op, changed) in applied.ops {
-            let Op::Start(keys) = op else { continue };
-            self.starting = self.starting.saturating_sub(keys.len());
-            let moved = changed.unwrap_or_default();
-            if !applied.rejected {
-                for k in keys.iter().filter(|k| !moved.contains(k)) {
-                    self.busy.remove(k);
+    /// Spawns exactly the tasks the PUT moved to `running` (§5.2). A key the server did not move,
+    /// because it skipped the task meanwhile or rejected the PUT, becomes schedulable again.
+    ///
+    /// After [`MAX_REJECTIONS`] rejected PUTs in a row the actor stops retrying and fails the
+    /// tasks those PUTs were about with `runner_error` (D27). Breaks if the server rejects that
+    /// too: nothing the actor writes will be accepted.
+    async fn on_put(&mut self, applied: Applied) -> ControlFlow<()> {
+        let Applied { ops, rejection, .. } = applied;
+        let rejected = rejection.is_some();
+        let mut affected = Vec::new();
+        let mut fail_rejected = false;
+        for (op, changed) in ops {
+            match op {
+                Op::Start(keys) => {
+                    self.starting = self.starting.saturating_sub(keys.len());
+                    let moved = changed.unwrap_or_default();
+                    for k in keys.iter().filter(|k| !moved.contains(k)) {
+                        self.busy.remove(k);
+                    }
+                    if rejected {
+                        affected.extend(keys);
+                    }
+                    for k in moved {
+                        self.spawn(k).await;
+                    }
                 }
-            }
-            for k in moved {
-                self.spawn(k).await;
+                Op::Finish(key, _) if rejected => affected.push(key),
+                Op::Fail(..) if rejected => fail_rejected = true,
+                _ => {}
             }
         }
+        let Some(rejection) = rejection else {
+            self.rejections = 0;
+            return ControlFlow::Continue(());
+        };
+        self.rejections += 1;
+        if self.rejections < MAX_REJECTIONS {
+            return ControlFlow::Continue(());
+        }
+        if fail_rejected {
+            tracing::error!(job = %self.id(), error = %rejection, "server rejected failing the tasks; giving up on the job");
+            return ControlFlow::Break(());
+        }
+        let job = &self.job().spec;
+        let mut seen = HashSet::new();
+        affected.retain(|k| {
+            seen.insert(k.clone()) && job.task(k.as_str()).is_some_and(|t| !t.state.is_terminal())
+        });
+        if !affected.is_empty() {
+            self.busy.extend(affected.iter().cloned());
+            let message = format!(
+                "the server rejected {} state changes in a row; last: {rejection}",
+                self.rejections
+            );
+            self.fail_tasks(affected, Code::UnexpectedTransitionRejected, message)
+                .await;
+        }
+        ControlFlow::Continue(())
     }
 
     /// Starts a task the server just moved to `running`.

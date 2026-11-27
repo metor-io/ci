@@ -30,8 +30,9 @@ pub(crate) enum Op {
     Finish(TaskKey, TaskState),
     /// Every pending task `→ cancelled`, while the job is cancelling.
     CancelPending,
-    /// `pending → failed{runner_error}` (D27).
-    FailSetup(Vec<TaskKey>, TaskFailure),
+    /// `pending | running → failed{reason}` for each listed task, while the job is running and
+    /// ours (D27).
+    Fail(Vec<TaskKey>, TaskFailure),
     /// `→ failed{runner_lost}`; always sent alone (D27).
     Abandon,
 }
@@ -40,10 +41,6 @@ impl Op {
     /// Applies the op if it still applies; returns the task keys it changed (empty for job-level
     /// ops), or `None` if it no longer applies.
     pub(crate) fn apply(&self, job: &mut Job, me: RunnerId) -> Option<Vec<TaskKey>> {
-        let pending = |job: &Job, k: &TaskKey| {
-            job.task(k.as_str())
-                .is_some_and(|t| t.state == TaskState::Pending)
-        };
         let changed = match self {
             Op::Run => match job.state {
                 JobState::Claimed { runner_id, .. } if runner_id == me => {
@@ -116,11 +113,15 @@ impl Op {
                 }
                 keys
             }
-            Op::FailSetup(keys, reason) => {
+            Op::Fail(keys, reason) => {
                 if !matches!(job.state, JobState::Running { runner_id, .. } if runner_id == me) {
                     return None;
                 }
-                let keys: Vec<TaskKey> = keys.iter().filter(|k| pending(job, k)).cloned().collect();
+                let keys: Vec<TaskKey> = keys
+                    .iter()
+                    .filter(|k| job.task(k.as_str()).is_some_and(|t| !t.state.is_terminal()))
+                    .cloned()
+                    .collect();
                 for k in &keys {
                     let state = TaskState::Failed {
                         reason: reason.clone(),
@@ -150,8 +151,9 @@ pub(crate) struct Applied {
     pub job: Object<Job>,
     /// Each op with what it changed (`None`: dropped).
     pub ops: Vec<(Op, Option<Vec<TaskKey>>)>,
-    /// The server rejected the PUT (422/403, `MCI-4006`); `job` is the re-read object.
-    pub rejected: bool,
+    /// The error if the server rejected the PUT (403/422, logged as `MCI-4006`); `job` is then
+    /// the re-read object and every op was dropped.
+    pub rejection: Option<ClientError>,
 }
 
 /// Owns the newest known job object and the queue of writes.
@@ -255,16 +257,16 @@ async fn put_batch<C: ControlPlane>(
         let mut obj = base.clone();
         let changed: Vec<Option<Vec<TaskKey>>> =
             ops.iter().map(|op| op.apply(&mut obj.spec, me)).collect();
-        let zip = |job, changed: Vec<_>, rejected| Applied {
+        let zip = |job, changed: Vec<_>, rejection| Applied {
             job,
             ops: ops.iter().cloned().zip(changed).collect(),
-            rejected,
+            rejection,
         };
         if changed.iter().all(Option::is_none) {
-            return Ok(zip(base, changed, false));
+            return Ok(zip(base, changed, None));
         }
         match cp.update_job(&obj).await {
-            Ok(o) => return Ok(zip(o, changed, false)),
+            Ok(o) => return Ok(zip(o, changed, None)),
             Err(e) if e.is_conflict() => {
                 conflicts += 1;
                 if conflicts >= MAX_CONFLICTS {
@@ -289,7 +291,7 @@ async fn put_batch<C: ControlPlane>(
                 );
                 let fresh = get_job_retrying(&cp, base.id).await?;
                 let none = vec![None; ops.len()];
-                return Ok(zip(fresh, none, true));
+                return Ok(zip(fresh, none, Some(e)));
             }
             Err(e) => return Err(e),
         }
@@ -427,7 +429,7 @@ mod tests {
         sync.push(Op::Start(vec![key("a")]));
         tokio::time::pause();
         let applied = sync.next().await.unwrap();
-        assert!(applied.rejected);
+        assert!(applied.rejection.is_some());
         assert_eq!(applied.job, cp.get(j.id));
         assert_eq!(cp.lock().puts.len(), 2);
     }
