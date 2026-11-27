@@ -25,7 +25,7 @@ pub use inspect::TokenInfo;
 pub use keys::{load_private_key, load_public_key, write_root};
 pub use mint::{MintSpec, attenuate_for_job};
 pub use verify::{POLICY, RequestFacts, VerifiedToken};
-pub use vocab::{JOB_CONTEXT_PREFIX, JOB_TOKEN_TTL, Operation, ResourceKind, Role};
+pub use vocab::{JOB_CONTEXT_PREFIX, JOB_TOKEN_TTL, Operation, ResourceKind, Role, UnknownRole};
 
 #[cfg(test)]
 mod tests;

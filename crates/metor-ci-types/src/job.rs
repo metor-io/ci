@@ -89,14 +89,23 @@ pub enum JobFailure {
     RunnerError,
 }
 
-/// Defines a state-kind enum (the discriminant of a state enum) with its wire names and the set
-/// of terminal kinds.
+/// Defines a state-kind enum (the discriminant of a state enum) with its wire names, the set of
+/// terminal kinds and the error its [`FromStr`](core::str::FromStr) impl returns.
 macro_rules! state_kind {
-    ($(#[$m:meta])* $kind:ident { $($v:ident = $s:literal),* $(,)? } terminal [$($t:ident),*]) => {
+    (
+        $(#[$m:meta])* $kind:ident { $($v:ident = $s:literal),* $(,)? }
+        terminal [$($t:ident),*]
+        $(#[$em:meta])* error $err:ident($noun:literal)
+    ) => {
         $(#[$m])*
         #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
         #[serde(rename_all = "snake_case")]
         pub enum $kind { $($v),* }
+
+        $(#[$em])*
+        #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+        #[error("unknown {noun} state {input:?}", noun = $noun, input = .0)]
+        pub struct $err(pub String);
 
         impl $kind {
             /// Every kind, in lifecycle order.
@@ -121,9 +130,9 @@ macro_rules! state_kind {
         }
 
         impl core::str::FromStr for $kind {
-            type Err = String;
-            fn from_str(s: &str) -> Result<Self, String> {
-                Self::ALL.iter().copied().find(|k| k.as_str() == s).ok_or_else(|| format!("unknown state {s:?}"))
+            type Err = $err;
+            fn from_str(s: &str) -> Result<Self, $err> {
+                Self::ALL.iter().copied().find(|k| k.as_str() == s).ok_or_else(|| $err(s.to_owned()))
             }
         }
     };
@@ -137,6 +146,8 @@ state_kind! {
         Cancelling = "cancelling", Succeeded = "succeeded", Failed = "failed",
         Cancelled = "cancelled", Skipped = "skipped",
     } terminal [Succeeded, Failed, Cancelled, Skipped]
+    /// A string that names no [`JobStateKind`].
+    error UnknownJobState("job")
 }
 
 impl JobState {

@@ -215,3 +215,28 @@ fn runner_online_threshold() {
     assert!(r.is_online(now, TimeDelta::seconds(60)));
     assert!(!r.is_online(now, TimeDelta::seconds(30)));
 }
+
+#[test]
+fn kinds_parse_their_wire_names() {
+    for k in JobStateKind::ALL {
+        assert_eq!(k.as_str().parse::<JobStateKind>().unwrap(), *k);
+    }
+    for k in TaskStateKind::ALL {
+        assert_eq!(k.as_str().parse::<TaskStateKind>().unwrap(), *k);
+    }
+    for s in [LogStream::Stdout, LogStream::Stderr, LogStream::System] {
+        assert_eq!(s.as_str().parse::<LogStream>().unwrap(), s);
+    }
+    assert_eq!(
+        "bogus".parse::<JobStateKind>().unwrap_err(),
+        UnknownJobState("bogus".into())
+    );
+    assert_eq!(
+        "Running".parse::<TaskStateKind>().unwrap_err().to_string(),
+        "unknown task state \"Running\""
+    );
+    assert_eq!(
+        "out".parse::<LogStream>().unwrap_err().to_string(),
+        "unknown log stream \"out\""
+    );
+}

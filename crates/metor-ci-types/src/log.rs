@@ -32,14 +32,19 @@ impl fmt::Display for LogStream {
     }
 }
 
+/// A string that names no [`LogStream`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("unknown log stream {0:?}")]
+pub struct UnknownLogStream(pub String);
+
 impl FromStr for LogStream {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, String> {
+    type Err = UnknownLogStream;
+    fn from_str(s: &str) -> Result<Self, UnknownLogStream> {
         match s {
             "stdout" => Ok(Self::Stdout),
             "stderr" => Ok(Self::Stderr),
             "system" => Ok(Self::System),
-            _ => Err(format!("unknown log stream {s:?}")),
+            _ => Err(UnknownLogStream(s.to_owned())),
         }
     }
 }

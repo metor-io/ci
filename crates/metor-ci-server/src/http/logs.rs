@@ -226,7 +226,7 @@ async fn read_chunks(
         .map(|(seq, stream, data, created_at)| {
             let stream = stream
                 .parse::<LogStream>()
-                .map_err(|e| ServerError::api(Code::Internal, e))?;
+                .map_err(|e| ServerError::api(Code::Internal, e.to_string()))?;
             Ok(LogChunk {
                 seq,
                 stream,

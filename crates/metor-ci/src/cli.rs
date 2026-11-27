@@ -96,7 +96,10 @@ mod tests {
             metor_ci_cli::args::states(&l.state).map(|s| s.len()),
             Some(6)
         );
-        assert!(parse("job list --state bogus").is_err());
+        let e = parse("job list --state bogus").unwrap_err().to_string();
+        assert!(e.contains("unknown job state \"bogus\""), "{e}");
+        let e = parse("job logs 4 --stream out").unwrap_err().to_string();
+        assert!(e.contains("unknown log stream \"out\""), "{e}");
         assert!(parse("job list --limit 3 --all").is_err());
         // Globals work after the subcommand too.
         assert!(parse("job list -o raw --api-url http://x:1").is_ok());

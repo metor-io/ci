@@ -46,10 +46,7 @@ impl TokenInfo {
             for stmt in src.split(";\n").map(str::trim) {
                 if i == 0 {
                     if let Some(r) = quoted_arg(stmt, "role") {
-                        role = Some(
-                            Role::parse(r)
-                                .ok_or_else(|| malformed(format!("unknown role {r:?}")))?,
-                        );
+                        role = Some(r.parse::<Role>().map_err(malformed)?);
                     } else if let Some(n) = quoted_arg(stmt, "runner") {
                         runner_name = Some(n.to_owned());
                     }

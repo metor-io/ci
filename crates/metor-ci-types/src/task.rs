@@ -101,6 +101,8 @@ state_kind! {
         Pending = "pending", Running = "running", Succeeded = "succeeded",
         Failed = "failed", Cancelled = "cancelled", Skipped = "skipped",
     } terminal [Succeeded, Failed, Cancelled, Skipped]
+    /// A string that names no [`TaskStateKind`].
+    error UnknownTaskState("task")
 }
 
 impl TaskState {
