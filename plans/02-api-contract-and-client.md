@@ -425,8 +425,9 @@ Append rules:
   must therefore flush before its final task-state PUT.
 - Logs live until their job is deleted.
 
-Read: `?after=N` returns `seq > N` in ascending order. `complete = true` once the task is
-terminal and `next_after` is null. Tail: `…/logs/watch?after=N` replays the backlog as `Chunk`
+Read: `?after=N` returns `seq > N` in ascending order. `next_after` is the last returned seq
+whenever chunks came back and the page isn't complete; otherwise it is null. `complete = true`
+once the task is terminal and nothing remains after this page. Tail: `…/logs/watch?after=N` replays the backlog as `Chunk`
 frames, streams new ones, and sends `Eof` when the task becomes terminal (immediately after the
 backlog if it already is).
 

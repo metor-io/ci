@@ -1,0 +1,8 @@
+{
+  "code": "MCI-3010",
+  "name": "log_seq_conflict",
+  "message": "log seq 1 of job 42 task test was already written with different content",
+  "details": {
+    "seq": 1
+  }
+}

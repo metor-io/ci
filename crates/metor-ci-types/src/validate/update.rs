@@ -31,7 +31,7 @@ pub fn validate_job_update(
     new: &Job,
     actor: &Actor,
 ) -> Result<JobUpdate, ValidationError> {
-    if let Some(v) = authorize(old, new, actor) {
+    if let Some(v) = authorize(old, actor) {
         return Err(v.into());
     }
     let mut v = immutable_violations(old, new_name, new);
@@ -87,7 +87,7 @@ pub fn validate_runner_update(
 
 /// Whether the actor may PUT this job at all. Runs before anything else, so a forbidden actor
 /// gets 403 even for an unchanged body.
-fn authorize(old: &Object<Job>, new: &Job, actor: &Actor) -> Option<Violation> {
+fn authorize(old: &Object<Job>, actor: &Actor) -> Option<Violation> {
     match actor {
         Actor::Admin | Actor::User | Actor::Server => None,
         Actor::Job(n) if old.id == *n || old.spec.parent == Some(*n) => None,
@@ -97,7 +97,7 @@ fn authorize(old: &Object<Job>, new: &Job, actor: &Actor) -> Option<Violation> {
             format!("job tokens act only on job {n} and its children"),
         )),
         Actor::Runner(r) => {
-            let owns = old.spec.state.owner() == Some(*r) || new.state.owner() == Some(*r);
+            let owns = old.spec.state.owner() == Some(*r);
             let claiming = matches!(old.spec.state, JobState::Pending);
             (!owns && !claiming).then(|| {
                 Violation::new(

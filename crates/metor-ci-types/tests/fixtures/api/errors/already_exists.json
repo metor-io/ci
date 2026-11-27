@@ -1,0 +1,8 @@
+{
+  "code": "MCI-3006",
+  "name": "already_exists",
+  "message": "runner \"gpu-box-1\" already exists",
+  "details": {
+    "id": 7
+  }
+}

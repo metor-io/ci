@@ -1,0 +1,8 @@
+{
+  "code": "MCI-3012",
+  "name": "task_terminal",
+  "message": "task test of job 42 is succeeded",
+  "details": {
+    "state": "succeeded"
+  }
+}

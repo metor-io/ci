@@ -1,0 +1,3 @@
+{
+  "tasks": [{ "id": "build", "cmds": ["make"] }]
+}

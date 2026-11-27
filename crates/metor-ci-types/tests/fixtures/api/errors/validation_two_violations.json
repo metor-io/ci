@@ -1,0 +1,11 @@
+{
+  "code": "MCI-1007",
+  "name": "empty_cmds",
+  "message": "/tasks/1/cmds: a task needs at least one command (and 1 more)",
+  "details": {
+    "violations": [
+      { "path": "/tasks/1/cmds", "code": "MCI-1007", "name": "empty_cmds", "message": "a task needs at least one command" },
+      { "path": "/tasks", "code": "MCI-1004", "name": "task_cycle", "message": "tasks form a cycle: build, test" }
+    ]
+  }
+}

@@ -1,0 +1,411 @@
+[
+  {
+    "note": "create job p1",
+    "request": {
+      "method": "POST",
+      "path": "/api/v1/jobs",
+      "headers": {
+        "authorization": "$token:user"
+      },
+      "body": {
+        "name": "p1",
+        "tasks": [
+          {
+            "id": "build",
+            "cmds": [
+              "make"
+            ]
+          }
+        ]
+      }
+    },
+    "response": {
+      "status": 201,
+      "headers": {
+        "location": "/api/v1/jobs/$ref:p1",
+        "etag": "\"$ref:v_p1\""
+      },
+      "body": {
+        "id": "$capture:p1",
+        "name": "p1",
+        "version": "$capture:v_p1",
+        "created_at": "$timestamp",
+        "updated_at": "$timestamp",
+        "derived": {
+          "task_counts": {
+            "pending": 1,
+            "running": 0,
+            "succeeded": 0,
+            "failed": 0,
+            "cancelled": 0,
+            "skipped": 0
+          }
+        },
+        "tasks": [
+          {
+            "name": null,
+            "env_vars": {},
+            "depends_on": [],
+            "timeout_secs": null,
+            "allow_failure": false,
+            "id": "build",
+            "cmds": [
+              "make"
+            ],
+            "state": {
+              "state": "pending"
+            }
+          }
+        ],
+        "state": {
+          "state": "pending"
+        },
+        "depends_on": [],
+        "parent": null,
+        "queue": null,
+        "runner_selector": {
+          "kind": "all",
+          "selectors": []
+        },
+        "allow_failure": false
+      }
+    }
+  },
+  {
+    "note": "create job p2",
+    "request": {
+      "method": "POST",
+      "path": "/api/v1/jobs",
+      "headers": {
+        "authorization": "$token:user"
+      },
+      "body": {
+        "name": "p2",
+        "tasks": [
+          {
+            "id": "build",
+            "cmds": [
+              "make"
+            ]
+          }
+        ]
+      }
+    },
+    "response": {
+      "status": 201,
+      "headers": {
+        "location": "/api/v1/jobs/$ref:p2",
+        "etag": "\"$ref:v_p2\""
+      },
+      "body": {
+        "id": "$capture:p2",
+        "name": "p2",
+        "version": "$capture:v_p2",
+        "created_at": "$timestamp",
+        "updated_at": "$timestamp",
+        "derived": {
+          "task_counts": {
+            "pending": 1,
+            "running": 0,
+            "succeeded": 0,
+            "failed": 0,
+            "cancelled": 0,
+            "skipped": 0
+          }
+        },
+        "tasks": [
+          {
+            "name": null,
+            "env_vars": {},
+            "depends_on": [],
+            "timeout_secs": null,
+            "allow_failure": false,
+            "id": "build",
+            "cmds": [
+              "make"
+            ],
+            "state": {
+              "state": "pending"
+            }
+          }
+        ],
+        "state": {
+          "state": "pending"
+        },
+        "depends_on": [],
+        "parent": null,
+        "queue": null,
+        "runner_selector": {
+          "kind": "all",
+          "selectors": []
+        },
+        "allow_failure": false
+      }
+    }
+  },
+  {
+    "note": "create job p3",
+    "request": {
+      "method": "POST",
+      "path": "/api/v1/jobs",
+      "headers": {
+        "authorization": "$token:user"
+      },
+      "body": {
+        "name": "p3",
+        "tasks": [
+          {
+            "id": "build",
+            "cmds": [
+              "make"
+            ]
+          }
+        ]
+      }
+    },
+    "response": {
+      "status": 201,
+      "headers": {
+        "location": "/api/v1/jobs/$ref:p3",
+        "etag": "\"$ref:v_p3\""
+      },
+      "body": {
+        "id": "$capture:p3",
+        "name": "p3",
+        "version": "$capture:v_p3",
+        "created_at": "$timestamp",
+        "updated_at": "$timestamp",
+        "derived": {
+          "task_counts": {
+            "pending": 1,
+            "running": 0,
+            "succeeded": 0,
+            "failed": 0,
+            "cancelled": 0,
+            "skipped": 0
+          }
+        },
+        "tasks": [
+          {
+            "name": null,
+            "env_vars": {},
+            "depends_on": [],
+            "timeout_secs": null,
+            "allow_failure": false,
+            "id": "build",
+            "cmds": [
+              "make"
+            ],
+            "state": {
+              "state": "pending"
+            }
+          }
+        ],
+        "state": {
+          "state": "pending"
+        },
+        "depends_on": [],
+        "parent": null,
+        "queue": null,
+        "runner_selector": {
+          "kind": "all",
+          "selectors": []
+        },
+        "allow_failure": false
+      }
+    }
+  },
+  {
+    "note": "default order is desc (newest first); as_of is mirrored in X-Metor-Seq",
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/jobs?limit=2",
+      "headers": {
+        "authorization": "$token:user"
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "x-metor-seq": "$ref:asof"
+      },
+      "body": {
+        "items": [
+          {
+            "id": "$ref:p3",
+            "name": "p3"
+          },
+          {
+            "id": "$ref:p2",
+            "name": "p2"
+          }
+        ],
+        "next_after": "$ref:p2",
+        "as_of": "$capture:asof"
+      }
+    }
+  },
+  {
+    "note": "under desc, after=N returns ids < N; a short page ends with next_after null",
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/jobs?limit=2&after=$ref:p2",
+      "headers": {
+        "authorization": "$token:user"
+      }
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "items": [
+          {
+            "id": "$ref:p1",
+            "name": "p1"
+          }
+        ],
+        "next_after": null,
+        "as_of": "$i64"
+      }
+    }
+  },
+  {
+    "note": "order=asc",
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/jobs?limit=2&order=asc",
+      "headers": {
+        "authorization": "$token:user"
+      }
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "items": [
+          {
+            "id": "$ref:p1",
+            "name": "p1"
+          },
+          {
+            "id": "$ref:p2",
+            "name": "p2"
+          }
+        ],
+        "next_after": "$ref:p2",
+        "as_of": "$i64"
+      }
+    }
+  },
+  {
+    "note": "under asc, after=N returns ids > N",
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/jobs?limit=2&order=asc&after=$ref:p2",
+      "headers": {
+        "authorization": "$token:user"
+      }
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "items": [
+          {
+            "id": "$ref:p3",
+            "name": "p3"
+          }
+        ],
+        "next_after": null,
+        "as_of": "$i64"
+      }
+    }
+  },
+  {
+    "note": "exact name filter",
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/jobs?name=p2",
+      "headers": {
+        "authorization": "$token:user"
+      }
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "items": [
+          {
+            "id": "$ref:p2",
+            "name": "p2"
+          }
+        ],
+        "next_after": null,
+        "as_of": "$i64"
+      }
+    }
+  },
+  {
+    "note": "comma-separated state filter",
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/jobs?state=pending,blocked&order=asc",
+      "headers": {
+        "authorization": "$token:user"
+      }
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "items": [
+          {
+            "id": "$ref:p1",
+            "name": "p1"
+          },
+          {
+            "id": "$ref:p2",
+            "name": "p2"
+          },
+          {
+            "id": "$ref:p3",
+            "name": "p3"
+          }
+        ],
+        "next_after": null,
+        "as_of": "$i64"
+      }
+    }
+  },
+  {
+    "note": "empty collection",
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/runners",
+      "headers": {
+        "authorization": "$token:user"
+      }
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "items": [],
+        "next_after": null,
+        "as_of": "$i64"
+      }
+    }
+  },
+  {
+    "note": "malformed query is 400",
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/jobs?limit=lots",
+      "headers": {
+        "authorization": "$token:user"
+      }
+    },
+    "response": {
+      "status": 400,
+      "body": {
+        "code": "MCI-3001",
+        "name": "bad_request",
+        "message": "$any"
+      }
+    }
+  }
+]

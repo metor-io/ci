@@ -23,7 +23,7 @@ pub struct CreateJob {
     /// Filled from a job token by the server when omitted (D59).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<JobId>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_default_selector")]
     pub runner_selector: RunnerSelector,
     #[serde(default, skip_serializing_if = "is_false")]
     pub allow_failure: bool,
@@ -57,6 +57,10 @@ pub struct CreateTask {
 
 fn is_false(b: &bool) -> bool {
     !b
+}
+
+fn is_default_selector(s: &RunnerSelector) -> bool {
+    *s == RunnerSelector::default()
 }
 
 impl CreateJob {

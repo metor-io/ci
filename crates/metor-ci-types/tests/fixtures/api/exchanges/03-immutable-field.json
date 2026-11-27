@@ -1,0 +1,285 @@
+[
+  {
+    "note": "create the two-task job \"ci\"",
+    "request": {
+      "method": "POST",
+      "path": "/api/v1/jobs",
+      "headers": {
+        "authorization": "$token:user"
+      },
+      "body": {
+        "name": "ci",
+        "tasks": [
+          {
+            "id": "checkout",
+            "cmds": [
+              "git clone https://x/y.git ."
+            ]
+          },
+          {
+            "id": "test",
+            "cmds": [
+              "cargo test"
+            ],
+            "depends_on": [
+              "checkout"
+            ],
+            "timeout_secs": 1800
+          }
+        ]
+      }
+    },
+    "response": {
+      "status": 201,
+      "headers": {
+        "location": "/api/v1/jobs/$ref:job",
+        "etag": "\"$ref:v1\""
+      },
+      "body": {
+        "id": "$capture:job",
+        "name": "ci",
+        "version": "$capture:v1",
+        "created_at": "$timestamp",
+        "updated_at": "$timestamp",
+        "derived": {
+          "task_counts": {
+            "pending": 2,
+            "running": 0,
+            "succeeded": 0,
+            "failed": 0,
+            "cancelled": 0,
+            "skipped": 0
+          }
+        },
+        "tasks": [
+          {
+            "name": null,
+            "env_vars": {},
+            "depends_on": [],
+            "timeout_secs": null,
+            "allow_failure": false,
+            "id": "checkout",
+            "cmds": [
+              "git clone https://x/y.git ."
+            ],
+            "state": {
+              "state": "pending"
+            }
+          },
+          {
+            "name": null,
+            "env_vars": {},
+            "depends_on": [
+              "checkout"
+            ],
+            "timeout_secs": 1800,
+            "allow_failure": false,
+            "id": "test",
+            "cmds": [
+              "cargo test"
+            ],
+            "state": {
+              "state": "pending"
+            }
+          }
+        ],
+        "state": {
+          "state": "pending"
+        },
+        "depends_on": [],
+        "parent": null,
+        "queue": null,
+        "runner_selector": {
+          "kind": "all",
+          "selectors": []
+        },
+        "allow_failure": false
+      }
+    }
+  },
+  {
+    "note": "renaming the job and editing a task's cmds: one violation each, in body order",
+    "request": {
+      "method": "PUT",
+      "path": "/api/v1/jobs/$ref:job",
+      "headers": {
+        "authorization": "$token:admin"
+      },
+      "body": {
+        "version": "$ref:v1",
+        "name": "renamed",
+        "tasks": [
+          {
+            "id": "checkout",
+            "cmds": [
+              "git clone https://x/y.git ."
+            ]
+          },
+          {
+            "id": "test",
+            "cmds": [
+              "cargo test --release"
+            ],
+            "depends_on": [
+              "checkout"
+            ],
+            "timeout_secs": 1800
+          }
+        ],
+        "state": {
+          "state": "pending"
+        }
+      }
+    },
+    "response": {
+      "status": 422,
+      "body": {
+        "code": "MCI-1100",
+        "name": "immutable_field",
+        "message": "$any",
+        "details": {
+          "violations": [
+            {
+              "path": "/name",
+              "code": "MCI-1100",
+              "name": "immutable_field",
+              "message": "$any"
+            },
+            {
+              "path": "/tasks/1",
+              "code": "MCI-1100",
+              "name": "immutable_field",
+              "message": "$any"
+            }
+          ]
+        }
+      }
+    }
+  },
+  {
+    "note": "top-level spec fields are immutable too",
+    "request": {
+      "method": "PUT",
+      "path": "/api/v1/jobs/$ref:job",
+      "headers": {
+        "authorization": "$token:user"
+      },
+      "body": {
+        "version": "$ref:v1",
+        "tasks": [
+          {
+            "id": "checkout",
+            "cmds": [
+              "git clone https://x/y.git ."
+            ]
+          },
+          {
+            "id": "test",
+            "cmds": [
+              "cargo test"
+            ],
+            "depends_on": [
+              "checkout"
+            ],
+            "timeout_secs": 1800
+          }
+        ],
+        "allow_failure": true
+      }
+    },
+    "response": {
+      "status": 422,
+      "body": {
+        "code": "MCI-1100",
+        "name": "immutable_field",
+        "message": "$any",
+        "details": {
+          "violations": [
+            {
+              "path": "/allow_failure",
+              "code": "MCI-1100",
+              "name": "immutable_field",
+              "message": "$any"
+            }
+          ]
+        }
+      }
+    }
+  },
+  {
+    "note": "rejected PUTs write nothing",
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/jobs/$ref:job",
+      "headers": {
+        "authorization": "$token:user"
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "etag": "\"$ref:v1\""
+      },
+      "body": {
+        "id": "$ref:job",
+        "name": "ci",
+        "version": "$ref:v1",
+        "created_at": "$timestamp",
+        "updated_at": "$timestamp",
+        "derived": {
+          "task_counts": {
+            "pending": 2,
+            "running": 0,
+            "succeeded": 0,
+            "failed": 0,
+            "cancelled": 0,
+            "skipped": 0
+          }
+        },
+        "tasks": [
+          {
+            "name": null,
+            "env_vars": {},
+            "depends_on": [],
+            "timeout_secs": null,
+            "allow_failure": false,
+            "id": "checkout",
+            "cmds": [
+              "git clone https://x/y.git ."
+            ],
+            "state": {
+              "state": "pending"
+            }
+          },
+          {
+            "name": null,
+            "env_vars": {},
+            "depends_on": [
+              "checkout"
+            ],
+            "timeout_secs": 1800,
+            "allow_failure": false,
+            "id": "test",
+            "cmds": [
+              "cargo test"
+            ],
+            "state": {
+              "state": "pending"
+            }
+          }
+        ],
+        "state": {
+          "state": "pending"
+        },
+        "depends_on": [],
+        "parent": null,
+        "queue": null,
+        "runner_selector": {
+          "kind": "all",
+          "selectors": []
+        },
+        "allow_failure": false
+      }
+    }
+  }
+]

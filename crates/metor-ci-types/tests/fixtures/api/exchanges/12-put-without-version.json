@@ -1,0 +1,606 @@
+[
+  {
+    "note": "create the two-task job \"ci\"",
+    "request": {
+      "method": "POST",
+      "path": "/api/v1/jobs",
+      "headers": {
+        "authorization": "$token:user"
+      },
+      "body": {
+        "name": "ci",
+        "tasks": [
+          {
+            "id": "checkout",
+            "cmds": [
+              "git clone https://x/y.git ."
+            ]
+          },
+          {
+            "id": "test",
+            "cmds": [
+              "cargo test"
+            ],
+            "depends_on": [
+              "checkout"
+            ],
+            "timeout_secs": 1800
+          }
+        ]
+      }
+    },
+    "response": {
+      "status": 201,
+      "headers": {
+        "location": "/api/v1/jobs/$ref:job",
+        "etag": "\"$ref:v1\""
+      },
+      "body": {
+        "id": "$capture:job",
+        "name": "ci",
+        "version": "$capture:v1",
+        "created_at": "$timestamp",
+        "updated_at": "$timestamp",
+        "derived": {
+          "task_counts": {
+            "pending": 2,
+            "running": 0,
+            "succeeded": 0,
+            "failed": 0,
+            "cancelled": 0,
+            "skipped": 0
+          }
+        },
+        "tasks": [
+          {
+            "name": null,
+            "env_vars": {},
+            "depends_on": [],
+            "timeout_secs": null,
+            "allow_failure": false,
+            "id": "checkout",
+            "cmds": [
+              "git clone https://x/y.git ."
+            ],
+            "state": {
+              "state": "pending"
+            }
+          },
+          {
+            "name": null,
+            "env_vars": {},
+            "depends_on": [
+              "checkout"
+            ],
+            "timeout_secs": 1800,
+            "allow_failure": false,
+            "id": "test",
+            "cmds": [
+              "cargo test"
+            ],
+            "state": {
+              "state": "pending"
+            }
+          }
+        ],
+        "state": {
+          "state": "pending"
+        },
+        "depends_on": [],
+        "parent": null,
+        "queue": null,
+        "runner_selector": {
+          "kind": "all",
+          "selectors": []
+        },
+        "allow_failure": false
+      }
+    }
+  },
+  {
+    "note": "no body version: 428 precondition_required (If-Match alone is not enough)",
+    "request": {
+      "method": "PUT",
+      "path": "/api/v1/jobs/$ref:job",
+      "headers": {
+        "authorization": "$token:user",
+        "if-match": "\"$ref:v1\""
+      },
+      "body": {
+        "tasks": [
+          {
+            "id": "checkout",
+            "cmds": [
+              "git clone https://x/y.git ."
+            ]
+          },
+          {
+            "id": "test",
+            "cmds": [
+              "cargo test"
+            ],
+            "depends_on": [
+              "checkout"
+            ],
+            "timeout_secs": 1800
+          }
+        ],
+        "state": {
+          "state": "cancelled"
+        }
+      }
+    },
+    "response": {
+      "status": 428,
+      "body": {
+        "code": "MCI-3015",
+        "name": "precondition_required",
+        "message": "$any"
+      }
+    }
+  },
+  {
+    "note": "If-Match differing from the body version",
+    "request": {
+      "method": "PUT",
+      "path": "/api/v1/jobs/$ref:job",
+      "headers": {
+        "authorization": "$token:user",
+        "if-match": "\"0\""
+      },
+      "body": {
+        "tasks": [
+          {
+            "id": "checkout",
+            "cmds": [
+              "git clone https://x/y.git ."
+            ]
+          },
+          {
+            "id": "test",
+            "cmds": [
+              "cargo test"
+            ],
+            "depends_on": [
+              "checkout"
+            ],
+            "timeout_secs": 1800
+          }
+        ],
+        "state": {
+          "state": "cancelled"
+        },
+        "version": "$ref:v1"
+      }
+    },
+    "response": {
+      "status": 400,
+      "body": {
+        "code": "MCI-3002",
+        "name": "if_match_mismatch",
+        "message": "$any"
+      }
+    }
+  },
+  {
+    "note": "If-Match: * is rejected",
+    "request": {
+      "method": "PUT",
+      "path": "/api/v1/jobs/$ref:job",
+      "headers": {
+        "authorization": "$token:user",
+        "if-match": "*"
+      },
+      "body": {
+        "tasks": [
+          {
+            "id": "checkout",
+            "cmds": [
+              "git clone https://x/y.git ."
+            ]
+          },
+          {
+            "id": "test",
+            "cmds": [
+              "cargo test"
+            ],
+            "depends_on": [
+              "checkout"
+            ],
+            "timeout_secs": 1800
+          }
+        ],
+        "state": {
+          "state": "cancelled"
+        },
+        "version": "$ref:v1"
+      }
+    },
+    "response": {
+      "status": 400,
+      "body": {
+        "code": "MCI-3002",
+        "name": "if_match_mismatch",
+        "message": "$any"
+      }
+    }
+  },
+  {
+    "note": "weak ETags are rejected",
+    "request": {
+      "method": "PUT",
+      "path": "/api/v1/jobs/$ref:job",
+      "headers": {
+        "authorization": "$token:user",
+        "if-match": "W/\"$ref:v1\""
+      },
+      "body": {
+        "tasks": [
+          {
+            "id": "checkout",
+            "cmds": [
+              "git clone https://x/y.git ."
+            ]
+          },
+          {
+            "id": "test",
+            "cmds": [
+              "cargo test"
+            ],
+            "depends_on": [
+              "checkout"
+            ],
+            "timeout_secs": 1800
+          }
+        ],
+        "state": {
+          "state": "cancelled"
+        },
+        "version": "$ref:v1"
+      }
+    },
+    "response": {
+      "status": 400,
+      "body": {
+        "code": "MCI-3002",
+        "name": "if_match_mismatch",
+        "message": "$any"
+      }
+    }
+  },
+  {
+    "note": "body id must equal the path id",
+    "request": {
+      "method": "PUT",
+      "path": "/api/v1/jobs/$ref:job",
+      "headers": {
+        "authorization": "$token:user"
+      },
+      "body": {
+        "tasks": [
+          {
+            "id": "checkout",
+            "cmds": [
+              "git clone https://x/y.git ."
+            ]
+          },
+          {
+            "id": "test",
+            "cmds": [
+              "cargo test"
+            ],
+            "depends_on": [
+              "checkout"
+            ],
+            "timeout_secs": 1800
+          }
+        ],
+        "state": {
+          "state": "cancelled"
+        },
+        "version": "$ref:v1",
+        "id": 999999999
+      }
+    },
+    "response": {
+      "status": 400,
+      "body": {
+        "code": "MCI-3001",
+        "name": "bad_request",
+        "message": "$any",
+        "details": {
+          "reason": "$any"
+        }
+      }
+    }
+  },
+  {
+    "note": "nothing was written",
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/jobs/$ref:job",
+      "headers": {
+        "authorization": "$token:user"
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "etag": "\"$ref:v1\""
+      },
+      "body": {
+        "id": "$ref:job",
+        "name": "ci",
+        "version": "$ref:v1",
+        "created_at": "$timestamp",
+        "updated_at": "$timestamp",
+        "derived": {
+          "task_counts": {
+            "pending": 2,
+            "running": 0,
+            "succeeded": 0,
+            "failed": 0,
+            "cancelled": 0,
+            "skipped": 0
+          }
+        },
+        "tasks": [
+          {
+            "name": null,
+            "env_vars": {},
+            "depends_on": [],
+            "timeout_secs": null,
+            "allow_failure": false,
+            "id": "checkout",
+            "cmds": [
+              "git clone https://x/y.git ."
+            ],
+            "state": {
+              "state": "pending"
+            }
+          },
+          {
+            "name": null,
+            "env_vars": {},
+            "depends_on": [
+              "checkout"
+            ],
+            "timeout_secs": 1800,
+            "allow_failure": false,
+            "id": "test",
+            "cmds": [
+              "cargo test"
+            ],
+            "state": {
+              "state": "pending"
+            }
+          }
+        ],
+        "state": {
+          "state": "pending"
+        },
+        "depends_on": [],
+        "parent": null,
+        "queue": null,
+        "runner_selector": {
+          "kind": "all",
+          "selectors": []
+        },
+        "allow_failure": false
+      }
+    }
+  },
+  {
+    "note": "with the version (If-Match optional) the cancel lands; pending tasks are cancelled",
+    "request": {
+      "method": "PUT",
+      "path": "/api/v1/jobs/$ref:job",
+      "headers": {
+        "authorization": "$token:user"
+      },
+      "body": {
+        "tasks": [
+          {
+            "id": "checkout",
+            "cmds": [
+              "git clone https://x/y.git ."
+            ]
+          },
+          {
+            "id": "test",
+            "cmds": [
+              "cargo test"
+            ],
+            "depends_on": [
+              "checkout"
+            ],
+            "timeout_secs": 1800
+          }
+        ],
+        "state": {
+          "state": "cancelled"
+        },
+        "version": "$ref:v1"
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "etag": "\"$ref:v2\""
+      },
+      "body": {
+        "id": "$ref:job",
+        "name": "ci",
+        "version": "$capture:v2",
+        "created_at": "$timestamp",
+        "updated_at": "$timestamp",
+        "derived": {
+          "task_counts": {
+            "pending": 0,
+            "running": 0,
+            "succeeded": 0,
+            "failed": 0,
+            "cancelled": 2,
+            "skipped": 0
+          }
+        },
+        "tasks": [
+          {
+            "name": null,
+            "env_vars": {},
+            "depends_on": [],
+            "timeout_secs": null,
+            "allow_failure": false,
+            "id": "checkout",
+            "cmds": [
+              "git clone https://x/y.git ."
+            ],
+            "state": {
+              "state": "cancelled",
+              "finished_at": "$timestamp"
+            }
+          },
+          {
+            "name": null,
+            "env_vars": {},
+            "depends_on": [
+              "checkout"
+            ],
+            "timeout_secs": 1800,
+            "allow_failure": false,
+            "id": "test",
+            "cmds": [
+              "cargo test"
+            ],
+            "state": {
+              "state": "cancelled",
+              "finished_at": "$timestamp"
+            }
+          }
+        ],
+        "state": {
+          "state": "cancelled",
+          "finished_at": "$timestamp"
+        },
+        "depends_on": [],
+        "parent": null,
+        "queue": null,
+        "runner_selector": {
+          "kind": "all",
+          "selectors": []
+        },
+        "allow_failure": false
+      }
+    }
+  },
+  {
+    "note": "a PUT that changes nothing is a no-op: same version",
+    "request": {
+      "method": "PUT",
+      "path": "/api/v1/jobs/$ref:job",
+      "headers": {
+        "authorization": "$token:user",
+        "if-match": "\"$ref:v2\""
+      },
+      "body": {
+        "version": "$ref:v2",
+        "tasks": [
+          {
+            "id": "checkout",
+            "cmds": [
+              "git clone https://x/y.git ."
+            ],
+            "state": {
+              "state": "cancelled"
+            }
+          },
+          {
+            "id": "test",
+            "cmds": [
+              "cargo test"
+            ],
+            "depends_on": [
+              "checkout"
+            ],
+            "timeout_secs": 1800,
+            "state": {
+              "state": "cancelled"
+            }
+          }
+        ],
+        "state": {
+          "state": "cancelled"
+        }
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "etag": "\"$ref:v2\""
+      },
+      "body": {
+        "id": "$ref:job",
+        "name": "ci",
+        "version": "$ref:v2",
+        "created_at": "$timestamp",
+        "updated_at": "$timestamp",
+        "derived": {
+          "task_counts": {
+            "pending": 0,
+            "running": 0,
+            "succeeded": 0,
+            "failed": 0,
+            "cancelled": 2,
+            "skipped": 0
+          }
+        },
+        "tasks": [
+          {
+            "name": null,
+            "env_vars": {},
+            "depends_on": [],
+            "timeout_secs": null,
+            "allow_failure": false,
+            "id": "checkout",
+            "cmds": [
+              "git clone https://x/y.git ."
+            ],
+            "state": {
+              "state": "cancelled",
+              "finished_at": "$timestamp"
+            }
+          },
+          {
+            "name": null,
+            "env_vars": {},
+            "depends_on": [
+              "checkout"
+            ],
+            "timeout_secs": 1800,
+            "allow_failure": false,
+            "id": "test",
+            "cmds": [
+              "cargo test"
+            ],
+            "state": {
+              "state": "cancelled",
+              "finished_at": "$timestamp"
+            }
+          }
+        ],
+        "state": {
+          "state": "cancelled",
+          "finished_at": "$timestamp"
+        },
+        "depends_on": [],
+        "parent": null,
+        "queue": null,
+        "runner_selector": {
+          "kind": "all",
+          "selectors": []
+        },
+        "allow_failure": false
+      }
+    }
+  }
+]

@@ -17,3 +17,11 @@ miette.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+
+[features]
+# Golden wire fixtures and the exchange-scenario matcher, for server and client tests.
+fixtures = []
+
+[[test]]
+name = "exchanges"
+required-features = ["fixtures"]

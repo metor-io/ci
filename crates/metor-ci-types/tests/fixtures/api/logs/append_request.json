@@ -1,0 +1,7 @@
+{
+  "chunks": [
+    { "seq": 0, "stream": "system", "data": "$ cargo test\n" },
+    { "seq": 1, "stream": "stdout", "data": "running 12 tests\n" },
+    { "seq": 2, "stream": "stderr", "data": "warning: unused variable: `x`\n" }
+  ]
+}

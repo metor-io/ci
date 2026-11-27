@@ -1,6 +1,8 @@
 //! The HTTP/WebSocket contract shared by server and client. Wasm-safe: no HTTP crates.
 
 pub mod error;
+#[cfg(feature = "fixtures")]
+pub mod fixtures;
 pub mod headers;
 pub mod info;
 pub mod list;

@@ -1,0 +1,5 @@
+{
+  "code": "MCI-3015",
+  "name": "precondition_required",
+  "message": "PUT requires the current version in the body"
+}

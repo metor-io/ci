@@ -1,0 +1,5 @@
+{
+  "code": "MCI-2001",
+  "name": "unauthenticated",
+  "message": "missing Authorization: Bearer token"
+}

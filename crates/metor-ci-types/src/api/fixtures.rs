@@ -1,0 +1,103 @@
+//! Golden wire fixtures (plan 02 §10) as `include_str!` consts, plus the exchange-scenario
+//! matcher in [`exchange`]. The files live in `tests/fixtures/api/`; any contract change needs a
+//! fixture diff in the same PR.
+
+pub mod exchange;
+
+macro_rules! fixtures {
+    ($all:ident; $( $dir:ident { $($konst:ident = $file:literal),* $(,)? } )*) => {
+        $(
+            #[doc = concat!("`tests/fixtures/api/", stringify!($dir), "/`.")]
+            pub mod $dir {
+                $(
+                    #[doc = concat!("`", $file, ".json`")]
+                    pub const $konst: &str = include_str!(concat!(
+                        "../../tests/fixtures/api/", stringify!($dir), "/", $file, ".json"
+                    ));
+                )*
+            }
+        )*
+        #[doc = concat!("Every file of `", stringify!($all), "` as `(\"dir/file.json\", contents)`.")]
+        pub const $all: &[(&str, &str)] = &[
+            $($( (concat!(stringify!($dir), "/", $file, ".json"), $dir::$konst), )*)*
+        ];
+    };
+}
+
+fixtures! { ALL;
+    objects {
+        JOB_PENDING = "job_pending",
+        JOB_RUNNING = "job_running",
+        JOB_FAILED_RUNNER_ERROR = "job_failed_runner_error",
+        JOB_CANCELLING = "job_cancelling",
+        RUNNER = "runner",
+    }
+    write {
+        CREATE_JOB_MIN = "create_job_min",
+        CREATE_JOB_FULL = "create_job_full",
+        CREATE_RUNNER = "create_runner",
+        PUT_JOB_CLAIM_MINIMAL = "put_job_claim_minimal",
+    }
+    errors {
+        UNAUTHENTICATED = "unauthenticated",
+        TOKEN_EXPIRED = "token_expired",
+        TOKEN_SCOPE_INVALID = "token_scope_invalid",
+        FORBIDDEN = "forbidden",
+        BAD_REQUEST = "bad_request",
+        IF_MATCH_MISMATCH = "if_match_mismatch",
+        FILTER_NOT_WATCHABLE = "filter_not_watchable",
+        NOT_FOUND = "not_found",
+        VERSION_CONFLICT = "version_conflict",
+        ALREADY_EXISTS = "already_exists",
+        JOB_NOT_TERMINAL = "job_not_terminal",
+        JOB_HAS_DEPENDENTS = "job_has_dependents",
+        RUNNER_BUSY = "runner_busy",
+        LOG_SEQ_CONFLICT = "log_seq_conflict",
+        LOG_SEQ_NOT_INCREASING = "log_seq_not_increasing",
+        TASK_TERMINAL = "task_terminal",
+        RESYNC_REQUIRED = "resync_required",
+        PAYLOAD_TOO_LARGE = "payload_too_large",
+        PRECONDITION_REQUIRED = "precondition_required",
+        INTERNAL = "internal",
+        UNAVAILABLE = "unavailable",
+        VALIDATION_TWO_VIOLATIONS = "validation_two_violations",
+    }
+    list {
+        JOBS_PAGE = "jobs_page",
+    }
+    watch {
+        CAUGHT_UP = "caught_up",
+        EVENT_CREATE_RUNNER = "event_create_runner",
+        EVENT_UPDATE = "event_update",
+        EVENT_DELETE = "event_delete",
+        HEARTBEAT = "heartbeat",
+        RESYNC_REQUIRED = "resync_required",
+        ERROR = "error",
+    }
+    logs {
+        APPEND_REQUEST = "append_request",
+        APPEND_RESPONSE = "append_response",
+        PAGE = "page",
+        FRAME_CHUNK = "frame_chunk",
+        FRAME_HEARTBEAT = "frame_heartbeat",
+        FRAME_EOF = "frame_eof",
+        FRAME_ERROR = "frame_error",
+    }
+}
+
+fixtures! { EXCHANGES;
+    exchanges {
+        CREATE_GET = "01-create-get",
+        CLAIM_RACE = "02-claim-race",
+        IMMUTABLE_FIELD = "03-immutable-field",
+        ILLEGAL_TASK_TRANSITION = "04-illegal-task-transition",
+        RUNNER_ERROR = "05-runner-error",
+        ABANDON = "06-abandon",
+        DUPLICATE_RUNNER = "07-duplicate-runner",
+        TOUCH = "08-touch",
+        DELETE_BLOCKED = "09-delete-blocked",
+        LOGS = "10-logs",
+        PAGING = "11-paging",
+        PUT_WITHOUT_VERSION = "12-put-without-version",
+    }
+}

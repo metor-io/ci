@@ -1,0 +1,11 @@
+{
+  "code": "MCI-3009",
+  "name": "runner_busy",
+  "message": "runner 7 owns active jobs 42, 44",
+  "details": {
+    "ids": [
+      42,
+      44
+    ]
+  }
+}

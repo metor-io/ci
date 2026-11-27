@@ -651,7 +651,7 @@ Codes this plan raises (2xxx live in `metor-ci-auth`; all are registered in 01):
 | 3006 | `already_exists` | 409 | `(type,name)` unique violation `{id}` |
 | 3007 | `job_not_terminal` | 409 | job delete |
 | 3008 | `job_has_dependents` | 409 | job delete `{ids}` |
-| 3009 | `runner_busy` | 409 | runner delete `{job_ids}` |
+| 3009 | `runner_busy` | 409 | runner delete `{ids}` |
 | 3010 | `log_seq_conflict` | 409 | same seq, different content `{seq}` |
 | 3011 | `log_seq_not_increasing` | 400 | within one append request |
 | 3012 | `task_terminal` | 409 | log append after task end `{state}` |
@@ -767,3 +767,17 @@ NQ1 → D50. Cancel forms follow D51. No open questions remain.
 
 D52 resolved the D25 wording, D56 the key path, and the superseded-rows note covers the stale
 sketches.
+
+## Implementation notes from plan 02 (added during implementation)
+
+- **Exchange scenarios.** `metor_ci_types::api::fixtures` (feature `fixtures`) holds 12 scenarios
+  and the matcher. Run each against a fresh `#[sqlx::test]` database through the `Router`: call
+  `Request::resolve(&caps, |spec| …)`, where the callback returns `Bearer <biscuit>` for `admin`,
+  `user` and `runner:<name>`. Then call `Response::check(status, &lowercase_headers, &body, &mut caps)`;
+  an empty 204 body is `null`. See `tests/fixtures/api/exchanges/README.md`.
+- **Delete errors.** `validate_job_delete` returns violations. Map them to the §4 wire details:
+  `job_not_terminal{state}` and `job_has_dependents{ids}`. Scenario 09 checks this.
+- **TLS.** The workspace uses only rustls with aws-lc-rs. sqlx uses `tls-rustls-aws-lc-rs`, and
+  sea-orm uses plain `runtime-tokio`, because sea-orm's `runtime-tokio-rustls` pulls in `ring`.
+  Don't re-enable `ring`: with two providers compiled in, rustls panics unless one is installed
+  explicitly.

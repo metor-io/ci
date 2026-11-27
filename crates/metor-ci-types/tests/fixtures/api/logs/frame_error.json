@@ -1,0 +1,4 @@
+{
+  "type": "error",
+  "error": { "code": "MCI-3091", "name": "unavailable", "message": "server is shutting down" }
+}

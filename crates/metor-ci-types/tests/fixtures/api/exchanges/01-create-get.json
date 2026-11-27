@@ -1,0 +1,227 @@
+[
+  {
+    "note": "create returns 201 with Location, ETag and the full object, every task pending",
+    "request": {
+      "method": "POST",
+      "path": "/api/v1/jobs",
+      "headers": {
+        "authorization": "$token:user"
+      },
+      "body": {
+        "name": "ci",
+        "tasks": [
+          {
+            "id": "checkout",
+            "cmds": [
+              "git clone https://x/y.git ."
+            ]
+          },
+          {
+            "id": "test",
+            "cmds": [
+              "cargo test"
+            ],
+            "depends_on": [
+              "checkout"
+            ],
+            "timeout_secs": 1800
+          }
+        ]
+      }
+    },
+    "response": {
+      "status": 201,
+      "headers": {
+        "location": "/api/v1/jobs/$ref:job",
+        "etag": "\"$ref:v1\""
+      },
+      "body": {
+        "id": "$capture:job",
+        "name": "ci",
+        "version": "$capture:v1",
+        "created_at": "$capture:created",
+        "updated_at": "$timestamp",
+        "derived": {
+          "task_counts": {
+            "pending": 2,
+            "running": 0,
+            "succeeded": 0,
+            "failed": 0,
+            "cancelled": 0,
+            "skipped": 0
+          }
+        },
+        "tasks": [
+          {
+            "name": null,
+            "env_vars": {},
+            "depends_on": [],
+            "timeout_secs": null,
+            "allow_failure": false,
+            "id": "checkout",
+            "cmds": [
+              "git clone https://x/y.git ."
+            ],
+            "state": {
+              "state": "pending"
+            }
+          },
+          {
+            "name": null,
+            "env_vars": {},
+            "depends_on": [
+              "checkout"
+            ],
+            "timeout_secs": 1800,
+            "allow_failure": false,
+            "id": "test",
+            "cmds": [
+              "cargo test"
+            ],
+            "state": {
+              "state": "pending"
+            }
+          }
+        ],
+        "state": {
+          "state": "pending"
+        },
+        "depends_on": [],
+        "parent": null,
+        "queue": null,
+        "runner_selector": {
+          "kind": "all",
+          "selectors": []
+        },
+        "allow_failure": false
+      }
+    }
+  },
+  {
+    "note": "get by id returns the same object and version",
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/jobs/$ref:job",
+      "headers": {
+        "authorization": "$token:user"
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "etag": "\"$ref:v1\""
+      },
+      "body": {
+        "id": "$ref:job",
+        "name": "ci",
+        "version": "$ref:v1",
+        "created_at": "$ref:created",
+        "updated_at": "$timestamp",
+        "derived": {
+          "task_counts": {
+            "pending": 2,
+            "running": 0,
+            "succeeded": 0,
+            "failed": 0,
+            "cancelled": 0,
+            "skipped": 0
+          }
+        },
+        "tasks": [
+          {
+            "name": null,
+            "env_vars": {},
+            "depends_on": [],
+            "timeout_secs": null,
+            "allow_failure": false,
+            "id": "checkout",
+            "cmds": [
+              "git clone https://x/y.git ."
+            ],
+            "state": {
+              "state": "pending"
+            }
+          },
+          {
+            "name": null,
+            "env_vars": {},
+            "depends_on": [
+              "checkout"
+            ],
+            "timeout_secs": 1800,
+            "allow_failure": false,
+            "id": "test",
+            "cmds": [
+              "cargo test"
+            ],
+            "state": {
+              "state": "pending"
+            }
+          }
+        ],
+        "state": {
+          "state": "pending"
+        },
+        "depends_on": [],
+        "parent": null,
+        "queue": null,
+        "runner_selector": {
+          "kind": "all",
+          "selectors": []
+        },
+        "allow_failure": false
+      }
+    }
+  },
+  {
+    "note": "jobs are not name-addressable: a name on /jobs is 404",
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/jobs/ci",
+      "headers": {
+        "authorization": "$token:user"
+      }
+    },
+    "response": {
+      "status": 404,
+      "body": {
+        "code": "MCI-3004",
+        "name": "not_found",
+        "message": "$any"
+      }
+    }
+  },
+  {
+    "note": "unknown id is 404",
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/jobs/999999999",
+      "headers": {
+        "authorization": "$token:user"
+      }
+    },
+    "response": {
+      "status": 404,
+      "body": {
+        "code": "MCI-3004",
+        "name": "not_found",
+        "message": "$any"
+      }
+    }
+  },
+  {
+    "note": "no token is 401",
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/jobs/$ref:job"
+    },
+    "response": {
+      "status": 401,
+      "body": {
+        "code": "MCI-2001",
+        "name": "unauthenticated",
+        "message": "$any"
+      }
+    }
+  }
+]

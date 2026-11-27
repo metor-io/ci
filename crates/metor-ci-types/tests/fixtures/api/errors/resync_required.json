@@ -1,0 +1,8 @@
+{
+  "code": "MCI-3013",
+  "name": "resync_required",
+  "message": "since 1500 is older than the oldest retained event 2200",
+  "details": {
+    "oldest_seq": 2200
+  }
+}

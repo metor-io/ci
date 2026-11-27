@@ -1,0 +1,8 @@
+{
+  "code": "MCI-3003",
+  "name": "filter_not_watchable",
+  "message": "online can't be watched: heartbeats emit no events",
+  "details": {
+    "field": "online"
+  }
+}

@@ -1,0 +1,41 @@
+{
+  "name": "release",
+  "tasks": [
+    {
+      "id": "build",
+      "name": "Build release binaries",
+      "env_vars": { "CARGO_PROFILE_RELEASE_LTO": "true", "RUSTFLAGS": "-C target-cpu=native" },
+      "cmds": ["cargo build --release", "strip target/release/metor-ci"],
+      "timeout_secs": 3600,
+      "state": { "state": "pending" }
+    },
+    {
+      "id": "lint",
+      "cmds": ["cargo clippy --all-targets -- -D warnings"],
+      "allow_failure": true
+    },
+    {
+      "id": "publish",
+      "cmds": ["./scripts/publish.sh"],
+      "depends_on": ["build", "lint"],
+      "timeout_secs": 600
+    }
+  ],
+  "depends_on": [40, 41],
+  "parent": 39,
+  "runner_selector": {
+    "kind": "all",
+    "selectors": [
+      { "kind": "exact", "key": "os", "value": "linux" },
+      {
+        "kind": "any",
+        "selectors": [
+          { "kind": "contains", "key": "tags", "value": "release" },
+          { "kind": "exact", "key": "core_count", "value": 32 }
+        ]
+      }
+    ]
+  },
+  "allow_failure": true,
+  "state": { "state": "pending" }
+}

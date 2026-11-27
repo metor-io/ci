@@ -1,0 +1,32 @@
+[package]
+name = "metor-ci-client"
+description = "Typed HTTP and WebSocket client for the metor-ci API."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+metor-ci-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+thiserror.workspace = true
+miette.workspace = true
+tracing.workspace = true
+tokio = { workspace = true, features = ["time"] }
+reqwest.workspace = true
+tokio-tungstenite.workspace = true
+rustls.workspace = true
+futures-util.workspace = true
+async-stream.workspace = true
+url.workspace = true
+rand.workspace = true
+
+[dev-dependencies]
+wiremock.workspace = true
+futures-util = { workspace = true, features = ["sink"] }
+tokio = { workspace = true, features = ["net", "io-util"] }

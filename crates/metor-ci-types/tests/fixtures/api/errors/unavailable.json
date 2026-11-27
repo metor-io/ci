@@ -1,0 +1,5 @@
+{
+  "code": "MCI-3091",
+  "name": "unavailable",
+  "message": "database unavailable; retry"
+}

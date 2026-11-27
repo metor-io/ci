@@ -1,0 +1,10 @@
+{
+  "id": 42,
+  "version": 1031,
+  "tasks": [
+    { "id": "checkout", "cmds": ["git clone https://x/y.git ."] },
+    { "id": "test", "cmds": ["cargo test"], "depends_on": ["checkout"], "timeout_secs": 1800 }
+  ],
+  "runner_selector": { "kind": "contains", "key": "tags", "value": "gpu" },
+  "state": { "state": "claimed", "runner_id": 7 }
+}

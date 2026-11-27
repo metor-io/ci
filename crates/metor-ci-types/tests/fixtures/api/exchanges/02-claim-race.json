@@ -1,0 +1,560 @@
+[
+  {
+    "note": "runner gpu-box-1 registers with its own token",
+    "request": {
+      "method": "POST",
+      "path": "/api/v1/runners",
+      "headers": {
+        "authorization": "$token:runner:gpu-box-1"
+      },
+      "body": {
+        "name": "gpu-box-1",
+        "metadata": {
+          "os": "linux",
+          "arch": "x86_64",
+          "core_count": 32,
+          "tags": [
+            "gpu",
+            "x86"
+          ]
+        }
+      }
+    },
+    "response": {
+      "status": 201,
+      "headers": {
+        "location": "/api/v1/runners/$ref:r1",
+        "etag": "\"$ref:rv1\""
+      },
+      "body": {
+        "id": "$capture:r1",
+        "name": "gpu-box-1",
+        "version": "$capture:rv1",
+        "created_at": "$timestamp",
+        "updated_at": "$timestamp",
+        "derived": {
+          "online": true
+        },
+        "metadata": {
+          "os": "linux",
+          "arch": "x86_64",
+          "core_count": 32,
+          "tags": [
+            "gpu",
+            "x86"
+          ]
+        },
+        "last_seen": "$timestamp"
+      }
+    }
+  },
+  {
+    "note": "runner gpu-box-2 registers with its own token",
+    "request": {
+      "method": "POST",
+      "path": "/api/v1/runners",
+      "headers": {
+        "authorization": "$token:runner:gpu-box-2"
+      },
+      "body": {
+        "name": "gpu-box-2",
+        "metadata": {
+          "os": "linux",
+          "arch": "x86_64",
+          "core_count": 32,
+          "tags": [
+            "gpu",
+            "x86"
+          ]
+        }
+      }
+    },
+    "response": {
+      "status": 201,
+      "headers": {
+        "location": "/api/v1/runners/$ref:r2",
+        "etag": "\"$ref:rv2\""
+      },
+      "body": {
+        "id": "$capture:r2",
+        "name": "gpu-box-2",
+        "version": "$capture:rv2",
+        "created_at": "$timestamp",
+        "updated_at": "$timestamp",
+        "derived": {
+          "online": true
+        },
+        "metadata": {
+          "os": "linux",
+          "arch": "x86_64",
+          "core_count": 32,
+          "tags": [
+            "gpu",
+            "x86"
+          ]
+        },
+        "last_seen": "$timestamp"
+      }
+    }
+  },
+  {
+    "note": "create the two-task job \"ci\"",
+    "request": {
+      "method": "POST",
+      "path": "/api/v1/jobs",
+      "headers": {
+        "authorization": "$token:user"
+      },
+      "body": {
+        "name": "ci",
+        "tasks": [
+          {
+            "id": "checkout",
+            "cmds": [
+              "git clone https://x/y.git ."
+            ]
+          },
+          {
+            "id": "test",
+            "cmds": [
+              "cargo test"
+            ],
+            "depends_on": [
+              "checkout"
+            ],
+            "timeout_secs": 1800
+          }
+        ]
+      }
+    },
+    "response": {
+      "status": 201,
+      "headers": {
+        "location": "/api/v1/jobs/$ref:job",
+        "etag": "\"$ref:v1\""
+      },
+      "body": {
+        "id": "$capture:job",
+        "name": "ci",
+        "version": "$capture:v1",
+        "created_at": "$timestamp",
+        "updated_at": "$timestamp",
+        "derived": {
+          "task_counts": {
+            "pending": 2,
+            "running": 0,
+            "succeeded": 0,
+            "failed": 0,
+            "cancelled": 0,
+            "skipped": 0
+          }
+        },
+        "tasks": [
+          {
+            "name": null,
+            "env_vars": {},
+            "depends_on": [],
+            "timeout_secs": null,
+            "allow_failure": false,
+            "id": "checkout",
+            "cmds": [
+              "git clone https://x/y.git ."
+            ],
+            "state": {
+              "state": "pending"
+            }
+          },
+          {
+            "name": null,
+            "env_vars": {},
+            "depends_on": [
+              "checkout"
+            ],
+            "timeout_secs": 1800,
+            "allow_failure": false,
+            "id": "test",
+            "cmds": [
+              "cargo test"
+            ],
+            "state": {
+              "state": "pending"
+            }
+          }
+        ],
+        "state": {
+          "state": "pending"
+        },
+        "depends_on": [],
+        "parent": null,
+        "queue": null,
+        "runner_selector": {
+          "kind": "all",
+          "selectors": []
+        },
+        "allow_failure": false
+      }
+    }
+  },
+  {
+    "note": "gpu-box-1 claims with the version it read: 200, claimed_at stamped by the server",
+    "request": {
+      "method": "PUT",
+      "path": "/api/v1/jobs/$ref:job",
+      "headers": {
+        "authorization": "$token:runner:gpu-box-1",
+        "if-match": "\"$ref:v1\""
+      },
+      "body": {
+        "version": "$ref:v1",
+        "tasks": [
+          {
+            "id": "checkout",
+            "cmds": [
+              "git clone https://x/y.git ."
+            ],
+            "state": {
+              "state": "pending"
+            }
+          },
+          {
+            "id": "test",
+            "cmds": [
+              "cargo test"
+            ],
+            "depends_on": [
+              "checkout"
+            ],
+            "timeout_secs": 1800,
+            "state": {
+              "state": "pending"
+            }
+          }
+        ],
+        "state": {
+          "state": "claimed",
+          "runner_id": "$ref:r1"
+        }
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "etag": "\"$ref:v2\""
+      },
+      "body": {
+        "id": "$ref:job",
+        "name": "ci",
+        "version": "$capture:v2",
+        "created_at": "$timestamp",
+        "updated_at": "$timestamp",
+        "derived": {
+          "task_counts": {
+            "pending": 2,
+            "running": 0,
+            "succeeded": 0,
+            "failed": 0,
+            "cancelled": 0,
+            "skipped": 0
+          }
+        },
+        "tasks": [
+          {
+            "name": null,
+            "env_vars": {},
+            "depends_on": [],
+            "timeout_secs": null,
+            "allow_failure": false,
+            "id": "checkout",
+            "cmds": [
+              "git clone https://x/y.git ."
+            ],
+            "state": {
+              "state": "pending"
+            }
+          },
+          {
+            "name": null,
+            "env_vars": {},
+            "depends_on": [
+              "checkout"
+            ],
+            "timeout_secs": 1800,
+            "allow_failure": false,
+            "id": "test",
+            "cmds": [
+              "cargo test"
+            ],
+            "state": {
+              "state": "pending"
+            }
+          }
+        ],
+        "state": {
+          "state": "claimed",
+          "runner_id": "$ref:r1",
+          "claimed_at": "$timestamp"
+        },
+        "depends_on": [],
+        "parent": null,
+        "queue": null,
+        "runner_selector": {
+          "kind": "all",
+          "selectors": []
+        },
+        "allow_failure": false
+      }
+    }
+  },
+  {
+    "note": "gpu-box-2 claims with the same stale version: 409 version_conflict carrying the current object",
+    "request": {
+      "method": "PUT",
+      "path": "/api/v1/jobs/$ref:job",
+      "headers": {
+        "authorization": "$token:runner:gpu-box-2",
+        "if-match": "\"$ref:v1\""
+      },
+      "body": {
+        "version": "$ref:v1",
+        "tasks": [
+          {
+            "id": "checkout",
+            "cmds": [
+              "git clone https://x/y.git ."
+            ],
+            "state": {
+              "state": "pending"
+            }
+          },
+          {
+            "id": "test",
+            "cmds": [
+              "cargo test"
+            ],
+            "depends_on": [
+              "checkout"
+            ],
+            "timeout_secs": 1800,
+            "state": {
+              "state": "pending"
+            }
+          }
+        ],
+        "state": {
+          "state": "claimed",
+          "runner_id": "$ref:r2"
+        }
+      }
+    },
+    "response": {
+      "status": 409,
+      "body": {
+        "code": "MCI-3005",
+        "name": "version_conflict",
+        "message": "$any",
+        "details": {
+          "expected": "$ref:v1",
+          "current": {
+            "id": "$ref:job",
+            "name": "ci",
+            "version": "$ref:v2",
+            "created_at": "$timestamp",
+            "updated_at": "$timestamp",
+            "derived": {
+              "task_counts": {
+                "pending": 2,
+                "running": 0,
+                "succeeded": 0,
+                "failed": 0,
+                "cancelled": 0,
+                "skipped": 0
+              }
+            },
+            "tasks": [
+              {
+                "name": null,
+                "env_vars": {},
+                "depends_on": [],
+                "timeout_secs": null,
+                "allow_failure": false,
+                "id": "checkout",
+                "cmds": [
+                  "git clone https://x/y.git ."
+                ],
+                "state": {
+                  "state": "pending"
+                }
+              },
+              {
+                "name": null,
+                "env_vars": {},
+                "depends_on": [
+                  "checkout"
+                ],
+                "timeout_secs": 1800,
+                "allow_failure": false,
+                "id": "test",
+                "cmds": [
+                  "cargo test"
+                ],
+                "state": {
+                  "state": "pending"
+                }
+              }
+            ],
+            "state": {
+              "state": "claimed",
+              "runner_id": "$ref:r1",
+              "claimed_at": "$timestamp"
+            },
+            "depends_on": [],
+            "parent": null,
+            "queue": null,
+            "runner_selector": {
+              "kind": "all",
+              "selectors": []
+            },
+            "allow_failure": false
+          }
+        }
+      }
+    }
+  },
+  {
+    "note": "retrying with the fresh version cannot steal the claim: 403 not_owner",
+    "request": {
+      "method": "PUT",
+      "path": "/api/v1/jobs/$ref:job",
+      "headers": {
+        "authorization": "$token:runner:gpu-box-2"
+      },
+      "body": {
+        "version": "$ref:v2",
+        "tasks": [
+          {
+            "id": "checkout",
+            "cmds": [
+              "git clone https://x/y.git ."
+            ],
+            "state": {
+              "state": "pending"
+            }
+          },
+          {
+            "id": "test",
+            "cmds": [
+              "cargo test"
+            ],
+            "depends_on": [
+              "checkout"
+            ],
+            "timeout_secs": 1800,
+            "state": {
+              "state": "pending"
+            }
+          }
+        ],
+        "state": {
+          "state": "claimed",
+          "runner_id": "$ref:r2"
+        }
+      }
+    },
+    "response": {
+      "status": 403,
+      "body": {
+        "code": "MCI-1106",
+        "name": "not_owner",
+        "message": "$any",
+        "details": {
+          "violations": [
+            {
+              "path": "",
+              "code": "MCI-1106",
+              "name": "not_owner",
+              "message": "$any"
+            }
+          ]
+        }
+      }
+    }
+  },
+  {
+    "note": "the winner still owns the job",
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/jobs/$ref:job",
+      "headers": {
+        "authorization": "$token:user"
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "etag": "\"$ref:v2\""
+      },
+      "body": {
+        "id": "$ref:job",
+        "name": "ci",
+        "version": "$ref:v2",
+        "created_at": "$timestamp",
+        "updated_at": "$timestamp",
+        "derived": {
+          "task_counts": {
+            "pending": 2,
+            "running": 0,
+            "succeeded": 0,
+            "failed": 0,
+            "cancelled": 0,
+            "skipped": 0
+          }
+        },
+        "tasks": [
+          {
+            "name": null,
+            "env_vars": {},
+            "depends_on": [],
+            "timeout_secs": null,
+            "allow_failure": false,
+            "id": "checkout",
+            "cmds": [
+              "git clone https://x/y.git ."
+            ],
+            "state": {
+              "state": "pending"
+            }
+          },
+          {
+            "name": null,
+            "env_vars": {},
+            "depends_on": [
+              "checkout"
+            ],
+            "timeout_secs": 1800,
+            "allow_failure": false,
+            "id": "test",
+            "cmds": [
+              "cargo test"
+            ],
+            "state": {
+              "state": "pending"
+            }
+          }
+        ],
+        "state": {
+          "state": "claimed",
+          "runner_id": "$ref:r1",
+          "claimed_at": "$timestamp"
+        },
+        "depends_on": [],
+        "parent": null,
+        "queue": null,
+        "runner_selector": {
+          "kind": "all",
+          "selectors": []
+        },
+        "allow_failure": false
+      }
+    }
+  }
+]

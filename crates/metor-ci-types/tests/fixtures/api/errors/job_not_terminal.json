@@ -1,0 +1,8 @@
+{
+  "code": "MCI-3007",
+  "name": "job_not_terminal",
+  "message": "job 42 is running; cancel it first",
+  "details": {
+    "state": "running"
+  }
+}

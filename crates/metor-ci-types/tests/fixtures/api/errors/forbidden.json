@@ -1,0 +1,8 @@
+{
+  "code": "MCI-2004",
+  "name": "forbidden",
+  "message": "this token may not delete runners",
+  "details": {
+    "required": "admin"
+  }
+}

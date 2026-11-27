@@ -1,0 +1,8 @@
+{
+  "code": "MCI-3011",
+  "name": "log_seq_not_increasing",
+  "message": "log seq 2 follows 3 in this request",
+  "details": {
+    "seq": 2
+  }
+}

@@ -1,0 +1,681 @@
+[
+  {
+    "note": "runner gpu-box-1 registers with its own token",
+    "request": {
+      "method": "POST",
+      "path": "/api/v1/runners",
+      "headers": {
+        "authorization": "$token:runner:gpu-box-1"
+      },
+      "body": {
+        "name": "gpu-box-1",
+        "metadata": {
+          "os": "linux",
+          "arch": "x86_64",
+          "core_count": 32,
+          "tags": [
+            "gpu",
+            "x86"
+          ]
+        }
+      }
+    },
+    "response": {
+      "status": 201,
+      "headers": {
+        "location": "/api/v1/runners/$ref:r1",
+        "etag": "\"$ref:rv1\""
+      },
+      "body": {
+        "id": "$capture:r1",
+        "name": "gpu-box-1",
+        "version": "$capture:rv1",
+        "created_at": "$timestamp",
+        "updated_at": "$timestamp",
+        "derived": {
+          "online": true
+        },
+        "metadata": {
+          "os": "linux",
+          "arch": "x86_64",
+          "core_count": 32,
+          "tags": [
+            "gpu",
+            "x86"
+          ]
+        },
+        "last_seen": "$timestamp"
+      }
+    }
+  },
+  {
+    "note": "create job A",
+    "request": {
+      "method": "POST",
+      "path": "/api/v1/jobs",
+      "headers": {
+        "authorization": "$token:user"
+      },
+      "body": {
+        "name": "build",
+        "tasks": [
+          {
+            "id": "build",
+            "cmds": [
+              "make"
+            ]
+          }
+        ]
+      }
+    },
+    "response": {
+      "status": 201,
+      "headers": {
+        "location": "/api/v1/jobs/$ref:a",
+        "etag": "\"$ref:va1\""
+      },
+      "body": {
+        "id": "$capture:a",
+        "name": "build",
+        "version": "$capture:va1",
+        "created_at": "$timestamp",
+        "updated_at": "$timestamp",
+        "derived": {
+          "task_counts": {
+            "pending": 1,
+            "running": 0,
+            "succeeded": 0,
+            "failed": 0,
+            "cancelled": 0,
+            "skipped": 0
+          }
+        },
+        "tasks": [
+          {
+            "name": null,
+            "env_vars": {},
+            "depends_on": [],
+            "timeout_secs": null,
+            "allow_failure": false,
+            "id": "build",
+            "cmds": [
+              "make"
+            ],
+            "state": {
+              "state": "pending"
+            }
+          }
+        ],
+        "state": {
+          "state": "pending"
+        },
+        "depends_on": [],
+        "parent": null,
+        "queue": null,
+        "runner_selector": {
+          "kind": "all",
+          "selectors": []
+        },
+        "allow_failure": false
+      }
+    }
+  },
+  {
+    "note": "create job B depending on A: blocked",
+    "request": {
+      "method": "POST",
+      "path": "/api/v1/jobs",
+      "headers": {
+        "authorization": "$token:user"
+      },
+      "body": {
+        "name": "deploy",
+        "tasks": [
+          {
+            "id": "deploy",
+            "cmds": [
+              "./deploy.sh"
+            ]
+          }
+        ],
+        "depends_on": [
+          "$ref:a"
+        ]
+      }
+    },
+    "response": {
+      "status": 201,
+      "headers": {
+        "location": "/api/v1/jobs/$ref:b",
+        "etag": "\"$ref:vb1\""
+      },
+      "body": {
+        "id": "$capture:b",
+        "name": "deploy",
+        "version": "$capture:vb1",
+        "created_at": "$timestamp",
+        "updated_at": "$timestamp",
+        "derived": {
+          "task_counts": {
+            "pending": 1,
+            "running": 0,
+            "succeeded": 0,
+            "failed": 0,
+            "cancelled": 0,
+            "skipped": 0
+          }
+        },
+        "tasks": [
+          {
+            "name": null,
+            "env_vars": {},
+            "depends_on": [],
+            "timeout_secs": null,
+            "allow_failure": false,
+            "id": "deploy",
+            "cmds": [
+              "./deploy.sh"
+            ],
+            "state": {
+              "state": "pending"
+            }
+          }
+        ],
+        "state": {
+          "state": "blocked"
+        },
+        "depends_on": [
+          "$ref:a"
+        ],
+        "parent": null,
+        "queue": null,
+        "runner_selector": {
+          "kind": "all",
+          "selectors": []
+        },
+        "allow_failure": false
+      }
+    }
+  },
+  {
+    "note": "A is not terminal: 409 job_not_terminal",
+    "request": {
+      "method": "DELETE",
+      "path": "/api/v1/jobs/$ref:a",
+      "headers": {
+        "authorization": "$token:admin"
+      }
+    },
+    "response": {
+      "status": 409,
+      "body": {
+        "code": "MCI-3007",
+        "name": "job_not_terminal",
+        "message": "$any",
+        "details": {
+          "state": "pending"
+        }
+      }
+    }
+  },
+  {
+    "note": "run A",
+    "request": {
+      "method": "PUT",
+      "path": "/api/v1/jobs/$ref:a",
+      "headers": {
+        "authorization": "$token:runner:gpu-box-1"
+      },
+      "body": {
+        "version": "$ref:va1",
+        "tasks": [
+          {
+            "id": "build",
+            "cmds": [
+              "make"
+            ],
+            "state": {
+              "state": "running"
+            }
+          }
+        ],
+        "state": {
+          "state": "running",
+          "runner_id": "$ref:r1"
+        }
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "etag": "\"$ref:va2\""
+      },
+      "body": {
+        "id": "$ref:a",
+        "name": "build",
+        "version": "$capture:va2",
+        "created_at": "$timestamp",
+        "updated_at": "$timestamp",
+        "derived": {
+          "task_counts": {
+            "pending": 0,
+            "running": 1,
+            "succeeded": 0,
+            "failed": 0,
+            "cancelled": 0,
+            "skipped": 0
+          }
+        },
+        "tasks": [
+          {
+            "name": null,
+            "env_vars": {},
+            "depends_on": [],
+            "timeout_secs": null,
+            "allow_failure": false,
+            "id": "build",
+            "cmds": [
+              "make"
+            ],
+            "state": {
+              "state": "running",
+              "started_at": "$timestamp"
+            }
+          }
+        ],
+        "state": {
+          "state": "running",
+          "runner_id": "$ref:r1",
+          "started_at": "$timestamp"
+        },
+        "depends_on": [],
+        "parent": null,
+        "queue": null,
+        "runner_selector": {
+          "kind": "all",
+          "selectors": []
+        },
+        "allow_failure": false
+      }
+    }
+  },
+  {
+    "note": "finish A: it derives succeeded",
+    "request": {
+      "method": "PUT",
+      "path": "/api/v1/jobs/$ref:a",
+      "headers": {
+        "authorization": "$token:runner:gpu-box-1"
+      },
+      "body": {
+        "version": "$ref:va2",
+        "tasks": [
+          {
+            "id": "build",
+            "cmds": [
+              "make"
+            ],
+            "state": {
+              "state": "succeeded"
+            }
+          }
+        ],
+        "state": {
+          "state": "running",
+          "runner_id": "$ref:r1"
+        }
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "etag": "\"$ref:va3\""
+      },
+      "body": {
+        "id": "$ref:a",
+        "name": "build",
+        "version": "$capture:va3",
+        "created_at": "$timestamp",
+        "updated_at": "$timestamp",
+        "derived": {
+          "task_counts": {
+            "pending": 0,
+            "running": 0,
+            "succeeded": 1,
+            "failed": 0,
+            "cancelled": 0,
+            "skipped": 0
+          }
+        },
+        "tasks": [
+          {
+            "name": null,
+            "env_vars": {},
+            "depends_on": [],
+            "timeout_secs": null,
+            "allow_failure": false,
+            "id": "build",
+            "cmds": [
+              "make"
+            ],
+            "state": {
+              "state": "succeeded",
+              "finished_at": "$timestamp",
+              "artifacts": []
+            }
+          }
+        ],
+        "state": {
+          "state": "succeeded",
+          "finished_at": "$timestamp"
+        },
+        "depends_on": [],
+        "parent": null,
+        "queue": null,
+        "runner_selector": {
+          "kind": "all",
+          "selectors": []
+        },
+        "allow_failure": false
+      }
+    }
+  },
+  {
+    "note": "B was unblocked",
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/jobs/$ref:b",
+      "headers": {
+        "authorization": "$token:user"
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "etag": "\"$ref:vb2\""
+      },
+      "body": {
+        "id": "$ref:b",
+        "name": "deploy",
+        "version": "$capture:vb2",
+        "created_at": "$timestamp",
+        "updated_at": "$timestamp",
+        "derived": {
+          "task_counts": {
+            "pending": 1,
+            "running": 0,
+            "succeeded": 0,
+            "failed": 0,
+            "cancelled": 0,
+            "skipped": 0
+          }
+        },
+        "tasks": [
+          {
+            "name": null,
+            "env_vars": {},
+            "depends_on": [],
+            "timeout_secs": null,
+            "allow_failure": false,
+            "id": "deploy",
+            "cmds": [
+              "./deploy.sh"
+            ],
+            "state": {
+              "state": "pending"
+            }
+          }
+        ],
+        "state": {
+          "state": "pending"
+        },
+        "depends_on": [
+          "$ref:a"
+        ],
+        "parent": null,
+        "queue": null,
+        "runner_selector": {
+          "kind": "all",
+          "selectors": []
+        },
+        "allow_failure": false
+      }
+    }
+  },
+  {
+    "note": "DELETE with a stale ?version= is a version_conflict",
+    "request": {
+      "method": "DELETE",
+      "path": "/api/v1/jobs/$ref:a?version=$ref:va2",
+      "headers": {
+        "authorization": "$token:admin"
+      }
+    },
+    "response": {
+      "status": 409,
+      "body": {
+        "code": "MCI-3005",
+        "name": "version_conflict",
+        "message": "$any",
+        "details": {
+          "expected": "$ref:va2",
+          "current": {
+            "id": "$ref:a",
+            "name": "build",
+            "version": "$ref:va3",
+            "created_at": "$timestamp",
+            "updated_at": "$timestamp",
+            "derived": {
+              "task_counts": {
+                "pending": 0,
+                "running": 0,
+                "succeeded": 1,
+                "failed": 0,
+                "cancelled": 0,
+                "skipped": 0
+              }
+            },
+            "tasks": [
+              {
+                "name": null,
+                "env_vars": {},
+                "depends_on": [],
+                "timeout_secs": null,
+                "allow_failure": false,
+                "id": "build",
+                "cmds": [
+                  "make"
+                ],
+                "state": {
+                  "state": "succeeded",
+                  "finished_at": "$timestamp",
+                  "artifacts": []
+                }
+              }
+            ],
+            "state": {
+              "state": "succeeded",
+              "finished_at": "$timestamp"
+            },
+            "depends_on": [],
+            "parent": null,
+            "queue": null,
+            "runner_selector": {
+              "kind": "all",
+              "selectors": []
+            },
+            "allow_failure": false
+          }
+        }
+      }
+    }
+  },
+  {
+    "note": "A is terminal but B (pending) depends on it: 409 job_has_dependents",
+    "request": {
+      "method": "DELETE",
+      "path": "/api/v1/jobs/$ref:a?version=$ref:va3",
+      "headers": {
+        "authorization": "$token:admin"
+      }
+    },
+    "response": {
+      "status": 409,
+      "body": {
+        "code": "MCI-3008",
+        "name": "job_has_dependents",
+        "message": "$any",
+        "details": {
+          "ids": [
+            "$ref:b"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "note": "cancel B (pending -> cancelled); its pending task is cancelled too",
+    "request": {
+      "method": "PUT",
+      "path": "/api/v1/jobs/$ref:b",
+      "headers": {
+        "authorization": "$token:user"
+      },
+      "body": {
+        "version": "$ref:vb2",
+        "tasks": [
+          {
+            "id": "deploy",
+            "cmds": [
+              "./deploy.sh"
+            ]
+          }
+        ],
+        "depends_on": [
+          "$ref:a"
+        ],
+        "state": {
+          "state": "cancelled"
+        }
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "etag": "\"$ref:vb3\""
+      },
+      "body": {
+        "id": "$ref:b",
+        "name": "deploy",
+        "version": "$capture:vb3",
+        "created_at": "$timestamp",
+        "updated_at": "$timestamp",
+        "derived": {
+          "task_counts": {
+            "pending": 0,
+            "running": 0,
+            "succeeded": 0,
+            "failed": 0,
+            "cancelled": 1,
+            "skipped": 0
+          }
+        },
+        "tasks": [
+          {
+            "name": null,
+            "env_vars": {},
+            "depends_on": [],
+            "timeout_secs": null,
+            "allow_failure": false,
+            "id": "deploy",
+            "cmds": [
+              "./deploy.sh"
+            ],
+            "state": {
+              "state": "cancelled",
+              "finished_at": "$timestamp"
+            }
+          }
+        ],
+        "state": {
+          "state": "cancelled",
+          "finished_at": "$timestamp"
+        },
+        "depends_on": [
+          "$ref:a"
+        ],
+        "parent": null,
+        "queue": null,
+        "runner_selector": {
+          "kind": "all",
+          "selectors": []
+        },
+        "allow_failure": false
+      }
+    }
+  },
+  {
+    "note": "now A can be deleted",
+    "request": {
+      "method": "DELETE",
+      "path": "/api/v1/jobs/$ref:a?version=$ref:va3",
+      "headers": {
+        "authorization": "$token:admin"
+      }
+    },
+    "response": {
+      "status": 204,
+      "body": null
+    }
+  },
+  {
+    "note": "and is gone",
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/jobs/$ref:a",
+      "headers": {
+        "authorization": "$token:user"
+      }
+    },
+    "response": {
+      "status": 404,
+      "body": {
+        "code": "MCI-3004",
+        "name": "not_found",
+        "message": "$any"
+      }
+    }
+  },
+  {
+    "note": "deleting is admin-only (no user right)",
+    "request": {
+      "method": "DELETE",
+      "path": "/api/v1/jobs/$ref:b",
+      "headers": {
+        "authorization": "$token:user"
+      }
+    },
+    "response": {
+      "status": 403,
+      "body": {
+        "code": "MCI-2004",
+        "name": "forbidden",
+        "message": "$any"
+      }
+    }
+  },
+  {
+    "note": "admin deletes B without a version",
+    "request": {
+      "method": "DELETE",
+      "path": "/api/v1/jobs/$ref:b",
+      "headers": {
+        "authorization": "$token:admin"
+      }
+    },
+    "response": {
+      "status": 204,
+      "body": null
+    }
+  }
+]

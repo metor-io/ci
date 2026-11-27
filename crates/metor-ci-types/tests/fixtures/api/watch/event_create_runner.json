@@ -1,0 +1,27 @@
+{
+  "type": "event",
+  "event": {
+    "op": "create",
+    "seq": 1003,
+    "object": {
+      "id": 7,
+      "name": "gpu-box-1",
+      "version": 1003,
+      "created_at": "2026-11-26T21:00:00Z",
+      "updated_at": "2026-11-26T21:00:00Z",
+      "derived": {
+        "online": true
+      },
+      "metadata": {
+        "os": "linux",
+        "arch": "x86_64",
+        "core_count": 32,
+        "tags": [
+          "gpu",
+          "x86"
+        ]
+      },
+      "last_seen": "2026-11-26T21:00:00Z"
+    }
+  }
+}

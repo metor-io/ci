@@ -1,0 +1,8 @@
+{
+  "code": "MCI-3001",
+  "name": "bad_request",
+  "message": "invalid request body",
+  "details": {
+    "reason": "unknown field `env`, expected one of `id`, `name`, `env_vars`, `cmds`, `depends_on`, `timeout_secs`, `allow_failure`, `state` at line 1 column 42"
+  }
+}

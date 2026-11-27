@@ -1,0 +1,133 @@
+use core::fmt::Display;
+
+use metor_ci_types::api::ApiError;
+use metor_ci_types::{Code, Coded};
+use tokio_tungstenite::tungstenite;
+
+/// Everything a client call can fail with. Implements [`miette::Diagnostic`] with registry codes.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// A server error. The miette code and help come from the server's code, so the CLI renders
+    /// remote and local errors identically (D47); unknown codes keep their wire id.
+    #[error("{}", error.message)]
+    Api { status: u16, error: ApiError },
+    /// A watch cursor fell behind event retention; re-list and watch from the new `as_of`.
+    #[error("watch cursor {since:?} older than retention (oldest {oldest_seq})")]
+    ResyncRequired { since: Option<i64>, oldest_seq: i64 },
+    /// DNS, connection refused or TLS failure.
+    #[error("cannot reach server: {0}")]
+    Connect(#[source] reqwest::Error),
+    #[error("request timed out")]
+    Timeout(#[source] reqwest::Error),
+    /// Any other HTTP-level failure.
+    #[error("http: {0}")]
+    Http(#[source] reqwest::Error),
+    /// A WebSocket connect or transport failure.
+    #[error("websocket closed: {0}")]
+    WebSocket(#[from] tungstenite::Error),
+    /// A non-2xx response without an `ApiError` body, such as a proxy error page.
+    #[error("unexpected response ({status}): {body}")]
+    Unexpected { status: u16, body: String },
+    #[error("cannot decode server response: {0}")]
+    Decode(#[from] serde_json::Error),
+    #[error("invalid url: {0}")]
+    Url(#[from] url::ParseError),
+    #[error("missing environment variable {0}")]
+    MissingEnv(&'static str),
+    /// Returned by a `retry_on_conflict` closure to stop.
+    #[error("aborted: {0}")]
+    Aborted(String),
+}
+
+/// `Result` with [`Error`] as the default error.
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+impl Error {
+    pub(crate) fn from_reqwest(e: reqwest::Error) -> Self {
+        if e.is_timeout() {
+            Self::Timeout(e)
+        } else if e.is_connect() {
+            Self::Connect(e)
+        } else {
+            Self::Http(e)
+        }
+    }
+
+    /// Whether this error carries `code` (for `Api`, the server's code).
+    pub fn is(&self, code: Code) -> bool {
+        Coded::code(self) == code
+    }
+
+    /// A 409 `version_conflict`: the object changed since it was read.
+    pub fn is_conflict(&self) -> bool {
+        self.is(Code::VersionConflict)
+    }
+
+    /// A 404 `not_found`.
+    pub fn is_not_found(&self) -> bool {
+        self.is(Code::NotFound)
+    }
+
+    /// Worth retrying later: network failures, timeouts and 408/429/502/503/504.
+    pub fn is_transient(&self) -> bool {
+        match self {
+            Self::Connect(_) | Self::Timeout(_) | Self::Http(_) | Self::WebSocket(_) => true,
+            Self::Api { status, error } => {
+                error.code == Code::Unavailable || matches!(status, 408 | 429 | 502..=504)
+            }
+            Self::Unexpected { status, .. } => matches!(status, 408 | 429 | 502..=504),
+            _ => false,
+        }
+    }
+
+    /// The `details.current` object of a `version_conflict`, if it decodes.
+    pub(crate) fn conflict_current<T: serde::de::DeserializeOwned>(&self) -> Option<T> {
+        match self {
+            Self::Api { error, .. } if error.code == Code::VersionConflict => {
+                serde_json::from_value(error.details.get("current")?.clone()).ok()
+            }
+            _ => None,
+        }
+    }
+}
+
+impl Coded for Error {
+    fn code(&self) -> Code {
+        match self {
+            Self::Api { error, .. } => error.code,
+            Self::ResyncRequired { .. } => Code::ResyncRequired,
+            Self::Connect(_) => Code::ClientConnect,
+            Self::Timeout(_) => Code::ClientTimeout,
+            Self::Http(_) => Code::ClientHttp,
+            Self::WebSocket(_) => Code::ClientWsClosed,
+            Self::Unexpected { .. } => Code::ClientUnexpectedResponse,
+            Self::Decode(_) => Code::ClientDecode,
+            Self::Url(_) => Code::ClientInvalidUrl,
+            Self::MissingEnv(_) => Code::ClientMissingEnv,
+            Self::Aborted(_) => Code::ClientAborted,
+        }
+    }
+
+    fn http_status(&self) -> u16 {
+        match self {
+            Self::Api { status, .. } => *status,
+            _ => Coded::code(self).http_status(),
+        }
+    }
+}
+
+impl miette::Diagnostic for Error {
+    fn code<'a>(&'a self) -> Option<Box<dyn Display + 'a>> {
+        match self {
+            Self::Api { error, .. } => miette::Diagnostic::code(error),
+            _ => Some(Box::new(Coded::code(self).as_str())),
+        }
+    }
+
+    fn help<'a>(&'a self) -> Option<Box<dyn Display + 'a>> {
+        match self {
+            Self::Api { error, .. } => miette::Diagnostic::help(error),
+            _ => Some(Box::new(Coded::code(self).help())),
+        }
+    }
+}

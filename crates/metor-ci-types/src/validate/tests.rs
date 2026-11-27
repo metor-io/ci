@@ -384,6 +384,19 @@ fn claim_pending() {
 }
 
 #[test]
+fn cannot_steal_claim() {
+    let old = with_state(two_tasks(), claimed(R));
+    assert_eq!(
+        code(put(&old, Actor::Runner(OTHER), |j| j.state = claimed(OTHER))),
+        Code::NotOwner
+    );
+    assert_eq!(
+        code(put(&old, Actor::Runner(OTHER), |j| j.state = running(OTHER))),
+        Code::NotOwner
+    );
+}
+
+#[test]
 fn start_claimed() {
     let old = with_state(two_tasks(), claimed(R));
     assert_eq!(

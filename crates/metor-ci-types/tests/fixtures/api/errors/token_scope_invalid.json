@@ -1,0 +1,5 @@
+{
+  "code": "MCI-2003",
+  "name": "token_scope_invalid",
+  "message": "job token for job 42 is no longer valid: the job is terminal"
+}

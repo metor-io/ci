@@ -1,0 +1,10 @@
+{
+  "code": "MCI-3008",
+  "name": "job_has_dependents",
+  "message": "jobs 44 depend on job 42",
+  "details": {
+    "ids": [
+      44
+    ]
+  }
+}
