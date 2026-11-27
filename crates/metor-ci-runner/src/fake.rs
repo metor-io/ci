@@ -61,9 +61,12 @@ pub(crate) struct State {
     pub update_errors: VecDeque<Option<ClientError>>,
     /// Errors returned by the next `touch` calls.
     pub touch_errors: VecDeque<ClientError>,
+    /// Errors returned by the next `job` calls.
+    pub job_errors: VecDeque<ClientError>,
     /// Every `update_job` body, in order.
     pub puts: Vec<Object<Job>>,
     pub runner_gets: usize,
+    pub job_gets: usize,
     pub lists: usize,
 }
 
@@ -440,8 +443,12 @@ impl ControlPlane for FakeCp {
     }
 
     async fn job(&self, id: JobId) -> Result<Object<Job>, ClientError> {
-        self.lock()
-            .jobs
+        let mut st = self.lock();
+        st.job_gets += 1;
+        if let Some(e) = st.job_errors.pop_front() {
+            return Err(e);
+        }
+        st.jobs
             .get(&id)
             .cloned()
             .ok_or_else(|| api_err(Code::NotFound, "no job", Value::Null))
