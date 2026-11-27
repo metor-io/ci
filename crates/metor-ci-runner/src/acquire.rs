@@ -316,6 +316,8 @@ mod tests {
         cands.reset(vec![j.clone()]);
         let gone = cp.user(j.id, |s| {
             s.state = JobState::Cancelled {
+                runner_id: None,
+                started_at: None,
                 finished_at: Default::default(),
             }
         });
@@ -403,6 +405,8 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(10)).await;
                 cp.user(j.id, |s| {
                     s.state = JobState::Cancelled {
+                        runner_id: None,
+                        started_at: None,
                         finished_at: Default::default(),
                     }
                 });

@@ -140,6 +140,9 @@ pub struct JobListArgs {
     /// Owning runner id or name
     #[arg(long)]
     pub runner: Option<String>,
+    /// Runner id or name that owns or last owned the job, in any state
+    #[arg(long)]
+    pub ran_by: Option<String>,
     /// Exact name
     #[arg(long)]
     pub name: Option<String>,

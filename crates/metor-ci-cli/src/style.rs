@@ -159,10 +159,6 @@ pub fn job_times(s: &JobState) -> (Option<DateTime<Utc>>, Option<DateTime<Utc>>)
         JobState::Claimed { claimed_at: t, .. } | JobState::Running { started_at: t, .. } => {
             (Some(*t), None)
         }
-        JobState::Succeeded { finished_at }
-        | JobState::Failed { finished_at, .. }
-        | JobState::Cancelled { finished_at }
-        | JobState::Skipped { finished_at } => (None, Some(*finished_at)),
-        _ => (None, None),
+        _ => (s.started_at(), s.finished_at()),
     }
 }

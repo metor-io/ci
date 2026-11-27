@@ -482,6 +482,8 @@
         ],
         "state": {
           "state": "cancelled",
+          "runner_id": null,
+          "started_at": null,
           "finished_at": "$timestamp"
         },
         "depends_on": [],
@@ -596,6 +598,8 @@
         ],
         "state": {
           "state": "cancelled",
+          "runner_id": null,
+          "started_at": null,
           "finished_at": "$timestamp"
         },
         "depends_on": [],

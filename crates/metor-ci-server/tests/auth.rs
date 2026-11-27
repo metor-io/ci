@@ -234,6 +234,8 @@ impl Fixture {
         let job_terminal = self.job(None).await;
         let mut t = http_claim_running(&self.a, job_terminal, self.ra.id).await;
         t.spec.state = JobState::Failed {
+            runner_id: None,
+            started_at: None,
             reason: JobFailure::RunnerLost,
             finished_at: Default::default(),
         };
@@ -473,6 +475,8 @@ async fn db_job_token_cannot_claim_or_touch(pool: PgPool) {
     // Once the job is terminal the token is dead (D31), even for reads.
     let mut j = f.a.jobs().get(w.job_a).await.unwrap();
     j.spec.state = JobState::Failed {
+        runner_id: None,
+        started_at: None,
         reason: JobFailure::RunnerLost,
         finished_at: Default::default(),
     };

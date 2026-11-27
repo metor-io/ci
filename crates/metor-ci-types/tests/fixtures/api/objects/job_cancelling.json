@@ -29,7 +29,7 @@
       "state": { "state": "pending" }
     }
   ],
-  "state": { "state": "cancelling", "runner_id": 7, "requested_at": "2026-11-26T22:02:30Z" },
+  "state": { "state": "cancelling", "runner_id": 7, "started_at": "2026-11-26T22:02:04Z", "requested_at": "2026-11-26T22:02:30Z" },
   "depends_on": [],
   "parent": 42,
   "queue": null,

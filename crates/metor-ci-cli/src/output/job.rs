@@ -46,7 +46,7 @@ fn job_row_raw(j: &Object<Job>) -> String {
         j.id,
         j.spec.state.kind(),
         j.name,
-        dash(j.spec.state.owner()),
+        dash(j.spec.state.ran_by()),
         style::ts(j.created_at)
     )
 }
@@ -88,7 +88,7 @@ impl Render for JobList {
                 j.name.clone(),
                 style::job_state(p.color_out, &j.spec.state, j.spec.allow_failure),
                 task_progress(j),
-                runner_label(&self.runners, j.spec.state.owner()),
+                runner_label(&self.runners, j.spec.state.ran_by()),
                 style::age(p.now, j.created_at),
             ]);
         }
@@ -152,7 +152,7 @@ impl Render for JobView {
         field(
             w,
             "runner",
-            runner_label(&self.runners, j.spec.state.owner()),
+            runner_label(&self.runners, j.spec.state.ran_by()),
         )?;
         field(
             w,

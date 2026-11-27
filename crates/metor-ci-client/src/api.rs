@@ -220,10 +220,13 @@ impl Api<Job> {
         self.retry_on_conflict(id, |job| {
             let next = match &job.spec.state {
                 JobState::Blocked | JobState::Pending => JobState::Cancelled {
+                    runner_id: None,
+                    started_at: None,
                     finished_at: DateTime::<Utc>::default(),
                 },
                 JobState::Claimed { runner_id, .. } | JobState::Running { runner_id, .. } => {
                     JobState::Cancelling {
+                        started_at: None,
                         runner_id: *runner_id,
                         requested_at: DateTime::<Utc>::default(),
                     }

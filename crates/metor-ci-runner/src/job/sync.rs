@@ -57,6 +57,8 @@ impl Op {
                     return None;
                 }
                 job.state = JobState::Failed {
+                    runner_id: None,
+                    started_at: None,
                     reason: JobFailure::RunnerLost,
                     finished_at: Default::default(),
                 };

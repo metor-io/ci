@@ -348,6 +348,8 @@ async fn retry_on_conflict_uses_details_current() {
         .retry_on_conflict(JobId(42), |j| {
             calls.fetch_add(1, Ordering::Relaxed);
             j.spec.state = JobState::Cancelled {
+                runner_id: None,
+                started_at: None,
                 finished_at: Default::default(),
             };
             Ok(Mutate::Write)

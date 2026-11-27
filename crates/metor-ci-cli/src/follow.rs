@@ -355,16 +355,39 @@ mod tests {
     #[test]
     fn outcomes_and_exit_codes() {
         for (state, code) in [
-            (JobState::Succeeded { finished_at: at(0) }, 0),
+            (
+                JobState::Succeeded {
+                    runner_id: None,
+                    started_at: None,
+                    finished_at: at(0),
+                },
+                0,
+            ),
             (
                 JobState::Failed {
+                    runner_id: None,
+                    started_at: None,
                     reason: JobFailure::TaskFailed,
                     finished_at: at(0),
                 },
                 20,
             ),
-            (JobState::Cancelled { finished_at: at(0) }, 21),
-            (JobState::Skipped { finished_at: at(0) }, 22),
+            (
+                JobState::Cancelled {
+                    runner_id: None,
+                    started_at: None,
+                    finished_at: at(0),
+                },
+                21,
+            ),
+            (
+                JobState::Skipped {
+                    runner_id: None,
+                    started_at: None,
+                    finished_at: at(0),
+                },
+                22,
+            ),
         ] {
             let mut job = fixtures::one_task_job();
             let mut f = Follower::new(job.clone(), [], false);
@@ -405,6 +428,8 @@ mod tests {
             artifacts: vec![],
         };
         let failed = JobState::Failed {
+            runner_id: None,
+            started_at: None,
             reason: JobFailure::TaskFailed,
             finished_at: at(112),
         };
@@ -434,7 +459,11 @@ mod tests {
         let mut f = Follower::new(job.clone(), [], false);
         let mut old = job.clone();
         old.version -= 1;
-        old.spec.state = JobState::Cancelled { finished_at: at(0) };
+        old.spec.state = JobState::Cancelled {
+            runner_id: None,
+            started_at: None,
+            finished_at: at(0),
+        };
         assert!(f.feed(ev(&old)).is_empty());
         assert_eq!(f.outcome(), None);
     }

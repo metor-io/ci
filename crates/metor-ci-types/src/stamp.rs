@@ -49,6 +49,8 @@ fn stamp_job_state(old: &JobState, new: &mut JobState, now: DateTime<Utc>) {
         *new = old.clone();
     } else {
         *new = with_job_times(new.clone(), now);
+        // A finished job keeps the runner and start of the run it finished (D78).
+        new.inherit_run(old);
     }
 }
 
@@ -73,8 +75,9 @@ fn set_task_started(s: &mut TaskState, started: Option<DateTime<Utc>>) {
     }
 }
 
-/// `s` with every timestamp set to `t`.
-fn with_job_times(mut s: JobState, t: DateTime<Utc>) -> JobState {
+/// `s` with every timestamp set to `t` and its server-owned run history cleared.
+fn with_job_times(s: JobState, t: DateTime<Utc>) -> JobState {
+    let mut s = s.without_run();
     match &mut s {
         JobState::Blocked | JobState::Pending => {}
         JobState::Claimed { claimed_at: at, .. }
@@ -82,12 +85,18 @@ fn with_job_times(mut s: JobState, t: DateTime<Utc>) -> JobState {
         | JobState::Cancelling {
             requested_at: at, ..
         }
-        | JobState::Succeeded { finished_at: at }
+        | JobState::Succeeded {
+            finished_at: at, ..
+        }
         | JobState::Failed {
             finished_at: at, ..
         }
-        | JobState::Cancelled { finished_at: at }
-        | JobState::Skipped { finished_at: at } => *at = t,
+        | JobState::Cancelled {
+            finished_at: at, ..
+        }
+        | JobState::Skipped {
+            finished_at: at, ..
+        } => *at = t,
     }
     s
 }

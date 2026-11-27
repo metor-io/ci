@@ -82,6 +82,8 @@ async fn db_stale_runner_jobs_failed_runner_lost(pool: PgPool) {
         "{:?}",
         reaped.spec.state
     );
+    assert_eq!(reaped.spec.state.ran_by(), Some(stale.id));
+    assert!(reaped.spec.state.started_at().is_some());
     assert!(
         reaped.spec.tasks.iter().all(|t| t.state.is_terminal()),
         "tasks finalized: {:?}",

@@ -14,7 +14,10 @@ pub struct WatchFilter {
     pub id: Option<i64>,
     pub states: Option<Vec<JobStateKind>>,
     pub parent: Option<i64>,
+    /// The current owner: matches claimed, running and cancelling jobs only.
     pub runner_id: Option<i64>,
+    /// The current or last owner, in any state (D78).
+    pub ran_by: Option<i64>,
     pub name: Option<String>,
 }
 
@@ -27,6 +30,7 @@ impl WatchFilter {
             states: None,
             parent: None,
             runner_id: None,
+            ran_by: None,
             name: None,
         }
     }
@@ -37,6 +41,7 @@ impl WatchFilter {
             states: f.state.clone(),
             parent: f.parent.map(|p| p.0),
             runner_id: f.runner_id.map(|r| r.0),
+            ran_by: f.ran_by.map(|r| r.0),
             name: f.name.clone(),
             ..Self::all::<Job>(None)
         }
@@ -82,9 +87,18 @@ impl WatchFilter {
                 return false;
             }
         }
-        if let Some(r) = self.runner_id
-            && field(state, "runner_id").and_then(|v| v.as_i64()) != Some(r)
-        {
+        let runner = field(state, "runner_id").and_then(|v| v.as_i64());
+        if let Some(r) = self.runner_id {
+            let kind = field(state, "state");
+            let owned = matches!(
+                kind.as_ref().and_then(Value::as_str),
+                Some("claimed" | "running" | "cancelling")
+            );
+            if !owned || runner != Some(r) {
+                return false;
+            }
+        }
+        if self.ran_by.is_some() && runner != self.ran_by {
             return false;
         }
         if let (Some(p), Some(env)) = (self.parent, envelope)
@@ -153,5 +167,24 @@ mod tests {
         assert!(WatchFilter::all::<Job>(Some(7)).matches(&del));
         assert!(!WatchFilter::all::<Job>(Some(8)).matches(&del));
         assert!(!WatchFilter::all::<Runner>(None).matches(&del));
+    }
+
+    #[test]
+    fn owner_and_ran_by() {
+        let finished = json!({"state": "succeeded", "runner_id": 1});
+        let ev = |state: Value| ev("update", Some(json!({"state": state})), None);
+        let owner = WatchFilter {
+            runner_id: Some(1),
+            ..WatchFilter::all::<Job>(None)
+        };
+        let ran_by = WatchFilter {
+            ran_by: Some(1),
+            ..WatchFilter::all::<Job>(None)
+        };
+        assert!(owner.matches(&ev(running(1))));
+        assert!(!owner.matches(&ev(finished.clone())));
+        assert!(ran_by.matches(&ev(running(1))));
+        assert!(ran_by.matches(&ev(finished)));
+        assert!(!ran_by.matches(&ev(running(2))));
     }
 }

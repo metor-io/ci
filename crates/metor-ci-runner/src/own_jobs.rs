@@ -203,6 +203,8 @@ mod tests {
         w.fail_watch_then(|cp, job| {
             let mut reaped = job.clone();
             reaped.spec.state = JobState::Failed {
+                runner_id: None,
+                started_at: None,
                 reason: JobFailure::RunnerLost,
                 finished_at: Default::default(),
             };

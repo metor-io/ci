@@ -33,7 +33,15 @@ pub async fn jobs(
             [p.0],
         ));
     }
+    // Finished jobs keep their `runner_id` (D78), so the owner filter also checks the state.
     if let Some(r) = f.runner_id {
+        q = q.filter(Expr::cust_with_values(
+            "(payload->'state'->>'runner_id')::bigint = $1 \
+             AND payload->'state'->>'state' IN ('claimed', 'running', 'cancelling')",
+            [r.0],
+        ));
+    }
+    if let Some(r) = f.ran_by {
         q = q.filter(Expr::cust_with_values(
             "(payload->'state'->>'runner_id')::bigint = $1",
             [r.0],
