@@ -1,0 +1,11 @@
+{
+  "name": "diamond",
+  "tasks": [
+    { "id": "checkout", "cmds": ["echo checking out"] },
+    { "id": "build", "depends_on": ["checkout"], "cmds": ["sleep 1", "echo built"] },
+    { "id": "test", "depends_on": ["checkout"], "cmds": ["sleep 1", "echo tested"], "timeout_secs": 60 },
+    { "id": "lint", "depends_on": ["checkout"], "cmds": ["echo 'lint warnings are fine'", "exit 1"], "allow_failure": true },
+    { "id": "ship", "depends_on": ["build", "test", "lint"], "cmds": ["echo shipping"] }
+  ],
+  "runner_selector": { "kind": "contains", "key": "tags", "value": "local" }
+}

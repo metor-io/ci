@@ -1,0 +1,64 @@
+# Example metor-ci config: one file, one block per role.
+#
+#   metor-ci serve          reads [server]
+#   metor-ci runner start   reads [runner]
+#   every other command     reads [cli]
+#
+# Lookup order: --config, then $METOR_CI_CONFIG, then $XDG_CONFIG_HOME/metor-ci/config.toml.
+# Relative paths resolve against the current directory: run from the repo root (see README.md).
+
+[server]
+listen = "127.0.0.1:8420"
+# Overridden by METOR_CI_DATABASE_URL. `just db-up` starts this database.
+database_url = "postgres://metor@127.0.0.1:54329/metor_ci"
+# The server only verifies tokens, so it needs only the public key (D56).
+root_public_key_path = "example/keys/root.pub"
+# Optional, shown with their defaults:
+# runner_stale_after_secs = 60    # a runner that hasn't heartbeated this long is offline; its jobs get reaped
+# reaper_interval_secs = 15
+# event_retention_hours = 72      # watch resume window; older cursors get resync_required
+# prune_interval_secs = 3600
+# db_max_connections = 20
+# watch_buffer = 4096
+# watch_stall_warn_secs = 30
+# max_log_chunk_bytes = 65536
+# max_body_bytes = 4194304
+# run_migrations = true
+
+[runner]
+api_url = "http://127.0.0.1:8420"
+# Overridden by METOR_CI_TOKEN.
+token_path = "example/keys/runner.token"
+# Must match the name the runner token was minted for. Defaults to the hostname.
+name = "local-1"
+executor = "local"
+work_dir = "example/work"
+# Child jobs need a free slot while their parent runs, so allow more than one job.
+max_concurrent_jobs = 2
+# Optional, shown with their defaults:
+# max_concurrent_tasks = 0        # per job; 0 = unlimited
+# heartbeat_secs = 10
+# claim_jitter_ms = 200
+# kill_grace_secs = 10            # SIGTERM, then SIGKILL after this long
+# max_kept_work_dirs = 10         # work dirs of failed jobs are kept for debugging
+# shutdown_timeout_secs = 0       # 0 = drain running jobs forever on the first SIGTERM
+# bash_path = "bash"
+# task_api_url = ""               # if tasks reach the API at a different URL than the runner
+# env_strip = ["AWS_SECRET_ACCESS_KEY"]   # host env withheld from tasks (METOR_CI_* always is)
+# metadata_omit = ["hostname"]
+
+# Static environment for every task.
+[runner.env]
+RUST_BACKTRACE = "1"
+
+# Overrides detected metadata (os, arch, core_count, memory, hostname, ...), per key.
+# Jobs pick runners with `runner_selector`, e.g. {kind = "contains", key = "tags", value = "gpu"}.
+[runner.metadata]
+tags = ["local", "example"]
+
+[cli]
+api_url = "http://127.0.0.1:8420"
+# Overridden by METOR_CI_TOKEN.
+token_path = "example/keys/admin.token"
+# output = "pretty"               # pretty | raw | json; pretty downgrades to raw when piped
+# color = "auto"                  # auto | always | never

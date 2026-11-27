@@ -147,6 +147,13 @@ impl RunnerConfig {
                 })?;
             self.work_dir = Some(base.join("metor-ci/work"));
         }
+        // Tasks run with their workspace as cwd, so a relative work dir would resolve against the
+        // wrong directory (e.g. the script path handed to bash). Anchor it to the current dir once.
+        if let Some(dir) = &self.work_dir {
+            let abs = std::path::absolute(dir)
+                .map_err(|e| RunnerError::Config(format!("work_dir {}: {e}", dir.display())))?;
+            self.work_dir = Some(abs);
+        }
         if self.max_concurrent_jobs == 0 || self.heartbeat_secs == 0 {
             return Err(RunnerError::Config(
                 "max_concurrent_jobs and heartbeat_secs must be positive".into(),

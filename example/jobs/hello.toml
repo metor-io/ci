@@ -1,0 +1,9 @@
+# metor-ci job create -f example/jobs/hello.toml --follow
+name = "hello"
+
+[[tasks]]
+id = "greet"
+cmds = [
+  "echo \"hello from job $METOR_CI_JOB_ID on $(hostname)\"",
+  "echo \"working in $PWD\"",
+]

@@ -1,0 +1,11 @@
+# Jobs spawn jobs instead of a matrix: this task creates one child job per target, using the
+# job-scoped token the runner injects (METOR_CI_TOKEN). Children get `parent` set automatically.
+#   metor-ci job create -f example/jobs/fan-out.toml --follow
+#   metor-ci job list --parent <id>
+name = "fan-out"
+
+[[tasks]]
+id = "spawn"
+cmds = [
+  "for target in linux macos windows; do metor-ci job run -o raw -n \"build-$target\" -- echo \"building for $target\"; done",
+]

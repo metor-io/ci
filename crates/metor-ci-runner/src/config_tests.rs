@@ -96,3 +96,15 @@ fn runner_error_carries_code() {
     let d: &dyn miette::Diagnostic = &e;
     assert_eq!(d.code().map(|c| c.to_string()).as_deref(), Some("MCI-4002"));
 }
+
+#[test]
+fn relative_work_dir_made_absolute() {
+    let cfg = RunnerConfig::new("http://x", "box", "example/work")
+        .finalize(&StartArgs::default())
+        .unwrap();
+    assert!(cfg.work_dir().is_absolute());
+    assert_eq!(
+        cfg.work_dir(),
+        std::env::current_dir().unwrap().join("example/work")
+    );
+}
