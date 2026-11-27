@@ -1,0 +1,24 @@
+//! The HTTP/WebSocket contract shared by server and client. Wasm-safe: no HTTP crates.
+
+pub mod error;
+pub mod headers;
+pub mod info;
+pub mod list;
+pub mod logs;
+pub mod resource;
+pub mod routes;
+pub mod watch;
+pub mod write;
+
+pub use error::ApiError;
+pub use info::{CallerInfo, ServerInfo};
+pub use list::{JobFilter, ListResponse, Order, PageParams, RunnerFilter};
+pub use logs::{AppendLogs, AppendLogsResponse, LogChunk, LogChunkIn, LogFrame, LogPage, LogQuery};
+pub use resource::{NameAddressable, Ref, Resource};
+pub use watch::{WatchFrame, WatchParams};
+pub use write::{CreateJob, CreateRunner, CreateTask, Put};
+
+/// The API version in the path prefix and in `ServerInfo`.
+pub const API_VERSION: u32 = 1;
+/// Request body cap; log appends have their own (`logs::MAX_APPEND_BYTES`).
+pub const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;

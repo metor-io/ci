@@ -5,6 +5,7 @@
 pub use miette as __miette;
 
 pub mod actor;
+pub mod api;
 pub mod codes;
 pub mod derive;
 pub mod event;
