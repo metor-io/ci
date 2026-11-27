@@ -58,7 +58,7 @@ async fn delete(ctx: &Ctx, refs: &[String], yes: bool) -> Result<u8> {
         client.runners().delete_if(&runner).await?;
         let pretty = format!(
             " {} deleted runner {} (#{})",
-            ctx.p.out(OK, "✓"),
+            ctx.p.paint_out(OK, "✓"),
             runner.name,
             runner.id
         );

@@ -27,7 +27,7 @@ pub fn run(ctx: &Ctx, cmd: AuthCmd) -> Result<u8> {
                 public_key_path: public_key_path.clone(),
                 public_key: kp.public().to_string(),
             })?;
-            p.status(p.err(
+            p.status(p.paint_err(
                 DIM,
                 format!(
                     "set [server].root_public_key_path = {:?}; the server needs only the public key",
@@ -63,7 +63,7 @@ pub fn run(ctx: &Ctx, cmd: AuthCmd) -> Result<u8> {
                     .and_then(|t| now.checked_add(t))
                     .map(DateTime::<Utc>::from),
             })?;
-            p.status(p.err(DIM, "pipe to: metor-ci auth save-token -"));
+            p.status(p.paint_err(DIM, "pipe to: metor-ci auth save-token -"));
         }
         AuthCmd::Inspect { token, public_key } => {
             let token = match token {
@@ -96,7 +96,7 @@ pub fn run(ctx: &Ctx, cmd: AuthCmd) -> Result<u8> {
             write_secret(&path, &token)?;
             p.status(format!(
                 " {} saved token to {}",
-                p.err(OK, "✓"),
+                p.paint_err(OK, "✓"),
                 path.display()
             ));
         }

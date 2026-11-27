@@ -147,16 +147,16 @@ impl Printer {
 
     /// A warning on stderr in every format.
     pub fn warn(&self, msg: impl Display) {
-        eprintln!("{} {msg}", self.err(style::WARN, "warning:"));
+        eprintln!("{} {msg}", self.paint_err(style::WARN, "warning:"));
     }
 
-    /// Paints for stderr.
-    pub fn err(&self, s: owo_colors::Style, t: impl Display) -> String {
+    /// Styles `t` for stderr, if stderr is colored.
+    pub fn paint_err(&self, s: owo_colors::Style, t: impl Display) -> String {
         style::paint(self.color_err, s, t)
     }
 
-    /// Paints for stdout.
-    pub fn out(&self, s: owo_colors::Style, t: impl Display) -> String {
+    /// Styles `t` for stdout, if stdout is colored.
+    pub fn paint_out(&self, s: owo_colors::Style, t: impl Display) -> String {
         style::paint(self.color_out, s, t)
     }
 
@@ -186,7 +186,7 @@ impl Printer {
             .force_no_tty()
             .set_content_arrangement(ContentArrangement::Dynamic)
             .set_width(self.width)
-            .set_header(header.iter().map(|h| self.out(style::ACCENT, h)));
+            .set_header(header.iter().map(|h| self.paint_out(style::ACCENT, h)));
         t
     }
 }

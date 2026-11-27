@@ -88,7 +88,7 @@ async fn list(ctx: &Ctx, a: JobListArgs) -> Result<u8> {
     drop(sp);
     let list = JobList { jobs, runners };
     ctx.p.print(&list)?;
-    ctx.p.status(ctx.p.err(DIM, list.summary()));
+    ctx.p.status(ctx.p.paint_err(DIM, list.summary()));
     Ok(0)
 }
 
@@ -113,7 +113,7 @@ async fn create(ctx: &Ctx, a: JobCreateArgs) -> Result<u8> {
 async fn submit(ctx: &Ctx, mut spec: CreateJob, no_parent: bool, f: FollowOpts) -> Result<u8> {
     if let Some(parent) = input::auto_parent(&mut spec, no_parent, ctx.ambient_job()) {
         ctx.p
-            .status(ctx.p.err(DIM, format!("↳ child of #{parent}")));
+            .status(ctx.p.paint_err(DIM, format!("↳ child of #{parent}")));
     }
     input::validate_local(&spec)?;
     let client = ctx.client()?;
@@ -217,7 +217,7 @@ async fn cancel(ctx: &Ctx, ids: &[JobId], wait: bool) -> Result<u8> {
         };
         let state = job.spec.state.kind();
         let pretty = if already {
-            format!("{} already {state}", p.out(ACCENT, format!("#{id}")))
+            format!("{} already {state}", p.paint_out(ACCENT, format!("#{id}")))
         } else {
             let runner = match job.spec.state.owner() {
                 Some(r) => format!(
@@ -230,8 +230,8 @@ async fn cancel(ctx: &Ctx, ids: &[JobId], wait: bool) -> Result<u8> {
             };
             format!(
                 "{} {} {state}{runner}",
-                p.out(style::job_icon(state).1, "⊘"),
-                p.out(ACCENT, format!("#{id}"))
+                p.paint_out(style::job_icon(state).1, "⊘"),
+                p.paint_out(ACCENT, format!("#{id}"))
             )
         };
         p.object_line(&job, pretty, format!("{id}\t{state}"))?;
@@ -265,7 +265,7 @@ async fn delete(ctx: &Ctx, ids: &[JobId], yes: bool) -> Result<u8> {
             continue;
         }
         client.jobs().delete_if(&job).await?;
-        let pretty = format!(" {} deleted #{id}", ctx.p.out(OK, "✓"));
+        let pretty = format!(" {} deleted #{id}", ctx.p.paint_out(OK, "✓"));
         ctx.p.object_line(&job, pretty, id)?;
     }
     Ok(0)
@@ -300,7 +300,10 @@ async fn wait(ctx: &Ctx, ids: &[JobId], timeout: Option<Duration>, cancel: bool)
         let state = style::job_state(ctx.p.color_out, &job.spec.state, job.spec.allow_failure);
         ctx.p.object_line(
             job,
-            format!("{} {state}", ctx.p.out(ACCENT, format!("#{}", job.id))),
+            format!(
+                "{} {state}",
+                ctx.p.paint_out(ACCENT, format!("#{}", job.id))
+            ),
             format!("{}\t{}", job.id, job.spec.state.kind()),
         )?;
     }

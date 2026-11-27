@@ -95,7 +95,7 @@ impl Render for JobList {
         let mut t = p.table(&["ID", "NAME", "STATE", "TASKS", "RUNNER", "AGE"]);
         for j in &self.jobs {
             t.add_row(vec![
-                p.out(ACCENT, format!("#{}", j.id)),
+                p.paint_out(ACCENT, format!("#{}", j.id)),
                 j.name.clone(),
                 style::job_state(p.color_out, &j.spec.state, j.spec.allow_failure),
                 task_progress(j),
@@ -153,7 +153,7 @@ impl Render for JobView {
         writeln!(
             w,
             "{}  {}  {}",
-            p.out(ACCENT, format!("#{}", j.id)),
+            p.paint_out(ACCENT, format!("#{}", j.id)),
             j.name,
             style::job_state(c, &j.spec.state, j.spec.allow_failure)
         )?;
@@ -253,8 +253,8 @@ impl Render for JobCreated {
         let n = j.spec.tasks.len();
         let mut s = format!(
             " {} created job {} {:?} ({n} task{})",
-            p.out(style::OK, "✓"),
-            p.out(ACCENT, format!("#{}", j.id)),
+            p.paint_out(style::OK, "✓"),
+            p.paint_out(ACCENT, format!("#{}", j.id)),
             j.name,
             if n == 1 { "" } else { "s" }
         );

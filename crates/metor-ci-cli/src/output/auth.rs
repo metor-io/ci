@@ -43,7 +43,7 @@ impl Render for KeygenOut {
         self
     }
     fn pretty(&self, p: &Printer, w: &mut dyn Write) -> io::Result<()> {
-        let ok = p.out(OK, "✓");
+        let ok = p.paint_out(OK, "✓");
         writeln!(w, " {ok} wrote {}", self.private_key_path.display())?;
         writeln!(w, " {ok} wrote {}", self.public_key_path.display())
     }
@@ -72,9 +72,9 @@ impl Render for TokenOut {
     }
     fn pretty(&self, p: &Printer, w: &mut dyn Write) -> io::Result<()> {
         let field = |w: &mut dyn Write, k: &str, v: String| {
-            writeln!(w, "  {}  {v}", p.out(MUTED, format!("{k:<10}")))
+            writeln!(w, "  {}  {v}", p.paint_out(MUTED, format!("{k:<10}")))
         };
-        writeln!(w, "{}", p.out(ACCENT, "token"))?;
+        writeln!(w, "{}", p.paint_out(ACCENT, "token"))?;
         field(w, "role", self.role.into())?;
         field(w, "runner", self.runner_name.clone().unwrap_or("—".into()))?;
         if let Some(j) = self.job_scope {
@@ -90,7 +90,7 @@ impl Render for TokenOut {
             w,
             "signature",
             if self.verified {
-                p.out(OK, "verified")
+                p.paint_out(OK, "verified")
             } else {
                 "not checked (pass --public-key)".into()
             },

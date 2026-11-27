@@ -27,7 +27,7 @@ impl Render for VersionOut {
     fn pretty(&self, p: &Printer, w: &mut dyn Write) -> io::Result<()> {
         let mut s = format!(
             "{} {} (client)",
-            p.out(ACCENT, "metor-ci"),
+            p.paint_out(ACCENT, "metor-ci"),
             self.client_version
         );
         if let Some(i) = &self.server {
@@ -41,7 +41,7 @@ impl Render for VersionOut {
         }
         writeln!(w, "{s}")?;
         if self.server.is_none() {
-            writeln!(w, "{}", p.out(MUTED, "server unreachable"))?;
+            writeln!(w, "{}", p.paint_out(MUTED, "server unreachable"))?;
         }
         Ok(())
     }

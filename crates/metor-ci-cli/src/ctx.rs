@@ -17,8 +17,6 @@ use crate::config::{self, ConfigError, ENV_JOB_ID};
 use crate::output::Printer;
 use crate::{CliConfig, GlobalOpts, Result};
 
-pub const ENV_TOKEN: &str = metor_ci_client::ENV_TOKEN;
-
 /// Where a setting came from, for `config show`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
@@ -105,7 +103,7 @@ impl Ctx {
         if let Some(f) = &self.global.token_file {
             return Ok(Some((read(f.clone())?, Source::Flag)));
         }
-        if let Ok(t) = std::env::var(ENV_TOKEN)
+        if let Ok(t) = std::env::var(metor_ci_client::ENV_TOKEN)
             && !t.trim().is_empty()
         {
             return Ok(Some((t.trim().to_string(), Source::Env)));

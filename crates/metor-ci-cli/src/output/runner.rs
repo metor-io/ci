@@ -16,9 +16,9 @@ pub struct RunnerView(pub Object<Runner>);
 
 fn status(p: &Printer, r: &Object<Runner>) -> String {
     if r.derived.online {
-        p.out(OK, "● online")
+        p.paint_out(OK, "● online")
     } else {
-        p.out(DIM, "○ offline")
+        p.paint_out(DIM, "○ offline")
     }
 }
 
@@ -72,7 +72,7 @@ impl Render for RunnerList {
         for r in &self.0 {
             let m = &r.spec.metadata;
             t.add_row(vec![
-                p.out(ACCENT, format!("#{}", r.id)),
+                p.paint_out(ACCENT, format!("#{}", r.id)),
                 r.name.clone(),
                 status(p, r),
                 format!("{} ago", style::age(p.now, r.spec.last_seen)),
@@ -104,12 +104,12 @@ impl Render for RunnerView {
         writeln!(
             w,
             "{}  {}  {}",
-            p.out(ACCENT, format!("#{}", r.id)),
+            p.paint_out(ACCENT, format!("#{}", r.id)),
             r.name,
             status(p, r)
         )?;
         let field = |w: &mut dyn Write, k: &str, v: String| {
-            writeln!(w, "  {}  {v}", p.out(MUTED, format!("{k:<12}")))
+            writeln!(w, "  {}  {v}", p.paint_out(MUTED, format!("{k:<12}")))
         };
         field(
             w,
