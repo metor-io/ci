@@ -56,9 +56,7 @@ impl TokenInfo {
                 {
                     job_scope = n.parse().ok();
                 }
-                if stmt.starts_with("check if time($")
-                    && let Some(t) = stmt.rsplit("<= ").next().and_then(parse_printed_date)
-                {
+                if let Some(t) = time_check_expiry(stmt) {
                     expires_at = Some(expires_at.map_or(t, |e: SystemTime| e.min(t)));
                 }
             }
@@ -72,6 +70,26 @@ impl TokenInfo {
             blocks: token.block_count(),
         })
     }
+}
+
+/// The earliest expiry over the time checks in printed block sources.
+pub(crate) fn earliest_expiry(sources: impl IntoIterator<Item = String>) -> Option<SystemTime> {
+    sources
+        .into_iter()
+        .flat_map(|src| {
+            src.split(";\n")
+                .filter_map(|s| time_check_expiry(s.trim()))
+                .collect::<Vec<_>>()
+        })
+        .min()
+}
+
+/// The expiry of a printed `check if time($t), $t <= <date>` statement.
+fn time_check_expiry(stmt: &str) -> Option<SystemTime> {
+    if !stmt.starts_with("check if time($") {
+        return None;
+    }
+    stmt.rsplit("<= ").next().and_then(parse_printed_date)
 }
 
 fn malformed(e: impl std::fmt::Display) -> AuthError {

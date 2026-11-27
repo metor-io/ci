@@ -315,6 +315,7 @@ impl ControlPlane for FakeCp {
             event_retention_hours: 24,
             now: Utc::now(),
             caller: CallerInfo::Admin,
+            token_expires_at: None,
         })
     }
 

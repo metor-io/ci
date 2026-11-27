@@ -15,6 +15,7 @@ use metor_ci_server::db::with_retry;
 use metor_ci_server::hub::{Hub, Out, Subscription, WatchFilter};
 use metor_ci_server::model;
 use metor_ci_server::testing::{TestServer, spawn_test_server, spawn_test_server_with};
+use metor_ci_types::api::headers::{WS_PROTOCOL, bearer_protocol};
 use metor_ci_types::api::{Put, Ref};
 use metor_ci_types::*;
 use sea_orm::{DatabaseConnection, SqlxPostgresConnector};
@@ -802,4 +803,106 @@ async fn db_filtered_watch_deletes_only_matches(pool: PgPool) {
         }
     }
     assert_eq!(deleted, [gap_child.id.0, old_child.id.0, new_child.id.0]);
+}
+
+/// D67: browsers authenticate watch and tail sockets with a `bearer.<token>` subprotocol.
+#[sqlx::test(migrations = false)]
+async fn db_ws_subprotocol_auth(pool: PgPool) {
+    let (server, db) = setup(pool).await;
+    let base = &server.url;
+    let admin = bearer_protocol(&server.admin_token);
+    let job = new_job(&db, &[]).await;
+    let tail = format!("/api/v1/jobs/{}/tasks/a/logs/watch", job.id);
+    let watch = "/api/v1/jobs/watch";
+    for path in [watch, &tail] {
+        let r = ws_upgrade(base, path, None, &[WS_PROTOCOL, &admin]).await;
+        assert_eq!(r.status, 101, "{path}: {:?}", r.body);
+        assert_eq!(r.headers["sec-websocket-protocol"], WS_PROTOCOL);
+    }
+    // The header form echoes nothing when nothing was offered.
+    let r = ws_upgrade(base, watch, Some(&server.admin_token), &[]).await;
+    assert_eq!(r.status, 101);
+    assert!(r.headers.get("sec-websocket-protocol").is_none());
+
+    // The header wins over the subprotocol.
+    let r = ws_upgrade(base, watch, Some("garbage"), &[WS_PROTOCOL, &admin]).await;
+    assert_eq!((r.status, r.code()), (401, "MCI-2001"));
+    let garbage = [WS_PROTOCOL, "bearer.garbage"];
+    let r = ws_upgrade(base, watch, Some(&server.admin_token), &garbage).await;
+    assert_eq!(r.status, 101);
+
+    // Wrong protocol lists are rejected before the upgrade.
+    let user = bearer_protocol(&server.mint(Role::User, None));
+    let lists: [&[&str]; 4] = [
+        &[&admin],
+        &["other.v2", &admin],
+        &[WS_PROTOCOL, &admin, &user],
+        &[WS_PROTOCOL],
+    ];
+    for protocols in lists {
+        let r = ws_upgrade(base, watch, None, protocols).await;
+        assert_eq!((r.status, r.code()), (401, "MCI-2001"), "{protocols:?}");
+    }
+
+    // Plain requests never read the subprotocol.
+    let offer = format!("{WS_PROTOCOL}, {admin}");
+    let headers = [("sec-websocket-protocol", offer.as_str())];
+    let r = call_with(
+        base,
+        reqwest::Method::GET,
+        "/api/v1/jobs",
+        None,
+        None,
+        &headers,
+    )
+    .await;
+    assert_eq!(r.status, 401);
+}
+
+/// Collects formatted traces.
+#[derive(Clone, Default)]
+struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Captured {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Captured {
+    type Writer = Self;
+
+    fn make_writer(&'a self) -> Self {
+        self.clone()
+    }
+}
+
+/// A subprotocol token never shows up in the server's traces, even at `trace` level.
+#[sqlx::test(migrations = false)]
+async fn db_subprotocol_token_not_traced(pool: PgPool) {
+    let captured = Captured::default();
+    // The test client's own handshake logs are not the server's.
+    tracing_subscriber::fmt()
+        .with_env_filter("trace,tungstenite=off,tokio_tungstenite=off")
+        .with_ansi(false)
+        .with_writer(captured.clone())
+        .try_init()
+        .expect("no other subscriber in this process");
+    let (server, _db) = setup(pool).await;
+    let token = server.mint(Role::User, None);
+    let entry = bearer_protocol(&token);
+    let watch = "/api/v1/jobs/watch";
+    let ok = ws_upgrade(&server.url, watch, None, &[WS_PROTOCOL, &entry]).await;
+    assert_eq!(ok.status, 101);
+    let rejected = ws_upgrade(&server.url, watch, None, &[&entry]).await;
+    assert_eq!(rejected.status, 401);
+
+    let logs = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+    assert!(logs.contains(watch), "nothing traced");
+    assert!(!logs.contains(token.trim_end_matches('=')), "token traced");
 }

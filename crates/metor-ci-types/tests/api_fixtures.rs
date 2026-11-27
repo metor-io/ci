@@ -13,7 +13,9 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/api");
-const TYPED_DIRS: &[&str] = &["objects", "write", "errors", "list", "watch", "logs"];
+const TYPED_DIRS: &[&str] = &[
+    "objects", "write", "errors", "list", "watch", "logs", "info",
+];
 
 /// Minimal bodies that rely on lenient decoding: re-serializing fills in defaults, so they are
 /// checked as a subset of the re-serialized value instead of for equality.
@@ -123,6 +125,7 @@ fn check_typed(rel: &str, v: &Value) {
         ("list", "jobs_page") => roundtrip::<ListResponse<Object<Job>>>(rel, v),
         ("watch", s) if s.ends_with("_runner") => roundtrip::<WatchFrame<Runner>>(rel, v),
         ("watch", _) => roundtrip::<WatchFrame<Job>>(rel, v),
+        ("info", "server_info") => roundtrip::<ServerInfo>(rel, v),
         ("logs", "append_request") => roundtrip::<AppendLogs>(rel, v),
         ("logs", "append_response") => roundtrip::<AppendLogsResponse>(rel, v),
         ("logs", "page") => roundtrip::<LogPage>(rel, v),

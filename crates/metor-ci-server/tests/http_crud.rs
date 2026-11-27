@@ -231,6 +231,17 @@ async fn db_info_caller(pool: PgPool) {
     assert_eq!(admin.runner_stale_after_secs, 60);
     assert_eq!(admin.event_retention_hours, 72);
     assert!((admin.now - chrono::Utc::now()).num_seconds().abs() < 5);
+    assert_eq!(admin.token_expires_at, None);
+    let ttl = metor_ci_auth::MintSpec {
+        role: Role::User,
+        runner_name: None,
+        ttl: Some(std::time::Duration::from_secs(3600)),
+    }
+    .mint(&server.root, std::time::SystemTime::now())
+    .unwrap();
+    let expires = info(ttl).await.token_expires_at.expect("ttl token");
+    let left = (expires - chrono::Utc::now()).num_seconds();
+    assert!((3590..=3600).contains(&left), "{left}");
     assert_eq!(
         info(server.mint(Role::User, None)).await.caller,
         CallerInfo::User

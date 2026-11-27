@@ -21,6 +21,7 @@ pub async fn info(State(s): State<AppState>, authed: Authed) -> Json<ServerInfo>
         event_retention_hours: s.cfg.event_retention_hours,
         now: Utc::now(),
         caller: authed.caller(),
+        token_expires_at: authed.token_expires_at(),
     })
 }
 

@@ -1,6 +1,8 @@
 //! Wire-contract tests for `metor_ci_types::api`.
 
-use metor_ci_types::api::headers::{etag, parse_if_match};
+use metor_ci_types::api::headers::{
+    WS_PROTOCOL, bearer_protocol, etag, parse_if_match, token_from_protocol,
+};
 use metor_ci_types::api::routes;
 use metor_ci_types::api::*;
 use metor_ci_types::validate::validate_job_spec;
@@ -160,6 +162,21 @@ fn if_match_parsing() {
     for bad in ["*", "W/\"12\"", "abc"] {
         assert_eq!(parse_if_match(bad).unwrap_err().code, Code::IfMatchMismatch);
     }
+}
+
+#[test]
+fn bearer_protocol_roundtrip() {
+    for token in ["YWJj", "YWJjZA==", "YWJjZGU=", "a-b_c"] {
+        let entry = bearer_protocol(token);
+        assert!(
+            entry.starts_with("bearer.") && !entry.contains('='),
+            "{entry}"
+        );
+        let back = token_from_protocol(&entry).unwrap();
+        assert_eq!(back.trim_end_matches('='), token.trim_end_matches('='));
+        assert_eq!(back.len() % 4, 0, "{back}");
+    }
+    assert_eq!(token_from_protocol(WS_PROTOCOL), None);
 }
 
 #[test]

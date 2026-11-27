@@ -187,6 +187,40 @@ pub async fn call_with(
     }
 }
 
+/// Opens a WebSocket at `path` offering `protocols`, with `Authorization: Bearer` if `token` is
+/// set, and closes it again. A successful upgrade has status 101.
+pub async fn ws_upgrade(base: &str, path: &str, token: Option<&str>, protocols: &[&str]) -> Resp {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    use tokio_tungstenite::tungstenite::{Error, http::HeaderValue};
+
+    let url = format!("{}{path}", base.replace("http://", "ws://"));
+    let mut req = url.into_client_request().unwrap();
+    if let Some(t) = token {
+        let v = HeaderValue::from_str(&format!("Bearer {t}")).unwrap();
+        req.headers_mut().insert("authorization", v);
+    }
+    if !protocols.is_empty() {
+        let v = HeaderValue::from_str(&protocols.join(", ")).unwrap();
+        req.headers_mut().insert("sec-websocket-protocol", v);
+    }
+    let resp = match tokio_tungstenite::connect_async(req).await {
+        Ok((mut sock, resp)) => {
+            let _ = sock.close(None).await;
+            resp
+        }
+        Err(Error::Http(resp)) => *resp,
+        Err(e) => panic!("{path}: {e}"),
+    };
+    let body = resp.body().as_deref().map_or(serde_json::Value::Null, |b| {
+        serde_json::from_slice(b).unwrap_or(serde_json::Value::Null)
+    });
+    Resp {
+        status: resp.status().as_u16(),
+        headers: resp.headers().clone(),
+        body,
+    }
+}
+
 /// A typed client for `server` with `token`.
 pub fn client(
     server: &metor_ci_server::testing::TestServer,

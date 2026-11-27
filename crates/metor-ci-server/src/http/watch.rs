@@ -6,6 +6,7 @@ use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
 use axum::response::Response;
 use metor_ci_auth::{Operation, ResourceKind};
+use metor_ci_types::api::headers::WS_PROTOCOL;
 use metor_ci_types::api::{JobFilter, Ref, Resource, RunnerFilter, WatchParams};
 use metor_ci_types::{Job, Runner};
 use tokio::sync::mpsc;
@@ -17,18 +18,21 @@ use crate::AppState;
 use crate::auth::{Authed, Target};
 use crate::db::ObjectQueries;
 use crate::error::Result;
-use crate::hub::{Out, Subscription, WatchFilter};
+use crate::hub::{Out, WatchFilter};
 use crate::model;
 
 /// The largest frame a client may send on a watch or tail socket.
-pub(super) const MAX_CLIENT_MESSAGE: usize = 64 << 10;
+const MAX_CLIENT_MESSAGE: usize = 64 << 10;
 const PING_EVERY: Duration = Duration::from_secs(30);
 const PONG_TIMEOUT: Duration = Duration::from_secs(90);
 
-fn upgrade(ws: WebSocketUpgrade, s: &AppState, sub: Subscription) -> Response {
+/// Upgrades to a socket that forwards `rx`. Selects [`WS_PROTOCOL`] when the client offered it;
+/// a `bearer.*` entry is never selected (D67).
+pub(super) fn upgrade(ws: WebSocketUpgrade, s: &AppState, rx: mpsc::Receiver<Out>) -> Response {
     let shutdown = s.shutdown.clone();
-    ws.max_message_size(MAX_CLIENT_MESSAGE)
-        .on_upgrade(move |sock| pump(sock, sub.into_inner(), shutdown))
+    ws.protocols([WS_PROTOCOL])
+        .max_message_size(MAX_CLIENT_MESSAGE)
+        .on_upgrade(move |sock| pump(sock, rx, shutdown))
 }
 
 pub async fn watch_jobs(
@@ -41,7 +45,7 @@ pub async fn watch_jobs(
     authed.authorize(Operation::Watch, ResourceKind::Job, Target::default())?;
     Job::check_watch_filter(&f)?;
     let sub = s.hub.subscribe(WatchFilter::jobs(&f), q.since).await?;
-    Ok(upgrade(ws, &s, sub))
+    Ok(upgrade(ws, &s, sub.into_inner()))
 }
 
 pub async fn watch_job(
@@ -58,7 +62,7 @@ pub async fn watch_job(
         .hub
         .subscribe(WatchFilter::all::<Job>(Some(id.0)), q.since)
         .await?;
-    Ok(upgrade(ws, &s, sub))
+    Ok(upgrade(ws, &s, sub.into_inner()))
 }
 
 pub async fn watch_runners(
@@ -71,7 +75,7 @@ pub async fn watch_runners(
     authed.authorize(Operation::Watch, ResourceKind::Runner, Target::default())?;
     Runner::check_watch_filter(&f)?;
     let sub = s.hub.subscribe(WatchFilter::runners(&f), q.since).await?;
-    Ok(upgrade(ws, &s, sub))
+    Ok(upgrade(ws, &s, sub.into_inner()))
 }
 
 pub async fn watch_runner(
@@ -91,7 +95,7 @@ pub async fn watch_runner(
         .hub
         .subscribe(WatchFilter::all::<Runner>(Some(runner.id.0)), q.since)
         .await?;
-    Ok(upgrade(ws, &s, sub))
+    Ok(upgrade(ws, &s, sub.into_inner()))
 }
 
 async fn close(sock: &mut WebSocket, code: u16, reason: &'static str) {

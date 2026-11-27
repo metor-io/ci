@@ -1,0 +1,14 @@
+{
+  "api_version": 1,
+  "server_version": "0.1.0",
+  "runner_stale_after_secs": 90,
+  "event_retention_hours": 168,
+  "now": "2026-11-26T22:05:00Z",
+  "caller": {
+    "role": "runner",
+    "name": "gpu-box-1",
+    "runner_id": 7,
+    "job_scope": 42
+  },
+  "token_expires_at": "2026-11-27T22:00:00Z"
+}

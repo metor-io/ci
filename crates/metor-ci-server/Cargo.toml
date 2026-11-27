@@ -38,3 +38,4 @@ metor-ci-types = { workspace = true, features = ["fixtures"] }
 metor-ci-client = { path = "../metor-ci-client" }
 reqwest.workspace = true
 tokio-tungstenite.workspace = true
+tracing-subscriber.workspace = true
