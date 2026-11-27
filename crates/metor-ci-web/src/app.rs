@@ -17,6 +17,7 @@ use crate::session::{Health, Session, session};
 use crate::settings::{SIDEBAR_WIDTH, Settings, settings};
 use crate::store::{Links, Stores};
 use crate::views::common::{link, message};
+use crate::views::job::JobPage;
 use crate::views::jobs::JobsPage;
 use crate::views::login::LoginPage;
 use crate::views::sidebar::sidebar;
@@ -57,6 +58,7 @@ impl Global for RootHandle {}
 enum Page {
     Login(Entity<LoginPage>),
     Jobs(Entity<JobsPage>),
+    Job(Entity<JobPage>),
     /// A page that has no content yet.
     Placeholder(&'static str),
     NotFound(String),
@@ -126,6 +128,14 @@ impl Root {
         }
     }
 
+    /// The job page, if it is showing.
+    pub fn job_page(&self) -> Option<&Entity<JobPage>> {
+        match &self.page {
+            Page::Job(page) => Some(page),
+            _ => None,
+        }
+    }
+
     /// Navigates to `route`, updating the URL bar and history.
     fn open(&mut self, route: Route, history: History, cx: &mut Context<Self>) {
         let location = route.to_string();
@@ -155,7 +165,11 @@ impl Root {
                 Page::Jobs(page.clone())
             }
             (Route::Jobs(filter), _) => Page::Jobs(cx.new(|cx| JobsPage::new(filter, cx))),
-            (Route::Job(_), _) => Page::Placeholder("Job"),
+            (Route::Job(job), Page::Job(page)) if page.read(cx).id() == job.id => {
+                page.update(cx, |page, cx| page.show(job, cx));
+                Page::Job(page.clone())
+            }
+            (Route::Job(job), _) => Page::Job(cx.new(|cx| JobPage::new(job, cx))),
             (Route::Runners, _) => Page::Placeholder("Runners"),
             (Route::Runner(_), _) => Page::Placeholder("Runner"),
             (Route::Settings, _) => Page::Placeholder("Settings"),
@@ -228,6 +242,7 @@ impl Root {
         }
         let handled = match &self.page {
             Page::Jobs(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
+            Page::Job(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
             _ => false,
         };
         if !handled && key == "g" && session(cx).is_signed_in() {
@@ -239,6 +254,7 @@ impl Root {
         match &self.page {
             Page::Login(page) => page.clone().into_any_element(),
             Page::Jobs(page) => page.clone().into_any_element(),
+            Page::Job(page) => page.clone().into_any_element(),
             Page::Placeholder(title) => message(format!("{title}: not built yet"), cx)
                 .size_full()
                 .into_any_element(),

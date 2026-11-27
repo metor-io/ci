@@ -1,0 +1,169 @@
+//! The job page header: state, id and name, runner, times, relatives and actions (D72).
+
+use gpui::{Context, IntoElement, Window, div, prelude::*, px};
+use metor_gpui::{Banner, StateTone, theme};
+
+use crate::actions;
+use crate::route::{JobRoute, JobsFilter, Route};
+use crate::session::session;
+use crate::views::common::{
+    TimeStyle, button, field, format_duration, job_duration, link, muted, pill,
+};
+use crate::views::job::JobPage;
+
+impl JobPage {
+    pub(super) fn render_header(
+        &self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = theme(cx);
+        let now = session(cx).now();
+        let time = TimeStyle::from_settings(cx);
+        let Some(job) = self.job(cx).cloned() else {
+            return div();
+        };
+        let state = &job.spec.state;
+        let runner = state.ran_by().map(|id| {
+            self.runners
+                .read(cx)
+                .items
+                .get(id)
+                .map_or_else(|| format!("#{id}"), |r| r.name.clone())
+        });
+        let stamp = |at: Option<chrono::DateTime<chrono::Utc>>| {
+            at.map_or("—".to_string(), |at| {
+                if time.relative {
+                    format!("{} ({})", time.format(at, now), time.absolute(at))
+                } else {
+                    time.absolute(at)
+                }
+            })
+        };
+
+        let title = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(10.0))
+            .child(pill(state.kind(), cx))
+            .child(
+                div()
+                    .text_size(px(16.0))
+                    .text_color(theme.text_primary)
+                    .child(format!("#{} {}", job.id, job.name)),
+            )
+            .child(div().flex_1())
+            .when(actions::can_cancel(state), |row| {
+                row.child(button("job-cancel", "Cancel", cx).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.confirm_cancel = true;
+                        cx.notify();
+                    },
+                )))
+            })
+            .child(
+                button("job-rerun", "Re-run", cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.rerun(cx))),
+            );
+
+        let runner_value = match runner {
+            Some(name) => {
+                link("header-runner", name.clone(), Route::Runner(name), cx).into_any_element()
+            }
+            None => div().text_color(muted(cx)).child("—").into_any_element(),
+        };
+        let duration = job_duration(&job.spec, now).map_or("—".to_string(), format_duration);
+        let left = div()
+            .flex()
+            .flex_col()
+            .child(field("Runner", runner_value, cx))
+            .child(field("Created", stamp(Some(job.created_at)), cx))
+            .child(field("Started", stamp(state.started_at()), cx))
+            .child(field("Finished", stamp(state.finished_at()), cx))
+            .child(field("Duration", duration, cx));
+
+        let parent = match job.spec.parent {
+            Some(parent) => link(
+                "header-parent",
+                format!("#{parent}"),
+                Route::Job(JobRoute::new(parent)),
+                cx,
+            )
+            .into_any_element(),
+            None => div().text_color(muted(cx)).child("—").into_any_element(),
+        };
+        let children = match self.children {
+            Some((0, _)) | None => div().text_color(muted(cx)).child("none").into_any_element(),
+            Some((n, more)) => link(
+                "header-children",
+                format!("{n}{} children", if more { "+" } else { "" }),
+                Route::Jobs(JobsFilter {
+                    parent: Some(job.id),
+                    ..Default::default()
+                }),
+                cx,
+            )
+            .into_any_element(),
+        };
+        let deps = if job.spec.depends_on.is_empty() {
+            div().text_color(muted(cx)).child("none")
+        } else {
+            job.spec.depends_on.iter().fold(
+                div().flex().flex_row().flex_wrap().gap(px(6.0)),
+                |chips, dep| {
+                    chips.child(
+                        div()
+                            .px(px(6.0))
+                            .rounded(px(4.0))
+                            .border_1()
+                            .border_color(theme.border_primary)
+                            .child(link(
+                                ("header-dep", dep.0 as usize),
+                                format!("#{dep}"),
+                                Route::Job(JobRoute::new(*dep)),
+                                cx,
+                            )),
+                    )
+                },
+            )
+        };
+        let right = div()
+            .flex()
+            .flex_col()
+            .child(field("Parent", parent, cx))
+            .child(field("Children", children, cx))
+            .child(field("Depends on", deps, cx))
+            .child(field(
+                "Allow failure",
+                if job.spec.allow_failure { "yes" } else { "no" },
+                cx,
+            ));
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .px(px(16.0))
+            .py(px(12.0))
+            .border_b_1()
+            .border_color(theme.border_primary)
+            .children(self.error.clone().map(|e| {
+                Banner::new(StateTone::Failure, e).end(
+                    button("job-dismiss", "Dismiss", cx).on_click(cx.listener(|this, _, _, cx| {
+                        this.error = None;
+                        cx.notify();
+                    })),
+                )
+            }))
+            .child(title)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(48.0))
+                    .child(left)
+                    .child(right),
+            )
+    }
+}

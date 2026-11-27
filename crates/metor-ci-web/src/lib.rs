@@ -8,12 +8,14 @@
 
 pub mod actions;
 pub mod app;
+pub mod log;
 pub mod platform;
 pub mod route;
 pub mod session;
 pub mod settings;
 pub mod store;
 pub mod tone;
+pub mod topo;
 pub mod views;
 
 #[cfg(test)]

@@ -6,11 +6,16 @@
 
 use std::time::{Duration, Instant};
 
+use chrono::DateTime;
 use gpui::{TestAppContext, WindowHandle};
+use metor_ci_auth::Role;
 use metor_ci_client::Client;
+use metor_ci_client::Mutate;
 use metor_ci_server::testing::{TestServer, spawn_test_server};
-use metor_ci_types::api::{CreateJob, CreateTask};
-use metor_ci_types::{JobId, TaskKey};
+use metor_ci_types::api::{CreateJob, CreateTask, LogChunkIn};
+use metor_ci_types::{
+    Job, JobId, JobState, LogStream, Object, RunnerId, TaskFailure, TaskKey, TaskState,
+};
 use sqlx::PgPool;
 use tokio::runtime::Handle;
 
@@ -23,6 +28,9 @@ use crate::store::Stores;
 pub struct Harness {
     pub cx: TestAppContext,
     pub client: Client,
+    /// A registered runner, `fake-1`, for running jobs by hand.
+    runner: Client,
+    runner_id: RunnerId,
     runtime: Handle,
 }
 
@@ -37,6 +45,7 @@ impl Harness {
         let url = server.url.clone();
         let admin = server.admin_token.clone();
         let token = token.map_or_else(|| admin.clone(), str::to_string);
+        let runner_token = server.mint(Role::Runner, Some("fake-1"));
         let runtime = Handle::current();
         tokio::task::spawn_blocking(move || {
             let _entered = runtime.enter();
@@ -48,9 +57,15 @@ impl Harness {
                 cx.set_global(Session::with_token(url.clone(), token));
                 cx.set_global(Stores::default());
             });
+            let runner = Client::new(&url, runner_token).expect("runner client");
+            let me = runtime
+                .block_on(runner.runners().register("fake-1", Default::default()))
+                .expect("register runner");
             let mut harness = Harness {
                 cx,
                 client: Client::new(&url, admin).expect("client"),
+                runner,
+                runner_id: me.id,
                 runtime,
             };
             body(&mut harness);
@@ -108,6 +123,112 @@ impl Harness {
             .expect("create job")
             .id
     }
+}
+
+impl Harness {
+    // `retry_on_conflict` closures return the client's large `Error`.
+    #[allow(clippy::result_large_err)]
+    fn put(&self, id: JobId, f: impl Fn(&mut Object<Job>)) {
+        self.block(self.runner.jobs().retry_on_conflict(id, |job| {
+            f(job);
+            Ok(Mutate::Write)
+        }))
+        .expect("update job");
+    }
+
+    /// Starts job `id` and all its tasks as the fake runner.
+    pub fn start(&self, id: JobId) {
+        let runner_id = self.runner_id;
+        self.put(id, |job| {
+            job.spec.state = JobState::Running {
+                runner_id,
+                started_at: DateTime::default(),
+            };
+        });
+        self.put(id, |job| {
+            for task in &mut job.spec.tasks {
+                task.state = TaskState::Running {
+                    started_at: DateTime::default(),
+                };
+            }
+        });
+    }
+
+    /// Appends one stdout chunk to task `key` of job `id`.
+    pub fn append(&self, id: JobId, key: &str, seq: i32, data: &str) {
+        let chunk = LogChunkIn {
+            seq,
+            stream: LogStream::Stdout,
+            data: data.to_string(),
+        };
+        self.block(
+            self.runner
+                .logs(id, TaskKey::new(key).unwrap())
+                .append(&[chunk]),
+        )
+        .expect("append logs");
+    }
+
+    /// Fails every task of job `id` with `exit`.
+    pub fn fail(&self, id: JobId, exit: i32) {
+        self.put(id, |job| {
+            for task in &mut job.spec.tasks {
+                task.state = TaskState::Failed {
+                    reason: TaskFailure::ExitCode { code: exit },
+                    started_at: None,
+                    finished_at: DateTime::default(),
+                    artifacts: vec![],
+                };
+            }
+        });
+    }
+}
+
+/// Navigates the app to `location`.
+fn go(cx: &mut TestAppContext, location: &str) {
+    let route = crate::route::Route::from(location);
+    cx.update(|cx| crate::app::navigate(route, cx));
+}
+
+/// The job page's route and the line count of its open log.
+fn job_page(root: &WindowHandle<Root>, cx: &mut TestAppContext) -> Option<(String, Option<usize>)> {
+    root.update(cx, |root, _, cx| {
+        let page = root.job_page()?.read(cx);
+        let lines = page.log().map(|log| log.read(cx).line_count(cx));
+        Some((root.route().to_string(), lines))
+    })
+    .ok()
+    .flatten()
+}
+
+#[sqlx::test]
+async fn the_job_page_tails_a_log_and_opens_the_failed_task(pool: PgPool) {
+    Harness::run(pool, None, |h| {
+        let id = h.create_job("logs");
+        h.start(id);
+        h.append(id, "main", 1, "hello\nwor");
+        let root = h.open();
+        go(&mut h.cx, &format!("/jobs/{id}/tasks/main"));
+        // The partial second line waits for its newline.
+        h.wait("the first log line", |cx| {
+            job_page(&root, cx).and_then(|(_, lines)| lines) == Some(1)
+        });
+        h.append(id, "main", 2, "ld\n");
+        h.wait("the live line", |cx| {
+            job_page(&root, cx).and_then(|(_, lines)| lines) == Some(2)
+        });
+
+        // Closing the task, then failing the job, opens the failed task by itself.
+        go(&mut h.cx, &format!("/jobs/{id}"));
+        h.wait("the closed task", |cx| {
+            job_page(&root, cx) == Some((format!("/jobs/{id}"), None))
+        });
+        h.fail(id, 3);
+        h.wait("the failed task's log", |cx| {
+            job_page(&root, cx) == Some((format!("/jobs/{id}/tasks/main"), Some(2)))
+        });
+    })
+    .await;
 }
 
 /// The job ids of each section of the jobs table.

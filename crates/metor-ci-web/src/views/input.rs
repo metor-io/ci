@@ -11,7 +11,10 @@ use metor_gpui::{CONTROL_HEIGHT, CONTROL_RADIUS, TextField, TextFieldHost, theme
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputEvent {
     Changed,
+    /// `enter`.
     Submitted,
+    /// `shift-enter`, which find uses to go back.
+    ShiftSubmitted,
     /// `escape`: the owner usually clears the input or hands focus back.
     Cancelled,
 }
@@ -50,6 +53,9 @@ impl Input {
     fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
         match event.keystroke.key.as_str() {
+            "enter" | "return" if event.keystroke.modifiers.shift => {
+                cx.emit(InputEvent::ShiftSubmitted)
+            }
             "enter" | "return" => cx.emit(InputEvent::Submitted),
             "escape" => cx.emit(InputEvent::Cancelled),
             _ => {
