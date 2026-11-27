@@ -664,6 +664,13 @@ async fn config_lookup_and_precedence() {
     )
     .ok();
     assert!(show.contains("api_url\thttp://flag:3/\tflag"), "{show}");
+    // The flag wins even when the env var holds the same URL.
+    let show = run(
+        &["config", "show", "--api-url", "http://same:4"],
+        &[("METOR_CI_API_URL", "http://same:4")],
+    )
+    .ok();
+    assert!(show.contains("api_url\thttp://same:4/\tflag"), "{show}");
     let show = run(&["config", "show"], &[("METOR_CI_TOKEN", "abcdefghijkl")]).ok();
     assert!(show.contains("token\t…ghijkl\tenv"), "{show}");
     run(&["--config", "/nonexistent.toml", "version"], &[]).fails(2, "MCI-5201");

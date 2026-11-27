@@ -17,7 +17,8 @@ pub mod style;
 
 use std::path::PathBuf;
 
-use clap::{Args, ValueEnum};
+use clap::parser::ValueSource;
+use clap::{ArgMatches, Args, ValueEnum};
 use serde::Deserialize;
 use url::Url;
 
@@ -88,9 +89,19 @@ pub struct GlobalOpts {
     /// Never prompt (implied when stdin or stderr isn't a TTY)
     #[arg(long, global = true)]
     pub no_input: bool,
+    /// Whether `api_url` came from `$METOR_CI_API_URL` rather than `--api-url`. The derive API
+    /// can't tell the two apart, so [`GlobalOpts::record_sources`] fills this in.
+    #[arg(skip)]
+    pub api_url_from_env: bool,
 }
 
 impl GlobalOpts {
+    /// Records which env-backed options came from the environment, from the matches these
+    /// options were parsed from.
+    pub fn record_sources(&mut self, matches: &ArgMatches) {
+        self.api_url_from_env = matches.value_source("api_url") == Some(ValueSource::EnvVariable);
+    }
+
     /// The format asked for explicitly: flag or env, then the config file.
     pub fn explicit_format(&self, cfg: &CliConfig) -> Option<OutputFormat> {
         self.output.or(cfg.output)
