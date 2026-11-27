@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime};
 use common::*;
 use metor_ci_auth::{MintSpec, Role, attenuate_for_job};
 use metor_ci_server::testing::{TestServer, spawn_test_server};
+use metor_ci_types::api::headers::{WS_PROTOCOL, bearer_protocol};
 use metor_ci_types::*;
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -65,9 +66,11 @@ enum Op {
     RunnerDelete,
     ListRunners,
     Info,
+    /// `GET /jobs/watch` with the token as a `Sec-WebSocket-Protocol` entry (D67).
+    WatchSubprotocol,
 }
 
-const OPS: [Op; 16] = [
+const OPS: [Op; 17] = [
     Op::ListJobs,
     Op::GetJob,
     Op::CreateJob,
@@ -84,11 +87,13 @@ const OPS: [Op; 16] = [
     Op::RunnerDelete,
     Op::ListRunners,
     Op::Info,
+    Op::WatchSubprotocol,
 ];
 
 /// Expected outcome: HTTP status and, for errors, the registry id.
 type Want = (u16, &'static str);
 const OK: Want = (200, "");
+const SWITCHED: Want = (101, "");
 const CREATED: Want = (201, "");
 const NO_CONTENT: Want = (204, "");
 const UNAUTH: Want = (401, "MCI-2001");
@@ -111,6 +116,7 @@ fn expected(t: Tok, op: Op) -> Want {
     }
     match (op, t) {
         (ListJobs | GetJob | ListRunners | Info, _) => OK,
+        (WatchSubprotocol, _) => SWITCHED,
 
         (CreateJob, Admin | User | Job) => CREATED,
         (CreateJob, _) => FORBIDDEN,
@@ -234,6 +240,8 @@ impl Fixture {
         let job_terminal = self.job(None).await;
         let mut t = http_claim_running(&self.a, job_terminal, self.ra.id).await;
         t.spec.state = JobState::Failed {
+            runner_id: None,
+            started_at: None,
             reason: JobFailure::RunnerLost,
             finished_at: Default::default(),
         };
@@ -325,6 +333,18 @@ async fn run(f: &Fixture, w: &World, t: Tok, op: Op, token: Option<&str>, cell: 
         Op::GetJob => call(base, Method::GET, &job_path(w.job_a), token, None).await,
         Op::ListRunners => call(base, Method::GET, "/api/v1/runners", token, None).await,
         Op::Info => call(base, Method::GET, "/api/v1/info", token, None).await,
+        Op::WatchSubprotocol => {
+            let bearer = token.map(bearer_protocol);
+            let protocols: Vec<&str> = [Some(WS_PROTOCOL), bearer.as_deref()]
+                .into_iter()
+                .flatten()
+                .collect();
+            let r = ws_upgrade(base, "/api/v1/jobs/watch", None, &protocols).await;
+            if r.status == 101 {
+                assert_eq!(r.headers["sec-websocket-protocol"], WS_PROTOCOL);
+            }
+            r
+        }
         Op::CreateJob => {
             call(
                 base,
@@ -418,7 +438,10 @@ async fn db_auth_matrix(pool: PgPool) {
         let mut world = f.world().await;
         for t in TOKENS {
             cell += 1;
-            let mutating = !matches!(op, Op::ListJobs | Op::GetJob | Op::ListRunners | Op::Info);
+            let mutating = !matches!(
+                op,
+                Op::ListJobs | Op::GetJob | Op::ListRunners | Op::Info | Op::WatchSubprotocol
+            );
             if mutating {
                 world = f.world().await;
             }
@@ -473,6 +496,8 @@ async fn db_job_token_cannot_claim_or_touch(pool: PgPool) {
     // Once the job is terminal the token is dead (D31), even for reads.
     let mut j = f.a.jobs().get(w.job_a).await.unwrap();
     j.spec.state = JobState::Failed {
+        runner_id: None,
+        started_at: None,
         reason: JobFailure::RunnerLost,
         finished_at: Default::default(),
     };

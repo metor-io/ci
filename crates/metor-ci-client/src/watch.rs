@@ -28,9 +28,15 @@ pub enum ListWatchEvent<R: Spec> {
 /// silence it reconnects with `since = cursor`, backing off from 250 ms to 30 s. 400/401/403/404
 /// and resync errors are yielded once and end the stream.
 pub struct WatchStream<R: Spec> {
-    inner: Pin<Box<dyn Stream<Item = Result<Event<R>>> + Send>>,
+    inner: BoxStream<Result<Event<R>>>,
     cursor: Arc<Cursor>,
 }
+
+/// A boxed stream; `Send` except on wasm, where browser sockets and timers are not.
+#[cfg(not(target_family = "wasm"))]
+type BoxStream<T> = Pin<Box<dyn Stream<Item = T> + Send>>;
+#[cfg(target_family = "wasm")]
+type BoxStream<T> = Pin<Box<dyn Stream<Item = T>>>;
 
 impl<R: Spec> WatchStream<R> {
     /// The resume cursor: the last seq seen, or the initial `since`.
@@ -120,7 +126,7 @@ fn run<R: Spec>(
     client: Client,
     cursor: Arc<Cursor>,
     url: impl Fn(Option<i64>) -> Result<Url> + Send + 'static,
-) -> impl Stream<Item = Result<Event<R>>> + Send {
+) -> impl Stream<Item = Result<Event<R>>> {
     async_stream::stream! {
         let mut backoff = ws::backoff();
         loop {
@@ -222,7 +228,7 @@ impl<R: Resource> Api<R> {
     pub fn list_watch(
         &self,
         filter: R::Filter,
-    ) -> impl Stream<Item = Result<ListWatchEvent<R>>> + Send + 'static {
+    ) -> impl Stream<Item = Result<ListWatchEvent<R>>> + 'static {
         let api = self.clone();
         async_stream::stream! {
             let mut backoff = ws::backoff();

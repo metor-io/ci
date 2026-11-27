@@ -6,6 +6,7 @@ use biscuit_auth::builder::{date, fact, int, string};
 use biscuit_auth::error::{FailedCheck, Logic, Token};
 use biscuit_auth::{AuthorizerBuilder, AuthorizerLimits, Biscuit, PublicKey};
 
+use crate::inspect::earliest_expiry;
 use crate::{AuthError, JOB_CONTEXT_PREFIX, Operation, ResourceKind, Role};
 
 /// The server's authorization policy. Policies only see authority and authorizer facts, so an
@@ -45,6 +46,8 @@ pub struct VerifiedToken {
     /// The job id named by job-token block contexts. Only a hint: the server checks that the
     /// runner owns that job and, if so, passes it back as [`RequestFacts::job_scope`].
     pub job_scope_hint: Option<i64>,
+    /// The earliest expiry over all time checks, or `None` if the token never expires.
+    pub expires_at: Option<SystemTime>,
 }
 
 /// Facts describing one request, added to the authorizer next to [`POLICY`].
@@ -106,11 +109,15 @@ impl VerifiedToken {
             }
             job_scope_hint = Some(id);
         }
+        let expires_at = earliest_expiry(
+            (0..biscuit.block_count()).filter_map(|i| biscuit.print_block_source(i).ok()),
+        );
         Ok(Self {
             biscuit,
             role,
             runner_name,
             job_scope_hint,
+            expires_at,
         })
     }
 

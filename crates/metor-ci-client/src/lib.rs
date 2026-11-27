@@ -9,10 +9,11 @@ mod api;
 mod backoff;
 mod error;
 mod logs;
+mod time;
 mod watch;
 mod ws;
 
-use std::sync::{Arc, Once};
+use std::sync::Arc;
 use std::time::Duration;
 
 use metor_ci_types::api::{Resource, ServerInfo, routes};
@@ -33,6 +34,7 @@ pub const ENV_API_URL: &str = "METOR_CI_API_URL";
 pub const ENV_TOKEN: &str = "METOR_CI_TOKEN";
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+#[cfg(not(target_family = "wasm"))]
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A cheap-to-clone handle to one metor-ci server.
@@ -46,6 +48,8 @@ struct Inner {
     /// The server URL including the `/api/v1` prefix, without a trailing slash.
     base: String,
     token: Option<String>,
+    /// Set on wasm, whose HTTP client has no timeout of its own.
+    request_timeout: Option<Duration>,
 }
 
 impl std::fmt::Debug for Client {
@@ -93,7 +97,6 @@ impl ClientBuilder {
 
     /// Validates the URL and builds the client.
     pub fn build(self) -> Result<Client> {
-        install_crypto_provider();
         let mut url = Url::parse(&self.base_url)?;
         url.set_query(None);
         url.set_fragment(None);
@@ -101,27 +104,49 @@ impl ClientBuilder {
         if !base.ends_with(routes::PREFIX) {
             base.push_str(routes::PREFIX);
         }
-        let http = match self.http {
-            Some(h) => h,
-            None => reqwest::Client::builder()
-                .timeout(self.timeout)
-                .connect_timeout(CONNECT_TIMEOUT)
-                .user_agent(self.user_agent)
-                .build()?,
+        // The browser's fetch has no client-wide timeout, so wasm builds set it per request.
+        let (http, request_timeout) = match self.http {
+            Some(h) => (h, None),
+            None => (
+                default_http(self.timeout, self.user_agent)?,
+                cfg!(target_family = "wasm").then_some(self.timeout),
+            ),
         };
         Ok(Client {
             inner: Arc::new(Inner {
                 http,
                 base,
                 token: self.token,
+                request_timeout,
             }),
         })
     }
 }
 
+/// The HTTP client [`ClientBuilder::build`] makes when none is given.
+#[cfg(not(target_family = "wasm"))]
+fn default_http(timeout: Duration, user_agent: String) -> reqwest::Result<reqwest::Client> {
+    install_crypto_provider();
+    reqwest::Client::builder()
+        .timeout(timeout)
+        .connect_timeout(CONNECT_TIMEOUT)
+        .user_agent(user_agent)
+        .build()
+}
+
+/// The HTTP client [`ClientBuilder::build`] makes when none is given. Timeouts are set per
+/// request; see [`Client::request`].
+#[cfg(target_family = "wasm")]
+fn default_http(_timeout: Duration, user_agent: String) -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder().user_agent(user_agent).build()
+}
+
 /// Installs aws-lc-rs as the process rustls provider, so the first `wss://` connect cannot panic
 /// when several providers are compiled in.
+#[cfg(not(target_family = "wasm"))]
 fn install_crypto_provider() {
+    use std::sync::Once;
+
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
@@ -185,7 +210,10 @@ impl Client {
     }
 
     pub(crate) fn request(&self, method: Method, path: &str) -> RequestBuilder {
-        let req = self.inner.http.request(method, self.url(path));
+        let mut req = self.inner.http.request(method, self.url(path));
+        if let Some(t) = self.inner.request_timeout {
+            req = req.timeout(t);
+        }
         match &self.inner.token {
             Some(t) => req.bearer_auth(t),
             None => req,

@@ -151,3 +151,94 @@ what the `parent`/`name` filters are.
    exists.
 
 The full suite passes after each milestone. Wire changes (1, 2) are reviewed as fixture diffs.
+
+## 8. Implementation notes
+
+**Milestone 1 (D78).**
+- **`Cancelling.started_at`:** added, as the plan preferred: `started_at: Option<DateTime>`,
+  copied from `Running` (`None` when cancelled while claimed). Finished states then copy both
+  fields from whatever state they replace through one helper, `JobState::inherit_run`, used by
+  stamping, `derive_result` and `finalize_lost`.
+- **Accessors:** `JobState` gained `ran_by()`, `started_at()` and also `finished_at()`, which
+  mirrors `TaskState` and serves the CLI.
+- **No migration:** the init migration already has `objects_job_runner` on exactly
+  `((payload->'state'->>'runner_id')::bigint) WHERE type = 'job'`, so `ran_by` uses it as is.
+- **`runner_id` keeps its meaning:** finished jobs now carry `runner_id`, so the existing
+  `runner_id` filter, both the list SQL and the watch filter, also requires a claimed, running or
+  cancelling state.
+- **CLI:** `job get` and `job list` show the runner of finished jobs (`ran_by`), and `job get`
+  shows `started` for them.
+
+**Milestone 2 (D79).**
+- **`root`:** `(payload->>'parent')::bigint IS [NOT] NULL`, which the parent index covers.
+- **`depends_on`:** the D54 GIN index covers non-terminal jobs only, so repeating its predicate
+  verbatim would hide finished dependents. That conflicts with the watch semantics ("never
+  changes") and plan 08's downstream view. The query is `(<D54 predicate> AND depends_on @> $1)
+  OR (<terminal> AND depends_on @> $1)`: indexed for active jobs, unindexed for finished ones.
+  See the open question below.
+- **Watch filter:** it now holds the typed `JobFilter`/`RunnerFilter` and separates state
+  criteria (D26 old-or-new) from fixed criteria (`parent`, `root`, `depends_on`, `name`).
+- **Delete gap:** see the note in plan 03 §7.4. The "snapshot" that seeds the set is the list
+  query run at subscribe time, since the hub never sees the client's list. Deletes of ids not in
+  the set fall back to the object's last stored payload in `events`; if that was pruned, the
+  delete is delivered.
+- **CLI:** the flag is `--root[=false]`, and `--depends-on <ID>` is added. The repo has no
+  `--help` insta snapshots, so the CLI e2e test covers the flags instead.
+
+**Milestone 3 (D67).**
+- **Padding:** biscuit's base64 is URL-safe but **padded** (`=`), and `=` is not valid in a
+  subprotocol. `bearer_protocol` drops the padding and `token_from_protocol` restores it (both in
+  `metor_ci_types::api::headers`), and the auth test checks the alphabet.
+- **Rejected lists (401):** a bearer entry without `metor-ci.v1`, or two bearer entries. Plain,
+  non-upgrade requests never read the subprotocol.
+- **Redaction:** `Authorization` and `Sec-WebSocket-Protocol` are marked sensitive through
+  tower-http's `SetSensitiveRequestHeadersLayer`. A test captures `trace`-level output and checks
+  that the token is absent.
+- **Fixture:** `info/server_info.json` is new; there was no `ServerInfo` fixture before.
+
+**Milestone 4 (D68).**
+- **web-sys, not gloo-net:** the browser backend uses `web_sys::WebSocket` directly. It needs no
+  new dependency (web-sys, js-sys and wasm-bindgen were already in the lockfile through reqwest),
+  and gloo's maintenance after the rustwasm org wound down is unclear.
+- **Read-only socket:** the backend is a `Stream` of frames, with no `Sink`. The client never
+  sends on watch or tail sockets, and browsers answer pings themselves.
+- **Timers:** `time::sleep` is tokio natively and `setTimeout` on wasm, and `time::timeout` is
+  built on it. No `Instant` is needed, so `web_time` isn't used. Backoff jitter uses
+  `Math.random` on wasm, which avoids configuring a getrandom backend.
+- **HTTP timeouts on wasm:** reqwest's wasm `RequestBuilder::timeout` (AbortController) is set
+  per request instead of wrapping calls in a timer.
+- **`Send`:** returned streams no longer name `Send`. Native builds keep it through auto-trait
+  leakage, and a test pins it.
+- **Public API:** `Error::WebSocket` now wraps `Box<dyn Error + Send + Sync>` instead of
+  `tungstenite::Error`.
+- **Rejected upgrades in the browser:** they show up only as a closed socket, so a wasm watch
+  with a bad token keeps reconnecting with backoff. The GUI must check the token with `/info`,
+  as planned.
+
+**Milestone 5 (D66).**
+- **Unknown API routes:** these now return a coded JSON `not_found` (`api_not_found`). Before,
+  they got axum's empty 404.
+- **Test seam:** `ServerConfig.web: WebAssets` is `#[serde(skip)]`, so it is not a config key.
+  `Embedded` is the default; `Dir(path)` serves a bundle from disk and is what the tests use with
+  `tests/fixtures/dist`.
+- **build.rs** picks the embedded folder: `$METOR_CI_WEB_DIST`, else `<workspace>/dist`, else an
+  empty bundle with a cargo warning. An empty bundle behaves like the feature being off.
+- **Cache rules:** a file counts as content-hashed when it is named `<stem>-<at least 8 hex
+  digits>.<ext>`, which is how `just web` names its output. Other files, `index.html` included,
+  get `no-cache`.
+- **Methods:** non-GET/HEAD requests to GUI paths get 405.
+- **`just web`:** it fails with a clear message until `crates/metor-ci-web` exists. Its
+  convention is that `index.html` names the bundle as `__METOR_CI_WEB_JS__` and
+  `__METOR_CI_WEB_WASM__`, and `assets/` is copied unhashed.
+- **Deferred:** `packages.metor-ci-web` (and a `metor-ci` package to use it) is left for plan
+  08, because there is no crate to build yet and the flake has no `metor-ci` package today.
+  `wasm-bindgen-cli` 0.2.130 is built with `buildWasmBindgenCli`, since nixpkgs stops at 0.2.118.
+  `binaryen` and `brotli` are in the devshell.
+
+**Open questions for the user.**
+1. **`depends_on` over finished jobs:** should finished dependents be indexed too, for example
+   with a second, full GIN index on `depends_on` or by widening D54's index? Or should
+   `depends_on` only list non-terminal dependents?
+2. **Seeding the delete-gap set:** for broad filters such as `root=true` with terminal states,
+   seeding loads every matching id per subscription. Is that acceptable, or should the seed
+   be capped, with the payload lookup as the fallback?

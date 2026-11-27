@@ -4,9 +4,12 @@
 use std::time::SystemTime;
 
 use axum::extract::FromRequestParts;
-use axum::http::header::AUTHORIZATION;
+use axum::http::HeaderMap;
+use axum::http::header::{AUTHORIZATION, SEC_WEBSOCKET_PROTOCOL, UPGRADE};
 use axum::http::request::Parts;
+use chrono::{DateTime, Utc};
 use metor_ci_auth::{AuthError, Operation, RequestFacts, ResourceKind, Role, VerifiedToken};
+use metor_ci_types::api::headers::{WS_PROTOCOL, token_from_protocol};
 use metor_ci_types::api::{ApiError, CallerInfo, Ref};
 use metor_ci_types::codes::Code;
 use metor_ci_types::{Actor, Job, JobId, Object, Runner, RunnerCreator, RunnerId};
@@ -58,15 +61,8 @@ impl FromRequestParts<AppState> for Authed {
     type Rejection = ServerError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ServerError> {
-        let header = parts
-            .headers
-            .get(AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .ok_or_else(|| AuthError::Unauthenticated("missing Authorization header".into()))?;
-        let b64 = header.strip_prefix("Bearer ").ok_or_else(|| {
-            AuthError::Unauthenticated("expected Authorization: Bearer <token>".into())
-        })?;
-        let token = VerifiedToken::verify(b64.trim(), &state.root).map_err(|e| match e {
+        let b64 = bearer_token(&parts.headers)?;
+        let token = VerifiedToken::verify(&b64, &state.root).map_err(|e| match e {
             AuthError::TokenMalformed(m) => AuthError::Unauthenticated(m),
             e => e,
         })?;
@@ -99,6 +95,50 @@ impl FromRequestParts<AppState> for Authed {
         authed.check_live()?;
         Ok(authed)
     }
+}
+
+/// The caller's token.
+///
+/// It comes from `Authorization: Bearer <token>`, or, on WebSocket upgrades only, from a
+/// `Sec-WebSocket-Protocol` entry `bearer.<token>` offered next to [`WS_PROTOCOL`] (D67). The
+/// header wins when both are present. The upgrade response echoes only [`WS_PROTOCOL`], never the
+/// bearer entry.
+fn bearer_token(headers: &HeaderMap) -> Result<String, AuthError> {
+    let unauth = |m: &str| AuthError::Unauthenticated(m.into());
+    if let Some(header) = headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok()) {
+        let b64 = header
+            .strip_prefix("Bearer ")
+            .ok_or_else(|| unauth("expected Authorization: Bearer <token>"))?;
+        return Ok(b64.trim().to_owned());
+    }
+    let upgrade = headers
+        .get(UPGRADE)
+        .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"websocket"));
+    if upgrade {
+        let offered: Vec<&str> = headers
+            .get_all(SEC_WEBSOCKET_PROTOCOL)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(','))
+            .map(str::trim)
+            .collect();
+        let mut tokens = offered.iter().filter_map(|e| token_from_protocol(e));
+        match (tokens.next(), tokens.next()) {
+            (None, _) => {}
+            (Some(_), Some(_)) => {
+                return Err(unauth(
+                    "Sec-WebSocket-Protocol offers more than one bearer token",
+                ));
+            }
+            (Some(_), None) if !offered.contains(&WS_PROTOCOL) => {
+                return Err(unauth(&format!(
+                    "Sec-WebSocket-Protocol must offer {WS_PROTOCOL} next to the bearer token"
+                )));
+            }
+            (Some(t), None) => return Ok(t),
+        }
+    }
+    Err(unauth("missing Authorization header"))
 }
 
 impl Authed {
@@ -182,6 +222,11 @@ impl Authed {
             Some(name) if self.role() == Role::Runner => RunnerCreator::Runner { bound_name: name },
             _ => RunnerCreator::Admin,
         }
+    }
+
+    /// When the token expires, if it has a time check.
+    pub fn token_expires_at(&self) -> Option<DateTime<Utc>> {
+        self.token.expires_at.map(DateTime::from)
     }
 
     /// The caller as `/info` reports it.

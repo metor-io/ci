@@ -75,6 +75,8 @@ pub fn jobs() -> Vec<Object<Job>> {
         2,
         "flaky",
         JobState::Failed {
+            runner_id: None,
+            started_at: None,
             reason: JobFailure::TaskFailed,
             finished_at: ago(30),
         },
@@ -138,6 +140,7 @@ pub fn jobs() -> Vec<Object<Job>> {
             5,
             "stopping",
             JobState::Cancelling {
+                started_at: Some(ago(55)),
                 runner_id: r1,
                 requested_at: ago(3),
             },
@@ -153,6 +156,8 @@ pub fn jobs() -> Vec<Object<Job>> {
             4,
             "a-very-long-job-name-that-goes-on-and-on-and-on",
             JobState::Succeeded {
+                runner_id: Some(r1),
+                started_at: Some(ago(4260)),
                 finished_at: ago(4000),
             },
             vec![task(
@@ -169,6 +174,8 @@ pub fn jobs() -> Vec<Object<Job>> {
             3,
             "bench",
             JobState::Failed {
+                runner_id: None,
+                started_at: None,
                 reason: JobFailure::RunnerLost,
                 finished_at: ago(3600),
             },
@@ -239,6 +246,8 @@ pub fn jobs() -> Vec<Object<Job>> {
             1,
             "nope",
             JobState::Failed {
+                runner_id: None,
+                started_at: None,
                 reason: JobFailure::RunnerError,
                 finished_at: ago(90000),
             },
@@ -255,6 +264,8 @@ pub fn jobs() -> Vec<Object<Job>> {
             10,
             "gone",
             JobState::Cancelled {
+                runner_id: None,
+                started_at: None,
                 finished_at: ago(10),
             },
             vec![task(
@@ -270,6 +281,8 @@ pub fn jobs() -> Vec<Object<Job>> {
             11,
             "skipped",
             JobState::Skipped {
+                runner_id: None,
+                started_at: None,
                 finished_at: ago(10),
             },
             vec![task(

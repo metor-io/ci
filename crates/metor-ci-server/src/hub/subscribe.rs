@@ -9,6 +9,7 @@
 //!   head it read arrives on its receiver.
 //! - `last` only increases, and live events with `seq <= last` are dropped.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -24,6 +25,7 @@ use tokio::time::{Instant, sleep_until, timeout};
 use super::{EventRecord, Inner, Out, WatchFilter, control_frame, resync_error};
 use crate::db::entities::{DbObjectType, events};
 use crate::error::ServerError;
+use crate::model::list;
 
 const PAGE: u64 = 500;
 const READY_WAIT: Duration = Duration::from_secs(10);
@@ -69,11 +71,22 @@ pub(super) async fn start(
         Some(since) if since < head => Some(head),
         _ => None,
     };
+    let known = if filter.has_fixed() {
+        Some(
+            list::ids(&inner.db, filter.query())
+                .await?
+                .into_iter()
+                .collect(),
+        )
+    } else {
+        None
+    };
     let (tx, out) = mpsc::channel(64);
     let w = Watcher {
         last: since.unwrap_or(head),
         inner,
         filter,
+        known,
         tx,
     };
     tokio::spawn(w.run(rx, backfill_to, heartbeat));
@@ -107,6 +120,11 @@ struct Watcher {
     tx: mpsc::Sender<Out>,
     /// Every event `<= last` was sent or filtered out.
     last: i64,
+    /// For filters with fixed criteria: the objects known to pass them. Seeded with the objects
+    /// that match at subscribe time and grown by every delivered create or update, so it is
+    /// bounded by the subscription's matches. A delete is delivered only for these (plan 03
+    /// §7.4).
+    known: Option<HashSet<i64>>,
 }
 
 impl Watcher {
@@ -198,13 +216,46 @@ impl Watcher {
             return Ok(false);
         }
         self.last = e.row.seq;
-        if !self.filter.matches(&e.row) {
+        if !self.admits(&e.row).await? {
             return Ok(false);
         }
         match e.frame(&self.inner.derive_ctx()) {
             Some(t) => self.send(Out::Text(t)).await.map(|_| true),
             None => Ok(false),
         }
+    }
+
+    /// Whether to deliver `row`.
+    ///
+    /// With fixed criteria, a delete is delivered only for an object known to pass them. An
+    /// object the watcher hasn't seen, such as one deleted between `since` and subscribing, is
+    /// judged by its last stored payload. If that was pruned too, the delete is delivered: a
+    /// delete of an unknown id is harmless to a client, while a missed one leaves a ghost.
+    async fn admits(&mut self, row: &events::Model) -> Result<bool, Stop> {
+        if !self.filter.matches(row) {
+            return Ok(false);
+        }
+        let Some(known) = &mut self.known else {
+            return Ok(true);
+        };
+        if row.op != "delete" {
+            known.insert(row.object_id);
+            return Ok(true);
+        }
+        if known.remove(&row.object_id) {
+            return Ok(true);
+        }
+        let last = events::Entity::find()
+            .filter(events::Column::ObjectType.eq(row.object_type))
+            .filter(events::Column::ObjectId.eq(row.object_id))
+            .filter(events::Column::Seq.lt(row.seq))
+            .filter(events::Column::Payload.is_not_null())
+            .order_by_desc(events::Column::Seq)
+            .one(&self.inner.db)
+            .await?;
+        Ok(last
+            .and_then(|e| e.payload)
+            .is_none_or(|p| self.filter.matches_fixed(&p)))
     }
 
     async fn lagged(&mut self, skipped: u64) -> Result<(), Stop> {
@@ -237,7 +288,7 @@ impl Watcher {
             let full = rows.len() as u64 == PAGE;
             for row in rows {
                 self.last = row.seq;
-                if self.filter.matches(&row)
+                if self.admits(&row).await?
                     && let Some(t) = EventRecord::new(row).frame(&self.inner.derive_ctx())
                 {
                     self.send(Out::Text(t)).await?;

@@ -9,6 +9,17 @@ use metor_ci_types::api::{JobFilter, ListResponse, LogChunk, LogFrame, WatchFram
 use metor_ci_types::{Code, Event, Job, JobId, JobStateKind, LogStream, TaskKey};
 use serde_json::{Value, json};
 
+/// The streams don't name `Send` (browser sockets aren't), so check that native builds keep it.
+#[test]
+fn native_streams_are_send() {
+    fn send<T: Send>(_: T) {}
+    let c = Client::new("http://127.0.0.1:1", TOKEN).unwrap();
+    send(c.jobs().watch(JobFilter::default(), None));
+    send(c.jobs().list_watch(JobFilter::default()));
+    send(c.jobs().list_all(JobFilter::default(), Default::default()));
+    send(c.logs(JobId(1), TaskKey::new("a").unwrap()).tail(None));
+}
+
 fn ev(seq: i64) -> Value {
     serde_json::to_value(WatchFrame::<Job>::Event {
         event: Event::Update {

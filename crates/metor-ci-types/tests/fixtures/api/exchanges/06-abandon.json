@@ -441,6 +441,8 @@
           "reason": {
             "kind": "runner_lost"
           },
+          "runner_id": "$ref:r1",
+          "started_at": "$timestamp",
           "finished_at": "$timestamp"
         },
         "depends_on": [],
@@ -501,6 +503,8 @@
         ],
         "state": {
           "state": "skipped",
+          "runner_id": null,
+          "started_at": null,
           "finished_at": "$timestamp"
         },
         "depends_on": [

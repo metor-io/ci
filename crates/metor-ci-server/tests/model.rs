@@ -305,6 +305,8 @@ async fn db_cancel_pending_skips_dependents(pool: PgPool) {
     let dep = new_job(&db, &[job.id]).await;
     let c = update_job(&db, Actor::User, &job, |j| {
         j.state = JobState::Cancelled {
+            runner_id: None,
+            started_at: None,
             finished_at: Default::default(),
         }
     })
@@ -337,6 +339,7 @@ async fn db_cancel_running_via_cancelling_then_derived(pool: PgPool) {
     .unwrap();
     let job = update_job(&db, Actor::User, &job, |j| {
         j.state = JobState::Cancelling {
+            started_at: None,
             runner_id: r.id,
             requested_at: Default::default(),
         }
@@ -379,6 +382,8 @@ async fn db_runner_abandon_finalizes_and_propagates(pool: PgPool) {
     .unwrap();
     let lost = update_job(&db, Actor::Runner(r.id), &job, |j| {
         j.state = JobState::Failed {
+            runner_id: None,
+            started_at: None,
             reason: JobFailure::RunnerLost,
             finished_at: Default::default(),
         }
@@ -607,4 +612,83 @@ async fn db_finished_tasks_keep_started_at(pool: PgPool) {
         );
         assert!(s <= f && s.timestamp() > 0, "{t:?}");
     }
+}
+
+#[sqlx::test(migrations = false)]
+async fn db_finished_jobs_keep_run_history(pool: PgPool) {
+    use metor_ci_types::api::JobFilter;
+
+    let db = db(pool).await;
+    let r = new_runner(&db, "box").await;
+    let done = run_job(&db, &new_job(&db, &[]).await, r.id, succeeded()).await;
+    assert_eq!(done.spec.state.ran_by(), Some(r.id));
+    let started = done.spec.state.started_at().expect("started");
+    assert!(started.timestamp() > 0 && started <= done.updated_at);
+    new_job(&db, &[]).await;
+
+    let list = async |f: JobFilter| -> Vec<JobId> {
+        model::list::jobs(&db, &f, &Default::default(), 0)
+            .await
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|j| j.id)
+            .collect()
+    };
+    let ran_by = JobFilter {
+        ran_by: Some(r.id),
+        ..Default::default()
+    };
+    assert_eq!(list(ran_by).await, [done.id]);
+    // `runner_id` still means the current owner.
+    let owner = JobFilter {
+        runner_id: Some(r.id),
+        ..Default::default()
+    };
+    assert!(list(owner).await.is_empty());
+}
+
+#[sqlx::test(migrations = false)]
+async fn db_list_root_and_depends_on(pool: PgPool) {
+    use metor_ci_types::api::JobFilter;
+
+    let db = db(pool).await;
+    let r = new_runner(&db, "box").await;
+    let a = new_job(&db, &[]).await;
+    // `b` finishes, so `depends_on` must also find terminal dependents (outside the D54 index).
+    let b = new_job(&db, &[a.id]).await;
+    let mut req = create_job(&[("a", &[])], &[a.id]);
+    req.parent = Some(a.id);
+    let c = model::job::create(Tx::begin(&db).await.unwrap(), &Actor::Admin, req)
+        .await
+        .unwrap();
+    let a = run_job(&db, &a, r.id, succeeded()).await;
+    let b = db.get::<Job>(b.id).await.unwrap();
+    run_job(&db, &b, r.id, succeeded()).await;
+
+    let list = async |f: JobFilter| -> Vec<JobId> {
+        model::list::jobs(&db, &f, &Default::default(), 0)
+            .await
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|j| j.id)
+            .collect()
+    };
+    let root = |root| JobFilter {
+        root: Some(root),
+        ..Default::default()
+    };
+    assert_eq!(list(root(true)).await, [b.id, a.id]);
+    assert_eq!(list(root(false)).await, [c.id]);
+    let deps = JobFilter {
+        depends_on: Some(a.id),
+        ..Default::default()
+    };
+    assert_eq!(list(deps.clone()).await, [c.id, b.id]);
+    let both = JobFilter {
+        root: Some(true),
+        ..deps
+    };
+    assert_eq!(list(both).await, [b.id]);
 }

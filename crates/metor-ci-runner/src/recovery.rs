@@ -141,6 +141,8 @@ mod tests {
         let pending = cp.insert_job(job_spec(vec![task("a", &[])]));
         let mut done = owned(&cp, me, JobStateKind::Claimed);
         done.spec.state = JobState::Failed {
+            runner_id: None,
+            started_at: None,
             reason: JobFailure::RunnerLost,
             finished_at: Default::default(),
         };

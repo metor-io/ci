@@ -8,6 +8,7 @@ use sea_orm::{
 };
 
 use crate::db::entities::{DbObjectType, objects};
+use crate::db::sql;
 use crate::error::Result;
 
 /// `GET /jobs`: one page of jobs matching `f`.
@@ -17,32 +18,7 @@ pub async fn jobs(
     page: &PageParams,
     as_of: i64,
 ) -> Result<ListResponse<Object<Job>>> {
-    let mut q = base(ObjectType::Job);
-    if let Some(states) = &f.state {
-        let any = states.iter().fold(Condition::any(), |c, s| {
-            c.add(Expr::cust_with_values(
-                "payload->'state'->>'state' = $1",
-                [s.as_str()],
-            ))
-        });
-        q = q.filter(any);
-    }
-    if let Some(p) = f.parent {
-        q = q.filter(Expr::cust_with_values(
-            "(payload->>'parent')::bigint = $1",
-            [p.0],
-        ));
-    }
-    if let Some(r) = f.runner_id {
-        q = q.filter(Expr::cust_with_values(
-            "(payload->'state'->>'runner_id')::bigint = $1",
-            [r.0],
-        ));
-    }
-    if let Some(n) = &f.name {
-        q = q.filter(objects::Column::Name.eq(n.as_str()));
-    }
-    run(db, q, page, as_of).await
+    run(db, job_query(f), page, as_of).await
 }
 
 /// `GET /runners`: one page of runners matching `f`. `online` is judged against
@@ -54,6 +30,55 @@ pub async fn runners(
     as_of: i64,
     stale_after_secs: u64,
 ) -> Result<ListResponse<Object<Runner>>> {
+    run(db, runner_query(f, stale_after_secs), page, as_of).await
+}
+
+/// The ids of every object `q` selects, unpaged.
+pub async fn ids(db: &DatabaseConnection, q: Select<objects::Entity>) -> Result<Vec<i64>> {
+    Ok(q.select_only()
+        .column(objects::Column::Id)
+        .into_tuple()
+        .all(db)
+        .await?)
+}
+
+/// The jobs matching `f`.
+pub fn job_query(f: &JobFilter) -> Select<objects::Entity> {
+    let mut q = base(ObjectType::Job);
+    if let Some(states) = &f.state {
+        let any = states.iter().fold(Condition::any(), |c, s| {
+            c.add(Expr::cust_with_values(
+                "payload->'state'->>'state' = $1",
+                [s.as_str()],
+            ))
+        });
+        q = q.filter(any);
+    }
+    if let Some(p) = f.parent {
+        q = q.filter(Expr::cust_with_values(sql::FILTER_PARENT, [p.0]));
+    }
+    if let Some(root) = f.root {
+        // `->>` turns JSON null into SQL NULL, and the parent index covers the cast.
+        let op = if root { "IS NULL" } else { "IS NOT NULL" };
+        q = q.filter(Expr::cust(format!("(payload->>'parent')::bigint {op}")));
+    }
+    if let Some(d) = f.depends_on {
+        q = q.filter(Expr::cust_with_values(sql::FILTER_DEPENDS_ON, [d.0, d.0]));
+    }
+    if let Some(r) = f.runner_id {
+        q = q.filter(Expr::cust_with_values(sql::FILTER_OWNER, [r.0]));
+    }
+    if let Some(r) = f.ran_by {
+        q = q.filter(Expr::cust_with_values(sql::FILTER_RAN_BY, [r.0]));
+    }
+    if let Some(n) = &f.name {
+        q = q.filter(objects::Column::Name.eq(n.as_str()));
+    }
+    q
+}
+
+/// The runners matching `f`; see [`runners`] for `stale_after_secs`.
+pub fn runner_query(f: &RunnerFilter, stale_after_secs: u64) -> Select<objects::Entity> {
     let mut q = base(ObjectType::Runner);
     if let Some(n) = &f.name {
         q = q.filter(objects::Column::Name.eq(n.as_str()));
@@ -65,7 +90,7 @@ pub async fn runners(
         );
         q = q.filter(Expr::cust_with_values(sql, [stale_after_secs as f64]));
     }
-    run(db, q, page, as_of).await
+    q
 }
 
 fn base(ty: ObjectType) -> Select<objects::Entity> {

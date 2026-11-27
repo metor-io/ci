@@ -368,6 +368,8 @@
         ],
         "state": {
           "state": "succeeded",
+          "runner_id": "$ref:r1",
+          "started_at": "$timestamp",
           "finished_at": "$timestamp"
         },
         "depends_on": [],
@@ -497,6 +499,8 @@
             ],
             "state": {
               "state": "succeeded",
+              "runner_id": "$ref:r1",
+              "started_at": "$timestamp",
               "finished_at": "$timestamp"
             },
             "depends_on": [],
@@ -602,6 +606,8 @@
         ],
         "state": {
           "state": "cancelled",
+          "runner_id": null,
+          "started_at": null,
           "finished_at": "$timestamp"
         },
         "depends_on": [

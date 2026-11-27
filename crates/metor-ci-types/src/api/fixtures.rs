@@ -76,6 +76,9 @@ fixtures! { ALL;
         RESYNC_REQUIRED = "resync_required",
         ERROR = "error",
     }
+    info {
+        SERVER_INFO = "server_info",
+    }
     logs {
         APPEND_REQUEST = "append_request",
         APPEND_RESPONSE = "append_response",

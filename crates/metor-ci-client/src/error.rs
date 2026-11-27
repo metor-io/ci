@@ -5,7 +5,6 @@ use core::fmt::Display;
 use metor_ci_types::api::ApiError;
 use metor_ci_types::{Code, Coded};
 use reqwest::StatusCode;
-use tokio_tungstenite::tungstenite;
 
 /// Everything a client call can fail with.
 ///
@@ -29,9 +28,10 @@ pub enum Error {
     /// Any other HTTP-level failure.
     #[error("http: {0}")]
     Http(#[source] reqwest::Error),
-    /// A WebSocket connect or transport failure.
+    /// A WebSocket connect or transport failure. The source is the transport's own error, which
+    /// differs between native and wasm builds.
     #[error("websocket closed: {0}")]
-    WebSocket(#[from] tungstenite::Error),
+    WebSocket(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// A non-2xx response without an `ApiError` body, such as a proxy error page.
     #[error("unexpected response ({status}): {body}")]
     Unexpected { status: u16, body: String },
@@ -56,12 +56,23 @@ impl From<reqwest::Error> for Error {
     fn from(e: reqwest::Error) -> Self {
         if e.is_timeout() {
             Self::Timeout(e)
-        } else if e.is_connect() {
+        } else if is_connect(&e) {
             Self::Connect(e)
         } else {
             Self::Http(e)
         }
     }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn is_connect(e: &reqwest::Error) -> bool {
+    e.is_connect()
+}
+
+/// fetch reports a failed connection as a plain request error.
+#[cfg(target_family = "wasm")]
+fn is_connect(e: &reqwest::Error) -> bool {
+    e.is_request()
 }
 
 impl Error {

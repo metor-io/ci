@@ -18,6 +18,9 @@ pub struct ServerInfo {
     pub now: DateTime<Utc>,
     /// Who the caller's token says they are.
     pub caller: CallerInfo,
+    /// When the caller's token expires: its earliest time check, or `None` if it has none.
+    #[serde(default)]
+    pub token_expires_at: Option<DateTime<Utc>>,
 }
 
 /// The caller as resolved from their token.

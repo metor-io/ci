@@ -61,7 +61,11 @@ impl Job {
             (JobState::Blocked, Readiness::Ready) => self.state = JobState::Pending,
             (JobState::Pending, Readiness::Blocked) => self.state = JobState::Blocked,
             (JobState::Blocked | JobState::Pending, Readiness::Skip) => {
-                self.state = JobState::Skipped { finished_at: now };
+                self.state = JobState::Skipped {
+                    runner_id: None,
+                    started_at: None,
+                    finished_at: now,
+                };
                 set_pending_tasks(
                     &mut self.tasks,
                     TaskState::Skipped {
@@ -80,8 +84,14 @@ impl Job {
     ///
     /// Failures not covered by `allow_failure` give `failed`: `runner_error` if every such failure
     /// is a runner error, else `task_failed`. Otherwise any cancelled task gives `cancelled`, and
-    /// anything else `succeeded`.
+    /// anything else `succeeded`. The result carries the run history of the current state (D78).
     pub fn derive_result(&self, now: DateTime<Utc>) -> Option<JobState> {
+        let mut result = self.result_kind(now)?;
+        result.inherit_run(&self.state);
+        Some(result)
+    }
+
+    fn result_kind(&self, now: DateTime<Utc>) -> Option<JobState> {
         if !matches!(
             self.state,
             JobState::Running { .. } | JobState::Cancelling { .. }
@@ -109,6 +119,8 @@ impl Job {
             };
             return Some(JobState::Failed {
                 reason,
+                runner_id: None,
+                started_at: None,
                 finished_at: now,
             });
         }
@@ -117,9 +129,17 @@ impl Job {
             .iter()
             .any(|t| matches!(t.state, TaskState::Cancelled { .. }));
         Some(if cancelled {
-            JobState::Cancelled { finished_at: now }
+            JobState::Cancelled {
+                runner_id: None,
+                started_at: None,
+                finished_at: now,
+            }
         } else {
-            JobState::Succeeded { finished_at: now }
+            JobState::Succeeded {
+                runner_id: None,
+                started_at: None,
+                finished_at: now,
+            }
         })
     }
 
@@ -140,10 +160,14 @@ impl Job {
             return false;
         }
         if !abandoned {
-            self.state = JobState::Failed {
+            let mut lost = JobState::Failed {
                 reason: JobFailure::RunnerLost,
+                runner_id: None,
+                started_at: None,
                 finished_at: now,
             };
+            lost.inherit_run(&self.state);
+            self.state = lost;
         }
         for t in &mut self.tasks {
             t.state = match t.state {

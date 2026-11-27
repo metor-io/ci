@@ -99,8 +99,32 @@ fn ttl_enforced_absent_by_default() {
         Code::TokenExpired
     );
 
+    let verified = VerifiedToken::verify(&tok, &root.public()).unwrap();
+    assert_eq!(verified.expires_at, Some(now() + Duration::from_secs(3600)));
+
     let forever = spec(Role::User, None).mint(&root, now()).unwrap();
     read(&forever, now() + Duration::from_secs(100 * 365 * 86_400)).unwrap();
+    let verified = VerifiedToken::verify(&forever, &root.public()).unwrap();
+    assert_eq!(verified.expires_at, None);
+}
+
+/// Browsers send tokens as a `Sec-WebSocket-Protocol` entry `bearer.<token>` (D67), which must be
+/// an HTTP token. biscuit's base64 is URL-safe but padded, so the entry drops the `=` padding.
+#[test]
+fn tokens_are_url_safe_base64() {
+    let root = KeyPair::new();
+    let tok = spec(Role::Runner, Some("a")).mint(&root, now()).unwrap();
+    let job = attenuate_for_job(&tok, 42, now()).unwrap();
+    for t in [tok, job] {
+        let unpadded = t.trim_end_matches('=');
+        assert!(t.len() - unpadded.len() <= 2, "{t}");
+        assert!(
+            unpadded
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+            "{t}"
+        );
+    }
 }
 
 #[test]

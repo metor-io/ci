@@ -37,6 +37,10 @@ pub struct Job {
 
 /// The job lifecycle. Every timestamp is server-stamped (D28) and defaults to the epoch, so
 /// clients may omit it.
+///
+/// Finished states record the runner that ran the job and when it started (D78). The server
+/// copies both from the state the job finished from, overriding the client; they are `None` if
+/// the job never ran.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum JobState {
@@ -55,23 +59,42 @@ pub enum JobState {
     },
     Cancelling {
         runner_id: RunnerId,
+        /// When the job started running; `None` if it was cancelled while claimed.
+        #[serde(default)]
+        started_at: Option<DateTime<Utc>>,
         #[serde(default)]
         requested_at: DateTime<Utc>,
     },
     Succeeded {
+        #[serde(default)]
+        runner_id: Option<RunnerId>,
+        #[serde(default)]
+        started_at: Option<DateTime<Utc>>,
         #[serde(default)]
         finished_at: DateTime<Utc>,
     },
     Failed {
         reason: JobFailure,
         #[serde(default)]
+        runner_id: Option<RunnerId>,
+        #[serde(default)]
+        started_at: Option<DateTime<Utc>>,
+        #[serde(default)]
         finished_at: DateTime<Utc>,
     },
     Cancelled {
         #[serde(default)]
+        runner_id: Option<RunnerId>,
+        #[serde(default)]
+        started_at: Option<DateTime<Utc>>,
+        #[serde(default)]
         finished_at: DateTime<Utc>,
     },
     Skipped {
+        #[serde(default)]
+        runner_id: Option<RunnerId>,
+        #[serde(default)]
+        started_at: Option<DateTime<Utc>>,
         #[serde(default)]
         finished_at: DateTime<Utc>,
     },
@@ -176,6 +199,87 @@ impl JobState {
             | Self::Running { runner_id, .. }
             | Self::Cancelling { runner_id, .. } => Some(*runner_id),
             _ => None,
+        }
+    }
+
+    /// The runner that owns the job or last owned it, in any state (D78).
+    pub fn ran_by(&self) -> Option<RunnerId> {
+        match self {
+            Self::Blocked | Self::Pending => None,
+            Self::Claimed { runner_id, .. }
+            | Self::Running { runner_id, .. }
+            | Self::Cancelling { runner_id, .. } => Some(*runner_id),
+            Self::Succeeded { runner_id, .. }
+            | Self::Failed { runner_id, .. }
+            | Self::Cancelled { runner_id, .. }
+            | Self::Skipped { runner_id, .. } => *runner_id,
+        }
+    }
+
+    /// When the job started running, if it has.
+    pub fn started_at(&self) -> Option<DateTime<Utc>> {
+        match self {
+            Self::Blocked | Self::Pending | Self::Claimed { .. } => None,
+            Self::Running { started_at, .. } => Some(*started_at),
+            Self::Cancelling { started_at, .. }
+            | Self::Succeeded { started_at, .. }
+            | Self::Failed { started_at, .. }
+            | Self::Cancelled { started_at, .. }
+            | Self::Skipped { started_at, .. } => *started_at,
+        }
+    }
+
+    /// When the job finished, if it has.
+    pub fn finished_at(&self) -> Option<DateTime<Utc>> {
+        match self {
+            Self::Succeeded { finished_at, .. }
+            | Self::Failed { finished_at, .. }
+            | Self::Cancelled { finished_at, .. }
+            | Self::Skipped { finished_at, .. } => Some(*finished_at),
+            _ => None,
+        }
+    }
+
+    /// Copies the run history from `prev`, the state this one replaces: a finished state's
+    /// `runner_id` and `started_at`, or a cancelling state's `started_at` (D78). Other states have
+    /// no such fields.
+    pub fn inherit_run(&mut self, prev: &JobState) {
+        self.set_run(prev.ran_by(), prev.started_at());
+    }
+
+    /// `self` without its run history, for comparing states while ignoring server-owned fields.
+    pub(crate) fn without_run(mut self) -> Self {
+        self.set_run(None, None);
+        self
+    }
+
+    fn set_run(&mut self, ran_by: Option<RunnerId>, started: Option<DateTime<Utc>>) {
+        match self {
+            Self::Blocked | Self::Pending | Self::Claimed { .. } | Self::Running { .. } => {}
+            Self::Cancelling { started_at, .. } => *started_at = started,
+            Self::Succeeded {
+                runner_id,
+                started_at,
+                ..
+            }
+            | Self::Failed {
+                runner_id,
+                started_at,
+                ..
+            }
+            | Self::Cancelled {
+                runner_id,
+                started_at,
+                ..
+            }
+            | Self::Skipped {
+                runner_id,
+                started_at,
+                ..
+            } => {
+                *runner_id = ran_by;
+                *started_at = started;
+            }
         }
     }
 }

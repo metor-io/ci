@@ -397,6 +397,8 @@ async fn reaped_job_kills_local_tasks() {
     h.until(|h| h.spawned() == ["a"]).await;
     let mut reaped = h.cp.get(id);
     reaped.spec.state = JobState::Failed {
+        runner_id: None,
+        started_at: None,
         reason: JobFailure::RunnerLost,
         finished_at: Default::default(),
     };

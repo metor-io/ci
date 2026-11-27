@@ -52,6 +52,7 @@ async fn info_and_auth_header() {
             runner_id: Some(RunnerId(3)),
             job_scope: None,
         },
+        token_expires_at: Some("2026-11-28T00:00:00Z".parse().unwrap()),
     };
     Mock::given(method("GET"))
         .and(path("/api/v1/info"))
@@ -348,6 +349,8 @@ async fn retry_on_conflict_uses_details_current() {
         .retry_on_conflict(JobId(42), |j| {
             calls.fetch_add(1, Ordering::Relaxed);
             j.spec.state = JobState::Cancelled {
+                runner_id: None,
+                started_at: None,
                 finished_at: Default::default(),
             };
             Ok(Mutate::Write)

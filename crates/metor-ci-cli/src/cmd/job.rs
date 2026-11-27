@@ -55,9 +55,9 @@ async fn runner_name(client: &Client, id: RunnerId) -> Option<String> {
     client.runners().get(Ref::Id(id)).await.ok().map(|r| r.name)
 }
 
-/// The name of the job's owning runner, keyed by id, for pretty views.
+/// The name of the runner that owns or ran the job, keyed by id, for pretty views.
 async fn owner_names(client: &Client, job: &Object<Job>) -> HashMap<RunnerId, String> {
-    let Some(r) = job.spec.state.owner() else {
+    let Some(r) = job.spec.state.ran_by() else {
         return HashMap::new();
     };
     runner_name(client, r)
@@ -68,6 +68,10 @@ async fn owner_names(client: &Client, job: &Object<Job>) -> HashMap<RunnerId, St
 
 async fn list(ctx: &Ctx, a: JobListArgs) -> Result<u8> {
     let client = ctx.client()?;
+    let ran_by = match &a.ran_by {
+        Some(r) => Some(runner_id(&client, r).await?),
+        None => None,
+    };
     let runner_id = match &a.runner {
         Some(r) => Some(runner_id(&client, r).await?),
         None => None,
@@ -75,7 +79,10 @@ async fn list(ctx: &Ctx, a: JobListArgs) -> Result<u8> {
     let filter = JobFilter {
         state: states(&a.state),
         parent: a.parent,
+        root: a.root,
+        depends_on: a.depends_on,
         runner_id,
+        ran_by,
         name: a.name,
     };
     let sp = ctx.p.spinner("listing jobs");

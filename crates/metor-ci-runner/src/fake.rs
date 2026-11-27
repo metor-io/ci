@@ -262,6 +262,7 @@ impl FakeCp {
         self.user(id, |j| {
             let runner_id = j.state.owner().unwrap();
             j.state = JobState::Cancelling {
+                started_at: None,
                 runner_id,
                 requested_at: Default::default(),
             };
@@ -314,6 +315,7 @@ impl ControlPlane for FakeCp {
             event_retention_hours: 24,
             now: Utc::now(),
             caller: CallerInfo::Admin,
+            token_expires_at: None,
         })
     }
 

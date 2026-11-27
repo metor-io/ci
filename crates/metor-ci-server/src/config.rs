@@ -7,6 +7,7 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use crate::error::ServerError;
+pub use crate::http::WebAssets;
 
 /// The `[server]` config block. Every field but the first three has a default.
 #[derive(Clone, Debug, Deserialize)]
@@ -42,6 +43,10 @@ pub struct ServerConfig {
     /// Whether `serve` migrates the database before listening.
     #[serde(default = "defaults::run_migrations")]
     pub run_migrations: bool,
+    /// Where the GUI's files come from. Not a config key: always the embedded bundle, except in
+    /// tests.
+    #[serde(skip)]
+    pub web: WebAssets,
 }
 
 mod defaults {
@@ -98,6 +103,7 @@ impl ServerConfig {
             max_log_chunk_bytes: defaults::max_log_chunk_bytes(),
             max_body_bytes: defaults::max_body_bytes(),
             run_migrations: defaults::run_migrations(),
+            web: WebAssets::default(),
         }
     }
 

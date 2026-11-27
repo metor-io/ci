@@ -416,6 +416,22 @@ every watch. **D50 accepts this stall.** It is reported as `watch: "stalled"` in
 and as a WARN naming the blocking backend. The README documents
 `ALTER ROLE … SET idle_in_transaction_session_timeout = '60s'`. The horizon is never forced.
 
+> **Implementation note (plan 07, D79): deletes under fixed criteria.** `parent`, `root`,
+> `depends_on` and `name` concern fields that never change after creation, so the new payload
+> alone decides them. A delete event carries only `prev_state`, so `matches` passes those
+> criteria for deletes, and before plan 07 every filtered watch received every delete. Now a
+> watcher whose filter has fixed criteria keeps `known`, a set of object ids known to pass them:
+> - **Seed:** at subscribe time, the ids of the objects matching the whole filter now (the list
+>   query, `model::list::job_query`).
+> - **Growth:** every create or update the watcher delivers adds its id.
+> - **Deletes:** a delete is delivered if its id is in `known` (and is removed from it). An
+>   unknown id, such as an object deleted between `since` and subscribing, is judged by its
+>   last stored payload in `events`. If that was pruned as well, the delete is delivered: a delete
+>   of an unknown id is harmless to a client, while a missed one leaves a ghost.
+>
+> The set is bounded by the subscription's matches. Watches without fixed criteria (state and
+> runner filters only, or a single id) keep no set and behave as before.
+
 ### 7.5 WebSocket handler (axum 0.8)
 
 ```rust

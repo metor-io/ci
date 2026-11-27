@@ -79,26 +79,46 @@ fn every_state_variant_golden() {
         ),
         (
             JobState::Cancelling {
+                started_at: None,
                 runner_id: RunnerId(1),
                 requested_at: at,
             },
-            json!({"state": "cancelling", "runner_id": 1, "requested_at": "2026-01-01T00:00:00Z"}),
+            json!({"state": "cancelling", "runner_id": 1, "started_at": null,
+                   "requested_at": "2026-01-01T00:00:00Z"}),
         ),
         (
             JobState::Failed {
+                runner_id: Some(RunnerId(1)),
+                started_at: Some(at),
                 reason: JobFailure::RunnerLost,
                 finished_at: at,
             },
-            json!({"state": "failed", "reason": {"kind": "runner_lost"}, "finished_at": "2026-01-01T00:00:00Z"}),
+            json!({"state": "failed", "reason": {"kind": "runner_lost"}, "runner_id": 1,
+                   "started_at": "2026-01-01T00:00:00Z", "finished_at": "2026-01-01T00:00:00Z"}),
         ),
         (
-            JobState::Skipped { finished_at: at },
-            json!({"state": "skipped", "finished_at": "2026-01-01T00:00:00Z"}),
+            JobState::Skipped {
+                runner_id: None,
+                started_at: None,
+                finished_at: at,
+            },
+            json!({"state": "skipped", "runner_id": null, "started_at": null,
+                   "finished_at": "2026-01-01T00:00:00Z"}),
         ),
     ];
     for (state, want) in cases {
         assert_eq!(serde_json::to_value(&state).unwrap(), want);
     }
+    // Rows written before D78 have no run history.
+    let old_row = json!({"state": "succeeded", "finished_at": "2026-01-01T00:00:00Z"});
+    assert_eq!(
+        serde_json::from_value::<JobState>(old_row).unwrap(),
+        JobState::Succeeded {
+            runner_id: None,
+            started_at: None,
+            finished_at: at,
+        }
+    );
     let failed = TaskState::Failed {
         started_at: None,
         reason: TaskFailure::RunnerError {

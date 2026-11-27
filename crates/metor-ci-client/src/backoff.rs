@@ -45,12 +45,11 @@ impl Backoff {
             .saturating_mul(1 << self.attempt.min(20))
             .min(self.cap);
         self.attempt = self.attempt.saturating_add(1);
-        let ms = u64::try_from(ceil.as_millis()).unwrap_or(u64::MAX);
-        Duration::from_millis(rand::random_range(0..=ms))
+        crate::time::jitter(ceil)
     }
 
     /// Sleeps for [`next_delay`](Self::next_delay).
     pub async fn sleep(&mut self) {
-        tokio::time::sleep(self.next_delay()).await;
+        crate::time::sleep(self.next_delay()).await;
     }
 }

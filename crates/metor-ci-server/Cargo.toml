@@ -28,6 +28,11 @@ tokio-util.workspace = true
 tower.workspace = true
 tower-http.workspace = true
 tracing.workspace = true
+rust-embed = { version = "8.14", optional = true, features = ["interpolate-folder-path", "debug-embed"] }
+
+[features]
+# Embeds the web GUI bundle (`just web` writes it to `dist/`; override with $METOR_CI_WEB_DIST).
+web = ["dep:rust-embed"]
 
 [dev-dependencies]
 sqlx = { workspace = true, features = ["migrate"] }
@@ -38,3 +43,4 @@ metor-ci-types = { workspace = true, features = ["fixtures"] }
 metor-ci-client = { path = "../metor-ci-client" }
 reqwest.workspace = true
 tokio-tungstenite.workspace = true
+tracing-subscriber.workspace = true

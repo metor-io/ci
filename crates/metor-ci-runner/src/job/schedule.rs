@@ -180,6 +180,7 @@ mod tests {
     fn ready_empty_when_cancelling() {
         let mut j = diamond();
         j.state = JobState::Cancelling {
+            started_at: None,
             runner_id: RunnerId(1),
             requested_at: Default::default(),
         };

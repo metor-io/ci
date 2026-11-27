@@ -215,6 +215,8 @@ async fn db_lock_order_stress_random_dag(pool: PgPool) {
                     End::Cancel => {
                         update_job(&db, Actor::User, &j, |s| {
                             s.state = JobState::Cancelled {
+                                runner_id: None,
+                                started_at: None,
                                 finished_at: Default::default(),
                             }
                         })

@@ -69,6 +69,7 @@ fn running(r: RunnerId) -> JobState {
 
 fn cancelling(r: RunnerId) -> JobState {
     JobState::Cancelling {
+        started_at: None,
         runner_id: r,
         requested_at: earlier(),
     }
@@ -434,6 +435,8 @@ fn claim_and_start_tasks_same_put() {
 fn abandon() {
     let old = with_state(two_tasks(), running(R));
     let lost = JobState::Failed {
+        runner_id: None,
+        started_at: None,
         reason: JobFailure::RunnerLost,
         finished_at: earlier(),
     };
@@ -456,6 +459,8 @@ fn abandon_with_task_changes_rejected() {
     let old = with_state(spec, running(R));
     let r = put(&old, Actor::Runner(R), |j| {
         j.state = JobState::Failed {
+            runner_id: None,
+            started_at: None,
             reason: JobFailure::RunnerLost,
             finished_at: earlier(),
         };
@@ -470,12 +475,16 @@ fn cancel_unclaimed_with_cancelled() {
         let old = with_state(two_tasks(), state);
         assert_eq!(
             put(&old, Actor::User, |j| j.state = JobState::Cancelled {
+                runner_id: None,
+                started_at: None,
                 finished_at: earlier()
             }),
             Ok(JobUpdate::Change)
         );
         let r = put(&old, Actor::Runner(R), |j| {
             j.state = JobState::Cancelled {
+                runner_id: None,
+                started_at: None,
                 finished_at: earlier(),
             }
         });
@@ -508,6 +517,8 @@ fn wrong_cancel_form_both_directions() {
     let run = with_state(two_tasks(), running(R));
     assert_eq!(
         code(put(&run, Actor::User, |j| j.state = JobState::Cancelled {
+            runner_id: None,
+            started_at: None,
             finished_at: earlier()
         })),
         Code::WrongCancelForm
@@ -536,6 +547,8 @@ fn server_only_transitions_rejected_for_clients() {
     );
     let run = with_state(two_tasks(), running(R));
     let ok = JobState::Succeeded {
+        runner_id: None,
+        started_at: None,
         finished_at: earlier(),
     };
     assert_eq!(
@@ -568,6 +581,8 @@ fn illegal_and_immutable_state_changes() {
     let done_job = with_state(
         two_tasks(),
         JobState::Succeeded {
+            runner_id: None,
+            started_at: None,
             finished_at: earlier(),
         },
     );
@@ -589,6 +604,8 @@ fn job_token_cancel_scope() {
     let child = obj(child);
     let cancel = |j: &mut Job| {
         j.state = JobState::Cancelled {
+            runner_id: None,
+            started_at: None,
             finished_at: earlier(),
         }
     };
@@ -833,6 +850,8 @@ fn job_delete_rules() {
     let done_job = with_state(
         two_tasks(),
         JobState::Succeeded {
+            runner_id: None,
+            started_at: None,
             finished_at: earlier(),
         },
     );
@@ -871,6 +890,7 @@ fn client_timestamps_overwritten() {
     let mut new = old.spec.clone();
     let bogus: DateTime<Utc> = "2000-01-01T00:00:00Z".parse().unwrap();
     new.state = JobState::Cancelling {
+        started_at: None,
         runner_id: R,
         requested_at: bogus,
     };
@@ -879,11 +899,82 @@ fn client_timestamps_overwritten() {
     assert_eq!(
         new.state,
         JobState::Cancelling {
+            started_at: Some(earlier()),
             runner_id: R,
             requested_at: now()
         }
     );
     assert_eq!(new.tasks[0].state, TaskState::Running { started_at: now() });
+}
+
+#[test]
+fn finished_job_keeps_run_history() {
+    // A client's run history is ignored: the server copies it from the old state (D78).
+    let bogus = JobState::Cancelled {
+        runner_id: Some(OTHER),
+        started_at: Some(now()),
+        finished_at: now(),
+    };
+    for (old, ran_by, started) in [
+        (running(R), Some(R), Some(earlier())),
+        (claimed(R), Some(R), None),
+        (JobState::Pending, None, None),
+    ] {
+        let old = with_state(two_tasks(), old);
+        let mut new = old.spec.clone();
+        new.state = bogus.clone();
+        stamp_job_update(&old.spec, &mut new, now());
+        assert_eq!(new.state.ran_by(), ran_by, "from {:?}", old.spec.state);
+        assert_eq!(new.state.started_at(), started, "from {:?}", old.spec.state);
+    }
+
+    let mut cancelling = with_state(two_tasks(), running(R));
+    let mut new = cancelling.spec.clone();
+    new.state = JobState::Cancelling {
+        runner_id: R,
+        started_at: None,
+        requested_at: now(),
+    };
+    stamp_job_update(&cancelling.spec, &mut new, now());
+    assert_eq!(new.state.started_at(), Some(earlier()));
+    cancelling.spec.state = new.state;
+    // An unchanged state with a different client history is a no-op.
+    let mut same = cancelling.spec.clone();
+    same.state.inherit_run(&JobState::Pending);
+    stamp_job_update(&cancelling.spec, &mut same, now());
+    assert_eq!(same.state, cancelling.spec.state);
+}
+
+#[test]
+fn derived_results_keep_run_history() {
+    let mut j = two_tasks().with(JobState::Cancelling {
+        runner_id: R,
+        started_at: Some(earlier()),
+        requested_at: earlier(),
+    });
+    for t in &mut j.tasks {
+        t.state = TaskState::Cancelled {
+            started_at: None,
+            finished_at: now(),
+        };
+    }
+    let result = j.derive_result(now()).unwrap();
+    assert_eq!(
+        result,
+        JobState::Cancelled {
+            runner_id: Some(R),
+            started_at: Some(earlier()),
+            finished_at: now(),
+        }
+    );
+
+    let mut lost = two_tasks().with(claimed(R));
+    assert!(lost.finalize_lost(now()));
+    assert_eq!(lost.state.ran_by(), Some(R));
+    assert_eq!(lost.state.started_at(), None);
+    let mut lost = two_tasks().with(running(R));
+    assert!(lost.finalize_lost(now()));
+    assert_eq!(lost.state.started_at(), Some(earlier()));
 }
 
 // ---------- derive ----------
@@ -892,6 +983,8 @@ fn client_timestamps_overwritten() {
 fn readiness_skip_beats_blocked() {
     let waiting = with_state(two_tasks(), running(R)).spec;
     let poisoned = job(vec![]).with(JobState::Cancelled {
+        runner_id: None,
+        started_at: None,
         finished_at: earlier(),
     });
     assert_eq!(Readiness::of([&waiting, &poisoned]), Readiness::Skip);
@@ -902,6 +995,8 @@ fn readiness_skip_beats_blocked() {
 #[test]
 fn readiness_allow_failure_dep() {
     let mut dep = job(vec![]).with(JobState::Failed {
+        runner_id: None,
+        started_at: None,
         reason: JobFailure::TaskFailed,
         finished_at: earlier(),
     });
@@ -917,7 +1012,14 @@ fn apply_readiness_transitions() {
     assert_eq!(j.state, JobState::Pending);
     assert!(!j.apply_readiness(Readiness::Ready, now()));
     assert!(j.apply_readiness(Readiness::Skip, now()));
-    assert_eq!(j.state, JobState::Skipped { finished_at: now() });
+    assert_eq!(
+        j.state,
+        JobState::Skipped {
+            runner_id: None,
+            started_at: None,
+            finished_at: now()
+        }
+    );
     assert!(j.tasks.iter().all(|t| t.state
         == TaskState::Skipped {
             started_at: None,
@@ -1010,6 +1112,8 @@ fn result_failed_beats_cancelled() {
 #[test]
 fn reconcile_abandon_finalizes() {
     let mut j = two_tasks().with(JobState::Failed {
+        runner_id: None,
+        started_at: None,
         reason: JobFailure::RunnerLost,
         finished_at: now(),
     });
@@ -1055,7 +1159,11 @@ fn reconcile_setup_failure_cascades() {
 
 #[test]
 fn reconcile_cancel_unclaimed() {
-    let mut j = two_tasks().with(JobState::Cancelled { finished_at: now() });
+    let mut j = two_tasks().with(JobState::Cancelled {
+        runner_id: None,
+        started_at: None,
+        finished_at: now(),
+    });
     assert!(j.reconcile(now()).became_terminal);
     assert!(
         j.tasks
@@ -1067,6 +1175,8 @@ fn reconcile_cancel_unclaimed() {
 #[test]
 fn finalize_lost_ignores_terminal() {
     let mut j = two_tasks().with(JobState::Succeeded {
+        runner_id: None,
+        started_at: None,
         finished_at: earlier(),
     });
     assert!(!j.finalize_lost(now()));

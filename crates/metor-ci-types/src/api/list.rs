@@ -70,9 +70,18 @@ pub struct JobFilter {
     pub state: Option<Vec<JobStateKind>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<JobId>,
-    /// The owning runner.
+    /// `true` for jobs without a parent, `false` for child jobs (D79).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<bool>,
+    /// Jobs that list this one in their `depends_on` (D79).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depends_on: Option<JobId>,
+    /// The runner that owns the job now: it is claimed, running or cancelling.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner_id: Option<RunnerId>,
+    /// The runner that owns or last owned the job, in any state (D78).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ran_by: Option<RunnerId>,
     /// Exact match.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,

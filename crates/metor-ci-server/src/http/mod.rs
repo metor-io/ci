@@ -5,16 +5,21 @@ mod info;
 mod logs;
 mod objects;
 mod watch;
+mod web;
 
 use axum::Router;
+use axum::http::Uri;
+use axum::http::header::{AUTHORIZATION, SEC_WEBSOCKET_PROTOCOL};
 use axum::routing::get;
 use metor_ci_types::api::Ref;
 use metor_ci_types::api::routes::{LOGS, LOGS_WATCH, PREFIX};
 use metor_ci_types::{Job, JobId};
 use tower_http::limit::RequestBodyLimitLayer;
+use tower_http::sensitive_headers::SetSensitiveRequestHeadersLayer;
 use tower_http::trace::TraceLayer;
 
 pub use extract::{ApiJson, ApiQuery};
+pub use web::WebAssets;
 
 use crate::AppState;
 use crate::error::{Result, ServerError};
@@ -45,14 +50,26 @@ pub fn router(state: AppState) -> Router {
             get(objects::get_runner)
                 .put(objects::put_runner)
                 .delete(objects::delete_runner),
-        );
+        )
+        .fallback(api_not_found);
     let body_limit = state.cfg.max_body_bytes;
     Router::new()
         .route("/healthz", get(info::healthz))
         .nest(PREFIX, api)
+        .fallback(web::serve)
         .layer(RequestBodyLimitLayer::new(body_limit))
         .layer(TraceLayer::new_for_http())
+        // Both carry tokens (D67); sensitive values print as `Sensitive` in any trace.
+        .layer(SetSensitiveRequestHeadersLayer::new([
+            AUTHORIZATION,
+            SEC_WEBSOCKET_PROTOCOL,
+        ]))
         .with_state(state)
+}
+
+/// Unknown routes under the API prefix: a coded `not_found`, never the GUI.
+async fn api_not_found(uri: Uri) -> ServerError {
+    ServerError::not_found(format!("route {}", uri.path()))
 }
 
 /// The job id in a path segment. Jobs have no names, so anything but digits is a 404.
