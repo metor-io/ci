@@ -83,9 +83,9 @@ impl ServerError {
         )
     }
 
-    /// A unique-constraint violation (`23505`).
+    /// A unique-constraint violation (`23505`), whether it came through SeaORM or raw sqlx.
     pub fn is_unique_violation(&self) -> bool {
-        matches!(self, Self::Db(_)) && self.sqlstate().as_deref() == Some("23505")
+        self.sqlstate().as_deref() == Some("23505")
     }
 
     /// The SQLSTATE of a database error, if any.
@@ -155,5 +155,68 @@ impl IntoResponse for ServerError {
             tracing::error!(error = ?self, "request failed");
         }
         (status, Json(body)).into_response()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::borrow::Cow;
+    use std::error::Error as StdError;
+
+    use sea_orm::RuntimeErr;
+    use sqlx::error::{DatabaseError, ErrorKind};
+
+    use super::*;
+
+    /// A database error with a chosen SQLSTATE.
+    #[derive(Debug)]
+    struct FakeDbError(&'static str);
+
+    impl std::fmt::Display for FakeDbError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "sqlstate {}", self.0)
+        }
+    }
+
+    impl StdError for FakeDbError {}
+
+    impl DatabaseError for FakeDbError {
+        fn message(&self) -> &str {
+            "fake"
+        }
+        fn code(&self) -> Option<Cow<'_, str>> {
+            Some(self.0.into())
+        }
+        fn as_error(&self) -> &(dyn StdError + Send + Sync + 'static) {
+            self
+        }
+        fn as_error_mut(&mut self) -> &mut (dyn StdError + Send + Sync + 'static) {
+            self
+        }
+        fn into_error(self: Box<Self>) -> Box<dyn StdError + Send + Sync + 'static> {
+            self
+        }
+        fn kind(&self) -> ErrorKind {
+            ErrorKind::Other
+        }
+    }
+
+    fn sqlx_err(state: &'static str) -> sqlx::Error {
+        sqlx::Error::Database(Box::new(FakeDbError(state)))
+    }
+
+    #[test]
+    fn unique_violation_from_sea_orm_and_sqlx() {
+        let via_sea_orm =
+            ServerError::Db(DbErr::Exec(RuntimeErr::SqlxError(sqlx_err("23505").into())));
+        let via_sqlx = ServerError::Sqlx(sqlx_err("23505"));
+        for e in [&via_sea_orm, &via_sqlx] {
+            assert!(e.is_unique_violation(), "{e:?}");
+            assert_eq!(e.code(), Code::AlreadyExists);
+        }
+        let deadlock = ServerError::Sqlx(sqlx_err("40P01"));
+        assert!(!deadlock.is_unique_violation());
+        assert!(deadlock.is_retryable());
+        assert!(!ServerError::Config("x".into()).is_unique_violation());
     }
 }
