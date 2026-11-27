@@ -46,10 +46,6 @@ impl Shutdown {
         self.drain.cancel();
         self.abort.cancel();
     }
-
-    pub fn is_draining(&self) -> bool {
-        self.drain.is_cancelled()
-    }
 }
 
 /// How [`Runner::run`] ended.
