@@ -73,9 +73,13 @@ impl LogsApi {
                         continue;
                     }
                 };
+                let mut heard = false;
                 let reason = loop {
                     let text = match ws::read(&mut socket).await {
-                        Read::Text(t) => t,
+                        Read::Text(t) => {
+                            heard = true;
+                            t
+                        }
                         Read::Lost(reason) => break reason,
                     };
                     match serde_json::from_str::<LogFrame>(&text) {
@@ -103,6 +107,10 @@ impl LogsApi {
                         }
                     }
                 };
+                if !heard && let Some(e) = ws::rejected(&client).await {
+                    yield Err(e);
+                    return;
+                }
                 tracing::warn!(%reason, ?last, "log tail disconnected; reconnecting");
                 backoff.sleep().await;
             }
