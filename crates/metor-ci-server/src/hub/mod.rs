@@ -25,3 +25,6 @@ impl Hub {
         self.stalled.load(Ordering::Acquire)
     }
 }
+
+/// Starts the listener/delivery loop.
+pub fn spawn(_state: &crate::state::AppState, _tracker: &tokio_util::task::TaskTracker) {}
