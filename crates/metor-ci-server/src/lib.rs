@@ -1,9 +1,130 @@
 //! The metor-ci API server.
 
+pub mod auth;
 pub mod config;
 pub mod db;
 pub mod error;
+pub mod http;
+pub mod hub;
 pub mod model;
+pub mod state;
+pub mod tasks;
+pub mod testing;
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use metor_ci_auth::PublicKey;
+use sea_orm::{DatabaseConnection, SqlxPostgresConnector};
+use sea_orm_migration::MigratorTrait;
+use sqlx::postgres::PgPoolOptions;
+use tokio::net::TcpListener;
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 
 pub use config::ServerConfig;
 pub use error::ServerError;
+pub use http::router;
+pub use state::AppState;
+
+/// `metor-ci serve` flags; they override the `[server]` block.
+#[derive(clap::Args, Clone, Debug, Default)]
+pub struct ServeArgs {
+    /// Address to listen on.
+    #[arg(long)]
+    pub listen: Option<SocketAddr>,
+}
+
+/// Runs the server until SIGINT/SIGTERM.
+pub async fn serve(args: ServeArgs, mut cfg: ServerConfig) -> miette::Result<()> {
+    if let Some(listen) = args.listen {
+        cfg.listen = listen;
+    }
+    let shutdown = CancellationToken::new();
+    let signal = shutdown.clone();
+    tokio::spawn(async move {
+        wait_for_signal().await;
+        tracing::info!("shutting down");
+        signal.cancel();
+    });
+    run(cfg, shutdown).await.map_err(miette::Report::new)
+}
+
+async fn wait_for_signal() {
+    let ctrl_c = tokio::signal::ctrl_c();
+    #[cfg(unix)]
+    {
+        let mut term =
+            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+                Ok(s) => s,
+                Err(_) => return std::future::pending().await,
+            };
+        tokio::select! { _ = ctrl_c => {}, _ = term.recv() => {} }
+    }
+    #[cfg(not(unix))]
+    let _ = ctrl_c.await;
+}
+
+/// Connects, migrates, and serves until `shutdown` is cancelled.
+pub async fn run(cfg: ServerConfig, shutdown: CancellationToken) -> Result<(), ServerError> {
+    let cfg = cfg.finalize()?;
+    let root = metor_ci_auth::load_public_key(&cfg.root_public_key_path)?;
+    let pool = PgPoolOptions::new()
+        .max_connections(cfg.db_max_connections)
+        .connect(&cfg.database_url)
+        .await?;
+    let db = SqlxPostgresConnector::from_sqlx_postgres_pool(pool);
+    if cfg.run_migrations {
+        db::Migrator::up(&db, None)
+            .await
+            .map_err(ServerError::Migration)?;
+    }
+    let listener = TcpListener::bind(cfg.listen)
+        .await
+        .map_err(|source| ServerError::Bind {
+            addr: cfg.listen,
+            source,
+        })?;
+    serve_on(listener, cfg, root, db, shutdown).await
+}
+
+/// Serves on an already-bound listener with an already-migrated database.
+pub async fn serve_on(
+    listener: TcpListener,
+    cfg: ServerConfig,
+    root: PublicKey,
+    db: DatabaseConnection,
+    shutdown: CancellationToken,
+) -> Result<(), ServerError> {
+    let state = AppState {
+        pool: db.get_postgres_connection_pool().clone(),
+        db,
+        root: Arc::new(root),
+        cfg: Arc::new(cfg),
+        hub: hub::Hub::default(),
+        shutdown: shutdown.clone(),
+    };
+    let tracker = TaskTracker::new();
+    tasks::spawn(&state, &tracker);
+    tracker.close();
+    tracing::info!(addr = ?listener.local_addr().ok(), "listening");
+    let app = router(state.clone());
+    let stop = shutdown.clone();
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async move { stop.cancelled().await })
+        .await
+        .map_err(|source| ServerError::Bind {
+            addr: state.cfg.listen,
+            source,
+        })?;
+    shutdown.cancel();
+    if tokio::time::timeout(Duration::from_secs(10), tracker.wait())
+        .await
+        .is_err()
+    {
+        tracing::warn!("background tasks did not stop within 10s");
+    }
+    state.pool.close().await;
+    Ok(())
+}

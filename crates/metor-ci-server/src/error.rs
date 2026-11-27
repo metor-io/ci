@@ -18,6 +18,8 @@ pub enum ServerError {
     Validation(#[from] ValidationError),
     #[error(transparent)]
     Convert(#[from] ConvertError),
+    #[error(transparent)]
+    Auth(#[from] metor_ci_auth::AuthError),
     /// A database error; classified by SQLSTATE.
     #[error("database error: {0}")]
     Db(#[from] DbErr),
@@ -50,6 +52,7 @@ impl ServerError {
             Self::Api(e) => e.code,
             Self::Validation(e) => e.code(),
             Self::Convert(e) => e.code(),
+            Self::Auth(e) => Coded::code(e),
             Self::Db(e) => db_code(sqlstate(e).as_deref()),
             Self::Sqlx(e) => db_code(sqlx_state(e).as_deref()),
             Self::Config(_) => Code::ConfigInvalid,
@@ -71,6 +74,26 @@ impl ServerError {
     /// Unique-constraint violation (`23505`).
     pub fn is_unique_violation(&self) -> bool {
         matches!(self, Self::Db(e) if sqlstate(e).as_deref() == Some("23505"))
+    }
+
+    /// Fills `derived` on the `current` object of a `version_conflict` (D36), which is raised where
+    /// the derive inputs aren't available.
+    pub fn with_derived_current<T: metor_ci_types::Spec>(
+        self,
+        ctx: &metor_ci_types::DeriveCtx,
+    ) -> Self {
+        match self {
+            Self::Api(mut e) if e.code == Code::VersionConflict => {
+                if let Some(cur) = e.details.get("current").cloned()
+                    && let Ok(obj) = serde_json::from_value::<metor_ci_types::Object<T>>(cur)
+                    && let Ok(v) = serde_json::to_value(obj.with_derived(ctx))
+                {
+                    e.details["current"] = v;
+                }
+                Self::Api(e)
+            }
+            other => other,
+        }
     }
 
     fn to_api(&self) -> ApiError {
