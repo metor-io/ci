@@ -19,7 +19,8 @@ use crate::error::Result;
 use crate::hub::{Out, Subscription, WatchFilter};
 use crate::model;
 
-const MAX_CLIENT_MESSAGE: usize = 64 << 10;
+/// The largest frame a client may send on a watch or tail socket.
+pub(super) const MAX_CLIENT_MESSAGE: usize = 64 << 10;
 const PING_EVERY: Duration = Duration::from_secs(30);
 const PONG_TIMEOUT: Duration = Duration::from_secs(90);
 

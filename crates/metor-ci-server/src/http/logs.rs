@@ -20,7 +20,7 @@ use sqlx::PgPool;
 use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant, sleep_until};
 
-use super::watch::pump;
+use super::watch::{MAX_CLIENT_MESSAGE, pump};
 use super::{ApiJson, ApiQuery, job_id};
 use crate::AppState;
 use crate::auth::{Authed, Target};
@@ -288,7 +288,7 @@ pub async fn tail(
     tokio::spawn(t.run(wake, job_events));
     let shutdown = s.shutdown.clone();
     Ok(ws
-        .max_message_size(64 << 10)
+        .max_message_size(MAX_CLIENT_MESSAGE)
         .on_upgrade(move |sock| pump(sock, rx, shutdown)))
 }
 
