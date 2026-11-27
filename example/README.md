@@ -68,25 +68,50 @@ metor-ci job cancel <id>
 
 Exit codes for `--wait` and `--follow`: `0` succeeded, `20` failed, `21` cancelled, `22` skipped.
 
-## GUI
+## 5. The web GUI
 
-The server can serve the web GUI from `/` (D66). Build the bundle, then the binary with the
-`web` feature, which embeds `dist/`:
+The server can embed the web GUI and serve it from `/`. It's a gpui app compiled to wasm, so it
+needs a browser with WebGPU or WebGL2 and a real GPU (headless browsers usually render nothing).
+
+**Before you start:** `metor-gpui` is a path dependency on a checkout of the metor repo at
+`../metor/metor-gpui-wt/libs/metor-gpui` (branch `metor-gpui`) until that branch lands upstream.
+Make sure that checkout exists, or the build fails to resolve the crate.
+
+Build it, inside `nix develop` (it provides the wasm32 target, `wasm-bindgen`, `wasm-opt` and
+`brotli`):
 
 ```sh
-just web                          # wasm bundle into dist/ (wasm-bindgen, wasm-opt, gzip/brotli)
-cargo build -p metor-ci --features web
-metor-ci serve                    # same config as above
+just build-web    # `just web` (wasm bundle into dist/), then `cargo build -p metor-ci --features web`
+```
+
+`just web` takes a few minutes on a cold build. The bundle is about 22 MB of wasm, served as
+4.8 MB with brotli.
+
+Then start the server as in step 3. It serves the GUI next to the API:
+
+```sh
+metor-ci serve
 ```
 
 Open <http://127.0.0.1:8420/> and paste a token: `cat example/keys/admin.token`, or mint a user
 token with `metor-ci auth mint --role user --private-key example/keys/root.key`. The token is kept
 in the browser's `localStorage`; Settings replaces or clears it. Every page has its own URL, such
-as `/jobs/42/tasks/build#L120`, so links can be shared.
+as `/jobs/42/tasks/build#L120`, so links can be shared. Run some jobs from step 4 to have
+something to look at.
 
 Keys: `g j` / `g r` / `g s` open jobs, runners and settings; `/` focuses the job filters or the
 open log's find; `j` / `k` move through jobs or tasks; `enter` opens; `esc` closes find, a side
 panel or a dialog.
+
+**Troubleshooting**
+
+- *A "web GUI is not built into this server" page:* the binary was built without the `web` feature. A plain
+  `cargo build` or `cargo test` rebuilds `target/debug/metor-ci` without it, so run
+  `just build-web` again before serving.
+- *Blank page:* open the browser console. A wgpu error means the browser has no usable WebGPU or
+  WebGL2 backend; try another browser or enable hardware acceleration.
+- *Changes to the GUI don't show up:* `index.html` is served `no-cache` and the wasm has a
+  content-hashed name, so a reload is enough once `just build-web` has run.
 
 ## Notes
 
