@@ -17,14 +17,25 @@ chrono.workspace = true
 thiserror.workspace = true
 miette.workspace = true
 tracing.workspace = true
-tokio = { workspace = true, features = ["time"] }
 reqwest.workspace = true
-tokio-tungstenite.workspace = true
-rustls.workspace = true
 futures-util.workspace = true
 async-stream.workspace = true
 url.workspace = true
+
+# The WebSocket transport, timers and randomness differ by target (D68). The native-only crates
+# stay out of wasm builds through these tables, not through cargo features.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+tokio = { workspace = true, features = ["time"] }
+tokio-tungstenite.workspace = true
+rustls.workspace = true
 rand.workspace = true
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+futures-channel = "0.3.34"
+js-sys = "0.3.107"
+wasm-bindgen = "0.2.130"
+wasm-bindgen-futures = "0.4.80"
+web-sys = { version = "0.3.107", features = ["CloseEvent", "MessageEvent", "WebSocket", "Window"] }
 
 [dev-dependencies]
 wiremock.workspace = true

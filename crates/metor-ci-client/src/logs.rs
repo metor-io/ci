@@ -53,10 +53,7 @@ impl LogsApi {
 
     /// Streams chunks with `seq > after`, then new ones as they arrive. Ends at `Eof` (the task
     /// finished); on disconnect it reconnects from the last seq it yielded.
-    pub fn tail(
-        &self,
-        after: Option<i32>,
-    ) -> impl Stream<Item = Result<LogChunk>> + Send + 'static {
+    pub fn tail(&self, after: Option<i32>) -> impl Stream<Item = Result<LogChunk>> + 'static {
         let client = self.client.clone();
         let path = routes::logs_watch_path(self.job, &self.task);
         async_stream::stream! {

@@ -29,4 +29,4 @@ gen-errors:
 
 check:
     cargo clippy --workspace --all-targets -- -D warnings
-    cargo check -p metor-ci-types --target wasm32-unknown-unknown
+    cargo check -p metor-ci-types -p metor-ci-client --target wasm32-unknown-unknown

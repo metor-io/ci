@@ -74,7 +74,7 @@ impl<R: Resource> Api<R> {
         &self,
         filter: R::Filter,
         order: Order,
-    ) -> impl Stream<Item = Result<ListResponse<Object<R>>>> + Send + 'static {
+    ) -> impl Stream<Item = Result<ListResponse<Object<R>>>> + 'static {
         let api = self.clone();
         async_stream::try_stream! {
             let mut page = PageParams { limit: Some(list::MAX_LIMIT), after: None, order: Some(order) };
@@ -95,7 +95,7 @@ impl<R: Resource> Api<R> {
         &self,
         filter: R::Filter,
         order: Order,
-    ) -> impl Stream<Item = Result<Object<R>>> + Send + 'static {
+    ) -> impl Stream<Item = Result<Object<R>>> + 'static {
         self.pages(filter, order).flat_map(|page| {
             let items: Vec<Result<Object<R>>> = match page {
                 Ok(p) => p.items.into_iter().map(Ok).collect(),
