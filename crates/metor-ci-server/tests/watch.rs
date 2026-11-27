@@ -729,3 +729,77 @@ async fn db_horizon_holds_back_open_insert_only_tx(pool: PgPool) {
         (Some(low), Some(high))
     );
 }
+
+async fn cancelled_job(db: &DatabaseConnection, parent: Option<JobId>) -> Object<Job> {
+    let mut req = create_job(&[("a", &[])], &[]);
+    req.parent = parent;
+    let job = model::job::create(
+        metor_ci_server::db::Tx::begin(db).await.unwrap(),
+        &Actor::Admin,
+        req,
+    )
+    .await
+    .unwrap();
+    update_job(db, Actor::Admin, &job, |j| {
+        j.state = JobState::Cancelled {
+            runner_id: None,
+            started_at: None,
+            finished_at: Default::default(),
+        }
+    })
+    .await
+    .unwrap()
+}
+
+async fn delete_job(db: &DatabaseConnection, id: JobId) {
+    with_retry(db, |tx| model::job::delete(tx, id, None))
+        .await
+        .unwrap();
+}
+
+/// Waits until every event up to `seq` is final, so a `since` of `seq` replays nothing earlier.
+async fn wait_head(hub: &Hub, seq: i64) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while hub.head() < seq {
+        assert!(Instant::now() < deadline, "head stuck below {seq}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// A watch with fixed criteria delivers deletes only for objects that passed them (plan 03
+/// §7.4): ones matching at subscribe time, ones it delivered since, and ones deleted during the
+/// backfill window, judged by their last stored payload.
+#[sqlx::test(migrations = false)]
+async fn db_filtered_watch_deletes_only_matches(pool: PgPool) {
+    let (hub, _stop) = bare_hub(pool.clone(), |_| {}).await;
+    let db = common::db(pool).await;
+    let parent = new_job(&db, &[]).await.id;
+    let old_child = cancelled_job(&db, Some(parent)).await;
+    let gap_child = cancelled_job(&db, Some(parent)).await;
+    let unrelated = cancelled_job(&db, None).await;
+    wait_head(&hub, unrelated.version).await;
+    let since = hub.head();
+    delete_job(&db, gap_child.id).await;
+
+    let filter = metor_ci_types::api::JobFilter {
+        parent: Some(parent),
+        ..Default::default()
+    };
+    let mut sub = hub
+        .subscribe(WatchFilter::jobs(&filter), Some(since))
+        .await
+        .unwrap();
+    let new_child = cancelled_job(&db, Some(parent)).await;
+    delete_job(&db, old_child.id).await;
+    delete_job(&db, unrelated.id).await;
+    delete_job(&db, new_child.id).await;
+
+    let mut deleted = Vec::new();
+    while deleted.last() != Some(&new_child.id.0) {
+        let frame = recv_json(&mut sub).await.unwrap();
+        if frame["type"] == "event" && frame["event"]["op"] == "delete" {
+            deleted.push(frame["event"]["id"].as_i64().unwrap());
+        }
+    }
+    assert_eq!(deleted, [gap_child.id.0, old_child.id.0, new_child.id.0]);
+}

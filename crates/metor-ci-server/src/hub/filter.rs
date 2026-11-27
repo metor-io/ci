@@ -1,24 +1,29 @@
-//! Watch filters (plan 03 §7.4, D26).
+//! Watch filters (plan 03 §7.4, D26, D79).
 
 use metor_ci_types::api::{JobFilter, RunnerFilter};
-use metor_ci_types::{Job, JobStateKind, ObjectType, Runner, Spec};
+use metor_ci_types::{Job, ObjectType, Runner, Spec};
+use sea_orm::{ColumnTrait, QueryFilter, Select};
 use serde_json::Value;
 
-use crate::db::entities::events;
+use crate::db::entities::{events, objects};
+use crate::model::list;
 
-/// What a watch delivers. Updates and deletes match if either the new payload or `prev_state`
-/// matches, so watchers see objects leave the filter.
+/// What a watch delivers.
+///
+/// The criteria fall into two groups. State criteria (`state`, `runner_id`, `ran_by`) pass if
+/// either the new state or `prev_state` matches, so watchers see objects leave the filter (D26).
+/// Fixed criteria (`parent`, `root`, `depends_on`, `name`) concern fields that never change after
+/// creation, so the new payload alone decides them. A delete has no payload; see
+/// [`WatchFilter::has_fixed`].
 #[derive(Clone, Debug)]
 pub struct WatchFilter {
     pub ty: ObjectType,
     pub id: Option<i64>,
-    pub states: Option<Vec<JobStateKind>>,
-    pub parent: Option<i64>,
-    /// The current owner: matches claimed, running and cancelling jobs only.
-    pub runner_id: Option<i64>,
-    /// The current or last owner, in any state (D78).
-    pub ran_by: Option<i64>,
-    pub name: Option<String>,
+    /// Job criteria. Empty unless `ty` is [`ObjectType::Job`].
+    pub jobs: JobFilter,
+    /// Runner criteria. Empty unless `ty` is [`ObjectType::Runner`]; `online` is never set,
+    /// since it can't be watched.
+    pub runners: RunnerFilter,
 }
 
 impl WatchFilter {
@@ -27,22 +32,15 @@ impl WatchFilter {
         Self {
             ty: T::TYPE,
             id,
-            states: None,
-            parent: None,
-            runner_id: None,
-            ran_by: None,
-            name: None,
+            jobs: JobFilter::default(),
+            runners: RunnerFilter::default(),
         }
     }
 
     /// Job events matching `f`.
     pub fn jobs(f: &JobFilter) -> Self {
         Self {
-            states: f.state.clone(),
-            parent: f.parent.map(|p| p.0),
-            runner_id: f.runner_id.map(|r| r.0),
-            ran_by: f.ran_by.map(|r| r.0),
-            name: f.name.clone(),
+            jobs: f.clone(),
             ..Self::all::<Job>(None)
         }
     }
@@ -50,74 +48,108 @@ impl WatchFilter {
     /// Runner events matching `f`.
     pub fn runners(f: &RunnerFilter) -> Self {
         Self {
-            name: f.name.clone(),
+            runners: RunnerFilter {
+                name: f.name.clone(),
+                online: None,
+            },
             ..Self::all::<Runner>(None)
         }
     }
 
-    /// Whether a watch with this filter delivers `e`.
+    /// Whether the filter has fixed criteria.
+    ///
+    /// A delete event carries only `prev_state`, so [`matches`](Self::matches) can't judge fixed
+    /// criteria for it and passes them. The watcher then decides from the objects it knows
+    /// match.
+    pub fn has_fixed(&self) -> bool {
+        match self.ty {
+            ObjectType::Job => {
+                let f = &self.jobs;
+                f.parent.is_some() || f.root.is_some() || f.depends_on.is_some() || f.name.is_some()
+            }
+            ObjectType::Runner => self.runners.name.is_some(),
+            _ => false,
+        }
+    }
+
+    /// The objects that match the filter now.
+    pub fn query(&self) -> Select<objects::Entity> {
+        let q = match self.ty {
+            ObjectType::Runner => list::runner_query(&self.runners, 0),
+            _ => list::job_query(&self.jobs),
+        };
+        match self.id {
+            Some(id) => q.filter(objects::Column::Id.eq(id)),
+            None => q,
+        }
+    }
+
+    /// Whether a watch with this filter delivers `e`, judging fixed criteria as passed for
+    /// deletes.
     pub fn matches(&self, e: &events::Model) -> bool {
         if ObjectType::from(e.object_type) != self.ty || self.id.is_some_and(|id| id != e.object_id)
         {
             return false;
         }
-        let new = e
-            .payload
-            .as_ref()
-            .is_some_and(|p| self.side(p.get("state"), Some(p)));
-        let old = e.op != "create"
-            && self.side(
-                e.prev_state.as_ref().and_then(|p| p.get("state")),
-                e.payload.as_ref(),
-            );
-        new || old
+        if let Some(p) = &e.payload
+            && !self.matches_fixed(p)
+        {
+            return false;
+        }
+        let new = e.payload.as_ref().and_then(|p| p.get("state"));
+        let old = e.prev_state.as_ref().and_then(|p| p.get("state"));
+        (e.payload.is_some() && self.matches_state(new))
+            || (e.op != "create" && self.matches_state(old))
     }
 
-    /// One side of the D26 check. `envelope` is `None` for deletes, whose name and parent are
-    /// unknown, so those filters pass.
-    fn side(&self, state: Option<&Value>, envelope: Option<&Value>) -> bool {
-        let field = |v: Option<&Value>, k: &str| v.and_then(|v| v.get(k)).cloned();
-        if let Some(states) = &self.states {
-            let kind = field(state, "state");
-            let ok = kind
-                .as_ref()
-                .and_then(Value::as_str)
-                .is_some_and(|k| states.iter().any(|s| s.as_str() == k));
-            if !ok {
-                return false;
+    /// Whether `object`, an event payload, passes the fixed criteria.
+    pub fn matches_fixed(&self, object: &Value) -> bool {
+        let name = || object.get("name").and_then(Value::as_str);
+        match self.ty {
+            ObjectType::Job => {
+                let f = &self.jobs;
+                let parent = object.get("parent").and_then(Value::as_i64);
+                let deps = object.get("depends_on").and_then(Value::as_array);
+                f.parent.is_none_or(|p| parent == Some(p.0))
+                    && f.root.is_none_or(|root| root == parent.is_none())
+                    && f.depends_on.is_none_or(|d| {
+                        deps.is_some_and(|ds| ds.iter().any(|x| x.as_i64() == Some(d.0)))
+                    })
+                    && f.name.as_deref().is_none_or(|n| name() == Some(n))
             }
+            ObjectType::Runner => self
+                .runners
+                .name
+                .as_deref()
+                .is_none_or(|n| name() == Some(n)),
+            _ => true,
         }
-        let runner = field(state, "runner_id").and_then(|v| v.as_i64());
-        if let Some(r) = self.runner_id {
-            let kind = field(state, "state");
-            let owned = matches!(
-                kind.as_ref().and_then(Value::as_str),
-                Some("claimed" | "running" | "cancelling")
-            );
-            if !owned || runner != Some(r) {
-                return false;
-            }
+    }
+
+    /// Whether one side of an event passes the state criteria. `state` is a serialized
+    /// `JobState`, or `None` for objects without one.
+    fn matches_state(&self, state: Option<&Value>) -> bool {
+        if self.ty != ObjectType::Job {
+            return true;
         }
-        if self.ran_by.is_some() && runner != self.ran_by {
-            return false;
-        }
-        if let (Some(p), Some(env)) = (self.parent, envelope)
-            && env.get("parent").and_then(Value::as_i64) != Some(p)
-        {
-            return false;
-        }
-        if let (Some(n), Some(env)) = (&self.name, envelope)
-            && env.get("name").and_then(Value::as_str) != Some(n.as_str())
-        {
-            return false;
-        }
-        true
+        let f = &self.jobs;
+        let kind = state.and_then(|s| s.get("state")).and_then(Value::as_str);
+        let runner = state
+            .and_then(|s| s.get("runner_id"))
+            .and_then(Value::as_i64);
+        let owned = matches!(kind, Some("claimed" | "running" | "cancelling"));
+        f.state
+            .as_ref()
+            .is_none_or(|ss| ss.iter().any(|s| Some(s.as_str()) == kind))
+            && f.runner_id.is_none_or(|r| owned && runner == Some(r.0))
+            && f.ran_by.is_none_or(|r| runner == Some(r.0))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use chrono::Utc;
+    use metor_ci_types::{JobId, JobStateKind, RunnerId};
     use serde_json::json;
 
     use super::*;
@@ -139,12 +171,16 @@ mod tests {
         json!({"state": "running", "runner_id": r})
     }
 
+    fn jobs(f: JobFilter) -> WatchFilter {
+        WatchFilter::jobs(&f)
+    }
+
     #[test]
     fn d26_old_or_new() {
-        let f = WatchFilter {
-            states: Some(vec![JobStateKind::Running]),
-            ..WatchFilter::all::<Job>(None)
-        };
+        let f = jobs(JobFilter {
+            state: Some(vec![JobStateKind::Running]),
+            ..Default::default()
+        });
         let leave = ev(
             "update",
             Some(json!({"name": "ci", "state": {"state": "succeeded"}})),
@@ -159,10 +195,10 @@ mod tests {
         assert!(!f.matches(&other));
         let del = ev("delete", None, Some(json!({"state": running(1)})));
         assert!(f.matches(&del));
-        let by_runner = WatchFilter {
-            runner_id: Some(2),
-            ..WatchFilter::all::<Job>(None)
-        };
+        let by_runner = jobs(JobFilter {
+            runner_id: Some(RunnerId(2)),
+            ..Default::default()
+        });
         assert!(!by_runner.matches(&leave));
         assert!(WatchFilter::all::<Job>(Some(7)).matches(&del));
         assert!(!WatchFilter::all::<Job>(Some(8)).matches(&del));
@@ -173,18 +209,72 @@ mod tests {
     fn owner_and_ran_by() {
         let finished = json!({"state": "succeeded", "runner_id": 1});
         let ev = |state: Value| ev("update", Some(json!({"state": state})), None);
-        let owner = WatchFilter {
-            runner_id: Some(1),
-            ..WatchFilter::all::<Job>(None)
-        };
-        let ran_by = WatchFilter {
-            ran_by: Some(1),
-            ..WatchFilter::all::<Job>(None)
-        };
+        let owner = jobs(JobFilter {
+            runner_id: Some(RunnerId(1)),
+            ..Default::default()
+        });
+        let ran_by = jobs(JobFilter {
+            ran_by: Some(RunnerId(1)),
+            ..Default::default()
+        });
         assert!(owner.matches(&ev(running(1))));
         assert!(!owner.matches(&ev(finished.clone())));
         assert!(ran_by.matches(&ev(running(1))));
         assert!(ran_by.matches(&ev(finished)));
         assert!(!ran_by.matches(&ev(running(2))));
+    }
+
+    #[test]
+    fn fixed_criteria() {
+        let child = json!({"name": "a", "parent": 3, "depends_on": [4, 5], "state": running(1)});
+        let root = json!({"name": "b", "parent": null, "depends_on": [], "state": running(1)});
+        let f = |f: JobFilter| jobs(f);
+        let cases = [
+            (
+                f(JobFilter {
+                    root: Some(true),
+                    ..Default::default()
+                }),
+                false,
+                true,
+            ),
+            (
+                f(JobFilter {
+                    root: Some(false),
+                    ..Default::default()
+                }),
+                true,
+                false,
+            ),
+            (
+                f(JobFilter {
+                    depends_on: Some(JobId(5)),
+                    ..Default::default()
+                }),
+                true,
+                false,
+            ),
+            (
+                f(JobFilter {
+                    parent: Some(JobId(3)),
+                    name: Some("a".into()),
+                    ..Default::default()
+                }),
+                true,
+                false,
+            ),
+        ];
+        for (filter, child_ok, root_ok) in cases {
+            assert!(filter.has_fixed());
+            assert_eq!(filter.matches_fixed(&child), child_ok, "{filter:?}");
+            assert_eq!(filter.matches_fixed(&root), root_ok, "{filter:?}");
+            assert_eq!(
+                filter.matches(&ev("update", Some(child.clone()), None)),
+                child_ok
+            );
+            // A delete has no payload, so fixed criteria pass here; the watcher decides.
+            assert!(filter.matches(&ev("delete", None, Some(json!({"state": running(1)})))));
+        }
+        assert!(!WatchFilter::all::<Job>(None).has_fixed());
     }
 }

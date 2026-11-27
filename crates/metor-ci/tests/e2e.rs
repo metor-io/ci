@@ -282,6 +282,18 @@ async fn db_job_crud_cycle(pool: PgPool) {
     assert_eq!(arr.as_array().unwrap().len(), 1);
     let none = env.admin(&["job", "list", "--state", "done"]).await.ok();
     assert_eq!(none, "");
+    let roots = env
+        .admin(&["-o", "json", "job", "list", "--root"])
+        .await
+        .json();
+    assert_eq!(roots.as_array().unwrap().len(), 1);
+    for args in [
+        &["job", "list", "--root=false"][..],
+        &["job", "list", "--depends-on", id],
+        &["job", "list", "--ran-by", "1"],
+    ] {
+        assert_eq!(env.admin(args).await.ok(), "", "{args:?}");
+    }
 
     env.admin(&["job", "delete", id, "-y"])
         .await

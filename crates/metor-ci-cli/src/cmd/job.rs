@@ -79,6 +79,8 @@ async fn list(ctx: &Ctx, a: JobListArgs) -> Result<u8> {
     let filter = JobFilter {
         state: states(&a.state),
         parent: a.parent,
+        root: a.root,
+        depends_on: a.depends_on,
         runner_id,
         ran_by,
         name: a.name,

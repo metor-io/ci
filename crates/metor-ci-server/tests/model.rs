@@ -647,3 +647,48 @@ async fn db_finished_jobs_keep_run_history(pool: PgPool) {
     };
     assert!(list(owner).await.is_empty());
 }
+
+#[sqlx::test(migrations = false)]
+async fn db_list_root_and_depends_on(pool: PgPool) {
+    use metor_ci_types::api::JobFilter;
+
+    let db = db(pool).await;
+    let r = new_runner(&db, "box").await;
+    let a = new_job(&db, &[]).await;
+    // `b` finishes, so `depends_on` must also find terminal dependents (outside the D54 index).
+    let b = new_job(&db, &[a.id]).await;
+    let mut req = create_job(&[("a", &[])], &[a.id]);
+    req.parent = Some(a.id);
+    let c = model::job::create(Tx::begin(&db).await.unwrap(), &Actor::Admin, req)
+        .await
+        .unwrap();
+    let a = run_job(&db, &a, r.id, succeeded()).await;
+    let b = db.get::<Job>(b.id).await.unwrap();
+    run_job(&db, &b, r.id, succeeded()).await;
+
+    let list = async |f: JobFilter| -> Vec<JobId> {
+        model::list::jobs(&db, &f, &Default::default(), 0)
+            .await
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|j| j.id)
+            .collect()
+    };
+    let root = |root| JobFilter {
+        root: Some(root),
+        ..Default::default()
+    };
+    assert_eq!(list(root(true)).await, [b.id, a.id]);
+    assert_eq!(list(root(false)).await, [c.id]);
+    let deps = JobFilter {
+        depends_on: Some(a.id),
+        ..Default::default()
+    };
+    assert_eq!(list(deps.clone()).await, [c.id, b.id]);
+    let both = JobFilter {
+        root: Some(true),
+        ..deps
+    };
+    assert_eq!(list(both).await, [b.id]);
+}

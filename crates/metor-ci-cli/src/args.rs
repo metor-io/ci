@@ -137,6 +137,12 @@ pub struct JobListArgs {
     pub state: Vec<StateArg>,
     #[arg(long)]
     pub parent: Option<JobId>,
+    /// Only jobs without a parent; `--root=false` for only child jobs
+    #[arg(long, num_args = 0..=1, default_missing_value = "true")]
+    pub root: Option<bool>,
+    /// Only jobs that depend on this job
+    #[arg(long, value_name = "ID")]
+    pub depends_on: Option<JobId>,
     /// Owning runner id or name
     #[arg(long)]
     pub runner: Option<String>,
