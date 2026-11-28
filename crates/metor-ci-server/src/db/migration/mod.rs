@@ -4,6 +4,7 @@ use sea_orm_migration::prelude::*;
 
 mod m20261126_000001_init;
 mod m20261127_000002_depends_on_all;
+mod m20261128_000003_job_queue;
 
 pub struct Migrator;
 
@@ -13,6 +14,7 @@ impl MigratorTrait for Migrator {
         vec![
             Box::new(m20261126_000001_init::Migration),
             Box::new(m20261127_000002_depends_on_all::Migration),
+            Box::new(m20261128_000003_job_queue::Migration),
         ]
     }
 }

@@ -432,3 +432,32 @@ Choices made while finalizing the plan, beneath the level of the D-decisions:
 - Fixtures: `objects/{queue,job_popped}.json` and
   `write/{create_queue,create_queue_min,create_job_queued,enqueued}.json`. Every job fixture
   and CLI JSON snapshot gained `queue_entry`, `enqueued_at` and `trigger` as nulls.
+
+### Q2 (server), as built
+
+- `model::queue` holds CRUD, plus `lock`, `lock_late`, `release` and `settle`. `settle` pops
+  every entry that fits and writes the queue once. Every path that changes slots goes through
+  it: create's direct admission excepted, which pushes onto `active` itself.
+- `Tx::update_at_seq` builds the new spec from the seq the write takes, which is how an entry
+  gets its id without a separate sequence.
+- `ObjectQueries::find_ref`/`get_ref` look an object up by id or name for any `Resource`.
+  Runners use them too.
+- `model::job::create` returns `Created::{Job, Enqueued}`; `POST /jobs` answers 201 or 202.
+  The request is stored in the entry as sent, with `parent` filled and `queue` normalized to
+  the id.
+- Lock order:
+  - `create` locks the parent and queue in ascending id order.
+  - `update` decides from the body (`put.spec.queue` plus `would_finish`), so a PUT that can't
+    finish a job takes no queue lock. A body whose `queue` differs from the stored one fails
+    validation as an immutable-field change.
+  - `reap` reads the job unlocked to learn its queue, then locks queue and job in that order.
+- A job whose queue was deleted (possible for an inheriting child, D88) finishes normally:
+  `release` finds no queue and does nothing.
+- Inheritance applies only to `Actor::Job(n)` with job n non-terminal and in the same queue,
+  so grandchildren inherit through their parent.
+- The job-token block now allows `operation("update"), resource("queue")`. Job tokens
+  attenuated before this change can't edit queues until they're re-minted (24h at most).
+- Migration `m20261128_000003_job_queue`: partial expression index `objects_job_queue`.
+- Exchange scenario 13 covers create, admit, enqueue, busy delete, cancel, and the pop.
+  `db_queue_non_null_422` became `db_unknown_queue_422`.
+- The client still decodes only a 201 from `POST /jobs`. Q3 adds `CreateJobOutcome`.

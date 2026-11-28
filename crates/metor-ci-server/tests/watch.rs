@@ -740,6 +740,8 @@ async fn cancelled_job(db: &DatabaseConnection, parent: Option<JobId>) -> Object
         req,
     )
     .await
+    .unwrap()
+    .into_job()
     .unwrap();
     update_job(db, Actor::Admin, &job, |j| {
         j.state = JobState::Cancelled {

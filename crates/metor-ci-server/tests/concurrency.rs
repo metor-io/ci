@@ -146,6 +146,8 @@ async fn db_lock_order_stress_random_dag(pool: PgPool) {
             req,
         )
         .await
+        .unwrap()
+        .into_job()
         .unwrap();
         ids.push(job.id);
     }

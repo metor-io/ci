@@ -33,6 +33,18 @@ pub fn router(state: AppState) -> Router {
         .route("/jobs/{id}/watch", get(watch::watch_job))
         .route("/runners/watch", get(watch::watch_runners))
         .route("/runners/{id}/watch", get(watch::watch_runner))
+        .route(
+            "/queues",
+            get(objects::list_queues).post(objects::create_queue),
+        )
+        .route("/queues/watch", get(watch::watch_queues))
+        .route("/queues/{id}/watch", get(watch::watch_queue))
+        .route(
+            "/queues/{id}",
+            get(objects::get_queue)
+                .put(objects::put_queue)
+                .delete(objects::delete_queue),
+        )
         .route(LOGS, get(logs::read).post(logs::append))
         .route(LOGS_WATCH, get(logs::tail))
         .route(

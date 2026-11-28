@@ -142,6 +142,8 @@ async fn db_job_token_create_fills_parent(pool: PgPool) {
     let req = create_job(&[("a", &[])], &[]);
     let child = model::job::create(Tx::begin(&db).await.unwrap(), &Actor::Job(parent.id), req)
         .await
+        .unwrap()
+        .into_job()
         .unwrap();
     assert_eq!(child.spec.parent, Some(parent.id));
 }
@@ -661,6 +663,8 @@ async fn db_list_root_and_depends_on(pool: PgPool) {
     req.parent = Some(a.id);
     let c = model::job::create(Tx::begin(&db).await.unwrap(), &Actor::Admin, req)
         .await
+        .unwrap()
+        .into_job()
         .unwrap();
     let a = run_job(&db, &a, r.id, succeeded()).await;
     let b = db.get::<Job>(b.id).await.unwrap();

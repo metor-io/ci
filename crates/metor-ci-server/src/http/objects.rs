@@ -1,4 +1,4 @@
-//! CRUD handlers for jobs and runners (plan 02 §5).
+//! CRUD handlers for jobs, runners and queues (plan 02 §5, plan 09 §1.2).
 
 use axum::Json;
 use axum::extract::{Path, State};
@@ -9,11 +9,11 @@ use metor_ci_auth::{Operation, ResourceKind};
 use metor_ci_types::api::headers::{X_METOR_SEQ, etag, parse_if_match};
 use metor_ci_types::api::routes::{PREFIX, item_path};
 use metor_ci_types::api::{
-    ApiError, CreateJob, CreateRunner, JobFilter, ListResponse, PageParams, Put, Ref, Resource,
-    RunnerFilter,
+    ApiError, CreateJob, CreateQueue, CreateRunner, JobFilter, ListResponse, PageParams, Put,
+    QueueFilter, Ref, Resource, RunnerFilter,
 };
 use metor_ci_types::codes::Code;
-use metor_ci_types::{Job, Object, Runner, Spec};
+use metor_ci_types::{Job, Object, Queue, Runner, Spec};
 use serde::Deserialize;
 
 use super::{ApiJson, ApiQuery, job_id};
@@ -22,6 +22,7 @@ use crate::auth::{Authed, Target};
 use crate::db::{ObjectQueries, Tx, with_retry};
 use crate::error::{Result, ServerError};
 use crate::model;
+use crate::model::job::Created;
 
 #[derive(Deserialize, Default)]
 pub struct DeleteParams {
@@ -134,12 +135,15 @@ pub async fn create_job(
         },
     )?;
     let actor = authed.actor()?;
-    let job = with_retry(&s.db, |tx| {
+    let created = with_retry(&s.db, |tx| {
         let req = req.clone();
         async move { model::job::create(tx, &actor, req).await }
     })
     .await?;
-    Ok(object_response(&s, StatusCode::CREATED, job))
+    Ok(match created {
+        Created::Job(job) => object_response(&s, StatusCode::CREATED, *job),
+        Created::Enqueued(e) => (StatusCode::ACCEPTED, Json(e)).into_response(),
+    })
 }
 
 pub async fn get_job(
@@ -294,4 +298,99 @@ pub async fn delete_runner(
     .await
     .map_err(|e| e.with_derived_current::<Runner>(&s.derive_ctx()))?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+// ---------- queues ----------
+
+pub async fn list_queues(
+    State(s): State<AppState>,
+    authed: Authed,
+    ApiQuery(page): ApiQuery<PageParams>,
+    ApiQuery(filter): ApiQuery<QueueFilter>,
+) -> Result<Response> {
+    authed.authorize(Operation::Read, ResourceKind::Queue, Target::default())?;
+    let as_of = s.hub.head();
+    let list = model::list::queues(&s.db, &filter, &page, as_of).await?;
+    Ok(list_response(&s, list))
+}
+
+/// Like runner registration, a single insert: a lost name race is 409, not retried.
+pub async fn create_queue(
+    State(s): State<AppState>,
+    authed: Authed,
+    ApiJson(req): ApiJson<CreateQueue>,
+) -> Result<Response> {
+    authed.authorize(
+        Operation::Create,
+        ResourceKind::Queue,
+        Target {
+            object_name: Some(req.name.clone()),
+            ..Default::default()
+        },
+    )?;
+    let tx = Tx::begin(&s.db).await?;
+    let queue = model::queue::create(tx, req).await?;
+    Ok(object_response(&s, StatusCode::CREATED, queue))
+}
+
+pub async fn get_queue(
+    State(s): State<AppState>,
+    authed: Authed,
+    Path(r): Path<String>,
+) -> Result<Response> {
+    let queue = s.db.get_ref(&Ref::<Queue>::parse(&r)).await?;
+    authed.authorize(Operation::Read, ResourceKind::Queue, queue_target(&queue))?;
+    Ok(object_response(&s, StatusCode::OK, queue))
+}
+
+pub async fn put_queue(
+    State(s): State<AppState>,
+    authed: Authed,
+    Path(r): Path<String>,
+    headers: HeaderMap,
+    ApiJson(put): ApiJson<Put<Queue>>,
+) -> Result<Response> {
+    let current = s.db.get_ref(&Ref::<Queue>::parse(&r)).await?;
+    check_put(&headers, &put, current.id)?;
+    authed.authorize(
+        Operation::Update,
+        ResourceKind::Queue,
+        queue_target(&current),
+    )?;
+    let actor = authed.actor()?;
+    let queue = with_retry(&s.db, |tx| {
+        let put = put.clone();
+        async move { model::queue::update(tx, &actor, current.id, put).await }
+    })
+    .await
+    .map_err(|e| e.with_derived_current::<Queue>(&s.derive_ctx()))?;
+    Ok(object_response(&s, StatusCode::OK, queue))
+}
+
+pub async fn delete_queue(
+    State(s): State<AppState>,
+    authed: Authed,
+    Path(r): Path<String>,
+    headers: HeaderMap,
+    ApiQuery(q): ApiQuery<DeleteParams>,
+) -> Result<StatusCode> {
+    let current = s.db.get_ref(&Ref::<Queue>::parse(&r)).await?;
+    authed.authorize(
+        Operation::Delete,
+        ResourceKind::Queue,
+        queue_target(&current),
+    )?;
+    let expected = expected_version(&headers, q.version)?;
+    with_retry(&s.db, |tx| model::queue::delete(tx, current.id, expected))
+        .await
+        .map_err(|e| e.with_derived_current::<Queue>(&s.derive_ctx()))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn queue_target(q: &Object<Queue>) -> Target {
+    Target {
+        object_id: Some(q.id.0),
+        object_name: Some(q.name.clone()),
+        ..Target::default()
+    }
 }

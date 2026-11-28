@@ -84,14 +84,16 @@ impl Operation {
 pub enum ResourceKind {
     Job,
     Runner,
+    Queue,
 }
 
 impl ResourceKind {
-    /// The datalog value: `"job"` or `"runner"`.
+    /// The datalog value, such as `"job"`.
     pub const fn as_str(self) -> &'static str {
         match self {
             ResourceKind::Job => "job",
             ResourceKind::Runner => "runner",
+            ResourceKind::Queue => "queue",
         }
     }
 }

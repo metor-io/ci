@@ -288,7 +288,7 @@ async fn db_info_caller(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn db_queue_non_null_422(pool: PgPool) {
+async fn db_unknown_queue_422(pool: PgPool) {
     let server = spawn_test_server(pool).await;
     let body = json!({"tasks": [{"id": "a", "cmds": ["true"]}], "queue": 1});
     let r = call(
@@ -299,8 +299,8 @@ async fn db_queue_non_null_422(pool: PgPool) {
         Some(body),
     )
     .await;
-    assert_eq!((r.status, r.code()), (422, "MCI-1016"), "{:?}", r.body);
-    assert_eq!(r.body["name"], "unsupported_field");
+    assert_eq!((r.status, r.code()), (422, "MCI-1021"), "{:?}", r.body);
+    assert_eq!(r.body["name"], "unknown_queue");
 }
 
 #[sqlx::test(migrations = false)]

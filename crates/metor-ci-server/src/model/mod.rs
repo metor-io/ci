@@ -7,4 +7,5 @@
 pub mod deps;
 pub mod job;
 pub mod list;
+pub mod queue;
 pub mod runner;

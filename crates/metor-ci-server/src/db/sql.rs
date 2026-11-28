@@ -53,6 +53,9 @@ pub const FILTER_RAN_BY: &str = "(payload->'state'->>'runner_id')::bigint = $1";
 /// List filter: jobs with parent `$1`.
 pub const FILTER_PARENT: &str = "(payload->>'parent')::bigint = $1";
 
+/// List filter: jobs in queue `$1` (D97). Uses the `objects_job_queue` index.
+pub const FILTER_QUEUE: &str = "(payload->>'queue')::bigint = $1";
+
 /// Jobs a runner owns (runner delete guard, D44.1).
 pub const RUNNER_ACTIVE_JOBS: &str = "SELECT id FROM objects WHERE type = 'job' \
      AND payload->'state'->>'state' IN ('claimed', 'running', 'cancelling') \

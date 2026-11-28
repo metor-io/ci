@@ -110,5 +110,6 @@ fixtures! { EXCHANGES;
         LOGS = "10-logs",
         PAGING = "11-paging",
         PUT_WITHOUT_VERSION = "12-put-without-version",
+        QUEUE = "13-queue",
     }
 }
