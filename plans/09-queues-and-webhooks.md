@@ -461,3 +461,22 @@ Choices made while finalizing the plan, beneath the level of the D-decisions:
 - Exchange scenario 13 covers create, admit, enqueue, busy delete, cancel, and the pop.
   `db_queue_non_null_422` became `db_unknown_queue_422`.
 - The client still decodes only a 201 from `POST /jobs`. Q3 adds `CreateJobOutcome`.
+
+### Q3 (client and CLI), as built
+
+- The generic `Api::create` still decodes only a created object. `Api<Job>::submit` reads the
+  status and returns `CreateJobOutcome::{Created, Enqueued}`. The CLI and anything that may
+  name a queue use `submit`. Existing callers of `create` are unchanged.
+- `Api<Job>::find_popped(queue, entry)` and `Api<Queue>::{remove_entries, await_entry}`.
+  `await_entry` GETs the queue and watches it from that version; once the entry is gone it
+  looks for the popped job (`EntryOutcome::{Popped, Removed}`). A deleted queue counts as
+  gone.
+- CLI:
+  - `queue list|get|create|update|remove|move|delete|watch`, `job run --queue` (conflicts
+    with `--depends-on`), `job list --queue`, and a `queue` line on `job get`.
+  - Raw output of an enqueued job is `entry:<id>`, so a script that captures a job id fails
+    loudly instead of misreading it. JSON prints the `Enqueued` body.
+  - `--wait`/`-F` on an enqueued job shows a spinner until the pop, then follows the job. A
+    removed entry exits 21 (cancelled). Ctrl-C detaches, or with `--cancel-on-interrupt`
+    removes the entry.
+  - `queue move` clamps the target position to the end of the queue.

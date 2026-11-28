@@ -5,7 +5,7 @@ use std::process::Command as Process;
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use metor_ci_client::Client;
+use metor_ci_client::{Client, CreateJobOutcome, EntryOutcome};
 use metor_ci_types::api::{CreateJob, JobFilter, LogQuery, Put, Ref};
 use metor_ci_types::{Job, JobId, JobState, Object, Runner, RunnerId, TaskKey};
 
@@ -17,7 +17,7 @@ use crate::ctx::Ctx;
 use crate::error::{CliError, Result};
 use crate::follow::{self, JobOutcome, Mode};
 use crate::input;
-use crate::output::{JobCreated, JobList, JobView, LogPrinter};
+use crate::output::{JobCreated, JobEnqueued, JobList, JobView, LogPrinter};
 use crate::style::{self, ACCENT, DIM, OK};
 
 pub async fn run(ctx: &Ctx, cmd: JobCmd) -> Result<u8> {
@@ -84,7 +84,10 @@ async fn list(ctx: &Ctx, a: JobListArgs) -> Result<u8> {
         runner_id,
         ran_by,
         name: a.name,
-        queue: None,
+        queue: match &a.queue {
+            Some(q) => Some(super::queue::queue_id(&client, q).await?),
+            None => None,
+        },
     };
     let sp = ctx.p.spinner("listing jobs");
     let jobs = list_page(&client.jobs(), filter, &a.paging).await?;
@@ -125,11 +128,30 @@ async fn submit(ctx: &Ctx, mut spec: CreateJob, no_parent: bool, f: FollowOpts) 
     }
     input::validate_local(&spec)?;
     let client = ctx.client()?;
-    let job = client.jobs().create(&spec).await?;
-    ctx.p.print(&JobCreated(job.clone()))?;
-    if !f.follow && !f.wait {
-        return Ok(0);
-    }
+    let job = match client.jobs().submit(&spec).await? {
+        CreateJobOutcome::Created(job) => {
+            ctx.p.print(&JobCreated((*job).clone()))?;
+            if !f.follow && !f.wait {
+                return Ok(0);
+            }
+            *job
+        }
+        CreateJobOutcome::Enqueued(enqueued) => {
+            let queue = spec
+                .queue
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_default();
+            ctx.p.print(&JobEnqueued { enqueued, queue })?;
+            if !f.follow && !f.wait {
+                return Ok(0);
+            }
+            match await_pop(ctx, &client, enqueued, f.cancel_on_interrupt).await? {
+                Some(job) => job,
+                None => return Ok(JobOutcome::Cancelled.exit_code()),
+            }
+        }
+    };
     let id = job.id;
     let mode = Mode {
         logs: f.follow,
@@ -138,6 +160,50 @@ async fn submit(ctx: &Ctx, mut spec: CreateJob, no_parent: bool, f: FollowOpts) 
     let fut = follow::follow(ctx, &client, job, mode);
     let (outcome, _) = follow::interruptible(&client, &[id], f.cancel_on_interrupt, fut).await?;
     Ok(outcome.exit_code())
+}
+
+/// Waits in the queue until the entry becomes a job (`Some`) or is removed (`None`). Ctrl-C
+/// detaches (D49), or with `--cancel-on-interrupt` removes the entry.
+async fn await_pop(
+    ctx: &Ctx,
+    client: &Client,
+    e: metor_ci_types::api::Enqueued,
+    cancel: bool,
+) -> Result<Option<Object<Job>>> {
+    let sp = ctx.p.spinner("waiting for a queue slot");
+    let queues = client.queues();
+    let waited = tokio::select! {
+        r = queues.await_entry(e.queue_id, e.entry_id) => r?,
+        () = follow::ctrl_c() => {
+            drop(sp);
+            if cancel {
+                client.queues().remove_entries(e.queue_id, &[e.entry_id]).await?;
+                return Err(CliError::Interrupted(format!(
+                    "interrupted; removed entry {} from the queue",
+                    e.entry_id
+                )));
+            }
+            return Err(CliError::Interrupted(format!(
+                "detached; entry {} is still queued",
+                e.entry_id
+            )));
+        }
+    };
+    drop(sp);
+    Ok(match waited {
+        EntryOutcome::Popped(job) => {
+            ctx.p
+                .status(ctx.p.paint_err(DIM, format!("↳ popped as job #{}", job.id)));
+            Some(*job)
+        }
+        EntryOutcome::Removed => {
+            ctx.p.warn(format!(
+                "entry {} left the queue without running",
+                e.entry_id
+            ));
+            None
+        }
+    })
 }
 
 /// The server's current version from a `version_conflict`, if the error carries one.

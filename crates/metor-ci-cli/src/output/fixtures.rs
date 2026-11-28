@@ -336,6 +336,57 @@ pub fn runners() -> Vec<Object<Runner>> {
     ]
 }
 
+pub fn queues() -> Vec<Object<Queue>> {
+    let entry = |id: i64, name: &str, parent: Option<i64>, waited: i64| QueueEntry {
+        id: QueueEntryId(id),
+        job: serde_json::from_value(json!({
+            "name": name,
+            "tasks": [{"id": "a", "cmds": ["./a.sh"]}],
+            "parent": parent,
+            "queue": 1,
+        }))
+        .unwrap(),
+        trigger: None,
+        enqueued_at: ago(waited),
+    };
+    let q = |id: i64, name: &str, spec: Queue| Object {
+        id: QueueId(id),
+        name: name.into(),
+        version: id * 10,
+        created_at: ago(86400),
+        updated_at: ago(30),
+        derived: QueueDerived {
+            waiting: spec.entries.len() as u32,
+        },
+        spec,
+    };
+    vec![
+        q(
+            1,
+            "hil-bench",
+            Queue {
+                concurrency: 1,
+                paused: false,
+                entries: vec![
+                    entry(91, "flash", None, 300),
+                    entry(95, "soak", Some(7), 45),
+                ],
+                active: vec![JobId(7)],
+            },
+        ),
+        q(
+            2,
+            "deploy",
+            Queue {
+                concurrency: 2,
+                paused: true,
+                entries: vec![],
+                active: vec![],
+            },
+        ),
+    ]
+}
+
 /// Renders in every format; with `color`, pretty uses ANSI.
 pub fn all_formats<R: Render>(v: &R, width: u16) -> String {
     let mut s = String::new();

@@ -1,0 +1,22 @@
+---
+source: crates/metor-ci-cli/src/output/mod.rs
+expression: "all_formats(&QueueView(qs[1].clone()), 100)"
+---
+--- pretty ---
+#2  deploy  paused
+  active        0/2
+  jobs          —
+  version       20
+
+  nothing waiting
+--- pretty+ansi ---
+[38;2;255;95;175m#2[0m  deploy  [33mpaused[0m
+  [38;2;108;108;108mactive      [0m  0/2
+  [38;2;108;108;108mjobs        [0m  —
+  [38;2;108;108;108mversion     [0m  20
+
+  [2mnothing waiting[0m
+--- raw ---
+2	deploy	0/2	0	paused
+--- json ---
+{"id":2,"name":"deploy","version":20,"created_at":"2026-11-17T11:06:40Z","updated_at":"2026-11-18T11:06:10Z","derived":{"waiting":0},"concurrency":2,"paused":true,"entries":[],"active":[]}

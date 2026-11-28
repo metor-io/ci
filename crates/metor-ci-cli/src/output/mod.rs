@@ -6,6 +6,7 @@
 mod auth;
 mod job;
 mod logs;
+mod queue;
 mod runner;
 mod version;
 
@@ -21,6 +22,7 @@ use serde::Serialize;
 pub use auth::{KeygenOut, MintOut, TokenOut};
 pub use job::{JobCreated, JobList, JobView};
 pub use logs::LogPrinter;
+pub use queue::{JobEnqueued, QueueList, QueueView};
 pub use runner::{RunnerList, RunnerView};
 pub use version::VersionOut;
 
@@ -289,6 +291,26 @@ mod snapshots {
         let back: Vec<Object<Runner>> =
             serde_json::from_value(serde_json::to_value(list.json()).unwrap()).unwrap();
         assert_eq!(back, list.0);
+    }
+
+    #[test]
+    fn queue_outputs() {
+        let qs = queues();
+        insta::assert_snapshot!("queue_list", all_formats(&QueueList(qs.clone()), 100));
+        insta::assert_snapshot!("queue_view", all_formats(&QueueView(qs[0].clone()), 100));
+        insta::assert_snapshot!(
+            "queue_view_empty",
+            all_formats(&QueueView(qs[1].clone()), 100)
+        );
+        let enqueued = JobEnqueued {
+            enqueued: metor_ci_types::api::Enqueued {
+                queue_id: metor_ci_types::QueueId(1),
+                entry_id: metor_ci_types::QueueEntryId(95),
+                position: 2,
+            },
+            queue: "hil-bench".into(),
+        };
+        insta::assert_snapshot!("job_enqueued", all_formats(&enqueued, 100));
     }
 
     #[test]

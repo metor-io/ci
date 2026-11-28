@@ -1,0 +1,12 @@
+---
+source: crates/metor-ci-cli/src/output/mod.rs
+expression: "all_formats(&enqueued, 100)"
+---
+--- pretty ---
+ ⧗ enqueued in hil-bench at position 2 (entry 95)
+--- pretty+ansi ---
+ [33m⧗[0m enqueued in [38;2;255;95;175mhil-bench[0m at position 2 (entry 95)
+--- raw ---
+entry:95
+--- json ---
+{"queue_id":1,"entry_id":95,"position":2}

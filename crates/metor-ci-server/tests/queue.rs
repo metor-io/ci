@@ -546,3 +546,53 @@ async fn db_http_queue_crud_and_enqueue(pool: PgPool) {
     .await;
     assert_eq!(r.body["items"][0]["id"], qid);
 }
+
+/// The client's `await_entry` reports both fates of an entry: popped into a job, or removed.
+#[sqlx::test(migrations = false)]
+async fn db_client_await_entry(pool: PgPool) {
+    use metor_ci_client::{CreateJobOutcome, EntryOutcome};
+
+    let server = spawn_test_server(pool.clone()).await;
+    let admin = client(&server, &server.admin_token);
+    let q = admin
+        .queues()
+        .create(&CreateQueue {
+            name: "bench".into(),
+            concurrency: 1,
+            paused: false,
+        })
+        .await
+        .unwrap();
+    let mut req = create_job(&[("a", &[])], &[]);
+    req.queue = Some(Ref::Name("bench".into()));
+    let CreateJobOutcome::Created(holder) = admin.jobs().submit(&req).await.unwrap() else {
+        panic!("the first job takes the free slot");
+    };
+    let entry = |o| match o {
+        CreateJobOutcome::Enqueued(e) => e.entry_id,
+        CreateJobOutcome::Created(j) => panic!("job {} was not enqueued", j.id),
+    };
+    let first = entry(admin.jobs().submit(&req).await.unwrap());
+    let second = entry(admin.jobs().submit(&req).await.unwrap());
+
+    let waiter = {
+        let c = admin.clone();
+        tokio::spawn(async move { c.queues().await_entry(q.id, second).await })
+    };
+    admin
+        .queues()
+        .remove_entries(q.id, &[second])
+        .await
+        .unwrap();
+    assert_eq!(waiter.await.unwrap().unwrap(), EntryOutcome::Removed);
+
+    let waiter = {
+        let c = admin.clone();
+        tokio::spawn(async move { c.queues().await_entry(q.id, first).await })
+    };
+    admin.jobs().cancel(holder.id).await.unwrap();
+    let EntryOutcome::Popped(job) = waiter.await.unwrap().unwrap() else {
+        panic!("the entry should have been popped");
+    };
+    assert_eq!(job.spec.queue_entry, Some(first));
+}

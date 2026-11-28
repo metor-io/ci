@@ -617,3 +617,39 @@ async fn unwatchable_filter_fails_locally() {
     assert!(e.is(Code::FilterNotWatchable));
     assert!(w.next().await.is_none());
 }
+
+#[tokio::test]
+async fn submit_tells_created_from_enqueued() {
+    use metor_ci_client::CreateJobOutcome;
+    use metor_ci_types::api::Enqueued;
+    use metor_ci_types::{QueueEntryId, QueueId};
+
+    let (server, client) = setup().await;
+    let body: CreateJob = serde_json::from_value(json!({
+        "tasks": [{"id": "a", "cmds": ["true"]}],
+        "queue": "bench",
+    }))
+    .unwrap();
+    let created = job(42, 1, json!({"state": "pending"}));
+    let enqueued = Enqueued {
+        queue_id: QueueId(3),
+        entry_id: QueueEntryId(90),
+        position: 2,
+    };
+    Mock::given(method("POST"))
+        .and(path("/api/v1/jobs"))
+        .and(body_partial_json(json!({"queue": "bench"})))
+        .respond_with(ResponseTemplate::new(201).set_body_json(&created))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/jobs"))
+        .respond_with(ResponseTemplate::new(202).set_body_json(enqueued))
+        .mount(&server)
+        .await;
+    let first = client.jobs().submit(&body).await.unwrap();
+    assert_eq!(first, CreateJobOutcome::Created(Box::new(created)));
+    let second = client.jobs().submit(&body).await.unwrap();
+    assert_eq!(second, CreateJobOutcome::Enqueued(enqueued));
+}

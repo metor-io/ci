@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::Path;
 
-use metor_ci_types::api::{CreateJob, CreateTask};
+use metor_ci_types::api::{CreateJob, CreateTask, Ref};
 use metor_ci_types::validate::validate_job_spec;
 use metor_ci_types::{JobId, RunnerSelector, TaskKey};
 use miette::{NamedSource, SourceOffset};
@@ -188,7 +188,7 @@ impl TryFrom<&JobRunArgs> for CreateJob {
             parent: None,
             runner_selector,
             allow_failure: a.allow_failure,
-            queue: None,
+            queue: a.queue.as_deref().map(Ref::parse),
             state: None,
         })
     }

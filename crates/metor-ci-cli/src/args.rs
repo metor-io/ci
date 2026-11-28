@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use clap::{Args, Subcommand, ValueEnum};
 use metor_ci_types::api::Order;
-use metor_ci_types::{JobId, JobStateKind, LogStream, UnknownJobState};
+use metor_ci_types::{JobId, JobStateKind, LogStream, QueueEntryId, UnknownJobState};
 
 /// Top-level CLI commands; the binary flattens these next to `serve` and `runner`.
 #[derive(Subcommand, Debug)]
@@ -16,6 +16,9 @@ pub enum Command {
     /// Create, inspect, follow and cancel jobs
     #[command(subcommand)]
     Job(JobCmd),
+    /// Create and manage queues, and their waiting entries
+    #[command(subcommand)]
+    Queue(QueueCmd),
     /// Root keys and tokens (local only)
     #[command(subcommand)]
     Auth(AuthCmd),
@@ -72,6 +75,73 @@ impl Paging {
     pub fn order(&self) -> Order {
         if self.asc { Order::Asc } else { Order::Desc }
     }
+}
+
+/// `queue` commands (plan 09 §1.4).
+#[derive(Subcommand, Debug)]
+pub enum QueueCmd {
+    /// List queues
+    List {
+        /// Exact name
+        #[arg(long)]
+        name: Option<String>,
+        #[command(flatten)]
+        paging: Paging,
+    },
+    /// Show one queue with its active jobs and waiting entries
+    Get {
+        /// Queue id or name
+        queue: String,
+    },
+    /// Create a queue (admin only)
+    Create {
+        name: String,
+        /// Jobs the queue runs at once
+        #[arg(long, default_value_t = 1)]
+        concurrency: u32,
+        /// Create it paused
+        #[arg(long)]
+        paused: bool,
+    },
+    /// Change a queue's concurrency or pause it (admin only)
+    Update {
+        queue: String,
+        #[arg(long)]
+        concurrency: Option<u32>,
+        /// Stop popping entries; active jobs finish
+        #[arg(long, conflicts_with = "resume")]
+        pause: bool,
+        #[arg(long)]
+        resume: bool,
+    },
+    /// Remove waiting entries
+    Remove {
+        queue: String,
+        #[arg(required = true)]
+        entries: Vec<QueueEntryId>,
+    },
+    /// Move a waiting entry to a position (admin only)
+    Move {
+        queue: String,
+        entry: QueueEntryId,
+        /// 1-based position
+        #[arg(long)]
+        to: usize,
+    },
+    /// Delete empty, idle queues (admin only)
+    Delete {
+        #[arg(required = true)]
+        queues: Vec<String>,
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Watch queues live
+    Watch {
+        queue: Option<String>,
+        /// Resume after this event seq
+        #[arg(long)]
+        since: Option<i64>,
+    },
 }
 
 #[derive(Args, Debug)]
@@ -152,6 +222,9 @@ pub struct JobListArgs {
     /// Exact name
     #[arg(long)]
     pub name: Option<String>,
+    /// Queue id or name the job was popped from or shares a slot in
+    #[arg(long)]
+    pub queue: Option<String>,
     #[command(flatten)]
     pub paging: Paging,
 }
@@ -241,6 +314,9 @@ pub struct JobRunArgs {
     pub depends_on: Vec<JobId>,
     #[arg(long)]
     pub allow_failure: bool,
+    /// Run in this queue (id or name); waits for a slot
+    #[arg(long, conflicts_with = "depends_on")]
+    pub queue: Option<String>,
     /// Timeout for every task, e.g. 30m
     #[arg(long, value_parser = humantime::parse_duration)]
     pub timeout: Option<Duration>,

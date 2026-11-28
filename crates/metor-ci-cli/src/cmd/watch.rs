@@ -1,4 +1,4 @@
-//! `job watch` and `runner watch` (plan 04 §4.6, §5).
+//! `job watch`, `runner watch` and `queue watch` (plan 04 §4.6, §5; plan 09 §1.4).
 //!
 //! Both commands build a stream of [`ListWatchEvent`]s and a [`View`] describing how to show
 //! them, then hand both to [`drive`], which keeps the live set and redraws it.
@@ -11,15 +11,17 @@ use futures_util::future::BoxFuture;
 use futures_util::stream::BoxStream;
 use futures_util::{FutureExt, Stream, StreamExt, TryStreamExt};
 use metor_ci_client::ListWatchEvent;
-use metor_ci_types::api::{JobFilter, Order, Ref, RunnerFilter};
-use metor_ci_types::{Event, Job, JobStateKind, Object, Runner, Spec};
+use metor_ci_types::api::{JobFilter, Order, QueueFilter, Ref, RunnerFilter};
+use metor_ci_types::{Event, Job, JobStateKind, Object, Queue, Runner, Spec};
 use serde::Serialize;
 
 use crate::args::{JobWatchArgs, states};
 use crate::ctx::Ctx;
 use crate::error::{CliError, Result};
 use crate::follow::{JobOutcome, ctrl_c};
-use crate::output::{JobList, JobView, Printer, Render, RunnerList, RunnerView};
+use crate::output::{
+    JobList, JobView, Printer, QueueList, QueueView, Render, RunnerList, RunnerView,
+};
 
 /// Terminal jobs stay in the live list this long.
 const LINGER: Duration = Duration::from_secs(30);
@@ -207,6 +209,53 @@ pub async fn runners(ctx: &Ctx, runner: Option<String>, since: Option<i64>) -> R
                     }
                     .boxed()
                 })),
+                single: false,
+            };
+            (stream, view)
+        }
+    };
+    drive(&ctx.p, stream, view).await
+}
+
+pub async fn queues(ctx: &Ctx, queue: Option<String>, since: Option<i64>) -> Result<u8> {
+    let client = ctx.client()?;
+    let api = client.queues();
+    let state: fn(&Object<Queue>) -> String = |q| {
+        format!(
+            "{}/{} {}",
+            q.spec.active.len(),
+            q.spec.concurrency,
+            q.spec.entries.len()
+        )
+    };
+    let (stream, view) = match queue {
+        Some(r) => {
+            let obj = api.get(Ref::<Queue>::parse(&r)).await?;
+            let s = api.watch_one(Ref::Id(obj.id), since.or(Some(obj.version)));
+            let view = View {
+                state,
+                draw: Box::new(|p, mut v| render(p, &QueueView(v.remove(0)))),
+                linger: None,
+                exit: None,
+                relist: None,
+                single: true,
+            };
+            (single(obj, s), view)
+        }
+        None => {
+            let stream = match since {
+                Some(s) => from_events(api.watch(QueueFilter::default(), Some(s))),
+                None => from_list_watch(api.list_watch(QueueFilter::default())),
+            };
+            let view = View {
+                state,
+                draw: Box::new(|p, mut v| {
+                    v.reverse();
+                    render(p, &QueueList(v))
+                }),
+                linger: None,
+                exit: None,
+                relist: None,
                 single: false,
             };
             (stream, view)
