@@ -1,0 +1,62 @@
+# Clones metor-ci itself and builds everything: the workspace, clippy, the test suite and the web
+# GUI bundle. Needs nix on the runner, and Postgres from `just db-up` for the tests.
+#   metor-ci job create -f example/jobs/build-ci.toml --follow
+#
+# Every task runs in the job's work dir, so `checkout` clones into `src/` there and the others
+# build it. They share one cargo target dir outside the job (`example/work/cache/target`), so a
+# rerun builds incrementally and finished work dirs stay small. Tasks that run at once wait on
+# cargo's lock on that dir.
+#
+# Tools turn color off when their output isn't a terminal, so the cargo tasks set
+# CARGO_TERM_COLOR=always to keep colors in the logs.
+#
+# To build another remote or branch, change REPO or REF in `checkout`.
+name = "build-ci"
+runner_selector = { kind = "contains", key = "tags", value = "local" }
+
+[[tasks]]
+id = "checkout"
+name = "clone metor-io/ci"
+env_vars = { REPO = "git@github.com:metor-io/ci.git", REF = "main" }
+cmds = [
+  "rm -rf src",
+  "git clone --depth 1 --branch \"$REF\" \"$REPO\" src",
+  "git -C src log -1 --format='%h %s'",
+]
+
+[[tasks]]
+id = "build"
+name = "cargo build"
+depends_on = ["checkout"]
+env_vars = { CARGO_TERM_COLOR = "always" }
+cmds = [
+  "cd src && CARGO_TARGET_DIR=\"$METOR_CI_WORKDIR/../../cache/target\" nix develop -c cargo build --workspace --all-targets --locked",
+]
+
+[[tasks]]
+id = "clippy"
+name = "cargo clippy"
+depends_on = ["build"]
+env_vars = { CARGO_TERM_COLOR = "always" }
+cmds = [
+  "cd src && CARGO_TARGET_DIR=\"$METOR_CI_WORKDIR/../../cache/target\" nix develop -c cargo clippy --workspace --all-targets --locked",
+]
+
+[[tasks]]
+id = "test"
+name = "cargo nextest"
+depends_on = ["build"]
+env_vars = { CARGO_TERM_COLOR = "always" }
+cmds = [
+  "cd src && CARGO_TARGET_DIR=\"$METOR_CI_WORKDIR/../../cache/target\" nix develop -c cargo nextest run --workspace --locked",
+]
+
+[[tasks]]
+id = "web"
+name = "web GUI bundle"
+depends_on = ["checkout"]
+env_vars = { CARGO_TERM_COLOR = "always" }
+cmds = [
+  "cd src && CARGO_TARGET_DIR=\"$METOR_CI_WORKDIR/../../cache/target\" nix develop -c just web",
+  "ls -lh src/dist",
+]
