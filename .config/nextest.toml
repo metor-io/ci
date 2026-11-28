@@ -1,0 +1,9 @@
+# Tests that use Postgres (`#[sqlx::test]`, each with its own database) wait on real-time
+# deadlines. Run all at once, creating their databases saturates a slow disk and they time out,
+# so they share a smaller pool than the rest of the suite.
+[test-groups]
+postgres = { max-threads = 4 }
+
+[[profile.default.overrides]]
+filter = "test(/^db_/) | (package(metor-ci-web) & test(/^tests::/)) | binary(exchanges)"
+test-group = "postgres"
