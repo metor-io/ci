@@ -21,8 +21,8 @@ pub enum InputEvent {
 
 /// A bordered one-line text field.
 ///
-/// Every key it receives stops there, so the app's single-letter shortcuts don't fire while
-/// typing.
+/// Keys it receives stop there, so the app's single-letter shortcuts don't fire while typing.
+/// The exception is cmd/ctrl shortcuts the field doesn't handle, which go on to the browser.
 pub struct Input {
     field: TextField,
     focus: FocusHandle,
@@ -51,6 +51,18 @@ impl Input {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let mods = &event.keystroke.modifiers;
+        if mods.platform || mods.control {
+            // Shortcuts the field doesn't handle go on to the browser. Paste in particular: the
+            // browser reads the clipboard only for an unprevented cmd/ctrl-v, then delivers it as
+            // a paste event to the field's input handler.
+            if self.field.handle_key_down(event, cx) {
+                cx.stop_propagation();
+                cx.emit(InputEvent::Changed);
+                cx.notify();
+            }
+            return;
+        }
         cx.stop_propagation();
         match event.keystroke.key.as_str() {
             "enter" | "return" if event.keystroke.modifiers.shift => {
