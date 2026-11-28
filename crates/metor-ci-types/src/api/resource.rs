@@ -2,16 +2,17 @@
 
 use core::fmt::{self, Debug};
 
-use serde::Serialize;
-use serde::de::DeserializeOwned;
+use serde::de::{self, DeserializeOwned, Visitor};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::ApiError;
-use super::list::{JobFilter, RunnerFilter};
-use super::write::{CreateJob, CreateRunner};
+use super::list::{JobFilter, QueueFilter, RunnerFilter};
+use super::write::{CreateJob, CreateQueue, CreateRunner};
 use crate::codes::Code;
-use crate::ids::{JobId, RunnerId};
+use crate::ids::{JobId, QueueId, RunnerId};
 use crate::job::Job;
 use crate::object::Spec;
+use crate::queue::Queue;
 use crate::runner::Runner;
 
 /// An object type exposed as a REST collection.
@@ -56,6 +57,14 @@ impl Resource for Runner {
 }
 
 impl NameAddressable for Runner {}
+
+impl Resource for Queue {
+    const PATH: &'static str = "queues";
+    type Create = CreateQueue;
+    type Filter = QueueFilter;
+}
+
+impl NameAddressable for Queue {}
 
 /// A path reference to one object: an id, or a name for [`NameAddressable`] types.
 ///
@@ -124,6 +133,47 @@ impl<R: Resource> fmt::Display for Ref<R> {
     }
 }
 
+/// In a body, an id is a JSON number and a name a string.
+impl<R: Resource> Serialize for Ref<R> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Id(id) => id.serialize(s),
+            Self::Name(n) => s.serialize_str(n),
+        }
+    }
+}
+
+/// Reads a JSON number as an id and a string with [`Ref::parse`].
+impl<'de, R: Resource> Deserialize<'de> for Ref<R> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct RefVisitor<R>(core::marker::PhantomData<R>);
+
+        impl<R: Resource> Visitor<'_> for RefVisitor<R> {
+            type Value = Ref<R>;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an id or a name")
+            }
+
+            fn visit_i64<E: de::Error>(self, v: i64) -> Result<Ref<R>, E> {
+                Ok(Ref::Id(v.into()))
+            }
+
+            fn visit_u64<E: de::Error>(self, v: u64) -> Result<Ref<R>, E> {
+                i64::try_from(v)
+                    .map(|v| Ref::Id(v.into()))
+                    .map_err(|_| E::custom("id out of range"))
+            }
+
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Ref<R>, E> {
+                Ok(Ref::parse(v))
+            }
+        }
+
+        d.deserialize_any(RefVisitor(core::marker::PhantomData))
+    }
+}
+
 impl From<JobId> for Ref<Job> {
     fn from(id: JobId) -> Self {
         Self::Id(id)
@@ -143,6 +193,24 @@ impl From<&str> for Ref<Runner> {
 }
 
 impl From<String> for Ref<Runner> {
+    fn from(s: String) -> Self {
+        Self::parse(&s)
+    }
+}
+
+impl From<QueueId> for Ref<Queue> {
+    fn from(id: QueueId) -> Self {
+        Self::Id(id)
+    }
+}
+
+impl From<&str> for Ref<Queue> {
+    fn from(s: &str) -> Self {
+        Self::parse(s)
+    }
+}
+
+impl From<String> for Ref<Queue> {
     fn from(s: String) -> Self {
         Self::parse(&s)
     }

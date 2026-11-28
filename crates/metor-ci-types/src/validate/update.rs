@@ -6,6 +6,7 @@ use crate::codes::Code;
 use crate::ids::RunnerId;
 use crate::job::{Job, JobFailure, JobState};
 use crate::object::Object;
+use crate::queue::Queue;
 use crate::runner::Runner;
 use crate::task::{TaskFailure, TaskState};
 
@@ -27,6 +28,116 @@ pub enum RunnerUpdate {
     Change,
     /// Nothing changed: write nothing (D58).
     NoOp,
+}
+
+/// What a valid queue PUT amounts to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueueUpdate {
+    /// Write the new object; the server then pops into any freed slots.
+    Change,
+    /// Nothing changed: write nothing (D58).
+    NoOp,
+}
+
+/// Validates a queue PUT (D86).
+///
+/// Nobody adds entries or edits them through PUT, and `active` belongs to the server. Users may
+/// remove entries, and job tokens only entries whose `parent` is their job. Admins may also
+/// reorder entries and change `concurrency` and `paused`. The name is fixed.
+pub fn validate_queue_update(
+    old: &Object<Queue>,
+    new_name: &str,
+    new: &Queue,
+    actor: &Actor,
+) -> Result<QueueUpdate, ValidationError> {
+    match actor {
+        Actor::Admin | Actor::User | Actor::Job(_) | Actor::Server => {}
+        Actor::Runner(_) => {
+            return Err(
+                Violation::new("", Code::RoleNotAllowed, "runners may not update queues").into(),
+            );
+        }
+    }
+    if old.name != new_name {
+        return Err(
+            Violation::new("/name", Code::ImmutableField, "queue names cannot change").into(),
+        );
+    }
+    if old.spec == *new {
+        return Ok(QueueUpdate::NoOp);
+    }
+    if *actor == Actor::Server {
+        return Ok(QueueUpdate::Change);
+    }
+    let mut v = Vec::new();
+    if old.spec.active != new.active {
+        v.push(Violation::new(
+            "/active",
+            Code::ServerOwnedField,
+            "active is maintained by the server",
+        ));
+    }
+    v.extend(entry_violations(&old.spec, new, actor));
+    let config_changed = old.spec.concurrency != new.concurrency || old.spec.paused != new.paused;
+    if *actor == Actor::Admin {
+        v.extend(super::create::concurrency_violation(new.concurrency));
+    } else if config_changed {
+        v.push(Violation::new(
+            "",
+            Code::QueueEditNotAllowed,
+            "only admins may change concurrency or paused",
+        ));
+    }
+    ValidationError::check(v).map(|()| QueueUpdate::Change)
+}
+
+/// Entries may only be kept unchanged or removed; non-admins also keep their order, and job
+/// tokens remove only their own job's children.
+fn entry_violations(old: &Queue, new: &Queue, actor: &Actor) -> Vec<Violation> {
+    let mut v = Vec::new();
+    let mut kept = Vec::with_capacity(new.entries.len());
+    for (i, e) in new.entries.iter().enumerate() {
+        match old.entries.iter().position(|o| o.id == e.id) {
+            Some(at) if old.entries[at] == *e && !kept.contains(&at) => kept.push(at),
+            Some(at) if kept.contains(&at) => v.push(Violation::new(
+                format!("/entries/{i}"),
+                Code::QueueEditNotAllowed,
+                format!("entry {} is listed twice", e.id),
+            )),
+            Some(_) => v.push(Violation::new(
+                format!("/entries/{i}"),
+                Code::QueueEditNotAllowed,
+                format!("entry {} cannot be edited, only removed", e.id),
+            )),
+            None => v.push(Violation::new(
+                format!("/entries/{i}"),
+                Code::QueueEditNotAllowed,
+                format!(
+                    "no entry {}; enqueue by creating a job with `queue` set",
+                    e.id
+                ),
+            )),
+        }
+    }
+    if *actor != Actor::Admin && !kept.is_sorted() {
+        v.push(Violation::new(
+            "/entries",
+            Code::QueueEditNotAllowed,
+            "only admins may reorder entries",
+        ));
+    }
+    if let Actor::Job(n) = actor {
+        for (i, e) in old.entries.iter().enumerate() {
+            if !kept.contains(&i) && e.job.parent != Some(*n) {
+                v.push(Violation::new(
+                    format!("/entries/{i}"),
+                    Code::OutOfScope,
+                    format!("job tokens may only remove entries whose parent is job {n}"),
+                ));
+            }
+        }
+    }
+    v
 }
 
 /// Validates a job PUT: authorization, immutability, then the job and task transition tables.

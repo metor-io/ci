@@ -9,4 +9,4 @@ expression: "all_formats(&JobCreated(j), 100)"
 --- raw ---
 9
 --- json ---
-{"id":9,"name":"deploy","version":90,"created_at":"2026-11-18T10:57:40Z","updated_at":"2026-11-18T11:02:10Z","derived":{"task_counts":{"pending":1,"running":0,"succeeded":0,"failed":0,"cancelled":0,"skipped":0}},"tasks":[{"id":"ship","name":null,"env_vars":{},"cmds":["./ship.sh"],"depends_on":[],"timeout_secs":null,"allow_failure":false,"state":{"state":"pending"}}],"state":{"state":"blocked"},"depends_on":[8,5],"parent":null,"queue":null,"runner_selector":{"kind":"all","selectors":[]},"allow_failure":false}
+{"id":9,"name":"deploy","version":90,"created_at":"2026-11-18T10:57:40Z","updated_at":"2026-11-18T11:02:10Z","derived":{"task_counts":{"pending":1,"running":0,"succeeded":0,"failed":0,"cancelled":0,"skipped":0}},"tasks":[{"id":"ship","name":null,"env_vars":{},"cmds":["./ship.sh"],"depends_on":[],"timeout_secs":null,"allow_failure":false,"state":{"state":"pending"}}],"state":{"state":"blocked"},"depends_on":[8,5],"parent":null,"queue":null,"queue_entry":null,"enqueued_at":null,"trigger":null,"runner_selector":{"kind":"all","selectors":[]},"allow_failure":false}

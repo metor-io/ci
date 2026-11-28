@@ -5,9 +5,11 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::ids::{JobId, QueueId, TaskKey};
+use super::Ref;
+use crate::ids::{JobId, QueueEntryId, QueueId, TaskKey};
 use crate::job::{Job, JobState};
 use crate::object::{Object, Spec};
+use crate::queue::Queue;
 use crate::selector::RunnerSelector;
 use crate::task::{Task, TaskState};
 use crate::validate::DEFAULT_JOB_NAME;
@@ -29,9 +31,11 @@ pub struct CreateJob {
     pub runner_selector: RunnerSelector,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_failure: bool,
-    /// Reserved; must be null.
+    /// The queue to run the job in, by id or name (D85). The job is created at once if the queue
+    /// has a free slot and nothing waiting; otherwise it is enqueued and the server answers 202
+    /// with an [`Enqueued`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub queue: Option<QueueId>,
+    pub queue: Option<Ref<Queue>>,
     /// If present, must be `pending`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<JobState>,
@@ -63,16 +67,31 @@ fn is_default_selector(s: &RunnerSelector) -> bool {
 }
 
 impl CreateJob {
+    /// The queue's id, if the body names its queue by id.
+    pub fn queue_id(&self) -> Option<QueueId> {
+        match self.queue {
+            Some(Ref::Id(id)) => Some(id),
+            _ => None,
+        }
+    }
+
     /// Applies defaults and splits the body into the job name and spec that the validators take.
     /// Omitted states become `pending`; explicit ones are kept so validation can reject them.
+    ///
+    /// The spec stores the queue as an id, so a queue named by name must first be resolved to
+    /// [`Ref::Id`]; an unresolved name leaves `queue` empty. Server-set fields start empty.
     pub fn into_parts(self) -> (String, Job) {
+        let queue = self.queue_id();
         let name = self.name.unwrap_or_else(|| DEFAULT_JOB_NAME.to_string());
         let job = Job {
             tasks: self.tasks.into_iter().map(Task::from).collect(),
             state: self.state.unwrap_or_default(),
             depends_on: self.depends_on,
             parent: self.parent,
-            queue: self.queue,
+            queue,
+            queue_entry: None,
+            enqueued_at: None,
+            trigger: None,
             runner_selector: self.runner_selector,
             allow_failure: self.allow_failure,
         };
@@ -103,6 +122,42 @@ pub struct CreateRunner {
     pub name: String,
     #[serde(default)]
     pub metadata: BTreeMap<String, Value>,
+}
+
+/// `POST /queues`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CreateQueue {
+    pub name: String,
+    #[serde(default = "default_concurrency")]
+    pub concurrency: u32,
+    #[serde(default)]
+    pub paused: bool,
+}
+
+fn default_concurrency() -> u32 {
+    crate::queue::DEFAULT_CONCURRENCY
+}
+
+impl CreateQueue {
+    /// Splits the body into the queue name and an empty queue.
+    pub fn into_parts(self) -> (String, Queue) {
+        let queue = Queue {
+            concurrency: self.concurrency,
+            paused: self.paused,
+            ..Queue::default()
+        };
+        (self.name, queue)
+    }
+}
+
+/// The 202 body of a `POST /jobs` whose job was enqueued rather than created (D85).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Enqueued {
+    pub queue_id: QueueId,
+    pub entry_id: QueueEntryId,
+    /// 1-based position in the queue when it was enqueued.
+    pub position: u32,
 }
 
 /// A PUT body: the object, read leniently. `version` is required (428 without it, D33);

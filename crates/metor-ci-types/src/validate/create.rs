@@ -5,6 +5,7 @@ use super::{ValidationError, Violation, validate_task_graph};
 use crate::actor::{Actor, RunnerCreator};
 use crate::codes::Code;
 use crate::job::{Job, JobState};
+use crate::queue::{DEFAULT_CONCURRENCY, MAX_CONCURRENCY, Queue};
 use crate::runner::Runner;
 use crate::selector::RunnerSelector;
 use crate::task::{Task, TaskState};
@@ -83,6 +84,40 @@ pub fn validate_runner_create(
     ValidationError::check(v)
 }
 
+/// Checks a new queue: its name and concurrency, and that it starts with no entries and no
+/// active jobs.
+pub fn validate_queue_create(name: &str, queue: &Queue) -> Result<(), ValidationError> {
+    let mut v = Vec::new();
+    v.extend(validate_addressable_name(name));
+    v.extend(concurrency_violation(queue.concurrency));
+    if !queue.entries.is_empty() {
+        v.push(Violation::new(
+            "/entries",
+            Code::ServerOwnedField,
+            "queues start empty; enqueue by creating jobs with `queue` set",
+        ));
+    }
+    if !queue.active.is_empty() {
+        v.push(Violation::new(
+            "/active",
+            Code::ServerOwnedField,
+            "active is maintained by the server",
+        ));
+    }
+    ValidationError::check(v)
+}
+
+/// `concurrency` is within `1..=MAX_CONCURRENCY`.
+pub(super) fn concurrency_violation(c: u32) -> Option<Violation> {
+    (!(DEFAULT_CONCURRENCY..=MAX_CONCURRENCY).contains(&c)).then(|| {
+        Violation::new(
+            "/concurrency",
+            Code::BadConcurrency,
+            format!("concurrency {c} is outside 1..={MAX_CONCURRENCY}"),
+        )
+    })
+}
+
 fn job_spec_violations(name: &str, job: &Job) -> Vec<Violation> {
     let mut v = Vec::new();
     v.extend(validate_job_name(name));
@@ -93,11 +128,11 @@ fn job_spec_violations(name: &str, job: &Job) -> Vec<Violation> {
             "create jobs as pending",
         ));
     }
-    if job.queue.is_some() {
+    if job.queue.is_some() && !job.depends_on.is_empty() {
         v.push(Violation::new(
-            "/queue",
-            Code::UnsupportedField,
-            "queues are not supported yet",
+            "/depends_on",
+            Code::QueueWithDependsOn,
+            "a job in a queue can't have depends_on",
         ));
     }
     match job.tasks.len() {

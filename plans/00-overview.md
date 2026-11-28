@@ -18,13 +18,13 @@ Base design: [`../DESIGN.md`](../DESIGN.md).
 | 06 | [metor-gpui extraction](06-metor-gpui.md) | metor repo: `libs/metor-gpui` (new), `libs/metor-panel` | PR metor-io/metor#81 |
 | 07 | [GUI support in API, server and client](07-gui-api-support.md) | `metor-ci-types`, `metor-ci-server`, `metor-ci-client`, `metor-ci` | 01–05 (parallel with 06) |
 | 08 | [Web GUI](08-web-gui.md) | `metor-ci-web` (new), `metor-ci` | 06, 07 |
+| 09 | [Queues and webhooks](09-queues-and-webhooks.md) | all crates | 01–08 |
 
 Plans 03 and 04 run in parallel. Both code against the contract and client from plan 02.
 
 **Scope for the first pass:** the core primitives only (Job, Task, Runner), auth, events and
-watch, and logs. **Webhooks and Queues are explicitly deferred.** `ObjectType` reserves
-variants for them, and `Job.queue` exists in the schema, but the server rejects a non-null
-`queue` for now.
+watch, and logs. Webhooks and Queues were deferred from the first pass and are planned in
+plan 09 (D83–D102).
 
 ## Decision log
 
@@ -327,6 +327,31 @@ tasks running inside a job reach the API.
 | D81 | GUI: testing | Pure logic (reducers, layout, ANSI parser, routing, Gantt math) has native unit tests. Views get gpui `TestAppContext` tests against `spawn_test_server`. There are no visual snapshots or browser tests in v1. |
 | D82 | GUI: text input | metor-gpui's `TextField` is ported to gpui's `EntityInputHandler` during extraction, so gpui_web's IME and clipboard paths work. The panel gets the same fix. |
 
+### Queues and webhooks (plan 09)
+
+| ID | Topic | Decision |
+|----|-------|----------|
+| D83 | Queue model | **Waiting jobs are not objects.** A queue holds an ordered `entries` array of job specs (`CreateJob`). A job object is created only when the queue pops an entry into a free slot, in the same transaction that freed it (DESIGN.md §Model Layout). `Job.queue` on a job means it was popped from, or inherits a slot in, that queue. There is **no new job state**. |
+| D84 | Queue object | `Queue { concurrency: u32 (≥ 1, default 1), paused: bool, entries: Vec<QueueEntry>, active: Vec<JobId> }`. `active` is server-owned. **No cap on `entries`.** While `paused`, nothing is popped; active jobs finish and enqueues are still accepted. |
+| D85 | Enqueue | **`POST /jobs` with `queue` set** (an id or a name, stored as the id). If the queue isn't paused, has no entries and has a free slot, the job is created at once (201, `Object<Job>`). Otherwise the server appends an entry and answers **202** with `{queue_id, entry_id, position}`. An entry's id is the seq of the write that enqueued it. A popped job records `queue_entry` and `enqueued_at`. |
+| D86 | Entry removal | **`PUT` the queue without the entry.** Users may remove any entry, and job tokens only entries whose `parent` is their job. Admins may also reorder entries (the stand-in for priority) and change `concurrency`/`paused`. Nobody adds entries or edits their contents through PUT, and `active` is server-owned. |
+| D87 | Queues and `depends_on` | **A job with `queue` set may not have `depends_on`**, whether enqueued or inheriting. Dependency propagation therefore never touches a queued job, and a queue row is always locked before its jobs (queue ids are smaller), keeping plan 03's ascending lock order with no new exception. |
+| D88 | Slot inheritance | A job created by job token N with `queue = Q`, where job N is non-terminal and has `queue = Q`, is **created directly** under its ancestor's slot. It never enqueues and isn't added to `active`. This avoids a parent waiting on its own child. |
+| D89 | Pop rules | FIFO in array order. Any terminal state of an `active` job releases its slot, including the reaper's `runner_lost`. The queue pops while `!paused`, `active.len() < concurrency` and entries remain: after a release, an enqueue, an entry removal, a concurrency raise or an unpause. Lowering concurrency drains without cancelling. Pop doesn't revalidate: an entry whose parent was deleted is still created (D8). |
+| D90 | Queue admin | Admins create and delete queues and change their config. Anyone who can create jobs may enqueue to any queue. Delete returns **409 `queue_busy`** while the queue has entries or active jobs. |
+| D91 | Webhook templates | The webhook's `job` is a `CreateJob` whose **string leaves are minijinja templates, `cmds` included**, rendered one at a time, so a payload can't add structure. Identifiers stay literal: task ids, task `depends_on` and env var names. Undefined values are **strict** errors. A `shell_quote` filter (alias `sh`) is provided. The template may not set `parent`. |
+| D92 | Context and filter | The template context is `body`, `query`, `headers` (lowercase names), `webhook {id, name}` and `delivery {id, received_at}`. An optional `when` expression is evaluated first; if it's false, the server answers 200 `{delivery_id, skipped: true}` and creates no job. |
+| D93 | Sender verification | A per-webhook `verify` mode: `none`, `token {header}` (constant-time compare), `hmac_sha256 {header, prefix}`, and the presets `github` (`x-hub-signature-256`, `sha256=`) and `gitlab` (`x-gitlab-token`). `none` is allowed, with warnings in the CLI and GUI. The verify header is never stored. |
+| D94 | Webhook secrets | Kept in a **`webhook_secrets` table, write-only over the API** (`PUT`/`DELETE /webhooks/{ref}/secret`). They never appear in objects or events. The webhook payload carries a server-owned `secret_set_at` so watchers see rotations. |
+| D95 | Delivery history | A **`webhook_deliveries` table** outside `objects`, pruned after `delivery_retention_hours` (default 168). It records headers, body, outcome and job id. Deliveries that fail verification are **recorded without a body**. Read via `GET /api/v1/webhooks/{ref}/deliveries[/{id}]`. There is no watch. |
+| D96 | Receiving endpoint | **`POST /hooks/{name}`**, outside `/api/v1`, with no bearer auth. 201 `{delivery_id, job_id}` (or `entry_id` when the job is enqueued), 200 when skipped, 401 when verification fails, 422 when rendering or validation fails, 404 for an unknown name. |
+| D97 | Provenance | `Job.trigger: Option<Trigger>`, server-set and immutable: `{kind: "webhook", webhook_id, delivery_id}`. The runner injects `METOR_CI_WEBHOOK_ID` and `METOR_CI_WEBHOOK_DELIVERY` for such jobs, and tasks fetch the full payload from the API. `JobFilter` gains `queue` and `webhook`. This is a wire change. |
+| D98 | Body formats | `body_format: auto \| json \| form \| text`, default `auto` (chosen by Content-Type). |
+| D99 | Webhook admin and actor | Only admins create, update or delete webhooks and set secrets. Everyone may read webhooks and deliveries. Jobs are created as **`Actor::Webhook(WebhookId)`**: root jobs only, otherwise validated like `User`. |
+| D100 | Duplicate deliveries | **Deferred**, like D44(4): a redelivery creates another job. |
+| D101 | Renderer | The renderer and template validator live in **`metor-ci-types` behind a `template` feature**, shared by the server, `webhook test` and the GUI. |
+| D102 | Plan shape | **One plan (09), GUI included**, built queues first, then webhooks. The sidebar entries are enabled, and D70's routes gain `/queues`, `/queues/{name}`, `/webhooks` and `/webhooks/{name}`. |
+
 The type sketches and the transition table near the top of this file are superseded by D25–D60 wherever they conflict. That includes If-Match (now D33), the "job role" (now D30) and the cancel forms (now D51).
 
 ## Error code allocation (authoritative; plan 01 §3 holds the registry)
@@ -378,5 +403,12 @@ The type sketches and the transition table near the top of this file are superse
 | 5101–5104 | usage, job_file_parse, job_file_format, bad_selector | — | 04 |
 | 5105–5109 | bad_kv, edit_aborted, wait_timeout, interrupted, io | — | 04 |
 | 5201–5205 | config_not_found, config_parse, config_block_missing, token_file_unreadable, config_invalid | — | 04 (used by 03 and 05) |
+| 1021–1025 | unknown_queue, queue_with_depends_on, bad_concurrency, template_syntax, webhook_parent | 422 | 09 |
+| 1109 | queue_edit_not_allowed | 403 | 09 |
+| 1110 | server_owned_field | 422 | 09 |
+| 2009 | webhook_signature_invalid | 401 | 09 |
+| 2010 | webhook_secret_missing | 401 | 09 |
+| 3016 | queue_busy | 409 | 09 |
+| 3017 | webhook_render_failed | 422 | 09 |
 
 The numbering is compacted, with no unissued gaps, because `codes.lock` doesn't exist yet. The CLI exit code for 50xx client errors is 6. A job found locally to be non-terminal raises 3007.

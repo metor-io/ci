@@ -22,6 +22,7 @@ const TYPED_DIRS: &[&str] = &[
 const LENIENT: &[&str] = &[
     "write/create_job_min.json",
     "write/put_job_claim_minimal.json",
+    "write/create_queue_min.json",
 ];
 
 /// §4: (code, name, HTTP status).
@@ -117,9 +118,12 @@ fn check_typed(rel: &str, v: &Value) {
     let stem = file.trim_end_matches(".json");
     match (dir, stem) {
         ("objects", "runner") => roundtrip::<Object<Runner>>(rel, v),
+        ("objects", "queue") => roundtrip::<Object<Queue>>(rel, v),
         ("objects", s) if s.starts_with("job_") => roundtrip::<Object<Job>>(rel, v),
         ("write", s) if s.starts_with("create_job_") => roundtrip::<CreateJob>(rel, v),
         ("write", "create_runner") => roundtrip::<CreateRunner>(rel, v),
+        ("write", s) if s.starts_with("create_queue") => roundtrip::<CreateQueue>(rel, v),
+        ("write", "enqueued") => roundtrip::<Enqueued>(rel, v),
         ("write", s) if s.starts_with("put_job_") => roundtrip::<Put<Job>>(rel, v),
         ("errors", _) => roundtrip::<ApiError>(rel, v),
         ("list", "jobs_page") => roundtrip::<ListResponse<Object<Job>>>(rel, v),
@@ -154,6 +158,8 @@ fn every_object_fixture_parses_as_put() {
     for (rel, v) in fixtures().iter().filter(|(r, _)| r.starts_with("objects/")) {
         if rel.ends_with("runner.json") {
             put_matches_object::<Runner>(rel, v);
+        } else if rel.ends_with("queue.json") {
+            put_matches_object::<Queue>(rel, v);
         } else {
             put_matches_object::<Job>(rel, v);
         }

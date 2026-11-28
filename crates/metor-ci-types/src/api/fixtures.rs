@@ -32,13 +32,19 @@ fixtures! { ALL;
         JOB_RUNNING = "job_running",
         JOB_FAILED_RUNNER_ERROR = "job_failed_runner_error",
         JOB_CANCELLING = "job_cancelling",
+        JOB_POPPED = "job_popped",
         RUNNER = "runner",
+        QUEUE = "queue",
     }
     write {
         CREATE_JOB_MIN = "create_job_min",
         CREATE_JOB_FULL = "create_job_full",
         CREATE_RUNNER = "create_runner",
         PUT_JOB_CLAIM_MINIMAL = "put_job_claim_minimal",
+        CREATE_JOB_QUEUED = "create_job_queued",
+        CREATE_QUEUE = "create_queue",
+        CREATE_QUEUE_MIN = "create_queue_min",
+        ENQUEUED = "enqueued",
     }
     errors {
         UNAUTHENTICATED = "unauthenticated",

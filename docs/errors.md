@@ -21,11 +21,14 @@
 | MCI-1013 | `reserved_env_prefix` | 422 | METOR_CI_* variables are injected by the runner |
 | MCI-1014 | `zero_timeout` | 422 | omit timeout_secs for no timeout |
 | MCI-1015 | `selector_too_complex` | 422 | selectors allow depth <= 16, <= 256 nodes, and non-empty keys |
-| MCI-1016 | `unsupported_field` | 422 | the field is reserved and not supported yet (e.g. queue) |
+| MCI-1016 | `unsupported_field` | 422 | the field is reserved and not supported yet |
 | MCI-1017 | `unknown_job_dependency` | 422 | depends_on must name existing jobs |
 | MCI-1018 | `unknown_parent` | 422 | parent must name an existing job |
 | MCI-1019 | `non_pending_initial_state` | 422 | create jobs and tasks as pending, or omit state |
 | MCI-1020 | `too_many_metadata` | 422 | runner metadata allows <= 64 keys of <= 64 chars |
+| MCI-1021 | `unknown_queue` | 422 | queue must name an existing queue by id or name |
+| MCI-1022 | `queue_with_depends_on` | 422 | a job in a queue can't have depends_on; enqueue it from a task of the upstream job instead |
+| MCI-1023 | `bad_concurrency` | 422 | concurrency is between 1 and 1024; pause the queue to stop it |
 
 ## Update and transition validation (1100–1999)
 
@@ -40,6 +43,8 @@
 | MCI-1106 | `not_owner` | 403 | only the owning runner may do this |
 | MCI-1107 | `role_not_allowed` | 403 | your token's role may not perform this change |
 | MCI-1108 | `out_of_scope` | 403 | job tokens act only on their own job and its direct children |
+| MCI-1109 | `queue_edit_not_allowed` | 403 | users may only remove queue entries; admins may also reorder them and change the config |
+| MCI-1110 | `server_owned_field` | 422 | this field is maintained by the server; send it back unchanged |
 
 ## Auth (2000–2999)
 
@@ -73,6 +78,7 @@
 | MCI-3013 | `resync_required` | 410 | events were pruned; re-list and watch from the returned seq |
 | MCI-3014 | `payload_too_large` | 413 | the request body is too large |
 | MCI-3015 | `precondition_required` | 428 | PUT requires the current version in the body |
+| MCI-3016 | `queue_busy` | 409 | remove the queue's entries and let its active jobs finish first |
 | MCI-3020 | `migration_failed` | – | check database connectivity and migration state |
 | MCI-3021 | `bind_failed` | – | the listen address is in use or not permitted |
 

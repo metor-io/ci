@@ -33,6 +33,9 @@
   "depends_on": [],
   "parent": 42,
   "queue": null,
+  "queue_entry": null,
+  "enqueued_at": null,
+  "trigger": null,
   "runner_selector": {
     "kind": "all",
     "selectors": [

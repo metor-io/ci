@@ -1,0 +1,5 @@
+{
+  "name": "hil-flash",
+  "tasks": [{ "id": "flash", "cmds": ["./flash.sh"] }],
+  "queue": "bench-1"
+}

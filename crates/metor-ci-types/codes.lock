@@ -19,6 +19,9 @@
 1018 unknown_parent
 1019 non_pending_initial_state
 1020 too_many_metadata
+1021 unknown_queue
+1022 queue_with_depends_on
+1023 bad_concurrency
 1100 immutable_field
 1101 illegal_transition
 1102 server_only_transition
@@ -28,6 +31,8 @@
 1106 not_owner
 1107 role_not_allowed
 1108 out_of_scope
+1109 queue_edit_not_allowed
+1110 server_owned_field
 2001 unauthenticated
 2002 token_expired
 2003 token_scope_invalid
@@ -51,6 +56,7 @@
 3013 resync_required
 3014 payload_too_large
 3015 precondition_required
+3016 queue_busy
 3020 migration_failed
 3021 bind_failed
 3090 internal

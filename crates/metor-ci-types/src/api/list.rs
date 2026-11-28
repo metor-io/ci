@@ -3,7 +3,7 @@
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::ids::{JobId, RunnerId};
+use crate::ids::{JobId, QueueId, RunnerId};
 use crate::job::JobStateKind;
 
 pub const DEFAULT_LIMIT: u32 = 100;
@@ -82,6 +82,17 @@ pub struct JobFilter {
     /// The runner that owns or last owned the job, in any state (D78).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ran_by: Option<RunnerId>,
+    /// Exact match.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Jobs popped from, or sharing a slot in, this queue (D97).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue: Option<QueueId>,
+}
+
+/// `GET /queues` filters.
+#[derive(Default, Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct QueueFilter {
     /// Exact match.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,

@@ -18,6 +18,15 @@ use crate::error::{Result, ServerError};
 
 /// `POST /jobs`: validates, computes the initial state from dependencies, inserts.
 pub async fn create(mut tx: Tx, actor: &Actor, mut req: CreateJob) -> Result<Object<Job>> {
+    // Queues are modeled in metor-ci-types, but the server doesn't admit or pop yet (plan 09 Q2).
+    if req.queue.is_some() {
+        let v = Violation::new(
+            "/queue",
+            Code::UnsupportedField,
+            "queues are not supported yet",
+        );
+        return Err(ValidationError::from(v).into());
+    }
     // A job token's parent defaults to its own job, before validation (D59).
     if let (Actor::Job(n), None) = (actor, req.parent) {
         req.parent = Some(*n);

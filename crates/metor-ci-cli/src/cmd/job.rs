@@ -84,6 +84,7 @@ async fn list(ctx: &Ctx, a: JobListArgs) -> Result<u8> {
         runner_id,
         ran_by,
         name: a.name,
+        queue: None,
     };
     let sp = ctx.p.spinner("listing jobs");
     let jobs = list_page(&client.jobs(), filter, &a.paging).await?;

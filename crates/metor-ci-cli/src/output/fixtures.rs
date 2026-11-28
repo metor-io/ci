@@ -36,6 +36,9 @@ fn job(id: i64, name: &str, state: JobState, tasks: Vec<Task>) -> Object<Job> {
         depends_on: vec![],
         parent: None,
         queue: None,
+        queue_entry: None,
+        enqueued_at: None,
+        trigger: None,
         runner_selector: RunnerSelector::default(),
         allow_failure: false,
     };

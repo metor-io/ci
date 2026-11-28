@@ -54,8 +54,21 @@ id_newtype!(
     RunnerId
 );
 id_newtype!(
-    /// Reserved; queues are not implemented yet.
+    /// The id of a [`Queue`](crate::Queue).
     QueueId
+);
+id_newtype!(
+    /// The id of a waiting [`QueueEntry`](crate::QueueEntry): the seq of the write that enqueued
+    /// it, so it is unique across all queues (D85).
+    QueueEntryId
+);
+id_newtype!(
+    /// The id of a webhook.
+    WebhookId
+);
+id_newtype!(
+    /// The id of a received webhook delivery, from the `webhook_deliveries` table.
+    DeliveryId
 );
 
 /// A task's key, unique within its job and matching `[a-z0-9_-]{1,64}`.
