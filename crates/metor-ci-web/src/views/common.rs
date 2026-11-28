@@ -125,14 +125,20 @@ pub fn link(
 }
 
 /// A centered note for an empty or failed page section.
+///
+/// The text sits in a full-width block so it wraps when the pane is narrower than the line,
+/// rather than overflowing into the sidebar.
 pub fn message(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
         .flex()
         .items_center()
         .justify_center()
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
         .p(px(24.0))
         .text_color(theme(cx).text_tertiary)
-        .child(text.into())
+        .child(div().w_full().min_w_0().text_center().child(text.into()))
 }
 
 /// An error note, tinted as a failure.
