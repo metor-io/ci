@@ -1,0 +1,63 @@
+# A single Postgres instance with its data on a PersistentVolume.
+apiVersion: v1
+kind: Service
+metadata:
+  name: metor-ci-postgres
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: metor-ci-postgres
+  ports:
+    - name: postgres
+      port: 5432
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: metor-ci-postgres
+spec:
+  serviceName: metor-ci-postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: metor-ci-postgres
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: metor-ci-postgres
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17-alpine
+          envFrom:
+            - secretRef:
+                name: metor-ci-postgres
+          env:
+            - name: POSTGRES_USER
+              value: metor
+            - name: POSTGRES_DB
+              value: metor_ci
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          ports:
+            - name: postgres
+              containerPort: 5432
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "metor", "-d", "metor_ci"]
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 5Gi

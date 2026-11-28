@@ -1,0 +1,6 @@
+# CLI config for talking to the cluster from this machine, through the Traefik ingress on
+# port 80. Run from the repository root:
+#   export METOR_CI_CONFIG="$PWD/example/k8s/cli.toml"
+[cli]
+api_url = "http://127.0.0.1"
+token_path = "example/k8s/secrets/admin.token"

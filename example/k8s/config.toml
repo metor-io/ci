@@ -1,0 +1,24 @@
+# metor-ci config for the Kubernetes example, mounted into every pod as a ConfigMap.
+# Secrets don't live here: the database URL comes from METOR_CI_DATABASE_URL, the runner token
+# from METOR_CI_TOKEN, and the root public key from a mounted secret.
+
+[server]
+listen = "0.0.0.0:8420"
+# Overridden by METOR_CI_DATABASE_URL, which the Deployment builds from the Postgres secret.
+database_url = "postgres://metor@metor-ci-postgres:5432/metor_ci"
+root_public_key_path = "/etc/metor-ci/keys/root.pub"
+
+[runner]
+api_url = "http://metor-ci-server.metor-ci.svc:8420"
+executor = "local"
+work_dir = "/work"
+# Jobs this runner works on at once. A task that waits on its own child job holds its slot
+# meanwhile, so avoid waiting: use `depends_on` for work that must follow children.
+max_concurrent_jobs = 2
+
+[runner.env]
+RUST_BACKTRACE = "1"
+
+[runner.metadata]
+tags = ["k8s", "nix"]
+
