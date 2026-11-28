@@ -117,9 +117,10 @@ panel or a dialog.
 
 ## Notes
 
-- **Child jobs need capacity.** A task that waits for its own child (`metor-ci job run --wait`
-  inside a job) holds a runner slot while the child needs another. With
-  `max_concurrent_jobs = 1`, that deadlocks. Prefer `depends_on` for ordering between jobs.
+- **Don't wait on child jobs.** A parent finishes when its own tasks do, whatever its children
+  are doing (D8). A task that blocks on its own child (`metor-ci job run --wait` inside a job)
+  holds a runner slot while the child needs another, and with `max_concurrent_jobs = 1` that
+  deadlocks. Put work that must follow the children in a job that `depends_on` them.
 - **Tasks inherit the runner's environment**, minus every `METOR_CI_*` variable and anything in
   `env_strip`. The runner then injects `CI=true`, `METOR_CI_JOB_ID`, `METOR_CI_TASK_KEY`,
   `METOR_CI_WORKDIR`, `METOR_CI_API_URL` and a job-scoped `METOR_CI_TOKEN`. That token can create

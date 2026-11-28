@@ -33,7 +33,8 @@ token_path = "example/keys/runner.token"
 name = "local-1"
 executor = "local"
 work_dir = "example/work"
-# Child jobs need a free slot while their parent runs, so allow more than one job.
+# Jobs this runner works on at once. A task that waits on its own child job holds its slot
+# meanwhile, so avoid waiting: use `depends_on` for work that must follow children.
 max_concurrent_jobs = 2
 # Optional, shown with their defaults:
 # max_concurrent_tasks = 0        # per job; 0 = unlimited
