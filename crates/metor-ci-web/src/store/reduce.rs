@@ -7,8 +7,8 @@
 
 use std::collections::BTreeMap;
 
-use metor_ci_types::api::{JobFilter, Order, QueueFilter, RunnerFilter};
-use metor_ci_types::{Event, Job, Object, Queue, Runner, Spec};
+use metor_ci_types::api::{JobFilter, Order, QueueFilter, RunnerFilter, WebhookFilter};
+use metor_ci_types::{Event, Job, Object, Queue, Runner, Spec, Webhook};
 
 /// A query a store can check objects against on the client.
 pub trait Matches<R: Spec> {
@@ -37,6 +37,12 @@ impl Matches<Job> for JobFilter {
             && self.webhook.is_none_or(|hook| {
                 matches!(spec.trigger, Some(metor_ci_types::Trigger::Webhook { webhook_id, .. }) if webhook_id == hook)
             })
+    }
+}
+
+impl Matches<Webhook> for WebhookFilter {
+    fn matches(&self, hook: &Object<Webhook>) -> bool {
+        self.name.as_ref().is_none_or(|name| hook.name == *name)
     }
 }
 

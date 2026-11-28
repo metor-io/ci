@@ -451,3 +451,79 @@ async fn the_queue_pages_follow_entries_live(pool: PgPool) {
     })
     .await;
 }
+
+#[sqlx::test]
+async fn the_webhook_pages_show_deliveries(pool: PgPool) {
+    use metor_ci_types::api::CreateWebhook;
+
+    Harness::run(pool, None, |h| {
+        let body: CreateWebhook = serde_json::from_value(serde_json::json!({
+            "name": "gh",
+            "job": {"tasks": [{"id": "a", "cmds": ["echo {{ body.ref | sh }}"]}]},
+            "when": "body.ref is defined",
+        }))
+        .unwrap();
+        h.block(h.client.webhooks().create(&body))
+            .expect("create webhook");
+        let send = |h: &Harness, payload: &str| {
+            h.block(h.client.webhooks().deliver(
+                "gh",
+                &[],
+                payload.as_bytes().to_vec(),
+                &[("content-type".into(), "application/json".into())],
+            ))
+            .expect("deliver")
+        };
+        let created = send(h, r#"{"ref": "main"}"#);
+        let skipped = send(h, r#"{"zen": "hi"}"#);
+        assert!(created.job_id.is_some() && skipped.skipped);
+
+        let root = h.open();
+        go(&mut h.cx, "/webhooks");
+        h.wait("the webhook listed", |cx| {
+            root.update(cx, |root, _, cx| {
+                root.webhooks_page()
+                    .map(|page| page.read(cx).rows(cx))
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default()
+                == [("gh".to_string(), false)]
+        });
+
+        go(&mut h.cx, "/webhooks/gh");
+        let ids = |root: &WindowHandle<Root>, cx: &mut TestAppContext| {
+            root.update(cx, |root, _, cx| {
+                root.webhook_page()
+                    .map(|page| page.read(cx).delivery_ids())
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default()
+        };
+        h.wait("both deliveries, newest first", |cx| {
+            ids(&root, cx) == [skipped.delivery_id, created.delivery_id]
+        });
+
+        // A new delivery shows after Refresh, and selecting one loads its body.
+        let third = send(h, r#"{"ref": "dev"}"#);
+        root.update(&mut h.cx, |root, _, cx| {
+            let page = root.webhook_page().unwrap().clone();
+            page.update(cx, |page, cx| {
+                page.refresh(cx);
+                page.select(created.delivery_id, cx);
+            });
+        })
+        .unwrap();
+        h.wait("the refreshed list and the open delivery", |cx| {
+            let body = root
+                .update(cx, |root, _, cx| {
+                    root.webhook_page()
+                        .and_then(|page| page.read(cx).selected().and_then(|d| d.body.clone()))
+                })
+                .ok()
+                .flatten();
+            ids(&root, cx).first() == Some(&third.delivery_id)
+                && body.as_deref() == Some(r#"{"ref": "main"}"#)
+        });
+    })
+    .await;
+}

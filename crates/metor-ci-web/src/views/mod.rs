@@ -9,3 +9,4 @@ pub mod queues;
 pub mod runners;
 pub mod settings;
 pub mod sidebar;
+pub mod webhooks;

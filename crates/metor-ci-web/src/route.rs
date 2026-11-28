@@ -24,6 +24,10 @@ pub enum Route {
     Queues,
     /// `/queues/{name}`.
     Queue(String),
+    /// `/webhooks`.
+    Webhooks,
+    /// `/webhooks/{name}`.
+    Webhook(String),
     /// `/settings`.
     Settings,
     /// Any other path, kept so the page can show it.
@@ -147,8 +151,9 @@ impl Route {
                 None => format!("#{}", job.id),
             },
             Self::Runners => "Runners".to_string(),
-            Self::Runner(name) | Self::Queue(name) => name.clone(),
+            Self::Runner(name) | Self::Queue(name) | Self::Webhook(name) => name.clone(),
             Self::Queues => "Queues".to_string(),
+            Self::Webhooks => "Webhooks".to_string(),
             Self::Settings => "Settings".to_string(),
             Self::NotFound(_) => "Not found".to_string(),
         };
@@ -161,6 +166,7 @@ impl Route {
             Self::Jobs(_) | Self::Job(_) | Self::NotFound(_) => Section::Jobs,
             Self::Runners | Self::Runner(_) => Section::Runners,
             Self::Queues | Self::Queue(_) => Section::Queues,
+            Self::Webhooks | Self::Webhook(_) => Section::Webhooks,
             Self::Settings => Section::Settings,
         }
     }
@@ -171,6 +177,7 @@ impl Route {
 pub enum Section {
     Jobs,
     Runners,
+    Webhooks,
     Queues,
     Settings,
 }
@@ -213,6 +220,8 @@ impl From<&str> for Route {
             ["runners", name] => Self::Runner((*name).to_string()),
             ["queues"] => Self::Queues,
             ["queues", name] => Self::Queue((*name).to_string()),
+            ["webhooks"] => Self::Webhooks,
+            ["webhooks", name] => Self::Webhook((*name).to_string()),
             ["settings"] => Self::Settings,
             _ => not_found(),
         }
@@ -249,6 +258,8 @@ impl fmt::Display for Route {
             Self::Runner(name) => write!(f, "/runners/{name}"),
             Self::Queues => f.write_str("/queues"),
             Self::Queue(name) => write!(f, "/queues/{name}"),
+            Self::Webhooks => f.write_str("/webhooks"),
+            Self::Webhook(name) => write!(f, "/webhooks/{name}"),
             Self::Settings => f.write_str("/settings"),
             Self::NotFound(path) => f.write_str(path),
         }
@@ -325,6 +336,8 @@ mod tests {
             "/runners/local-1",
             "/queues",
             "/queues/hil-bench",
+            "/webhooks",
+            "/webhooks/github-push",
             "/settings",
         ] {
             assert_eq!(Route::from(location).to_string(), location, "{location}");

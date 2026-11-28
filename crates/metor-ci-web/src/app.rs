@@ -27,6 +27,7 @@ use crate::views::queues::{QueuePage, QueuesPage};
 use crate::views::runners::{RunnerPage, RunnersPage};
 use crate::views::settings::SettingsPage;
 use crate::views::sidebar::{sidebar, toggle_sidebar};
+use crate::views::webhooks::{WebhookPage, WebhooksPage};
 
 /// How a navigation changes the history.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +70,8 @@ enum Page {
     Runner(Entity<RunnerPage>),
     Queues(Entity<QueuesPage>),
     Queue(Entity<QueuePage>),
+    Webhooks(Entity<WebhooksPage>),
+    Webhook(Entity<WebhookPage>),
     Settings(Entity<SettingsPage>),
     NotFound(String),
     /// Nothing, while the page is being replaced.
@@ -180,6 +183,22 @@ impl Root {
         }
     }
 
+    /// The webhooks page, if it is showing.
+    pub fn webhooks_page(&self) -> Option<&Entity<WebhooksPage>> {
+        match &self.page {
+            Page::Webhooks(page) => Some(page),
+            _ => None,
+        }
+    }
+
+    /// The webhook page, if it is showing.
+    pub fn webhook_page(&self) -> Option<&Entity<WebhookPage>> {
+        match &self.page {
+            Page::Webhook(page) => Some(page),
+            _ => None,
+        }
+    }
+
     /// Navigates to `route`, updating the URL bar and history.
     fn open(&mut self, route: Route, history: History, cx: &mut Context<Self>) {
         let location = route.to_string();
@@ -226,6 +245,12 @@ impl Root {
                 Page::Queue(page.clone())
             }
             (Route::Queue(name), _) => Page::Queue(cx.new(|cx| QueuePage::new(name, cx))),
+            (Route::Webhooks, Page::Webhooks(page)) => Page::Webhooks(page.clone()),
+            (Route::Webhooks, _) => Page::Webhooks(cx.new(WebhooksPage::new)),
+            (Route::Webhook(name), Page::Webhook(page)) if page.read(cx).name() == name => {
+                Page::Webhook(page.clone())
+            }
+            (Route::Webhook(name), _) => Page::Webhook(cx.new(|cx| WebhookPage::new(name, cx))),
             (Route::Settings, Page::Settings(page)) => Page::Settings(page.clone()),
             (Route::Settings, _) => Page::Settings(cx.new(SettingsPage::new)),
             (Route::NotFound(path), _) => Page::NotFound(path),
@@ -293,6 +318,7 @@ impl Root {
                 "j" => Route::jobs(),
                 "r" => Route::Runners,
                 "q" => Route::Queues,
+                "w" => Route::Webhooks,
                 "s" => Route::Settings,
                 _ => return,
             };
@@ -304,6 +330,7 @@ impl Root {
             Page::Job(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
             Page::Runner(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
             Page::Queue(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
+            Page::Webhook(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
             _ => false,
         };
         if handled {
@@ -325,6 +352,8 @@ impl Root {
             Page::Runner(page) => page.clone().into_any_element(),
             Page::Queues(page) => page.clone().into_any_element(),
             Page::Queue(page) => page.clone().into_any_element(),
+            Page::Webhooks(page) => page.clone().into_any_element(),
+            Page::Webhook(page) => page.clone().into_any_element(),
             Page::Settings(page) => page.clone().into_any_element(),
             Page::Empty => div().into_any_element(),
             Page::NotFound(path) => div()

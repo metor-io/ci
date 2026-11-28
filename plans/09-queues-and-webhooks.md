@@ -578,3 +578,25 @@ Choices made while finalizing the plan, beneath the level of the D-decisions:
   - `delivery --body` prints only the stored body.
 - Exit codes: a local render failure exits 7 (like a 422), a payload that doesn't parse
   exits 2.
+
+### W4 (GUI), as built
+
+- The sidebar's Webhooks entry is live, with routes `/webhooks` and `/webhooks/{name}` (an id
+  works too) and the `g w` chord.
+- The list shows name, a verify pill (failure tone for "open to anyone" or "no secret", since
+  such a webhook either accepts everyone or rejects everything), and `when`.
+- Detail page:
+  - Header with admin delete.
+  - A card with the hook URL from the client's `hook_url` (correct even when the API isn't
+    same-origin), selectable for copying; the verify mode; when the secret was set, or the
+    CLI command to set one; and `when`.
+  - Three tabs via the segmented selector:
+    - *Deliveries*: loaded on open and on Refresh, paged with Load more. Rows show outcome
+      pills and job links. Selecting a row opens a side card with the outcome detail
+      (render error, violations), headers and the body: a JSON tree when it parses, text
+      otherwise.
+    - *Template*: read-only pretty JSON.
+    - *Jobs*: a paged `JobFilter{webhook}` store.
+- The job header shows `Trigger: webhook #id · delivery N` for webhook jobs.
+- Not yet checked in a real browser; a `TestAppContext` test covers the list, the delivery
+  order, Refresh and the side panel's body.
