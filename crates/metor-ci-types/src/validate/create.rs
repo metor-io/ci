@@ -35,6 +35,12 @@ pub fn validate_job_create(name: &str, job: &Job, actor: &Actor) -> Result<(), V
     let mut v = Vec::new();
     match actor {
         Actor::Admin | Actor::User | Actor::Server => {}
+        Actor::Webhook(_) if job.parent.is_none() => {}
+        Actor::Webhook(_) => v.push(Violation::new(
+            "/parent",
+            Code::WebhookParent,
+            "webhook jobs are root jobs",
+        )),
         Actor::Job(n) if job.parent == Some(*n) => {}
         Actor::Job(n) => v.push(Violation::new(
             "/parent",

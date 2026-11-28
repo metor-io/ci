@@ -35,6 +35,7 @@ fixtures! { ALL;
         JOB_POPPED = "job_popped",
         RUNNER = "runner",
         QUEUE = "queue",
+        WEBHOOK = "webhook",
     }
     write {
         CREATE_JOB_MIN = "create_job_min",
@@ -45,6 +46,11 @@ fixtures! { ALL;
         CREATE_QUEUE = "create_queue",
         CREATE_QUEUE_MIN = "create_queue_min",
         ENQUEUED = "enqueued",
+        CREATE_WEBHOOK = "create_webhook",
+        CREATE_WEBHOOK_MIN = "create_webhook_min",
+        SET_SECRET = "set_secret",
+        HOOK_RESPONSE_CREATED = "hook_response_created",
+        HOOK_RESPONSE_SKIPPED = "hook_response_skipped",
     }
     errors {
         UNAUTHENTICATED = "unauthenticated",
@@ -72,6 +78,8 @@ fixtures! { ALL;
     }
     list {
         JOBS_PAGE = "jobs_page",
+        DELIVERIES_PAGE = "deliveries_page",
+        DELIVERY = "delivery",
     }
     watch {
         CAUGHT_UP = "caught_up",

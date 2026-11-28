@@ -4476,7 +4476,9 @@ name = "metor-ci-types"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "form_urlencoded",
  "miette",
+ "minijinja",
  "proptest 1.12.0",
  "serde",
  "serde_json",
@@ -4556,6 +4558,15 @@ checksum = "f7c44f8e672c00fe5308fa235f821cb4198414e1c77935c1ab6948d3fd78550e"
 dependencies = [
  "mime",
  "unicase",
+]
+
+[[package]]
+name = "minijinja"
+version = "3.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "509eeb2603a84eccabb4d75f6ec8ba23b46bbf441aaeb863d6b83a5887fd51e4"
+dependencies = [
+ "serde",
 ]
 
 [[package]]

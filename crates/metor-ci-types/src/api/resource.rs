@@ -7,13 +7,15 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::ApiError;
 use super::list::{JobFilter, QueueFilter, RunnerFilter};
+use super::webhook::{CreateWebhook, WebhookFilter};
 use super::write::{CreateJob, CreateQueue, CreateRunner};
 use crate::codes::Code;
-use crate::ids::{JobId, QueueId, RunnerId};
+use crate::ids::{JobId, QueueId, RunnerId, WebhookId};
 use crate::job::Job;
 use crate::object::Spec;
 use crate::queue::Queue;
 use crate::runner::Runner;
+use crate::webhook::Webhook;
 
 /// An object type exposed as a REST collection.
 pub trait Resource: Spec {
@@ -65,6 +67,14 @@ impl Resource for Queue {
 }
 
 impl NameAddressable for Queue {}
+
+impl Resource for Webhook {
+    const PATH: &'static str = "webhooks";
+    type Create = CreateWebhook;
+    type Filter = WebhookFilter;
+}
+
+impl NameAddressable for Webhook {}
 
 /// A path reference to one object: an id, or a name for [`NameAddressable`] types.
 ///
@@ -211,6 +221,24 @@ impl From<&str> for Ref<Queue> {
 }
 
 impl From<String> for Ref<Queue> {
+    fn from(s: String) -> Self {
+        Self::parse(&s)
+    }
+}
+
+impl From<WebhookId> for Ref<Webhook> {
+    fn from(id: WebhookId) -> Self {
+        Self::Id(id)
+    }
+}
+
+impl From<&str> for Ref<Webhook> {
+    fn from(s: &str) -> Self {
+        Self::parse(s)
+    }
+}
+
+impl From<String> for Ref<Webhook> {
     fn from(s: String) -> Self {
         Self::parse(&s)
     }

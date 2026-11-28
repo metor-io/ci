@@ -499,3 +499,26 @@ Choices made while finalizing the plan, beneath the level of the D-decisions:
 - `job_rows` moved from the runner page into `views::common` for reuse.
 - Not yet checked in a real browser; `TestAppContext` covers the list and the detail page's
   live entries, removal and pop.
+
+### W1 (types), as built
+
+- New dependencies: `minijinja` 3.1 (features `serde`, `json`) and `form_urlencoded`, behind
+  `metor-ci-types`'s `template` feature. The server enables it now. minijinja 3 converts serde
+  values with `Value::from(Serde(x))`.
+- `Webhook` uses `WebhookDerived { secret_set }`. `Verify` has `scheme()`, which expands the
+  presets and lowercases the header, and `header()`, the header never stored with a delivery.
+- `WebhookTemplate::new` compiles every templated leaf and `when`; `render` evaluates `when`,
+  then renders each leaf. Rendering walks the serialized `CreateJob`, so tag values such as
+  `"kind": "exact"` are rendered too: identity unless they contain template syntax.
+- Filters are minijinja's built-ins plus `shell_quote` (alias `sh`) and `fromjson`, which
+  unwraps GitHub's form-encoded `payload=`.
+- `BodyFormat::parse` lives in the `template` module. A form key that repeats becomes a list.
+- `validate_webhook_create`/`update` are behind the `template` feature, since they compile
+  the template. Template job-spec violations are reported under `/job`.
+- Allocated one more code than the overview listed: 1026 `bad_header_name`, for custom verify
+  headers. 3017 `webhook_render_failed` is registered now, because `RenderError` carries it
+  for the CLI's local dry run.
+- `Actor::Webhook` may create root jobs only; a template `parent` fails with
+  `webhook_parent`. It can't update jobs or queues (`role_not_allowed`).
+- API types `CreateWebhook`, `WebhookFilter`, `SetSecret` (its `Debug` hides the secret),
+  `Delivery`, `DeliveryOutcome`, `DeliveryList` and `HookResponse`, plus `JobFilter.webhook`.

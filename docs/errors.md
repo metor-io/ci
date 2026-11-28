@@ -29,6 +29,9 @@
 | MCI-1021 | `unknown_queue` | 422 | queue must name an existing queue by id or name |
 | MCI-1022 | `queue_with_depends_on` | 422 | a job in a queue can't have depends_on; enqueue it from a task of the upstream job instead |
 | MCI-1023 | `bad_concurrency` | 422 | concurrency is between 1 and 1024; pause the queue to stop it |
+| MCI-1024 | `template_syntax` | 422 | a webhook template or `when` expression doesn't parse; see the path |
+| MCI-1025 | `webhook_parent` | 422 | webhook jobs are root jobs; remove `parent` from the template |
+| MCI-1026 | `bad_header_name` | 422 | verify headers are 1-64 characters of [A-Za-z0-9-] |
 
 ## Update and transition validation (1100–1999)
 
@@ -79,6 +82,7 @@
 | MCI-3014 | `payload_too_large` | 413 | the request body is too large |
 | MCI-3015 | `precondition_required` | 428 | PUT requires the current version in the body |
 | MCI-3016 | `queue_busy` | 409 | remove the queue's entries and let its active jobs finish first |
+| MCI-3017 | `webhook_render_failed` | 422 | the delivery lacks a field the template uses; guard it with `when`, `default` or `is defined` |
 | MCI-3020 | `migration_failed` | – | check database connectivity and migration state |
 | MCI-3021 | `bind_failed` | – | the listen address is in use or not permitted |
 

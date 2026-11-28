@@ -13,7 +13,6 @@ use serde::{Deserialize, Serialize};
 pub enum ObjectType {
     Job,
     Runner,
-    /// Reserved until webhooks land.
     Webhook,
     Queue,
 }

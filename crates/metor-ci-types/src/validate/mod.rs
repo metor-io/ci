@@ -10,6 +10,8 @@ mod delete;
 mod error;
 mod names;
 mod update;
+#[cfg(feature = "template")]
+mod webhook;
 
 pub use create::{
     DEFAULT_JOB_NAME, validate_job_create, validate_job_spec, validate_queue_create,
@@ -23,6 +25,8 @@ pub use update::{
     JobUpdate, QueueUpdate, RunnerUpdate, validate_job_update, validate_queue_update,
     validate_runner_update,
 };
+#[cfg(feature = "template")]
+pub use webhook::{WebhookUpdate, validate_webhook_create, validate_webhook_update};
 
 #[cfg(test)]
 mod tests;

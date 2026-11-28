@@ -22,6 +22,9 @@
 1021 unknown_queue
 1022 queue_with_depends_on
 1023 bad_concurrency
+1024 template_syntax
+1025 webhook_parent
+1026 bad_header_name
 1100 immutable_field
 1101 illegal_transition
 1102 server_only_transition
@@ -57,6 +60,7 @@
 3014 payload_too_large
 3015 precondition_required
 3016 queue_busy
+3017 webhook_render_failed
 3020 migration_failed
 3021 bind_failed
 3090 internal

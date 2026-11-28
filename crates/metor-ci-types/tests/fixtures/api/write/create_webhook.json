@@ -1,0 +1,7 @@
+{
+  "name": "gitlab-tag",
+  "job": { "tasks": [{ "id": "release", "cmds": ["./release.sh {{ body.ref | sh }}"] }] },
+  "when": "body.object_kind == 'tag_push'",
+  "verify": { "kind": "token", "header": "X-Gitlab-Token" },
+  "body_format": "json"
+}

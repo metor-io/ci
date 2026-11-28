@@ -1432,3 +1432,135 @@ fn would_finish_matches_reconcile() {
     };
     assert!(pending.would_finish());
 }
+
+// ---------- webhooks ----------
+
+#[cfg(feature = "template")]
+mod webhooks {
+    use super::*;
+    use crate::webhook::{BodyFormat, Verify, Webhook};
+
+    fn hook(job: serde_json::Value) -> Webhook {
+        Webhook {
+            job: serde_json::from_value(job).unwrap(),
+            when: None,
+            verify: Verify::Github,
+            body_format: BodyFormat::Auto,
+            secret_set_at: None,
+        }
+    }
+
+    fn ok_job() -> serde_json::Value {
+        serde_json::json!({"tasks": [{"id": "a", "cmds": ["echo {{ body.x }}"]}]})
+    }
+
+    fn codes(r: Result<(), ValidationError>) -> Vec<Code> {
+        r.err()
+            .map(|e| e.violations.iter().map(|v| v.code).collect())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn create_checks() {
+        assert!(validate_webhook_create("gh", &hook(ok_job())).is_ok());
+        assert_eq!(
+            codes(validate_webhook_create("GH", &hook(ok_job()))),
+            [Code::BadName]
+        );
+        let mut parent = ok_job();
+        parent["parent"] = 3.into();
+        assert_eq!(
+            codes(validate_webhook_create("gh", &hook(parent))),
+            [Code::WebhookParent]
+        );
+        let broken = serde_json::json!({"tasks": [{"id": "a", "cmds": ["{% if %}"]}]});
+        assert_eq!(
+            codes(validate_webhook_create("gh", &hook(broken))),
+            [Code::TemplateSyntax]
+        );
+        let empty = serde_json::json!({"tasks": [{"id": "a", "cmds": []}]});
+        let err = validate_webhook_create("gh", &hook(empty)).unwrap_err();
+        assert_eq!(err.violations[0].path, "/job/tasks/0/cmds");
+        let mut bad_header = hook(ok_job());
+        bad_header.verify = Verify::Token {
+            header: "X Token".into(),
+        };
+        assert_eq!(
+            codes(validate_webhook_create("gh", &bad_header)),
+            [Code::BadHeaderName]
+        );
+        let mut claims_secret = hook(ok_job());
+        claims_secret.secret_set_at = Some(now());
+        assert_eq!(
+            codes(validate_webhook_create("gh", &claims_secret)),
+            [Code::ServerOwnedField]
+        );
+    }
+
+    #[test]
+    fn update_checks() {
+        let old = Object {
+            id: crate::ids::WebhookId(5),
+            name: "gh".into(),
+            version: 3,
+            created_at: earlier(),
+            updated_at: earlier(),
+            derived: Default::default(),
+            spec: hook(ok_job()),
+        };
+        let mut when = old.spec.clone();
+        when.when = Some("body.x is defined".into());
+        assert_eq!(
+            validate_webhook_update(&old, "gh", &old.spec, &Actor::Admin),
+            Ok(WebhookUpdate::NoOp)
+        );
+        assert_eq!(
+            validate_webhook_update(&old, "gh", &when, &Actor::Admin),
+            Ok(WebhookUpdate::Change)
+        );
+        let code = |r: Result<WebhookUpdate, ValidationError>| r.unwrap_err().code();
+        assert_eq!(
+            code(validate_webhook_update(&old, "gh", &when, &Actor::User)),
+            Code::RoleNotAllowed
+        );
+        assert_eq!(
+            code(validate_webhook_update(&old, "other", &when, &Actor::Admin)),
+            Code::ImmutableField
+        );
+        let mut secret = old.spec.clone();
+        secret.secret_set_at = Some(now());
+        assert_eq!(
+            code(validate_webhook_update(&old, "gh", &secret, &Actor::Admin)),
+            Code::ServerOwnedField
+        );
+        assert_eq!(
+            validate_webhook_update(&old, "gh", &secret, &Actor::Server),
+            Ok(WebhookUpdate::Change)
+        );
+    }
+
+    #[test]
+    fn webhook_actor_creates_root_jobs_only() {
+        let wh = Actor::Webhook(crate::ids::WebhookId(5));
+        let mut j = two_tasks();
+        assert!(validate_job_create("ci", &j, &wh).is_ok());
+        j.parent = Some(JobId(1));
+        assert_eq!(
+            validate_job_create("ci", &j, &wh).unwrap_err().code(),
+            Code::WebhookParent
+        );
+        let o = obj(two_tasks());
+        let mut cancel = o.spec.clone();
+        cancel.state = JobState::Cancelled {
+            runner_id: None,
+            started_at: None,
+            finished_at: now(),
+        };
+        assert_eq!(
+            validate_job_update(&o, &o.name, &cancel, &wh)
+                .unwrap_err()
+                .code(),
+            Code::RoleNotAllowed
+        );
+    }
+}

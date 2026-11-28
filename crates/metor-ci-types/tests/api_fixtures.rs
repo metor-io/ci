@@ -23,6 +23,7 @@ const LENIENT: &[&str] = &[
     "write/create_job_min.json",
     "write/put_job_claim_minimal.json",
     "write/create_queue_min.json",
+    "write/create_webhook_min.json",
 ];
 
 /// §4: (code, name, HTTP status).
@@ -119,11 +120,17 @@ fn check_typed(rel: &str, v: &Value) {
     match (dir, stem) {
         ("objects", "runner") => roundtrip::<Object<Runner>>(rel, v),
         ("objects", "queue") => roundtrip::<Object<Queue>>(rel, v),
+        ("objects", "webhook") => roundtrip::<Object<Webhook>>(rel, v),
         ("objects", s) if s.starts_with("job_") => roundtrip::<Object<Job>>(rel, v),
         ("write", s) if s.starts_with("create_job_") => roundtrip::<CreateJob>(rel, v),
         ("write", "create_runner") => roundtrip::<CreateRunner>(rel, v),
         ("write", s) if s.starts_with("create_queue") => roundtrip::<CreateQueue>(rel, v),
         ("write", "enqueued") => roundtrip::<Enqueued>(rel, v),
+        ("write", s) if s.starts_with("create_webhook") => roundtrip::<CreateWebhook>(rel, v),
+        ("write", "set_secret") => roundtrip::<SetSecret>(rel, v),
+        ("write", s) if s.starts_with("hook_response") => roundtrip::<HookResponse>(rel, v),
+        ("list", "deliveries_page") => roundtrip::<DeliveryList>(rel, v),
+        ("list", "delivery") => roundtrip::<Delivery>(rel, v),
         ("write", s) if s.starts_with("put_job_") => roundtrip::<Put<Job>>(rel, v),
         ("errors", _) => roundtrip::<ApiError>(rel, v),
         ("list", "jobs_page") => roundtrip::<ListResponse<Object<Job>>>(rel, v),
@@ -160,6 +167,8 @@ fn every_object_fixture_parses_as_put() {
             put_matches_object::<Runner>(rel, v);
         } else if rel.ends_with("queue.json") {
             put_matches_object::<Queue>(rel, v);
+        } else if rel.ends_with("webhook.json") {
+            put_matches_object::<Webhook>(rel, v);
         } else {
             put_matches_object::<Job>(rel, v);
         }

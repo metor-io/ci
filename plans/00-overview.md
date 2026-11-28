@@ -403,7 +403,7 @@ The type sketches and the transition table near the top of this file are superse
 | 5101–5104 | usage, job_file_parse, job_file_format, bad_selector | — | 04 |
 | 5105–5109 | bad_kv, edit_aborted, wait_timeout, interrupted, io | — | 04 |
 | 5201–5205 | config_not_found, config_parse, config_block_missing, token_file_unreadable, config_invalid | — | 04 (used by 03 and 05) |
-| 1021–1025 | unknown_queue, queue_with_depends_on, bad_concurrency, template_syntax, webhook_parent | 422 | 09 |
+| 1021–1026 | unknown_queue, queue_with_depends_on, bad_concurrency, template_syntax, webhook_parent, bad_header_name | 422 | 09 |
 | 1109 | queue_edit_not_allowed | 403 | 09 |
 | 1110 | server_owned_field | 422 | 09 |
 | 2009 | webhook_signature_invalid | 401 | 09 |

@@ -1,0 +1,1 @@
+{ "name": "ping", "job": { "tasks": [{ "id": "a", "cmds": ["echo pong"] }] } }

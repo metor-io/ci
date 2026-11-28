@@ -22,8 +22,11 @@ pub mod runner;
 pub mod selector;
 pub mod stamp;
 pub mod task;
+#[cfg(feature = "template")]
+pub mod template;
 pub mod trigger;
 pub mod validate;
+pub mod webhook;
 
 pub use actor::{Actor, RunnerCreator};
 pub use codes::{Code, Coded};
@@ -38,3 +41,4 @@ pub use selector::RunnerSelector;
 pub use task::{Task, TaskFailure, TaskState, TaskStateKind, UnknownTaskState};
 pub use trigger::Trigger;
 pub use validate::{ValidationError, Violation};
+pub use webhook::{BodyFormat, Verify, Webhook, WebhookDerived};

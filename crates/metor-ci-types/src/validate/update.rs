@@ -52,10 +52,13 @@ pub fn validate_queue_update(
 ) -> Result<QueueUpdate, ValidationError> {
     match actor {
         Actor::Admin | Actor::User | Actor::Job(_) | Actor::Server => {}
-        Actor::Runner(_) => {
-            return Err(
-                Violation::new("", Code::RoleNotAllowed, "runners may not update queues").into(),
-            );
+        Actor::Runner(_) | Actor::Webhook(_) => {
+            return Err(Violation::new(
+                "",
+                Code::RoleNotAllowed,
+                "only admins, users and job tokens update queues",
+            )
+            .into());
         }
     }
     if old.name != new_name {
@@ -209,6 +212,11 @@ pub fn validate_runner_update(
 fn authorize(old: &Object<Job>, actor: &Actor) -> Option<Violation> {
     match actor {
         Actor::Admin | Actor::User | Actor::Server => None,
+        Actor::Webhook(_) => Some(Violation::new(
+            "",
+            Code::RoleNotAllowed,
+            "webhooks only create jobs",
+        )),
         Actor::Job(n) if old.id == *n || old.spec.parent == Some(*n) => None,
         Actor::Job(n) => Some(Violation::new(
             "",
@@ -330,6 +338,7 @@ fn job_transition(old: &Object<Job>, n: &JobState, actor: &Actor) -> Option<Viol
     };
     match actor {
         Actor::Server => (!server_row(o, n)).then(illegal).flatten(),
+        Actor::Webhook(_) => at(Code::RoleNotAllowed, "webhooks only create jobs".into()),
         Actor::Runner(r) => match (o, n) {
             (S::Pending, S::Claimed { runner_id, .. } | S::Running { runner_id, .. }) => (runner_id
                 != r)

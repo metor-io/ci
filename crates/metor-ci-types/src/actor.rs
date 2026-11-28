@@ -1,6 +1,6 @@
 //! Who is making a change. The server resolves this from the caller's token (D30, D31).
 
-use crate::ids::{JobId, RunnerId};
+use crate::ids::{JobId, RunnerId, WebhookId};
 
 /// The principal behind a write, as the validators see it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -12,6 +12,8 @@ pub enum Actor {
     /// A job-scoped token: a runner token attenuated to one job. Never also treated as the
     /// runner, so it can't claim or advance jobs.
     Job(JobId),
+    /// A webhook delivery creating its job (D99): root jobs only, otherwise like a user.
+    Webhook(WebhookId),
     /// The server's own side effects: derivations, the reaper.
     Server,
 }
