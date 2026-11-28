@@ -9,6 +9,7 @@ mod logs;
 mod queue;
 mod runner;
 mod version;
+mod webhook;
 
 use std::fmt::Display;
 use std::io::{self, IsTerminal, Write};
@@ -25,6 +26,7 @@ pub use logs::LogPrinter;
 pub use queue::{JobEnqueued, QueueList, QueueView};
 pub use runner::{RunnerList, RunnerView};
 pub use version::VersionOut;
+pub use webhook::{DeliveryListOut, DeliveryView, HookPreview, HookSent, WebhookList, WebhookView};
 
 use crate::style;
 use crate::{ColorChoice, OutputFormat};
@@ -311,6 +313,51 @@ mod snapshots {
             queue: "hil-bench".into(),
         };
         insta::assert_snapshot!("job_enqueued", all_formats(&enqueued, 100));
+    }
+
+    #[test]
+    fn webhook_outputs() {
+        let hook: Object<metor_ci_types::Webhook> = serde_json::from_value(serde_json::json!({
+            "id": 15, "name": "github-push", "version": 120,
+            "created_at": "2026-11-17T11:06:40Z", "updated_at": "2026-11-18T11:00:00Z",
+            "derived": {"secret_set": true},
+            "job": {"name": "build {{ body.ref }}", "tasks": [{"id": "build", "cmds": ["make {{ body.after | sh }}"]}]},
+            "when": "headers['x-github-event'] == 'push'",
+            "verify": {"kind": "github"},
+            "body_format": "auto",
+            "secret_set_at": "2026-11-18T10:06:40Z"
+        }))
+        .unwrap();
+        let mut open = hook.clone();
+        open.id = metor_ci_types::WebhookId(16);
+        open.name = "anyone".into();
+        open.spec.verify = metor_ci_types::Verify::None;
+        open.spec.when = None;
+        let mut unsecret = hook.clone();
+        unsecret.id = metor_ci_types::WebhookId(17);
+        unsecret.name = "gitlab".into();
+        unsecret.spec.verify = metor_ci_types::Verify::Gitlab;
+        unsecret.spec.secret_set_at = None;
+        let list = WebhookList(vec![hook.clone(), open, unsecret]);
+        insta::assert_snapshot!("webhook_list", all_formats(&list, 120));
+        let view = WebhookView {
+            hook,
+            url: "https://ci.example/hooks/github-push".into(),
+        };
+        insta::assert_snapshot!("webhook_view", all_formats(&view, 100));
+        let deliveries: Vec<metor_ci_types::api::Delivery> = serde_json::from_value(serde_json::json!([
+            {"id": 3, "webhook_id": 15, "received_at": "2026-11-18T11:06:00Z", "headers": {},
+             "outcome": {"kind": "rejected", "code": "MCI-2009"}, "job_id": null, "entry_id": null},
+            {"id": 2, "webhook_id": 15, "received_at": "2026-11-18T11:05:00Z", "headers": {},
+             "outcome": {"kind": "skipped"}, "job_id": null, "entry_id": null},
+            {"id": 1, "webhook_id": 15, "received_at": "2026-11-18T11:00:00Z", "headers": {},
+             "outcome": {"kind": "created"}, "job_id": 43, "entry_id": null}
+        ]))
+        .unwrap();
+        insta::assert_snapshot!(
+            "delivery_list",
+            all_formats(&DeliveryListOut(deliveries), 100)
+        );
     }
 
     #[test]

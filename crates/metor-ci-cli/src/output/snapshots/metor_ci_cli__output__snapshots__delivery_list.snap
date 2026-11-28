@@ -1,0 +1,20 @@
+---
+source: crates/metor-ci-cli/src/output/mod.rs
+expression: "all_formats(&DeliveryListOut(deliveries), 100)"
+---
+--- pretty ---
+ ID  RECEIVED  OUTCOME
+ 3   40s ago   rejected MCI-2009
+ 2   1m ago    skipped
+ 1   6m ago    created #43
+--- pretty+ansi ---
+ [38;2;255;95;175mID[0m  [38;2;255;95;175mRECEIVED[0m  [38;2;255;95;175mOUTCOME[0m
+ [38;2;255;95;175m3[0m   40s ago   [31;1mrejected MCI-2009[0m
+ [38;2;255;95;175m2[0m   1m ago    [2mskipped[0m
+ [38;2;255;95;175m1[0m   6m ago    [32mcreated #43[0m
+--- raw ---
+3	2026-11-18T11:06:00Z	rejected	-	-
+2	2026-11-18T11:05:00Z	skipped	-	-
+1	2026-11-18T11:00:00Z	created	43	-
+--- json ---
+[{"id":3,"webhook_id":15,"received_at":"2026-11-18T11:06:00Z","headers":{},"body_encoding":"utf8","outcome":{"kind":"rejected","code":"MCI-2009"},"job_id":null,"entry_id":null},{"id":2,"webhook_id":15,"received_at":"2026-11-18T11:05:00Z","headers":{},"body_encoding":"utf8","outcome":{"kind":"skipped"},"job_id":null,"entry_id":null},{"id":1,"webhook_id":15,"received_at":"2026-11-18T11:00:00Z","headers":{},"body_encoding":"utf8","outcome":{"kind":"created"},"job_id":43,"entry_id":null}]

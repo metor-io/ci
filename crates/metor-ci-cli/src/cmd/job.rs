@@ -88,7 +88,13 @@ async fn list(ctx: &Ctx, a: JobListArgs) -> Result<u8> {
             Some(q) => Some(super::queue::queue_id(&client, q).await?),
             None => None,
         },
-        webhook: None,
+        webhook: match &a.webhook {
+            Some(w) => Some(match Ref::<metor_ci_types::Webhook>::parse(w) {
+                Ref::Id(id) => id,
+                name => client.webhooks().get(name).await?.id,
+            }),
+            None => None,
+        },
     };
     let sp = ctx.p.spinner("listing jobs");
     let jobs = list_page(&client.jobs(), filter, &a.paging).await?;

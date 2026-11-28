@@ -10,7 +10,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-metor-ci-types.workspace = true
+metor-ci-types = { workspace = true, features = ["template"] }
 metor-ci-client.workspace = true
 metor-ci-auth.workspace = true
 serde.workspace = true
@@ -32,6 +32,10 @@ toml.workspace = true
 humantime.workspace = true
 shlex.workspace = true
 tempfile.workspace = true
+rand.workspace = true
+hmac.workspace = true
+sha2.workspace = true
+hex.workspace = true
 
 [dev-dependencies]
 tokio.workspace = true

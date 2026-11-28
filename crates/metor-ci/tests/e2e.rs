@@ -651,6 +651,147 @@ async fn db_queue_commands(pool: PgPool) {
     env.admin(&["queue", "delete", "bench", "--yes"]).await.ok();
 }
 
+#[sqlx::test(migrations = false)]
+async fn db_webhook_commands(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let dir = env.home.path();
+    let hook = dir.join("gh.toml");
+    std::fs::write(
+        &hook,
+        r#"
+name = "gh"
+when = "headers['x-github-event'] == 'push'"
+verify = { kind = "github" }
+
+[job]
+name = "build {{ body.ref }}"
+
+[[job.tasks]]
+id = "build"
+cmds = ["git checkout {{ body.after | sh }}", "echo {{ body.ref }}"]
+"#,
+    )
+    .unwrap();
+    let hook = hook.to_str().unwrap();
+    let created = env.admin(&["webhook", "create", "-f", hook]).await;
+    assert_eq!(created.code(), 0, "{}", created.stderr());
+    assert!(
+        created.stderr().contains("interpolates without `| sh`"),
+        "{}",
+        created.stderr()
+    );
+
+    // A generated secret prints once, raw, on stdout.
+    let secret = env
+        .admin(&["webhook", "secret", "set", "gh", "--generate"])
+        .await
+        .ok();
+    let secret = secret.trim().to_string();
+    assert_eq!(secret.len(), 64);
+
+    let payload = dir.join("push.json");
+    std::fs::write(&payload, r#"{"ref": "main", "after": "abc"}"#).unwrap();
+    let payload = payload.to_str().unwrap();
+    let preview = env
+        .admin(&[
+            "-o",
+            "json",
+            "webhook",
+            "test",
+            "gh",
+            "-f",
+            payload,
+            "--header",
+            "X-GitHub-Event=push",
+        ])
+        .await
+        .json();
+    assert_eq!(preview["name"], "build main");
+    assert_eq!(preview["tasks"][0]["cmds"][0], "git checkout 'abc'");
+    let skipped = env
+        .admin(&[
+            "-o",
+            "raw",
+            "webhook",
+            "test",
+            "gh",
+            "-f",
+            payload,
+            "--header",
+            "X-GitHub-Event=ping",
+        ])
+        .await
+        .ok();
+    assert_eq!(skipped.trim(), "skipped");
+
+    let sent = env
+        .admin(&[
+            "-o",
+            "json",
+            "webhook",
+            "test",
+            "gh",
+            "-f",
+            payload,
+            "--header",
+            "X-GitHub-Event=push",
+            "--send",
+            "--secret",
+            &secret,
+        ])
+        .await
+        .json();
+    let job_id = sent["job_id"].as_i64().expect("a job");
+    let unsigned = env
+        .admin(&[
+            "webhook",
+            "test",
+            "gh",
+            "-f",
+            payload,
+            "--header",
+            "X-GitHub-Event=push",
+            "--send",
+        ])
+        .await;
+    unsigned.fails(5, "MCI-2009");
+
+    let deliveries = env
+        .admin(&["-o", "raw", "webhook", "deliveries", "gh"])
+        .await
+        .ok();
+    let kinds: Vec<&str> = deliveries
+        .lines()
+        .map(|l| l.split('\t').nth(2).unwrap())
+        .collect();
+    assert_eq!(kinds, ["rejected", "created"], "{deliveries}");
+    let id = deliveries
+        .lines()
+        .nth(1)
+        .unwrap()
+        .split('\t')
+        .next()
+        .unwrap();
+    let body = env
+        .admin(&["webhook", "delivery", "gh", id, "--body"])
+        .await
+        .ok();
+    assert_eq!(body.trim(), r#"{"ref": "main", "after": "abc"}"#);
+
+    let jobs = env
+        .admin(&["-o", "raw", "job", "list", "--webhook", "gh"])
+        .await
+        .ok();
+    assert!(jobs.starts_with(&job_id.to_string()), "{jobs}");
+
+    let pretty = env
+        .admin(&["-o", "pretty", "webhook", "get", "gh"])
+        .await
+        .ok();
+    assert!(pretty.contains("/hooks/gh"), "{pretty}");
+    env.admin(&["webhook", "delete", "gh", "--yes"]).await.ok();
+}
+
 #[tokio::test]
 async fn auth_keygen_mint_inspect_roundtrip() {
     let home = TempDir::new().unwrap();

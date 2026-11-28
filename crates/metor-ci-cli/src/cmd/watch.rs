@@ -11,8 +11,8 @@ use futures_util::future::BoxFuture;
 use futures_util::stream::BoxStream;
 use futures_util::{FutureExt, Stream, StreamExt, TryStreamExt};
 use metor_ci_client::ListWatchEvent;
-use metor_ci_types::api::{JobFilter, Order, QueueFilter, Ref, RunnerFilter};
-use metor_ci_types::{Event, Job, JobStateKind, Object, Queue, Runner, Spec};
+use metor_ci_types::api::{JobFilter, Order, QueueFilter, Ref, RunnerFilter, WebhookFilter};
+use metor_ci_types::{Event, Job, JobStateKind, Object, Queue, Runner, Spec, Webhook};
 use serde::Serialize;
 
 use crate::args::{JobWatchArgs, states};
@@ -20,7 +20,8 @@ use crate::ctx::Ctx;
 use crate::error::{CliError, Result};
 use crate::follow::{JobOutcome, ctrl_c};
 use crate::output::{
-    JobList, JobView, Printer, QueueList, QueueView, Render, RunnerList, RunnerView,
+    JobList, JobView, Printer, QueueList, QueueView, Render, RunnerList, RunnerView, WebhookList,
+    WebhookView,
 };
 
 /// Terminal jobs stay in the live list this long.
@@ -252,6 +253,61 @@ pub async fn queues(ctx: &Ctx, queue: Option<String>, since: Option<i64>) -> Res
                 draw: Box::new(|p, mut v| {
                     v.reverse();
                     render(p, &QueueList(v))
+                }),
+                linger: None,
+                exit: None,
+                relist: None,
+                single: false,
+            };
+            (stream, view)
+        }
+    };
+    drive(&ctx.p, stream, view).await
+}
+
+pub async fn webhooks(ctx: &Ctx, webhook: Option<String>, since: Option<i64>) -> Result<u8> {
+    let client = ctx.client()?;
+    let api = client.webhooks();
+    let state: fn(&Object<Webhook>) -> String = |h| {
+        if h.spec.secret_set_at.is_some() {
+            "secret".into()
+        } else {
+            "no-secret".into()
+        }
+    };
+    let (stream, view) = match webhook {
+        Some(r) => {
+            let obj = api.get(Ref::<Webhook>::parse(&r)).await?;
+            let s = api.watch_one(Ref::Id(obj.id), since.or(Some(obj.version)));
+            let url = client.hook_url(&obj.name);
+            let view = View {
+                state,
+                draw: Box::new(move |p, mut v| {
+                    render(
+                        p,
+                        &WebhookView {
+                            hook: v.remove(0),
+                            url: url.clone(),
+                        },
+                    )
+                }),
+                linger: None,
+                exit: None,
+                relist: None,
+                single: true,
+            };
+            (single(obj, s), view)
+        }
+        None => {
+            let stream = match since {
+                Some(s) => from_events(api.watch(WebhookFilter::default(), Some(s))),
+                None => from_list_watch(api.list_watch(WebhookFilter::default())),
+            };
+            let view = View {
+                state,
+                draw: Box::new(|p, mut v| {
+                    v.reverse();
+                    render(p, &WebhookList(v))
                 }),
                 linger: None,
                 exit: None,

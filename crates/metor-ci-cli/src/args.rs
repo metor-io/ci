@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use clap::{Args, Subcommand, ValueEnum};
 use metor_ci_types::api::Order;
-use metor_ci_types::{JobId, JobStateKind, LogStream, QueueEntryId, UnknownJobState};
+use metor_ci_types::{DeliveryId, JobId, JobStateKind, LogStream, QueueEntryId, UnknownJobState};
 
 /// Top-level CLI commands; the binary flattens these next to `serve` and `runner`.
 #[derive(Subcommand, Debug)]
@@ -19,6 +19,9 @@ pub enum Command {
     /// Create and manage queues, and their waiting entries
     #[command(subcommand)]
     Queue(QueueCmd),
+    /// Create webhooks, set their secrets, read and test deliveries
+    #[command(subcommand)]
+    Webhook(WebhookCmd),
     /// Root keys and tokens (local only)
     #[command(subcommand)]
     Auth(AuthCmd),
@@ -144,6 +147,107 @@ pub enum QueueCmd {
     },
 }
 
+/// `webhook` commands (plan 09 §2.6).
+#[derive(Subcommand, Debug)]
+pub enum WebhookCmd {
+    /// List webhooks
+    List {
+        /// Exact name
+        #[arg(long)]
+        name: Option<String>,
+        #[command(flatten)]
+        paging: Paging,
+    },
+    /// Show one webhook: its URL, verify mode, `when` and job template
+    Get {
+        /// Webhook id or name
+        webhook: String,
+    },
+    /// Create a webhook from a JSON or TOML file (admin only)
+    Create {
+        /// Webhook file, or - for stdin
+        #[arg(short = 'f', long = "file")]
+        file: String,
+        #[arg(long, value_enum)]
+        format: Option<FileFormat>,
+    },
+    /// Replace a webhook's template, `when`, verify mode and body format from a file (admin only)
+    Update {
+        webhook: String,
+        /// The same file format as `create`; its name must match or be the webhook's
+        #[arg(short = 'f', long = "file")]
+        file: String,
+        #[arg(long, value_enum)]
+        format: Option<FileFormat>,
+    },
+    /// Delete webhooks with their secrets and deliveries (admin only)
+    Delete {
+        #[arg(required = true)]
+        webhooks: Vec<String>,
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Set or clear a webhook's secret (admin only)
+    #[command(subcommand)]
+    Secret(SecretCmd),
+    /// List a webhook's recent deliveries, newest first
+    Deliveries {
+        webhook: String,
+        #[arg(long)]
+        limit: Option<u32>,
+    },
+    /// Show one delivery
+    Delivery {
+        webhook: String,
+        id: DeliveryId,
+        /// Print only the body
+        #[arg(long)]
+        body: bool,
+    },
+    /// Render the job a payload would create, or send it with --send
+    Test {
+        webhook: String,
+        /// Payload file, or - for stdin
+        #[arg(short = 'f', long = "file")]
+        file: String,
+        /// A request header, NAME=VALUE (content-type defaults to application/json)
+        #[arg(long = "header")]
+        headers: Vec<String>,
+        /// A URL query parameter, KEY=VALUE
+        #[arg(long = "query")]
+        query: Vec<String>,
+        /// POST it to /hooks/NAME instead of rendering locally
+        #[arg(long)]
+        send: bool,
+        /// Sign (HMAC) or authenticate (token) the sent delivery with this secret
+        #[arg(long, requires = "send")]
+        secret: Option<String>,
+    },
+    /// Watch webhooks live
+    Watch {
+        webhook: Option<String>,
+        /// Resume after this event seq
+        #[arg(long)]
+        since: Option<i64>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum SecretCmd {
+    /// Set or rotate the secret; prompts for it unless --generate or --stdin
+    Set {
+        webhook: String,
+        /// Generate a random secret and print it once
+        #[arg(long, conflicts_with = "stdin")]
+        generate: bool,
+        /// Read the secret from stdin
+        #[arg(long)]
+        stdin: bool,
+    },
+    /// Remove the secret; a webhook that verifies then rejects every delivery
+    Clear { webhook: String },
+}
+
 #[derive(Args, Debug)]
 pub struct RunnerListArgs {
     #[arg(long, conflicts_with = "offline")]
@@ -225,6 +329,9 @@ pub struct JobListArgs {
     /// Queue id or name the job was popped from or shares a slot in
     #[arg(long)]
     pub queue: Option<String>,
+    /// Webhook id or name whose deliveries created the job
+    #[arg(long)]
+    pub webhook: Option<String>,
     #[command(flatten)]
     pub paging: Paging,
 }

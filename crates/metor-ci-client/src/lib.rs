@@ -16,8 +16,8 @@ mod ws;
 use std::sync::Arc;
 use std::time::Duration;
 
-use metor_ci_types::api::{Resource, ServerInfo, routes};
-use metor_ci_types::{Job, JobId, Queue, Runner, TaskKey};
+use metor_ci_types::api::{Ref, Resource, ServerInfo, routes};
+use metor_ci_types::{Job, JobId, Queue, Runner, TaskKey, Webhook};
 use reqwest::{Method, RequestBuilder, Response};
 use serde::de::DeserializeOwned;
 use url::Url;
@@ -191,6 +191,21 @@ impl Client {
         self.api()
     }
 
+    /// The webhooks collection.
+    pub fn webhooks(&self) -> Api<Webhook> {
+        self.api()
+    }
+
+    /// The URL outside services post deliveries to: `/hooks/{name}` at the server root (D96).
+    pub fn hook_url(&self, name: &str) -> String {
+        let root = self
+            .inner
+            .base
+            .strip_suffix(routes::PREFIX)
+            .unwrap_or(&self.inner.base);
+        format!("{root}/hooks/{}", Ref::<Webhook>::Name(name.into()))
+    }
+
     /// Any resource collection.
     pub fn api<R: Resource>(&self) -> Api<R> {
         Api::new(self.clone())
@@ -212,6 +227,15 @@ impl Client {
 
     pub(crate) fn token(&self) -> Option<&str> {
         self.inner.token.as_deref()
+    }
+
+    /// A request to an absolute URL without the bearer token.
+    pub(crate) fn unauthenticated(&self, method: Method, url: &str) -> RequestBuilder {
+        let req = self.inner.http.request(method, url);
+        match self.inner.request_timeout {
+            Some(t) => req.timeout(t),
+            None => req,
+        }
     }
 
     pub(crate) fn request(&self, method: Method, path: &str) -> RequestBuilder {

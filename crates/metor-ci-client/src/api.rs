@@ -7,11 +7,12 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use futures_util::{Stream, StreamExt, TryStreamExt, pin_mut};
 use metor_ci_types::api::{
-    CreateJob, CreateRunner, Enqueued, JobFilter, ListResponse, Order, PageParams, Put, Ref,
-    Resource, headers, list, routes,
+    CreateJob, CreateRunner, Delivery, DeliveryList, Enqueued, HookResponse, JobFilter,
+    ListResponse, Order, PageParams, Put, Ref, Resource, SetSecret, headers, list, routes,
 };
 use metor_ci_types::{
-    Code, Event, Job, JobId, JobState, Object, Queue, QueueEntryId, QueueId, Runner,
+    Code, DeliveryId, Event, Job, JobId, JobState, Object, Queue, QueueEntryId, QueueId, Runner,
+    Webhook,
 };
 use reqwest::Method;
 use serde_json::Value;
@@ -357,6 +358,81 @@ async fn popped_or_removed(
         Some(job) => EntryOutcome::Popped(Box::new(job)),
         None => EntryOutcome::Removed,
     })
+}
+
+impl Api<Webhook> {
+    /// `PUT /webhooks/{ref}/secret`: sets or rotates the secret (D94). Answers with the webhook,
+    /// whose `secret_set_at` moves; the secret itself is never readable.
+    pub async fn set_secret(
+        &self,
+        r: impl Into<Ref<Webhook>>,
+        secret: &str,
+    ) -> Result<Object<Webhook>> {
+        let body = SetSecret {
+            secret: secret.into(),
+        };
+        let req = self
+            .client
+            .request(
+                Method::PUT,
+                &format!("{}/secret", routes::item_path(&r.into())),
+            )
+            .json(&body);
+        self.client.send(req).await
+    }
+
+    /// `DELETE /webhooks/{ref}/secret`.
+    pub async fn clear_secret(&self, r: impl Into<Ref<Webhook>>) -> Result<Object<Webhook>> {
+        let req = self.client.request(
+            Method::DELETE,
+            &format!("{}/secret", routes::item_path(&r.into())),
+        );
+        self.client.send(req).await
+    }
+
+    /// One page of the webhook's deliveries, newest first, without bodies.
+    pub async fn deliveries(
+        &self,
+        r: impl Into<Ref<Webhook>>,
+        page: &PageParams,
+    ) -> Result<DeliveryList> {
+        let req = self
+            .client
+            .request(
+                Method::GET,
+                &format!("{}/deliveries", routes::item_path(&r.into())),
+            )
+            .query(page);
+        self.client.send(req).await
+    }
+
+    /// One delivery, with its body.
+    pub async fn delivery(&self, r: impl Into<Ref<Webhook>>, id: DeliveryId) -> Result<Delivery> {
+        let req = self.client.request(
+            Method::GET,
+            &format!("{}/deliveries/{id}", routes::item_path(&r.into())),
+        );
+        self.client.send(req).await
+    }
+
+    /// POSTs a delivery to `/hooks/{name}` as an outside service would: no bearer token, only
+    /// the given headers.
+    pub async fn deliver(
+        &self,
+        name: &str,
+        query: &[(String, String)],
+        body: Vec<u8>,
+        headers: &[(String, String)],
+    ) -> Result<HookResponse> {
+        let mut req = self
+            .client
+            .unauthenticated(Method::POST, &self.client.hook_url(name))
+            .query(query);
+        for (k, v) in headers {
+            req = req.header(k, v);
+        }
+        self.client.send(req.body(body)).await
+    }
 }
 
 impl Api<Runner> {

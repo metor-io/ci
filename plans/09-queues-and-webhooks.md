@@ -557,3 +557,24 @@ Choices made while finalizing the plan, beneath the level of the D-decisions:
 - No exchange scenario for `/hooks`: the exchange harness only covers `/api/v1`. The
   delivery flow is covered by `tests/webhooks.rs`, including GitHub's published HMAC vector
   (unit test).
+
+### W3 (client and CLI), as built
+
+- Client: `webhooks()`, `Api<Webhook>::{set_secret, clear_secret, deliveries, delivery,
+  deliver}`, and `Client::hook_url(name)`. `deliver` posts to `/hooks/{name}` without the
+  bearer token, as an outside service would, with the query passed separately.
+- CLI: `webhook list|get|create -f|update -f|delete|secret set|secret clear|deliveries|
+  delivery|test|watch`, and `job list --webhook`.
+  - `create` and `update` read the same file format (`CreateWebhook`, JSON or TOML), and run
+    the server's validation locally first. They warn on `verify = none` and on any `cmds`
+    whose `{{ … }}` doesn't end in `| sh` or `| shell_quote`. `update` refuses a file that
+    names a different webhook.
+  - `secret set` prompts on a terminal, or takes `--stdin` or `--generate` (32 random bytes
+    as hex, printed once; raw output is the bare secret).
+  - `test` renders locally with the shared renderer and validates the rendered job, printing
+    it (or `skipped`). The context uses delivery id 0 and the verify header is withheld,
+    as on the server. `--send` posts for real; `--secret` signs (HMAC) or sets the token
+    header for the webhook's verify mode.
+  - `delivery --body` prints only the stored body.
+- Exit codes: a local render failure exits 7 (like a 422), a payload that doesn't parse
+  exits 2.
