@@ -2,22 +2,20 @@
 
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
 use gpui::{
-    App, Context, Div, Entity, IntoElement, Render, SharedString, Subscription, Window, div,
-    prelude::*, px,
+    App, Context, Entity, IntoElement, Render, SharedString, Subscription, Window, div, prelude::*,
+    px,
 };
 use metor_ci_types::api::{JobFilter, Ref, RunnerFilter};
 use metor_ci_types::{Code, Job, Object, Runner, RunnerId};
-use metor_gpui::{CONTROL_RADIUS, JsonTree, Modal, SelectableText, StateTone, theme};
+use metor_gpui::{JsonTree, Modal, SelectableText, StateTone, theme};
 
 use crate::app::navigate;
-use crate::route::{JobRoute, Route};
+use crate::route::Route;
 use crate::session::{Session, session};
 use crate::store::{Scope, Status, Store, Stores};
 use crate::views::common::{
-    TimeStyle, button, card, dot, error_message, field, format_duration, heading, job_duration,
-    message, muted, pill,
+    TimeStyle, button, card, dot, error_message, field, heading, job_rows, message, muted,
 };
 
 /// A runner's page.
@@ -147,51 +145,6 @@ impl RunnerPage {
     }
 }
 
-/// Jobs as compact rows: state, id, name and duration, each opening the job.
-fn job_rows<'a>(
-    jobs: impl Iterator<Item = &'a Object<Job>>,
-    now: DateTime<Utc>,
-    empty: &str,
-    cx: &App,
-) -> Div {
-    let theme = theme(cx);
-    let mut list = div().flex().flex_col().gap(px(2.0));
-    let mut any = false;
-    for job in jobs {
-        any = true;
-        let id = job.id;
-        list = list.child(
-            div()
-                .id(("runner-job-row", id.0 as usize))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(10.0))
-                .h(px(28.0))
-                .px(px(8.0))
-                .rounded(px(CONTROL_RADIUS))
-                .cursor_pointer()
-                .hover(|s| s.bg(theme.selection_bg))
-                .child(pill(job.spec.state.kind(), cx))
-                .child(div().text_color(muted(cx)).child(format!("#{id}")))
-                .child(
-                    div()
-                        .flex_1()
-                        .truncate()
-                        .text_color(theme.text_primary)
-                        .child(job.name.clone()),
-                )
-                .child(job_duration(&job.spec, now).map_or("—".to_string(), format_duration))
-                .on_click(move |_, _, cx| navigate(Route::Job(JobRoute::new(id)), cx)),
-        );
-    }
-    if any {
-        list
-    } else {
-        div().text_color(muted(cx)).child(empty.to_string())
-    }
-}
-
 impl Render for RunnerPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme(cx);
@@ -237,21 +190,33 @@ impl Render for RunnerPage {
             });
         let (active, recent) = match (&self.active, &self.recent) {
             (Some(active), Some(recent)) => {
-                let active_rows = job_rows(active.read(cx).items.iter(), now, "No active jobs", cx);
+                let active_rows = job_rows(
+                    "runner-active",
+                    active.read(cx).items.iter(),
+                    now,
+                    "No active jobs",
+                    cx,
+                );
                 let recent_store = recent.read(cx);
                 let more = recent_store.has_more();
-                let recent_rows = job_rows(recent_store.items.iter(), now, "No finished jobs", cx)
-                    .when(more, |rows| {
-                        rows.child(div().pt(px(6.0)).child(
-                            button("runner-more", "Load more", cx).on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    if let Some(recent) = &this.recent {
-                                        recent.update(cx, |s, cx| s.load_more(cx));
-                                    }
-                                },
-                            )),
-                        ))
-                    });
+                let recent_rows = job_rows(
+                    "runner-recent",
+                    recent_store.items.iter(),
+                    now,
+                    "No finished jobs",
+                    cx,
+                )
+                .when(more, |rows| {
+                    rows.child(div().pt(px(6.0)).child(
+                        button("runner-more", "Load more", cx).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                if let Some(recent) = &this.recent {
+                                    recent.update(cx, |s, cx| s.load_more(cx));
+                                }
+                            },
+                        )),
+                    ))
+                });
                 (active_rows, recent_rows)
             }
             _ => (message("Loading…", cx), message("Loading…", cx)),

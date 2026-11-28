@@ -6,10 +6,8 @@ use metor_ci_types::stamp::{stamp_runner_create, stamp_runner_update};
 use metor_ci_types::validate::{RunnerUpdate, validate_runner_create, validate_runner_update};
 use metor_ci_types::{Actor, Object, Runner, RunnerCreator, RunnerId};
 use sea_orm::sea_query::LockType;
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use serde_json::json;
 
-use crate::db::entities::{DbObjectType, objects};
 use crate::db::{ObjectQueries, Tx, sql};
 use crate::error::{Result, ServerError};
 
@@ -105,24 +103,12 @@ pub async fn delete(mut tx: Tx, r: &Ref<Runner>, expected: Option<i64>) -> Resul
 
 /// The runner `r`, by id or name.
 pub async fn find(conn: &impl ObjectQueries, r: &Ref<Runner>) -> Result<Option<Object<Runner>>> {
-    match r {
-        Ref::Id(id) => conn.find::<Runner>(*id).await,
-        Ref::Name(n) => {
-            let row = objects::Entity::find()
-                .filter(objects::Column::Type.eq(DbObjectType::Runner))
-                .filter(objects::Column::Name.eq(n.as_str()))
-                .one(conn)
-                .await?;
-            Ok(row.map(Object::try_from).transpose()?)
-        }
-    }
+    conn.find_ref(r).await
 }
 
 /// The runner `r`; 404 if there is none.
 pub async fn get(conn: &impl ObjectQueries, r: &Ref<Runner>) -> Result<Object<Runner>> {
-    find(conn, r)
-        .await?
-        .ok_or_else(|| ServerError::not_found(format!("runner {r}")))
+    conn.get_ref(r).await
 }
 
 /// The id behind `r`; 404 if unknown.

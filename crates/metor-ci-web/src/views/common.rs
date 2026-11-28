@@ -5,13 +5,13 @@ use std::rc::Rc;
 
 use chrono::{DateTime, FixedOffset, TimeDelta, Utc};
 use gpui::{App, Div, ElementId, Hsla, IntoElement, SharedString, Stateful, div, prelude::*, px};
-use metor_ci_types::{Job, JobState};
+use metor_ci_types::{Job, JobState, Object};
 use metor_gpui::row::accent_pill;
 use metor_gpui::{CONTROL_HEIGHT, CONTROL_RADIUS, StateTone, Switch, Theme, theme};
 
 use crate::app::navigate;
 use crate::platform;
-use crate::route::Route;
+use crate::route::{JobRoute, Route};
 use crate::settings::settings;
 use crate::tone::Tone;
 
@@ -125,14 +125,20 @@ pub fn link(
 }
 
 /// A centered note for an empty or failed page section.
+///
+/// The text sits in a full-width block so it wraps when the pane is narrower than the line,
+/// rather than overflowing into the sidebar.
 pub fn message(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
         .flex()
         .items_center()
         .justify_center()
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
         .p(px(24.0))
         .text_color(theme(cx).text_tertiary)
-        .child(text.into())
+        .child(div().w_full().min_w_0().text_center().child(text.into()))
 }
 
 /// An error note, tinted as a failure.
@@ -259,6 +265,52 @@ pub fn job_duration(job: &Job, now: DateTime<Utc>) -> Option<TimeDelta> {
         state => state.finished_at()?,
     };
     Some(end - started)
+}
+
+/// Jobs as compact rows: state, id, name and duration, each opening the job.
+pub fn job_rows<'a>(
+    id_prefix: &'static str,
+    jobs: impl Iterator<Item = &'a Object<Job>>,
+    now: DateTime<Utc>,
+    empty: &str,
+    cx: &App,
+) -> Div {
+    let theme = theme(cx);
+    let mut list = div().flex().flex_col().gap(px(2.0));
+    let mut any = false;
+    for job in jobs {
+        any = true;
+        let id = job.id;
+        list = list.child(
+            div()
+                .id((id_prefix, id.0 as usize))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(10.0))
+                .h(px(28.0))
+                .px(px(8.0))
+                .rounded(px(CONTROL_RADIUS))
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.selection_bg))
+                .child(pill(job.spec.state.kind(), cx))
+                .child(div().text_color(muted(cx)).child(format!("#{id}")))
+                .child(
+                    div()
+                        .flex_1()
+                        .truncate()
+                        .text_color(theme.text_primary)
+                        .child(job.name.clone()),
+                )
+                .child(job_duration(&job.spec, now).map_or("—".to_string(), format_duration))
+                .on_click(move |_, _, cx| navigate(Route::Job(JobRoute::new(id)), cx)),
+        );
+    }
+    if any {
+        list
+    } else {
+        div().text_color(muted(cx)).child(empty.to_string())
+    }
 }
 
 #[cfg(test)]

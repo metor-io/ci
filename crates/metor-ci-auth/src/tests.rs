@@ -287,7 +287,7 @@ fn verified_token_is_send_sync() {
 #[test]
 fn policy_matrix() {
     use Operation::*;
-    use ResourceKind::{Job, Runner};
+    use ResourceKind::{Job, Queue, Runner, Webhook};
     let root = KeyPair::new();
     let pk = root.public();
     let tok = |role, name| {
@@ -389,6 +389,33 @@ fn policy_matrix() {
     );
     for op in [Create, Update] {
         check(&job, named(op, "a"), deny);
+    }
+    // queues (D86, D90): admins manage them; users and job tokens may update (the validator
+    // limits them to removing entries); runners only read.
+    for op in [Create, Update, Delete] {
+        check(&admin, req(op, Queue), ok);
+    }
+    check(&user, req(Update, Queue), ok);
+    check(&job, req(Update, Queue), ok);
+    check(&user, req(Read, Queue), ok);
+    check(&runner, req(Read, Queue), ok);
+    for t in [&user, &job] {
+        check(t, req(Create, Queue), deny);
+        check(t, req(Delete, Queue), deny);
+    }
+    for op in [Create, Update, Delete] {
+        check(&runner, req(op, Queue), deny);
+    }
+    // webhooks (D99): admins manage them and their secrets; everyone reads (job tokens fetch
+    // their delivery's payload).
+    for op in [Create, Update, Delete] {
+        check(&admin, req(op, Webhook), ok);
+        for t in [&user, &runner, &job] {
+            check(t, req(op, Webhook), deny);
+        }
+    }
+    for t in [&user, &runner, &job] {
+        check(t, req(Read, Webhook), ok);
     }
     // job token without the server-established job_scope fact
     let unscoped = job.authorize(&req(Read, Job));

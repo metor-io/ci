@@ -57,6 +57,12 @@ pub enum CliError {
     Auth(#[from] AuthError),
     #[error(transparent)]
     Validation(#[from] ValidationError),
+    /// `webhook test` couldn't render the template for the payload.
+    #[error(transparent)]
+    Render(#[from] metor_ci_types::template::RenderError),
+    /// `webhook test`'s payload doesn't parse as the webhook's body format.
+    #[error(transparent)]
+    Body(#[from] metor_ci_types::template::BodyError),
 }
 
 pub type Result<T, E = CliError> = std::result::Result<T, E>;
@@ -80,6 +86,8 @@ impl Coded for CliError {
             Self::Client(e) => Coded::code(e),
             Self::Auth(e) => Coded::code(e),
             Self::Validation(e) => e.code(),
+            Self::Render(_) => Code::WebhookRenderFailed,
+            Self::Body(_) => Code::BadRequest,
         }
     }
 }
@@ -93,7 +101,9 @@ impl CliError {
             | Self::JobFileFormat(_)
             | Self::BadSelector(_)
             | Self::BadKv(_)
-            | Self::Validation(_) => 2,
+            | Self::Validation(_)
+            | Self::Body(_) => 2,
+            Self::Render(_) => 7,
             Self::EditAborted(_) | Self::Io(_) => 1,
             Self::WaitTimeout(_) => 24,
             Self::Interrupted(_) => 130,

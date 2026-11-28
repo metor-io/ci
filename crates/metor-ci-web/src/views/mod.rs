@@ -5,6 +5,8 @@ pub mod input;
 pub mod job;
 pub mod jobs;
 pub mod login;
+pub mod queues;
 pub mod runners;
 pub mod settings;
 pub mod sidebar;
+pub mod webhooks;

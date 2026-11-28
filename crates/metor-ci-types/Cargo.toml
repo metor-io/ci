@@ -14,6 +14,8 @@ serde_json.workspace = true
 chrono.workspace = true
 thiserror.workspace = true
 miette.workspace = true
+minijinja = { workspace = true, optional = true }
+form_urlencoded = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest.workspace = true
@@ -21,6 +23,8 @@ proptest.workspace = true
 [features]
 # Golden wire fixtures and the exchange-scenario matcher, for server and client tests.
 fixtures = []
+# The webhook template renderer and body parsing (D101).
+template = ["dep:minijinja", "dep:form_urlencoded"]
 
 [[test]]
 name = "exchanges"

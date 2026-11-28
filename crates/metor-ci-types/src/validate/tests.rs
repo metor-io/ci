@@ -5,9 +5,10 @@ use super::*;
 use crate::actor::{Actor, RunnerCreator};
 use crate::codes::{Code, Coded};
 use crate::derive::*;
-use crate::ids::{JobId, RunnerId, TaskKey};
+use crate::ids::{JobId, QueueEntryId, QueueId, RunnerId, TaskKey};
 use crate::job::{Job, JobFailure, JobState};
 use crate::object::Object;
+use crate::queue::{Queue, QueueEntry};
 use crate::runner::Runner;
 use crate::stamp::{stamp_job_update, stamp_runner_update};
 use crate::task::{Task, TaskFailure, TaskState};
@@ -43,6 +44,9 @@ fn job(tasks: Vec<Task>) -> Job {
         depends_on: vec![],
         parent: None,
         queue: None,
+        queue_entry: None,
+        enqueued_at: None,
+        trigger: None,
         runner_selector: Default::default(),
         allow_failure: false,
     }
@@ -340,6 +344,7 @@ fn runner_name_all_digits() {
 fn collects_all_violations() {
     let mut j = job(vec![task("a", &["zz"]), task("a", &[])]);
     j.queue = Some(crate::ids::QueueId(1));
+    j.depends_on = vec![JobId(2)];
     j.tasks[0].cmds.clear();
     j.tasks[1].timeout_secs = Some(0);
     let err = validate_job_create("", &j, &Actor::Runner(R)).unwrap_err();
@@ -347,7 +352,7 @@ fn collects_all_violations() {
     assert_eq!(codes[0], Code::RoleNotAllowed, "403 sorts first");
     for c in [
         Code::BadName,
-        Code::UnsupportedField,
+        Code::QueueWithDependsOn,
         Code::EmptyCmds,
         Code::ZeroTimeout,
         Code::DuplicateTaskKey,
@@ -1254,4 +1259,308 @@ fn finished_task_keeps_server_started_at() {
         Some(earlier()),
         "runner_lost keeps when it started"
     );
+}
+
+// ---------- queues ----------
+
+fn entry(id: i64, parent: Option<i64>) -> QueueEntry {
+    QueueEntry {
+        id: QueueEntryId(id),
+        job: serde_json::from_value(serde_json::json!({
+            "tasks": [{"id": "t", "cmds": ["true"]}],
+            "parent": parent,
+            "queue": 12,
+        }))
+        .unwrap(),
+        trigger: None,
+        enqueued_at: earlier(),
+    }
+}
+
+fn queue_obj(entries: Vec<QueueEntry>) -> Object<Queue> {
+    Object {
+        id: QueueId(12),
+        name: "bench".into(),
+        version: 5,
+        created_at: earlier(),
+        updated_at: earlier(),
+        derived: Default::default(),
+        spec: Queue {
+            entries,
+            active: vec![JobId(40)],
+            ..Queue::default()
+        },
+    }
+}
+
+fn queue_put(old: &Object<Queue>, new: &Queue, actor: Actor) -> Result<QueueUpdate, Code> {
+    validate_queue_update(old, &old.name, new, &actor).map_err(|e| e.code())
+}
+
+#[test]
+fn queue_in_a_job_rules_out_depends_on() {
+    let mut j = two_tasks();
+    j.queue = Some(QueueId(1));
+    assert!(validate_job_spec("ci", &j).is_ok());
+    j.depends_on = vec![JobId(3)];
+    assert_eq!(
+        validate_job_spec("ci", &j).unwrap_err().code(),
+        Code::QueueWithDependsOn
+    );
+}
+
+#[test]
+fn queue_create_checks_name_concurrency_and_server_fields() {
+    let ok = Queue::default();
+    assert!(validate_queue_create("bench", &ok).is_ok());
+    let zero = Queue {
+        concurrency: 0,
+        ..Queue::default()
+    };
+    assert_eq!(
+        validate_queue_create("bench", &zero).unwrap_err().code(),
+        Code::BadConcurrency
+    );
+    let seeded = Queue {
+        active: vec![JobId(1)],
+        ..Queue::default()
+    };
+    assert_eq!(
+        validate_queue_create("bench", &seeded).unwrap_err().code(),
+        Code::ServerOwnedField
+    );
+    assert_eq!(
+        validate_queue_create("123", &ok).unwrap_err().code(),
+        Code::NumericName
+    );
+}
+
+#[test]
+fn queue_update_by_actor() {
+    let old = queue_obj(vec![entry(1, None), entry(2, Some(7)), entry(3, None)]);
+    let keep = |ids: &[i64]| {
+        let mut q = old.spec.clone();
+        q.entries = ids
+            .iter()
+            .map(|i| entry(*i, (*i == 2).then_some(7)))
+            .collect();
+        q
+    };
+    let removed = keep(&[1, 3]);
+    let reordered = keep(&[3, 1, 2]);
+    let mut paused = old.spec.clone();
+    paused.paused = true;
+    let mut added = old.spec.clone();
+    added.entries.push(entry(9, None));
+    let mut edited = old.spec.clone();
+    edited.entries[0].job.name = Some("other".into());
+    let mut stole = old.spec.clone();
+    stole.active.clear();
+    let mut duped = old.spec.clone();
+    duped.entries.push(entry(1, None));
+
+    use Actor::*;
+    let change = Ok(QueueUpdate::Change);
+    assert_eq!(queue_put(&old, &old.spec, User), Ok(QueueUpdate::NoOp));
+    assert_eq!(queue_put(&old, &removed, User), change);
+    assert_eq!(queue_put(&old, &removed, Admin), change);
+    assert_eq!(queue_put(&old, &reordered, Admin), change);
+    assert_eq!(queue_put(&old, &paused, Admin), change);
+    assert_eq!(queue_put(&old, &stole, Server), change);
+    assert_eq!(
+        queue_put(&old, &reordered, User),
+        Err(Code::QueueEditNotAllowed)
+    );
+    assert_eq!(
+        queue_put(&old, &paused, User),
+        Err(Code::QueueEditNotAllowed)
+    );
+    for q in [&added, &edited, &duped] {
+        assert_eq!(queue_put(&old, q, Admin), Err(Code::QueueEditNotAllowed));
+    }
+    assert_eq!(queue_put(&old, &stole, Admin), Err(Code::ServerOwnedField));
+    assert_eq!(
+        queue_put(&old, &removed, Runner(R)),
+        Err(Code::RoleNotAllowed)
+    );
+    // Entry 2 is job 7's child: job 7 may remove it, but nothing else, and job 8 may not.
+    assert_eq!(queue_put(&old, &keep(&[1, 3]), Job(JobId(7))), change);
+    assert_eq!(
+        queue_put(&old, &keep(&[1, 2]), Job(JobId(7))),
+        Err(Code::OutOfScope)
+    );
+    assert_eq!(
+        queue_put(&old, &keep(&[1, 3]), Job(JobId(8))),
+        Err(Code::OutOfScope)
+    );
+}
+
+#[test]
+fn queue_pop_accounting() {
+    let mut q = queue_obj(vec![entry(1, None), entry(2, None)]).spec;
+    assert_eq!(q.pops_available(), 0, "the one slot is taken");
+    assert!(!q.admits_directly());
+    q.concurrency = 3;
+    assert_eq!(q.pops_available(), 2);
+    assert!(!q.admits_directly(), "entries wait first");
+    q.paused = true;
+    assert_eq!(q.pops_available(), 0);
+    q.entries.clear();
+    q.paused = false;
+    assert!(q.admits_directly());
+    q.concurrency = 1;
+    assert!(!q.admits_directly(), "lowered below active: drains");
+    assert_eq!(q.pops_available(), 0);
+    assert_eq!(q.position(QueueEntryId(1)), None);
+}
+
+#[test]
+fn would_finish_matches_reconcile() {
+    let mut j = job(vec![task("a", &[]), task("b", &["a"])]);
+    j.state = running(R);
+    assert!(!j.would_finish());
+    j.tasks[0].state = failed(TaskFailure::ExitCode { code: 1 });
+    assert!(j.would_finish(), "the cascade skips b, so the job fails");
+    j.tasks[0].allow_failure = true;
+    assert!(!j.would_finish(), "b can still run");
+
+    let mut pending = two_tasks();
+    pending.state = JobState::Cancelled {
+        runner_id: None,
+        started_at: None,
+        finished_at: now(),
+    };
+    assert!(pending.would_finish());
+}
+
+// ---------- webhooks ----------
+
+#[cfg(feature = "template")]
+mod webhooks {
+    use super::*;
+    use crate::webhook::{BodyFormat, Verify, Webhook};
+
+    fn hook(job: serde_json::Value) -> Webhook {
+        Webhook {
+            job: serde_json::from_value(job).unwrap(),
+            when: None,
+            verify: Verify::Github,
+            body_format: BodyFormat::Auto,
+            secret_set_at: None,
+        }
+    }
+
+    fn ok_job() -> serde_json::Value {
+        serde_json::json!({"tasks": [{"id": "a", "cmds": ["echo {{ body.x }}"]}]})
+    }
+
+    fn codes(r: Result<(), ValidationError>) -> Vec<Code> {
+        r.err()
+            .map(|e| e.violations.iter().map(|v| v.code).collect())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn create_checks() {
+        assert!(validate_webhook_create("gh", &hook(ok_job())).is_ok());
+        assert_eq!(
+            codes(validate_webhook_create("GH", &hook(ok_job()))),
+            [Code::BadName]
+        );
+        let mut parent = ok_job();
+        parent["parent"] = 3.into();
+        assert_eq!(
+            codes(validate_webhook_create("gh", &hook(parent))),
+            [Code::WebhookParent]
+        );
+        let broken = serde_json::json!({"tasks": [{"id": "a", "cmds": ["{% if %}"]}]});
+        assert_eq!(
+            codes(validate_webhook_create("gh", &hook(broken))),
+            [Code::TemplateSyntax]
+        );
+        let empty = serde_json::json!({"tasks": [{"id": "a", "cmds": []}]});
+        let err = validate_webhook_create("gh", &hook(empty)).unwrap_err();
+        assert_eq!(err.violations[0].path, "/job/tasks/0/cmds");
+        let mut bad_header = hook(ok_job());
+        bad_header.verify = Verify::Token {
+            header: "X Token".into(),
+        };
+        assert_eq!(
+            codes(validate_webhook_create("gh", &bad_header)),
+            [Code::BadHeaderName]
+        );
+        let mut claims_secret = hook(ok_job());
+        claims_secret.secret_set_at = Some(now());
+        assert_eq!(
+            codes(validate_webhook_create("gh", &claims_secret)),
+            [Code::ServerOwnedField]
+        );
+    }
+
+    #[test]
+    fn update_checks() {
+        let old = Object {
+            id: crate::ids::WebhookId(5),
+            name: "gh".into(),
+            version: 3,
+            created_at: earlier(),
+            updated_at: earlier(),
+            derived: Default::default(),
+            spec: hook(ok_job()),
+        };
+        let mut when = old.spec.clone();
+        when.when = Some("body.x is defined".into());
+        assert_eq!(
+            validate_webhook_update(&old, "gh", &old.spec, &Actor::Admin),
+            Ok(WebhookUpdate::NoOp)
+        );
+        assert_eq!(
+            validate_webhook_update(&old, "gh", &when, &Actor::Admin),
+            Ok(WebhookUpdate::Change)
+        );
+        let code = |r: Result<WebhookUpdate, ValidationError>| r.unwrap_err().code();
+        assert_eq!(
+            code(validate_webhook_update(&old, "gh", &when, &Actor::User)),
+            Code::RoleNotAllowed
+        );
+        assert_eq!(
+            code(validate_webhook_update(&old, "other", &when, &Actor::Admin)),
+            Code::ImmutableField
+        );
+        let mut secret = old.spec.clone();
+        secret.secret_set_at = Some(now());
+        assert_eq!(
+            code(validate_webhook_update(&old, "gh", &secret, &Actor::Admin)),
+            Code::ServerOwnedField
+        );
+        assert_eq!(
+            validate_webhook_update(&old, "gh", &secret, &Actor::Server),
+            Ok(WebhookUpdate::Change)
+        );
+    }
+
+    #[test]
+    fn webhook_actor_creates_root_jobs_only() {
+        let wh = Actor::Webhook(crate::ids::WebhookId(5));
+        let mut j = two_tasks();
+        assert!(validate_job_create("ci", &j, &wh).is_ok());
+        j.parent = Some(JobId(1));
+        assert_eq!(
+            validate_job_create("ci", &j, &wh).unwrap_err().code(),
+            Code::WebhookParent
+        );
+        let o = obj(two_tasks());
+        let mut cancel = o.spec.clone();
+        cancel.state = JobState::Cancelled {
+            runner_id: None,
+            started_at: None,
+            finished_at: now(),
+        };
+        assert_eq!(
+            validate_job_update(&o, &o.name, &cancel, &wh)
+                .unwrap_err()
+                .code(),
+            Code::RoleNotAllowed
+        );
+    }
 }

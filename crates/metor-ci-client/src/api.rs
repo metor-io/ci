@@ -7,9 +7,13 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use futures_util::{Stream, StreamExt, TryStreamExt, pin_mut};
 use metor_ci_types::api::{
-    CreateRunner, ListResponse, Order, PageParams, Put, Ref, Resource, headers, list, routes,
+    CreateJob, CreateRunner, Delivery, DeliveryList, Enqueued, HookResponse, JobFilter,
+    ListResponse, Order, PageParams, Put, Ref, Resource, SetSecret, headers, list, routes,
 };
-use metor_ci_types::{Code, Job, JobId, JobState, Object, Runner};
+use metor_ci_types::{
+    Code, DeliveryId, Event, Job, JobId, JobState, Object, Queue, QueueEntryId, QueueId, Runner,
+    Webhook,
+};
 use reqwest::Method;
 use serde_json::Value;
 
@@ -210,7 +214,62 @@ impl<R: Resource> Api<R> {
     }
 }
 
+/// What a `POST /jobs` produced (D85).
+#[derive(Clone, Debug, PartialEq)]
+pub enum CreateJobOutcome {
+    /// 201: the job exists.
+    Created(Box<Object<Job>>),
+    /// 202: the job waits in its queue as an entry.
+    Enqueued(Enqueued),
+}
+
+/// What became of a queue entry.
+#[derive(Clone, Debug, PartialEq)]
+pub enum EntryOutcome {
+    /// The queue popped the entry into this job.
+    Popped(Box<Object<Job>>),
+    /// The entry was removed without becoming a job, or the queue was deleted.
+    Removed,
+}
+
 impl Api<Job> {
+    /// `POST /jobs`, accepting both answers: the created job, or the queue entry it became.
+    ///
+    /// [`Api::create`] decodes only a created object, so it fails on a 202; use this for any job
+    /// that may name a queue.
+    pub async fn submit(&self, body: &CreateJob) -> Result<CreateJobOutcome> {
+        let req = self
+            .client
+            .request(Method::POST, &routes::collection::<Job>())
+            .json(body);
+        let (status, bytes) = self.client.send_status(req).await?;
+        Ok(if status == reqwest::StatusCode::ACCEPTED {
+            CreateJobOutcome::Enqueued(serde_json::from_slice(&bytes)?)
+        } else {
+            CreateJobOutcome::Created(Box::new(serde_json::from_slice(&bytes)?))
+        })
+    }
+
+    /// The job popped from `entry` of `queue`, if there is one.
+    pub async fn find_popped(
+        &self,
+        queue: QueueId,
+        entry: QueueEntryId,
+    ) -> Result<Option<Object<Job>>> {
+        let filter = JobFilter {
+            queue: Some(queue),
+            ..JobFilter::default()
+        };
+        let jobs = self.list_all(filter, Order::Desc);
+        pin_mut!(jobs);
+        while let Some(job) = jobs.try_next().await? {
+            if job.spec.queue_entry == Some(entry) {
+                return Ok(Some(job));
+            }
+        }
+        Ok(None)
+    }
+
     /// Cancels a job using the right form for its state (D51), retrying on conflict.
     ///
     /// `blocked`/`pending` become `cancelled`; `claimed`/`running` become `cancelling` with the
@@ -237,6 +296,142 @@ impl Api<Job> {
             Ok(Mutate::Write)
         })
         .await
+    }
+}
+
+impl Api<Queue> {
+    /// Removes waiting entries (D86), retrying on conflict. Entries already gone are ignored.
+    pub async fn remove_entries(
+        &self,
+        r: impl Into<Ref<Queue>>,
+        entries: &[QueueEntryId],
+    ) -> Result<Object<Queue>> {
+        self.retry_on_conflict(r, |q| {
+            let before = q.spec.entries.len();
+            q.spec.entries.retain(|e| !entries.contains(&e.id));
+            Ok(if q.spec.entries.len() == before {
+                Mutate::Skip
+            } else {
+                Mutate::Write
+            })
+        })
+        .await
+    }
+
+    /// Waits until `entry` leaves `queue` and says what became of it.
+    ///
+    /// A pop and the queue write that records it share a transaction, so once a queue event
+    /// shows the entry gone, its job (if any) is visible too.
+    pub async fn await_entry(&self, queue: QueueId, entry: QueueEntryId) -> Result<EntryOutcome> {
+        let jobs = self.client.jobs();
+        let current = match self.get(queue).await {
+            Ok(q) => q,
+            Err(e) if e.is_not_found() => return popped_or_removed(&jobs, queue, entry).await,
+            Err(e) => return Err(e),
+        };
+        if current.spec.position(entry).is_none() {
+            return popped_or_removed(&jobs, queue, entry).await;
+        }
+        let events = self.watch_one(queue, Some(current.version));
+        pin_mut!(events);
+        while let Some(ev) = events.try_next().await? {
+            let gone = match ev {
+                Event::Create { object, .. } | Event::Update { object, .. } => {
+                    object.spec.position(entry).is_none()
+                }
+                Event::Delete { .. } => true,
+            };
+            if gone {
+                return popped_or_removed(&jobs, queue, entry).await;
+            }
+        }
+        Err(crate::Error::WebSocket("the queue watch ended".into()))
+    }
+}
+
+async fn popped_or_removed(
+    jobs: &Api<Job>,
+    queue: QueueId,
+    entry: QueueEntryId,
+) -> Result<EntryOutcome> {
+    Ok(match jobs.find_popped(queue, entry).await? {
+        Some(job) => EntryOutcome::Popped(Box::new(job)),
+        None => EntryOutcome::Removed,
+    })
+}
+
+impl Api<Webhook> {
+    /// `PUT /webhooks/{ref}/secret`: sets or rotates the secret (D94). Answers with the webhook,
+    /// whose `secret_set_at` moves; the secret itself is never readable.
+    pub async fn set_secret(
+        &self,
+        r: impl Into<Ref<Webhook>>,
+        secret: &str,
+    ) -> Result<Object<Webhook>> {
+        let body = SetSecret {
+            secret: secret.into(),
+        };
+        let req = self
+            .client
+            .request(
+                Method::PUT,
+                &format!("{}/secret", routes::item_path(&r.into())),
+            )
+            .json(&body);
+        self.client.send(req).await
+    }
+
+    /// `DELETE /webhooks/{ref}/secret`.
+    pub async fn clear_secret(&self, r: impl Into<Ref<Webhook>>) -> Result<Object<Webhook>> {
+        let req = self.client.request(
+            Method::DELETE,
+            &format!("{}/secret", routes::item_path(&r.into())),
+        );
+        self.client.send(req).await
+    }
+
+    /// One page of the webhook's deliveries, newest first, without bodies.
+    pub async fn deliveries(
+        &self,
+        r: impl Into<Ref<Webhook>>,
+        page: &PageParams,
+    ) -> Result<DeliveryList> {
+        let req = self
+            .client
+            .request(
+                Method::GET,
+                &format!("{}/deliveries", routes::item_path(&r.into())),
+            )
+            .query(page);
+        self.client.send(req).await
+    }
+
+    /// One delivery, with its body.
+    pub async fn delivery(&self, r: impl Into<Ref<Webhook>>, id: DeliveryId) -> Result<Delivery> {
+        let req = self.client.request(
+            Method::GET,
+            &format!("{}/deliveries/{id}", routes::item_path(&r.into())),
+        );
+        self.client.send(req).await
+    }
+
+    /// POSTs a delivery to `/hooks/{name}` as an outside service would: no bearer token, only
+    /// the given headers.
+    pub async fn deliver(
+        &self,
+        name: &str,
+        query: &[(String, String)],
+        body: Vec<u8>,
+        headers: &[(String, String)],
+    ) -> Result<HookResponse> {
+        let mut req = self
+            .client
+            .unauthenticated(Method::POST, &self.client.hook_url(name))
+            .query(query);
+        for (k, v) in headers {
+            req = req.header(k, v);
+        }
+        self.client.send(req.body(body)).await
     }
 }
 

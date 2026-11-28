@@ -383,3 +383,147 @@ async fn the_runners_page_shows_owned_jobs(pool: PgPool) {
     })
     .await;
 }
+
+#[sqlx::test]
+async fn the_queue_pages_follow_entries_live(pool: PgPool) {
+    use metor_ci_client::CreateJobOutcome;
+    use metor_ci_types::api::{CreateQueue, Ref};
+
+    Harness::run(pool, None, |h| {
+        h.block(h.client.queues().create(&CreateQueue {
+            name: "bench".into(),
+            concurrency: 1,
+            paused: false,
+        }))
+        .expect("create queue");
+        let mut body = spec("flash", &[], None);
+        body.queue = Some(Ref::Name("bench".into()));
+        let submit = |h: &Harness| h.block(h.client.jobs().submit(&body)).expect("submit");
+        let CreateJobOutcome::Created(holder) = submit(h) else {
+            panic!("the first job takes the slot");
+        };
+        let root = h.open();
+        go(&mut h.cx, "/queues");
+        let rows = |root: &WindowHandle<Root>, cx: &mut TestAppContext| {
+            root.update(cx, |root, _, cx| {
+                root.queues_page()
+                    .map(|page| page.read(cx).rows(cx))
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default()
+        };
+        h.wait("the queue with its holder", |cx| {
+            rows(&root, cx) == [("bench".to_string(), 1, 0)]
+        });
+
+        let entry = |o| match o {
+            CreateJobOutcome::Enqueued(e) => e.entry_id,
+            CreateJobOutcome::Created(j) => panic!("job {} was not enqueued", j.id),
+        };
+        let first = entry(submit(h));
+        let second = entry(submit(h));
+        h.wait("two waiting", |cx| {
+            rows(&root, cx) == [("bench".to_string(), 1, 2)]
+        });
+
+        go(&mut h.cx, "/queues/bench");
+        let entries = |root: &WindowHandle<Root>, cx: &mut TestAppContext| {
+            root.update(cx, |root, _, cx| {
+                root.queue_page()
+                    .map(|page| page.read(cx).entries(cx))
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default()
+        };
+        h.wait("the entries in order", |cx| {
+            entries(&root, cx) == [first, second]
+        });
+
+        // Removing from the page takes the entry out; the holder finishing pops the other.
+        root.update(&mut h.cx, |root, _, cx| {
+            let page = root.queue_page().unwrap().clone();
+            page.update(cx, |page, cx| page.remove(second, cx));
+        })
+        .unwrap();
+        h.wait("the removal", |cx| entries(&root, cx) == [first]);
+        h.block(h.client.jobs().cancel(holder.id)).expect("cancel");
+        h.wait("the pop", |cx| entries(&root, cx).is_empty());
+    })
+    .await;
+}
+
+#[sqlx::test]
+async fn the_webhook_pages_show_deliveries(pool: PgPool) {
+    use metor_ci_types::api::CreateWebhook;
+
+    Harness::run(pool, None, |h| {
+        let body: CreateWebhook = serde_json::from_value(serde_json::json!({
+            "name": "gh",
+            "job": {"tasks": [{"id": "a", "cmds": ["echo {{ body.ref | sh }}"]}]},
+            "when": "body.ref is defined",
+        }))
+        .unwrap();
+        h.block(h.client.webhooks().create(&body))
+            .expect("create webhook");
+        let send = |h: &Harness, payload: &str| {
+            h.block(h.client.webhooks().deliver(
+                "gh",
+                &[],
+                payload.as_bytes().to_vec(),
+                &[("content-type".into(), "application/json".into())],
+            ))
+            .expect("deliver")
+        };
+        let created = send(h, r#"{"ref": "main"}"#);
+        let skipped = send(h, r#"{"zen": "hi"}"#);
+        assert!(created.job_id.is_some() && skipped.skipped);
+
+        let root = h.open();
+        go(&mut h.cx, "/webhooks");
+        h.wait("the webhook listed", |cx| {
+            root.update(cx, |root, _, cx| {
+                root.webhooks_page()
+                    .map(|page| page.read(cx).rows(cx))
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default()
+                == [("gh".to_string(), false)]
+        });
+
+        go(&mut h.cx, "/webhooks/gh");
+        let ids = |root: &WindowHandle<Root>, cx: &mut TestAppContext| {
+            root.update(cx, |root, _, cx| {
+                root.webhook_page()
+                    .map(|page| page.read(cx).delivery_ids())
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default()
+        };
+        h.wait("both deliveries, newest first", |cx| {
+            ids(&root, cx) == [skipped.delivery_id, created.delivery_id]
+        });
+
+        // A new delivery shows after Refresh, and selecting one loads its body.
+        let third = send(h, r#"{"ref": "dev"}"#);
+        root.update(&mut h.cx, |root, _, cx| {
+            let page = root.webhook_page().unwrap().clone();
+            page.update(cx, |page, cx| {
+                page.refresh(cx);
+                page.select(created.delivery_id, cx);
+            });
+        })
+        .unwrap();
+        h.wait("the refreshed list and the open delivery", |cx| {
+            let body = root
+                .update(cx, |root, _, cx| {
+                    root.webhook_page()
+                        .and_then(|page| page.read(cx).selected().and_then(|d| d.body.clone()))
+                })
+                .ok()
+                .flatten();
+            ids(&root, cx).first() == Some(&third.delivery_id)
+                && body.as_deref() == Some(r#"{"ref": "main"}"#)
+        });
+    })
+    .await;
+}

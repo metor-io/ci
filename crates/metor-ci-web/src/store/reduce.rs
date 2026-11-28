@@ -7,8 +7,8 @@
 
 use std::collections::BTreeMap;
 
-use metor_ci_types::api::{JobFilter, Order, RunnerFilter};
-use metor_ci_types::{Event, Job, Object, Runner, Spec};
+use metor_ci_types::api::{JobFilter, Order, QueueFilter, RunnerFilter, WebhookFilter};
+use metor_ci_types::{Event, Job, Object, Queue, Runner, Spec, Webhook};
 
 /// A query a store can check objects against on the client.
 pub trait Matches<R: Spec> {
@@ -33,6 +33,22 @@ impl Matches<Job> for JobFilter {
                 .ran_by
                 .is_none_or(|runner| spec.state.ran_by() == Some(runner))
             && self.name.as_ref().is_none_or(|name| job.name == *name)
+            && self.queue.is_none_or(|queue| spec.queue == Some(queue))
+            && self.webhook.is_none_or(|hook| {
+                matches!(spec.trigger, Some(metor_ci_types::Trigger::Webhook { webhook_id, .. }) if webhook_id == hook)
+            })
+    }
+}
+
+impl Matches<Webhook> for WebhookFilter {
+    fn matches(&self, hook: &Object<Webhook>) -> bool {
+        self.name.as_ref().is_none_or(|name| hook.name == *name)
+    }
+}
+
+impl Matches<Queue> for QueueFilter {
+    fn matches(&self, queue: &Object<Queue>) -> bool {
+        self.name.as_ref().is_none_or(|name| queue.name == *name)
     }
 }
 
@@ -201,6 +217,9 @@ mod tests {
                 depends_on: vec![],
                 parent: None,
                 queue: None,
+                queue_entry: None,
+                enqueued_at: None,
+                trigger: None,
                 runner_selector: Default::default(),
                 allow_failure: false,
             },

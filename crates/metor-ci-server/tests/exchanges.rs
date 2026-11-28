@@ -89,4 +89,5 @@ scenarios! {
     db_x10_logs => LOGS,
     db_x11_paging => PAGING,
     db_x12_put_without_version => PUT_WITHOUT_VERSION,
+    db_x13_queue => QUEUE,
 }

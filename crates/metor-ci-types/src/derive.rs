@@ -216,6 +216,15 @@ impl Job {
             became_terminal: self.state.is_terminal(),
         }
     }
+
+    /// Whether a PUT carrying this spec would leave the job terminal once reconciled.
+    ///
+    /// The server asks before locking, so it can lock a queued job's queue first and keep the
+    /// ascending lock order (D87). Reconciling is deterministic and stamping doesn't change its
+    /// outcome, so the answer matches what the server's own reconcile will report.
+    pub fn would_finish(&self) -> bool {
+        self.clone().reconcile(DateTime::UNIX_EPOCH).became_terminal
+    }
 }
 
 /// Skips every pending task with a poisoned dependency, transitively. Returns the skipped keys.

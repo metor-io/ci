@@ -1,6 +1,7 @@
 //! The HTTP surface (plan 03 §11): the router and the handler modules.
 
 mod extract;
+mod hooks;
 mod info;
 mod logs;
 mod objects;
@@ -10,7 +11,7 @@ mod web;
 use axum::Router;
 use axum::http::Uri;
 use axum::http::header::{AUTHORIZATION, SEC_WEBSOCKET_PROTOCOL};
-use axum::routing::get;
+use axum::routing::{get, post, put};
 use metor_ci_types::api::Ref;
 use metor_ci_types::api::routes::{LOGS, LOGS_WATCH, PREFIX};
 use metor_ci_types::{Job, JobId};
@@ -33,6 +34,39 @@ pub fn router(state: AppState) -> Router {
         .route("/jobs/{id}/watch", get(watch::watch_job))
         .route("/runners/watch", get(watch::watch_runners))
         .route("/runners/{id}/watch", get(watch::watch_runner))
+        .route(
+            "/queues",
+            get(objects::list_queues).post(objects::create_queue),
+        )
+        .route("/queues/watch", get(watch::watch_queues))
+        .route("/queues/{id}/watch", get(watch::watch_queue))
+        .route(
+            "/queues/{id}",
+            get(objects::get_queue)
+                .put(objects::put_queue)
+                .delete(objects::delete_queue),
+        )
+        .route(
+            "/webhooks",
+            get(objects::list_webhooks).post(objects::create_webhook),
+        )
+        .route("/webhooks/watch", get(watch::watch_webhooks))
+        .route("/webhooks/{id}/watch", get(watch::watch_webhook))
+        .route(
+            "/webhooks/{id}",
+            get(objects::get_webhook)
+                .put(objects::put_webhook)
+                .delete(objects::delete_webhook),
+        )
+        .route(
+            "/webhooks/{id}/secret",
+            put(objects::put_webhook_secret).delete(objects::delete_webhook_secret),
+        )
+        .route("/webhooks/{id}/deliveries", get(objects::list_deliveries))
+        .route(
+            "/webhooks/{id}/deliveries/{delivery}",
+            get(objects::get_delivery),
+        )
         .route(LOGS, get(logs::read).post(logs::append))
         .route(LOGS_WATCH, get(logs::tail))
         .route(
@@ -55,6 +89,7 @@ pub fn router(state: AppState) -> Router {
     let body_limit = state.cfg.max_body_bytes;
     Router::new()
         .route("/healthz", get(info::healthz))
+        .route("/hooks/{name}", post(hooks::deliver))
         .nest(PREFIX, api)
         .fallback(web::serve)
         .layer(RequestBodyLimitLayer::new(body_limit))

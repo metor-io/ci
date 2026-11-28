@@ -89,11 +89,17 @@ codes! {
     ReservedEnvPrefix = 1013, "reserved_env_prefix", 422, "METOR_CI_* variables are injected by the runner";
     ZeroTimeout = 1014, "zero_timeout", 422, "omit timeout_secs for no timeout";
     SelectorTooComplex = 1015, "selector_too_complex", 422, "selectors allow depth <= 16, <= 256 nodes, and non-empty keys";
-    UnsupportedField = 1016, "unsupported_field", 422, "the field is reserved and not supported yet (e.g. queue)";
+    UnsupportedField = 1016, "unsupported_field", 422, "the field is reserved and not supported yet";
     UnknownJobDependency = 1017, "unknown_job_dependency", 422, "depends_on must name existing jobs";
     UnknownParent = 1018, "unknown_parent", 422, "parent must name an existing job";
     NonPendingInitialState = 1019, "non_pending_initial_state", 422, "create jobs and tasks as pending, or omit state";
     TooManyMetadata = 1020, "too_many_metadata", 422, "runner metadata allows <= 64 keys of <= 64 chars";
+    UnknownQueue = 1021, "unknown_queue", 422, "queue must name an existing queue by id or name";
+    QueueWithDependsOn = 1022, "queue_with_depends_on", 422, "a job in a queue can't have depends_on; enqueue it from a task of the upstream job instead";
+    BadConcurrency = 1023, "bad_concurrency", 422, "concurrency is between 1 and 1024; pause the queue to stop it";
+    TemplateSyntax = 1024, "template_syntax", 422, "a webhook template or `when` expression doesn't parse; see the path";
+    WebhookParent = 1025, "webhook_parent", 422, "webhook jobs are root jobs; remove `parent` from the template";
+    BadHeaderName = 1026, "bad_header_name", 422, "verify headers are 1-64 characters of [A-Za-z0-9-]";
     // 1100–1199: update / transition validation (plan 01)
     ImmutableField = 1100, "immutable_field", 422, "only state and task states may change after creation";
     IllegalTransition = 1101, "illegal_transition", 422, "this state change is not allowed; see the transition table";
@@ -104,6 +110,8 @@ codes! {
     NotOwner = 1106, "not_owner", 403, "only the owning runner may do this";
     RoleNotAllowed = 1107, "role_not_allowed", 403, "your token's role may not perform this change";
     OutOfScope = 1108, "out_of_scope", 403, "job tokens act only on their own job and its direct children";
+    QueueEditNotAllowed = 1109, "queue_edit_not_allowed", 403, "users may only remove queue entries; admins may also reorder them and change the config";
+    ServerOwnedField = 1110, "server_owned_field", 422, "this field is maintained by the server; send it back unchanged";
     // 2000–2999: auth (metor-ci-auth)
     Unauthenticated = 2001, "unauthenticated", 401, "send Authorization: Bearer <token>";
     TokenExpired = 2002, "token_expired", 401, "mint a new token";
@@ -113,6 +121,8 @@ codes! {
     KeyFileInvalid = 2006, "key_file_invalid", -, "the key file could not be read or parsed";
     MintInvalid = 2007, "mint_invalid", -, "check the role and runner name passed to mint";
     KeyExists = 2008, "key_exists", -, "a key already exists there; pass --force to overwrite";
+    WebhookSignatureInvalid = 2009, "webhook_signature_invalid", 401, "the sender's signature or token doesn't match the webhook's secret";
+    WebhookSecretMissing = 2010, "webhook_secret_missing", 401, "the webhook verifies deliveries but has no secret; set one with `metor-ci webhook secret set`";
     // 3000–3094: API transport (plan 02)
     BadRequest = 3001, "bad_request", 400, "the request was malformed";
     IfMatchMismatch = 3002, "if_match_mismatch", 400, "If-Match must equal the body version";
@@ -129,6 +139,8 @@ codes! {
     ResyncRequired = 3013, "resync_required", 410, "events were pruned; re-list and watch from the returned seq";
     PayloadTooLarge = 3014, "payload_too_large", 413, "the request body is too large";
     PreconditionRequired = 3015, "precondition_required", 428, "PUT requires the current version in the body";
+    QueueBusy = 3016, "queue_busy", 409, "remove the queue's entries and let its active jobs finish first";
+    WebhookRenderFailed = 3017, "webhook_render_failed", 422, "the delivery lacks a field the template uses; guard it with `when`, `default` or `is defined`";
     // 3020–3089: server (plan 03)
     MigrationFailed = 3020, "migration_failed", -, "check database connectivity and migration state";
     BindFailed = 3021, "bind_failed", -, "the listen address is in use or not permitted";

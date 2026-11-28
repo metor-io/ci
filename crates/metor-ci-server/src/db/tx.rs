@@ -202,10 +202,21 @@ impl Tx {
         name: String,
         spec: &T,
     ) -> Result<Object<T>> {
-        let payload = serde_json::to_value(spec).map_err(ConvertError::Payload)?;
+        self.update_at_seq(old, name, |_| spec.clone()).await
+    }
+
+    /// Like [`update`](Self::update), but builds the spec from the seq the update takes, which
+    /// becomes the object's new version. Queue entries take their id from it (D85).
+    pub async fn update_at_seq<T: Spec>(
+        &mut self,
+        old: &Object<T>,
+        name: String,
+        build: impl FnOnce(i64) -> T,
+    ) -> Result<Object<T>> {
         let prev_state = prev_state_of(&old.spec)?;
         let id: i64 = old.id.into();
         let seq = self.next_seq().await?;
+        let payload = serde_json::to_value(build(seq)).map_err(ConvertError::Payload)?;
         let values = vec![id.into(), name.into(), payload.into(), seq.into()];
         let row = self.returning(sql::UPDATE_OBJECT, values).await?;
         self.event(

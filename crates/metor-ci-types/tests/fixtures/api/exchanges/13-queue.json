@@ -1,0 +1,344 @@
+[
+  {
+    "note": "an admin creates queue bench (concurrency 1)",
+    "request": {
+      "method": "POST",
+      "path": "/api/v1/queues",
+      "headers": {
+        "authorization": "$token:admin"
+      },
+      "body": {
+        "name": "bench"
+      }
+    },
+    "response": {
+      "status": 201,
+      "headers": {
+        "location": "/api/v1/queues/$ref:q",
+        "etag": "\"$ref:vq1\""
+      },
+      "body": {
+        "id": "$capture:q",
+        "name": "bench",
+        "version": "$capture:vq1",
+        "created_at": "$timestamp",
+        "updated_at": "$timestamp",
+        "derived": {
+          "waiting": 0
+        },
+        "concurrency": 1,
+        "paused": false,
+        "entries": [],
+        "active": []
+      }
+    }
+  },
+  {
+    "note": "the first job takes the free slot at once: 201",
+    "request": {
+      "method": "POST",
+      "path": "/api/v1/jobs",
+      "headers": {
+        "authorization": "$token:user"
+      },
+      "body": {
+        "name": "flash",
+        "tasks": [
+          {
+            "id": "flash",
+            "cmds": [
+              "./flash.sh"
+            ]
+          }
+        ],
+        "queue": "bench"
+      }
+    },
+    "response": {
+      "status": 201,
+      "headers": {
+        "location": "/api/v1/jobs/$ref:a",
+        "etag": "\"$ref:va1\""
+      },
+      "body": {
+        "id": "$capture:a",
+        "name": "flash",
+        "version": "$capture:va1",
+        "created_at": "$timestamp",
+        "updated_at": "$timestamp",
+        "derived": {
+          "task_counts": {
+            "pending": 1,
+            "running": 0,
+            "succeeded": 0,
+            "failed": 0,
+            "cancelled": 0,
+            "skipped": 0
+          }
+        },
+        "tasks": [
+          {
+            "name": null,
+            "env_vars": {},
+            "depends_on": [],
+            "timeout_secs": null,
+            "allow_failure": false,
+            "id": "flash",
+            "cmds": [
+              "./flash.sh"
+            ],
+            "state": {
+              "state": "pending"
+            }
+          }
+        ],
+        "state": {
+          "state": "pending"
+        },
+        "depends_on": [],
+        "parent": null,
+        "queue": "$ref:q",
+        "queue_entry": null,
+        "enqueued_at": null,
+        "trigger": null,
+        "runner_selector": {
+          "kind": "all",
+          "selectors": []
+        },
+        "allow_failure": false
+      }
+    }
+  },
+  {
+    "note": "the second waits as an entry: 202 with its position",
+    "request": {
+      "method": "POST",
+      "path": "/api/v1/jobs",
+      "headers": {
+        "authorization": "$token:user"
+      },
+      "body": {
+        "name": "soak",
+        "tasks": [
+          {
+            "id": "soak",
+            "cmds": [
+              "./soak.sh"
+            ]
+          }
+        ],
+        "queue": "bench"
+      }
+    },
+    "response": {
+      "status": 202,
+      "headers": {},
+      "body": {
+        "queue_id": "$ref:q",
+        "entry_id": "$capture:e1",
+        "position": 1
+      }
+    }
+  },
+  {
+    "note": "a queue with entries or active jobs can't be deleted",
+    "request": {
+      "method": "DELETE",
+      "path": "/api/v1/queues/bench",
+      "headers": {
+        "authorization": "$token:admin"
+      }
+    },
+    "response": {
+      "status": 409,
+      "headers": {},
+      "body": {
+        "code": "MCI-3016",
+        "name": "queue_busy",
+        "message": "$any",
+        "details": {
+          "entries": 1,
+          "active": [
+            "$ref:a"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "note": "cancelling the unclaimed first job frees its slot",
+    "request": {
+      "method": "PUT",
+      "path": "/api/v1/jobs/$ref:a",
+      "headers": {
+        "authorization": "$token:user"
+      },
+      "body": {
+        "version": "$ref:va1",
+        "tasks": [
+          {
+            "id": "flash",
+            "cmds": [
+              "./flash.sh"
+            ]
+          }
+        ],
+        "queue": "$ref:q",
+        "state": {
+          "state": "cancelled"
+        }
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "etag": "\"$ref:va2\""
+      },
+      "body": {
+        "id": "$ref:a",
+        "name": "flash",
+        "version": "$capture:va2",
+        "created_at": "$timestamp",
+        "updated_at": "$timestamp",
+        "derived": {
+          "task_counts": {
+            "pending": 0,
+            "running": 0,
+            "succeeded": 0,
+            "failed": 0,
+            "cancelled": 1,
+            "skipped": 0
+          }
+        },
+        "tasks": [
+          {
+            "name": null,
+            "env_vars": {},
+            "depends_on": [],
+            "timeout_secs": null,
+            "allow_failure": false,
+            "id": "flash",
+            "cmds": [
+              "./flash.sh"
+            ],
+            "state": {
+              "state": "cancelled",
+              "started_at": null,
+              "finished_at": "$timestamp"
+            }
+          }
+        ],
+        "state": {
+          "state": "cancelled",
+          "runner_id": null,
+          "started_at": null,
+          "finished_at": "$timestamp"
+        },
+        "depends_on": [],
+        "parent": null,
+        "queue": "$ref:q",
+        "queue_entry": null,
+        "enqueued_at": null,
+        "trigger": null,
+        "runner_selector": {
+          "kind": "all",
+          "selectors": []
+        },
+        "allow_failure": false
+      }
+    }
+  },
+  {
+    "note": "in the same write the entry was popped into a job holding the slot",
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/queues/bench",
+      "headers": {
+        "authorization": "$token:user"
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "etag": "\"$ref:vq3\""
+      },
+      "body": {
+        "id": "$ref:q",
+        "name": "bench",
+        "version": "$capture:vq3",
+        "created_at": "$timestamp",
+        "updated_at": "$timestamp",
+        "derived": {
+          "waiting": 0
+        },
+        "concurrency": 1,
+        "paused": false,
+        "entries": [],
+        "active": [
+          "$capture:b"
+        ]
+      }
+    }
+  },
+  {
+    "note": "the popped job records its entry and when it was enqueued",
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/jobs/$ref:b",
+      "headers": {
+        "authorization": "$token:user"
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {},
+      "body": {
+        "id": "$ref:b",
+        "name": "soak",
+        "version": "$i64",
+        "created_at": "$timestamp",
+        "updated_at": "$timestamp",
+        "derived": {
+          "task_counts": {
+            "pending": 1,
+            "running": 0,
+            "succeeded": 0,
+            "failed": 0,
+            "cancelled": 0,
+            "skipped": 0
+          }
+        },
+        "tasks": [
+          {
+            "name": null,
+            "env_vars": {},
+            "depends_on": [],
+            "timeout_secs": null,
+            "allow_failure": false,
+            "id": "soak",
+            "cmds": [
+              "./soak.sh"
+            ],
+            "state": {
+              "state": "pending"
+            }
+          }
+        ],
+        "state": {
+          "state": "pending"
+        },
+        "depends_on": [],
+        "parent": null,
+        "queue": "$ref:q",
+        "queue_entry": "$ref:e1",
+        "enqueued_at": "$timestamp",
+        "trigger": null,
+        "runner_selector": {
+          "kind": "all",
+          "selectors": []
+        },
+        "allow_failure": false
+      }
+    }
+  }
+]

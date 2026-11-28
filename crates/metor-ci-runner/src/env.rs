@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
-use metor_ci_types::JobId;
+use metor_ci_types::{JobId, Trigger};
 
 use crate::error::RunnerError;
 
@@ -20,11 +20,14 @@ pub(crate) struct Injected {
     pub runner_name: String,
     pub workdir: String,
     pub job_token: String,
+    /// What created the job, for `METOR_CI_WEBHOOK_*` (D97).
+    pub trigger: Option<Trigger>,
 }
 
 /// Builds a task's environment from four layers, later ones winning: the host env minus
 /// `METOR_CI_*` and `env_strip`; `[runner.env]`; the task's `env_vars`; and the injected
-/// variables (`CI`, `METOR_CI`, `METOR_CI_*`).
+/// variables (`CI`, `METOR_CI`, `METOR_CI_*`). A job a webhook created also gets
+/// `METOR_CI_WEBHOOK_ID` and `METOR_CI_WEBHOOK_DELIVERY`, so a task can fetch the full payload.
 pub(crate) fn task_env(
     host: impl IntoIterator<Item = (String, String)>,
     env_strip: &[String],
@@ -56,6 +59,14 @@ pub(crate) fn task_env(
         ]
         .map(|(k, v)| (k.to_owned(), v)),
     );
+    if let Some(Trigger::Webhook {
+        webhook_id,
+        delivery_id,
+    }) = i.trigger
+    {
+        env.insert("METOR_CI_WEBHOOK_ID".into(), webhook_id.to_string());
+        env.insert("METOR_CI_WEBHOOK_DELIVERY".into(), delivery_id.to_string());
+    }
     env
 }
 
@@ -82,7 +93,22 @@ mod tests {
             runner_name: "r1".into(),
             workdir: "/w/jobs/7".into(),
             job_token: "tok".into(),
+            trigger: None,
         }
+    }
+
+    #[test]
+    fn webhook_jobs_name_their_delivery() {
+        let mut i = injected();
+        let none = task_env(Vec::new(), &[], &BTreeMap::new(), &BTreeMap::new(), &i);
+        assert!(!none.contains_key("METOR_CI_WEBHOOK_ID"));
+        i.trigger = Some(Trigger::Webhook {
+            webhook_id: metor_ci_types::WebhookId(5),
+            delivery_id: metor_ci_types::DeliveryId(9),
+        });
+        let env = task_env(Vec::new(), &[], &BTreeMap::new(), &BTreeMap::new(), &i);
+        assert_eq!(env["METOR_CI_WEBHOOK_ID"], "5");
+        assert_eq!(env["METOR_CI_WEBHOOK_DELIVERY"], "9");
     }
 
     fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {

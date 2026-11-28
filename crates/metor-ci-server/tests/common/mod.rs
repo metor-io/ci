@@ -29,6 +29,8 @@ pub async fn new_job(db: &DatabaseConnection, depends_on: &[JobId]) -> Object<Jo
     model::job::create(Tx::begin(db).await.unwrap(), &Actor::Admin, req)
         .await
         .unwrap()
+        .into_job()
+        .unwrap()
 }
 
 pub async fn new_runner(db: &DatabaseConnection, name: &str) -> Object<Runner> {

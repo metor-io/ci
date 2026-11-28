@@ -1,30 +1,81 @@
-//! Job create, update, delete and reap (plan 03 §5).
+//! Job create, update, delete and reap (plan 03 §5), including queue admission and slot release
+//! (plan 09 §1.2).
 
 use chrono::TimeDelta;
-use metor_ci_types::api::{ApiError, CreateJob, Put};
+use metor_ci_types::api::{ApiError, CreateJob, Enqueued, Put, Ref};
 use metor_ci_types::codes::Code;
 use metor_ci_types::derive::Readiness;
 use metor_ci_types::stamp::stamp_job_update;
 use metor_ci_types::validate::{
     JobUpdate, validate_job_create, validate_job_delete, validate_job_update,
 };
-use metor_ci_types::{Actor, Job, JobId, Object, Runner, ValidationError, Violation};
+use metor_ci_types::{
+    Actor, Job, JobId, Object, Queue, QueueEntry, QueueEntryId, Runner, Trigger, ValidationError,
+    Violation,
+};
 use sea_orm::sea_query::LockType;
 use serde_json::json;
 
-use super::deps;
+use super::{deps, queue};
 use crate::db::{ObjectQueries, Tx, sql};
 use crate::error::{Result, ServerError};
 
-/// `POST /jobs`: validates, computes the initial state from dependencies, inserts.
-pub async fn create(mut tx: Tx, actor: &Actor, mut req: CreateJob) -> Result<Object<Job>> {
+/// What a `POST /jobs` produced.
+#[derive(Debug)]
+pub enum Created {
+    /// The job exists: it had no queue, took a free slot, or shares its parent's slot.
+    Job(Box<Object<Job>>),
+    /// The job waits in its queue as an entry (D85).
+    Enqueued(Enqueued),
+}
+
+impl Created {
+    /// The created job, or `None` if it was enqueued.
+    pub fn into_job(self) -> Option<Object<Job>> {
+        match self {
+            Self::Job(job) => Some(*job),
+            Self::Enqueued(_) => None,
+        }
+    }
+}
+
+/// `POST /jobs`: validates, then inserts the job with its initial state from dependencies, or,
+/// for a job with a queue, admits it to a free slot or enqueues it (D85, D88).
+pub async fn create(mut tx: Tx, actor: &Actor, req: CreateJob) -> Result<Created> {
+    let created = create_in(&mut tx, actor, req, None).await?;
+    tx.commit().await?;
+    Ok(created)
+}
+
+/// [`create`] inside the caller's transaction, which commits. `trigger` is recorded on the job,
+/// or on its queue entry, for jobs a controller creates (D97).
+pub async fn create_in(
+    tx: &mut Tx,
+    actor: &Actor,
+    mut req: CreateJob,
+    trigger: Option<Trigger>,
+) -> Result<Created> {
     // A job token's parent defaults to its own job, before validation (D59).
     if let (Actor::Job(n), None) = (actor, req.parent) {
         req.parent = Some(*n);
     }
-    let (name, mut job) = req.into_parts();
+    // The spec stores the queue by id.
+    if let Some(r) = &req.queue {
+        let id = match tx.conn().find_ref(r).await? {
+            Some(q) => q.id,
+            None => {
+                let v = Violation::new("/queue", Code::UnknownQueue, format!("no queue {r}"));
+                return Err(ValidationError::from(v).into());
+            }
+        };
+        req.queue = Some(Ref::Id(id));
+    }
+    let (name, mut job) = req.clone().into_parts();
+    job.trigger = trigger;
     validate_job_create(&name, &job, actor)?;
 
+    // Referenced jobs are locked FOR SHARE and the queue FOR NO KEY UPDATE, all in ascending
+    // id order (plan 03 §4.3).
     let mut refs: Vec<i64> = job
         .depends_on
         .iter()
@@ -33,7 +84,15 @@ pub async fn create(mut tx: Tx, actor: &Actor, mut req: CreateJob) -> Result<Obj
         .collect();
     refs.sort_unstable();
     refs.dedup();
-    let jobs = tx.lock_many::<Job>(&refs, LockType::Share).await?;
+    let split = job
+        .queue
+        .map_or(refs.len(), |q| refs.partition_point(|&r| r < q.0));
+    let mut jobs = tx.lock_many::<Job>(&refs[..split], LockType::Share).await?;
+    let locked_queue = match job.queue {
+        Some(q) => Some(tx.lock::<Queue>(q, LockType::NoKeyUpdate, None).await?),
+        None => None,
+    };
+    jobs.extend(tx.lock_many::<Job>(&refs[split..], LockType::Share).await?);
     let mut missing = Vec::new();
     for (i, d) in job.depends_on.iter().enumerate() {
         if !jobs.iter().any(|j| j.id == *d) {
@@ -55,15 +114,55 @@ pub async fn create(mut tx: Tx, actor: &Actor, mut req: CreateJob) -> Result<Obj
     }
     ValidationError::check(missing)?;
 
-    let deps = job
-        .depends_on
-        .iter()
-        .filter_map(|d| jobs.iter().find(|j| j.id == *d))
-        .map(|j| &j.spec);
-    job.apply_readiness(Readiness::of(deps), tx.now);
-    let job = tx.insert(name, &job).await?;
-    tx.commit().await?;
-    Ok(job)
+    let Some(q) = locked_queue else {
+        let deps = job
+            .depends_on
+            .iter()
+            .filter_map(|d| jobs.iter().find(|j| j.id == *d))
+            .map(|j| &j.spec);
+        job.apply_readiness(Readiness::of(deps), tx.now);
+        let job = tx.insert(name, &job).await?;
+        return Ok(Created::Job(Box::new(job)));
+    };
+
+    // A child of a job in the same queue runs under its ancestor's slot (D88).
+    let inherits = matches!(actor, Actor::Job(n) if jobs.iter().any(|j| {
+        j.id == *n && j.spec.queue == Some(q.id) && !j.spec.state.is_terminal()
+    }));
+    if inherits {
+        let job = tx.insert(name, &job).await?;
+        return Ok(Created::Job(Box::new(job)));
+    }
+    if q.spec.admits_directly() {
+        let job = tx.insert(name, &job).await?;
+        let mut spec = q.spec.clone();
+        spec.active.push(job.id);
+        tx.update(&q, q.name.clone(), &spec).await?;
+        return Ok(Created::Job(Box::new(job)));
+    }
+    let now = tx.now;
+    let mut spec = q.spec.clone();
+    let updated = tx
+        .update_at_seq(&q, q.name.clone(), |seq| {
+            spec.entries.push(QueueEntry {
+                id: QueueEntryId(seq),
+                job: req,
+                trigger,
+                enqueued_at: now,
+            });
+            spec
+        })
+        .await?;
+    let entry = updated
+        .spec
+        .entries
+        .last()
+        .map_or(QueueEntryId(0), |e| e.id);
+    Ok(Created::Enqueued(Enqueued {
+        queue_id: q.id,
+        entry_id: entry,
+        position: updated.spec.entries.len() as u32,
+    }))
 }
 
 /// `PUT /jobs/{id}`: version check, stamp, validate, reconcile, propagate.
@@ -74,6 +173,12 @@ pub async fn update(mut tx: Tx, actor: &Actor, id: JobId, put: Put<Job>) -> Resu
             "PUT requires the current version",
         )
     })?;
+    // A write that finishes a job in a queue frees its slot, so the queue is locked before the
+    // job (D87). `queue` is immutable, so the body's value is the job's or validation fails.
+    let locked_queue = match put.spec.queue {
+        Some(q) if put.spec.would_finish() => queue::lock(&mut tx, q).await?,
+        _ => None,
+    };
     let old = tx
         .lock::<Job>(id, LockType::NoKeyUpdate, Some(expected))
         .await?;
@@ -87,6 +192,7 @@ pub async fn update(mut tx: Tx, actor: &Actor, id: JobId, put: Put<Job>) -> Resu
     let new = tx.update(&old, name, &spec).await?;
     if reconciled.became_terminal {
         deps::propagate(&mut tx, &new).await?;
+        release_slot(&mut tx, locked_queue, &new).await?;
     }
     tx.commit().await?;
     Ok(new)
@@ -118,6 +224,11 @@ pub async fn delete(mut tx: Tx, id: JobId, expected: Option<i64>) -> Result<()> 
 /// The reaper: fails a job whose runner is gone or stale, re-checked after locking so a heartbeat
 /// in between spares it. Returns whether it reaped.
 pub async fn reap(mut tx: Tx, id: JobId, stale_after: TimeDelta) -> Result<bool> {
+    let queue_id = tx.conn().find::<Job>(id).await?.and_then(|j| j.spec.queue);
+    let locked_queue = match queue_id {
+        Some(q) => queue::lock(&mut tx, q).await?,
+        None => None,
+    };
     let old = tx.lock::<Job>(id, LockType::NoKeyUpdate, None).await?;
     let Some(owner) = old.spec.state.owner() else {
         return Ok(false);
@@ -137,6 +248,26 @@ pub async fn reap(mut tx: Tx, id: JobId, stale_after: TimeDelta) -> Result<bool>
     debug_assert!(validate_job_update(&old, &old.name, &spec, &Actor::Server).is_ok());
     let new = tx.update(&old, old.name.clone(), &spec).await?;
     deps::propagate(&mut tx, &new).await?;
+    release_slot(&mut tx, locked_queue, &new).await?;
     tx.commit().await?;
     Ok(true)
+}
+
+/// Releases the queue slot of `job`, which just finished, and pops into it (D89). Uses the queue
+/// locked up front when there is one, otherwise locks it late.
+async fn release_slot(tx: &mut Tx, locked: Option<Object<Queue>>, job: &Object<Job>) -> Result<()> {
+    let Some(qid) = job.spec.queue else {
+        return Ok(());
+    };
+    let queue = match locked {
+        Some(q) => Some(q),
+        None => {
+            tracing::debug!(job = %job.id, "job finished without its queue locked first");
+            queue::lock_late(tx, qid).await?
+        }
+    };
+    match queue {
+        Some(q) => queue::release(tx, &q, job.id).await,
+        None => Ok(()),
+    }
 }

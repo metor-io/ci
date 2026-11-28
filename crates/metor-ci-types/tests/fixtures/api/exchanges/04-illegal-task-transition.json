@@ -138,6 +138,9 @@
         "depends_on": [],
         "parent": null,
         "queue": null,
+        "queue_entry": null,
+        "enqueued_at": null,
+        "trigger": null,
         "runner_selector": {
           "kind": "all",
           "selectors": []
@@ -248,6 +251,9 @@
         "depends_on": [],
         "parent": null,
         "queue": null,
+        "queue_entry": null,
+        "enqueued_at": null,
+        "trigger": null,
         "runner_selector": {
           "kind": "all",
           "selectors": []
@@ -596,6 +602,9 @@
         "depends_on": [],
         "parent": null,
         "queue": null,
+        "queue_entry": null,
+        "enqueued_at": null,
+        "trigger": null,
         "runner_selector": {
           "kind": "all",
           "selectors": []
@@ -709,6 +718,9 @@
         "depends_on": [],
         "parent": null,
         "queue": null,
+        "queue_entry": null,
+        "enqueued_at": null,
+        "trigger": null,
         "runner_selector": {
           "kind": "all",
           "selectors": []

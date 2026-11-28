@@ -2,6 +2,7 @@
 
 use std::future::Future;
 
+use metor_ci_types::api::{Ref, Resource};
 use metor_ci_types::{Object, Spec};
 use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, Value as DbValue};
 
@@ -29,6 +30,34 @@ pub trait ObjectQueries: ConnectionTrait + Sync + Sized {
             self.find(id)
                 .await?
                 .ok_or_else(|| ServerError::not_found(format!("{} {id}", T::TYPE.as_str())))
+        }
+    }
+
+    /// The `T` that `r` names, by id or by name (D19), or `None` if there is none.
+    fn find_ref<T: Resource>(
+        &self,
+        r: &Ref<T>,
+    ) -> impl Future<Output = Result<Option<Object<T>>>> + Send {
+        async move {
+            let name = match r {
+                Ref::Id(id) => return self.find::<T>(*id).await,
+                Ref::Name(n) => n.as_str(),
+            };
+            let row = objects::Entity::find()
+                .filter(objects::Column::Type.eq(DbObjectType::from(T::TYPE)))
+                .filter(objects::Column::Name.eq(name))
+                .one(self)
+                .await?;
+            Ok(row.map(Object::try_from).transpose()?)
+        }
+    }
+
+    /// The `T` that `r` names; 404 if there is none.
+    fn get_ref<T: Resource>(&self, r: &Ref<T>) -> impl Future<Output = Result<Object<T>>> + Send {
+        async move {
+            self.find_ref(r)
+                .await?
+                .ok_or_else(|| ServerError::not_found(format!("{} {r}", T::TYPE.as_str())))
         }
     }
 

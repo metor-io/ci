@@ -1,0 +1,31 @@
+{
+  "id": 43,
+  "name": "hil-deploy",
+  "version": 1080,
+  "created_at": "2026-11-26T22:00:00Z",
+  "updated_at": "2026-11-26T22:00:00Z",
+  "derived": {
+    "task_counts": { "pending": 1, "running": 0, "succeeded": 0, "failed": 0, "cancelled": 0, "skipped": 0 }
+  },
+  "tasks": [
+    {
+      "id": "deploy",
+      "name": null,
+      "env_vars": {},
+      "cmds": ["./deploy.sh"],
+      "depends_on": [],
+      "timeout_secs": null,
+      "allow_failure": false,
+      "state": { "state": "pending" }
+    }
+  ],
+  "state": { "state": "pending" },
+  "depends_on": [],
+  "parent": null,
+  "queue": 12,
+  "queue_entry": 1071,
+  "enqueued_at": "2026-11-26T21:40:00Z",
+  "trigger": { "kind": "webhook", "webhook_id": 15, "delivery_id": 311 },
+  "runner_selector": { "kind": "all", "selectors": [] },
+  "allow_failure": false
+}

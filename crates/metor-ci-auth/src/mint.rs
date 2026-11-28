@@ -26,7 +26,8 @@ check if time($t), $t <= {exp};
 check if operation("read") or operation("watch") or operation("logs_read")
       or operation("create"), resource("job"), request_parent({job})
       or operation("update"), resource("job"), object_id({job})
-      or operation("update"), resource("job"), object_parent({job});
+      or operation("update"), resource("job"), object_parent({job})
+      or operation("update"), resource("queue");
 "#;
 
 impl MintSpec {

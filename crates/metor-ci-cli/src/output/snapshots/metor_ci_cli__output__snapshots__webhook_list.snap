@@ -1,0 +1,20 @@
+---
+source: crates/metor-ci-cli/src/output/mod.rs
+expression: "all_formats(&list, 120)"
+---
+--- pretty ---
+ ID   NAME         VERIFY                        WHEN
+ #15  github-push  github                        headers['x-github-event'] == 'push'
+ #16  anyone       none (anyone may trigger it)  always
+ #17  gitlab       gitlab · no secret            headers['x-github-event'] == 'push'
+--- pretty+ansi ---
+ [38;2;255;95;175mID[0m   [38;2;255;95;175mNAME[0m         [38;2;255;95;175mVERIFY[0m                        [38;2;255;95;175mWHEN[0m
+ [38;2;255;95;175m#15[0m  github-push  github                        headers['x-github-event'] == 'push'
+ [38;2;255;95;175m#16[0m  anyone       [33mnone (anyone may trigger it)[0m  always
+ [38;2;255;95;175m#17[0m  gitlab       gitlab [31;1m· no secret[0m            headers['x-github-event'] == 'push'
+--- raw ---
+15	github-push	github	true
+16	anyone	none	true
+17	gitlab	gitlab	false
+--- json ---
+[{"id":15,"name":"github-push","version":120,"created_at":"2026-11-17T11:06:40Z","updated_at":"2026-11-18T11:00:00Z","derived":{"secret_set":true},"job":{"name":"build {{ body.ref }}","tasks":[{"id":"build","cmds":["make {{ body.after | sh }}"]}]},"when":"headers['x-github-event'] == 'push'","verify":{"kind":"github"},"body_format":"auto","secret_set_at":"2026-11-18T10:06:40Z"},{"id":16,"name":"anyone","version":120,"created_at":"2026-11-17T11:06:40Z","updated_at":"2026-11-18T11:00:00Z","derived":{"secret_set":true},"job":{"name":"build {{ body.ref }}","tasks":[{"id":"build","cmds":["make {{ body.after | sh }}"]}]},"when":null,"verify":{"kind":"none"},"body_format":"auto","secret_set_at":"2026-11-18T10:06:40Z"},{"id":17,"name":"gitlab","version":120,"created_at":"2026-11-17T11:06:40Z","updated_at":"2026-11-18T11:00:00Z","derived":{"secret_set":true},"job":{"name":"build {{ body.ref }}","tasks":[{"id":"build","cmds":["make {{ body.after | sh }}"]}]},"when":"headers['x-github-event'] == 'push'","verify":{"kind":"gitlab"},"body_format":"auto","secret_set_at":null}]

@@ -37,6 +37,9 @@ fn sample_job() -> Object<Job> {
             depends_on: vec![JobId(7)],
             parent: None,
             queue: None,
+            queue_entry: None,
+            enqueued_at: None,
+            trigger: None,
             runner_selector: RunnerSelector::contains("tags", "gpu"),
             allow_failure: false,
         },
@@ -56,6 +59,7 @@ fn job_object_golden() {
         }],
         "state": {"state": "running", "runner_id": 3, "started_at": "2026-11-26T10:00:30Z"},
         "depends_on": [7], "parent": null, "queue": null,
+        "queue_entry": null, "enqueued_at": null, "trigger": null,
         "runner_selector": {"kind": "contains", "key": "tags", "value": "gpu"},
         "allow_failure": false
     });

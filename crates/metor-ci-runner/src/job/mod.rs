@@ -510,6 +510,7 @@ impl<E: Executor, C: ControlPlane> JobActor<E, C> {
             runner_name: self.ctx.runner_name.to_string(),
             workdir: env.workdir().to_string(),
             job_token: token.clone(),
+            trigger: self.sync.job().spec.trigger,
         };
         let vars = task_env(
             std::env::vars(),

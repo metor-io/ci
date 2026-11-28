@@ -17,6 +17,8 @@ allow if role("admin");
 // humans (D30): read everything, create jobs, update jobs (validator restricts to cancel)
 allow if role("user"), operation($op), ["read", "watch", "logs_read"].contains($op);
 allow if role("user"), resource("job"), operation($op), ["create", "update"].contains($op);
+// validator: users may only remove queue entries (D86)
+allow if role("user"), resource("queue"), operation("update");
 // runners: read, claim/advance/abandon jobs, append logs (ownership enforced elsewhere)
 allow if role("runner"), operation($op), ["read", "watch", "logs_read"].contains($op);
 allow if role("runner"), resource("job"), operation($op), ["update", "logs_append"].contains($op);
@@ -25,6 +27,8 @@ allow if role("runner"), runner($n), resource("runner"), object_name($n), operat
 allow if role("runner"), job_scope($j), resource("job"), operation("create"), request_parent($j);
 allow if role("runner"), job_scope($j), resource("job"), operation("update"), object_id($j);
 allow if role("runner"), job_scope($j), resource("job"), operation("update"), object_parent($j);
+// validator: only entries whose parent is the token's job (D86)
+allow if role("runner"), job_scope($j), resource("queue"), operation("update");
 deny if true;
 "#;
 

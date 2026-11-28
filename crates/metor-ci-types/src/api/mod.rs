@@ -11,15 +11,20 @@ pub mod logs;
 pub mod resource;
 pub mod routes;
 pub mod watch;
+pub mod webhook;
 pub mod write;
 
 pub use error::ApiError;
 pub use info::{CallerInfo, ServerInfo};
-pub use list::{JobFilter, ListResponse, Order, PageParams, RunnerFilter};
+pub use list::{JobFilter, ListResponse, Order, PageParams, QueueFilter, RunnerFilter};
 pub use logs::{AppendLogs, AppendLogsResponse, LogChunk, LogChunkIn, LogFrame, LogPage, LogQuery};
 pub use resource::{NameAddressable, Ref, Resource};
 pub use watch::{WatchFrame, WatchParams};
-pub use write::{CreateJob, CreateRunner, CreateTask, Put};
+pub use webhook::{
+    BodyEncoding, CreateWebhook, Delivery, DeliveryList, DeliveryOutcome, HookResponse, SetSecret,
+    WebhookFilter,
+};
+pub use write::{CreateJob, CreateQueue, CreateRunner, CreateTask, Enqueued, Put};
 
 /// The API version in the path prefix and in [`ServerInfo`].
 pub const API_VERSION: u32 = 1;

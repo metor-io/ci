@@ -1,0 +1,17 @@
+---
+source: crates/metor-ci-cli/src/output/mod.rs
+expression: "all_formats(&QueueList(qs.clone()), 100)"
+---
+--- pretty ---
+ ID  NAME       ACTIVE  WAITING
+ #1  hil-bench  1/1     2
+ #2  deploy     0/2     0        paused
+--- pretty+ansi ---
+ [38;2;255;95;175mID[0m  [38;2;255;95;175mNAME[0m       [38;2;255;95;175mACTIVE[0m  [38;2;255;95;175mWAITING[0m  [38;2;255;95;175m[0m
+ [38;2;255;95;175m#1[0m  hil-bench  1/1     2
+ [38;2;255;95;175m#2[0m  deploy     0/2     0        [33mpaused[0m
+--- raw ---
+1	hil-bench	1/1	2	running
+2	deploy	0/2	0	paused
+--- json ---
+[{"id":1,"name":"hil-bench","version":10,"created_at":"2026-11-17T11:06:40Z","updated_at":"2026-11-18T11:06:10Z","derived":{"waiting":2},"concurrency":1,"paused":false,"entries":[{"id":91,"job":{"name":"flash","tasks":[{"id":"a","cmds":["./a.sh"]}],"queue":1},"trigger":null,"enqueued_at":"2026-11-18T11:01:40Z"},{"id":95,"job":{"name":"soak","tasks":[{"id":"a","cmds":["./a.sh"]}],"parent":7,"queue":1},"trigger":null,"enqueued_at":"2026-11-18T11:05:55Z"}],"active":[7]},{"id":2,"name":"deploy","version":20,"created_at":"2026-11-17T11:06:40Z","updated_at":"2026-11-18T11:06:10Z","derived":{"waiting":0},"concurrency":2,"paused":true,"entries":[],"active":[]}]

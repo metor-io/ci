@@ -4,10 +4,11 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::derive::DepOutcome;
-use crate::ids::{JobId, QueueId, RunnerId};
+use crate::ids::{JobId, QueueEntryId, QueueId, RunnerId};
 use crate::object::{DeriveCtx, ObjectType, Spec};
 use crate::selector::RunnerSelector;
 use crate::task::{Task, TaskStateKind};
+use crate::trigger::Trigger;
 
 /// A fixed DAG of tasks, run by one runner in one working directory.
 ///
@@ -24,9 +25,19 @@ pub struct Job {
     /// (D8).
     #[serde(default)]
     pub parent: Option<JobId>,
-    /// Reserved; must be `None` until queues land.
+    /// The queue this job was popped from, or whose slot it shares with an ancestor (D83, D88).
+    /// A job in a queue has no `depends_on` (D87).
     #[serde(default)]
     pub queue: Option<QueueId>,
+    /// The queue entry this job was popped from. Server-set.
+    #[serde(default)]
+    pub queue_entry: Option<QueueEntryId>,
+    /// When the entry this job was popped from was enqueued. Server-set.
+    #[serde(default)]
+    pub enqueued_at: Option<DateTime<Utc>>,
+    /// The controller that created the job, such as a webhook (D97). Server-set.
+    #[serde(default)]
+    pub trigger: Option<Trigger>,
     /// Which runners may claim the job (D9).
     #[serde(default)]
     pub runner_selector: RunnerSelector,

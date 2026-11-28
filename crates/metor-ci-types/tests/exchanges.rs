@@ -41,9 +41,10 @@ fn walk(v: &Value, refs: &mut Vec<String>, caps: &mut Vec<String>) {
     }
 }
 
+/// Plan 02 defined twelve scenarios; plan 09 added the queue scenario.
 #[test]
-fn twelve_scenarios() {
-    assert_eq!(EXCHANGES.len(), 12);
+fn thirteen_scenarios() {
+    assert_eq!(EXCHANGES.len(), 13);
 }
 
 /// Refs only name values captured by an earlier step (or, for response headers, the same body).
@@ -203,6 +204,8 @@ fn bodies_match_the_contract_types() {
             match (s.request.method.as_str(), segs.as_slice(), &s.request.body) {
                 ("POST", ["jobs"], Some(b)) if !malformed => decodes::<CreateJob>(&what, b),
                 ("POST", ["runners"], Some(b)) if !malformed => decodes::<CreateRunner>(&what, b),
+                ("POST", ["queues"], Some(b)) if !malformed => decodes::<CreateQueue>(&what, b),
+                ("PUT", ["queues", _], Some(b)) if !malformed => decodes::<Put<Queue>>(&what, b),
                 ("PUT", ["jobs", _], Some(b)) if !malformed => decodes::<Put<Job>>(&what, b),
                 ("PUT", ["runners", _], Some(b)) => decodes::<Put<Runner>>(&what, b),
                 ("POST", ["jobs", _, "tasks", _, "logs"], Some(b)) => {
@@ -217,6 +220,7 @@ fn bodies_match_the_contract_types() {
             }
             let body = &s.response.body;
             match (s.request.method.as_str(), segs.as_slice()) {
+                ("POST", ["jobs"]) if rs == 202 => decodes::<Enqueued>(&what, body),
                 ("POST" | "GET" | "PUT", ["jobs"] | ["jobs", _]) if body.get("items").is_none() => {
                     full_object::<Job>(&what, body)
                 }
@@ -225,7 +229,14 @@ fn bodies_match_the_contract_types() {
                 {
                     full_object::<Runner>(&what, body)
                 }
-                ("GET", ["jobs" | "runners"]) => decodes::<ListResponse<Value>>(&what, body),
+                ("POST" | "GET" | "PUT", ["queues"] | ["queues", _])
+                    if body.get("items").is_none() =>
+                {
+                    full_object::<Queue>(&what, body)
+                }
+                ("GET", ["jobs" | "runners" | "queues"]) => {
+                    decodes::<ListResponse<Value>>(&what, body)
+                }
                 ("POST", [.., "logs"]) => decodes::<AppendLogsResponse>(&what, body),
                 ("GET", [.., "logs"]) => decodes::<LogPage>(&what, &dummy_any(body)),
                 ("DELETE", _) => assert_eq!(rs, 204, "{what}"),

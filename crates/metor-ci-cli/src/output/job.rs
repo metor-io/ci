@@ -169,6 +169,14 @@ impl Render for JobView {
                 deps.join(", ")
             },
         )?;
+        if let Some(q) = j.spec.queue {
+            let waited = j
+                .spec
+                .enqueued_at
+                .map(|t| format!(" · waited {}", style::age(j.created_at, t)))
+                .unwrap_or_default();
+            field(w, "queue", format!("#{q}{waited}"))?;
+        }
         field(w, "selector", selector(&j.spec.runner_selector))?;
         field(w, "version", j.version.to_string())?;
         field(w, "allow_failure", j.spec.allow_failure.to_string())?;

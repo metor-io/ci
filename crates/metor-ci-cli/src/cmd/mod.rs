@@ -2,8 +2,10 @@
 
 mod auth;
 mod job;
+mod queue;
 pub mod runner;
 mod watch;
+mod webhook;
 
 use chrono::Utc;
 use futures_util::TryStreamExt;
@@ -19,6 +21,8 @@ use crate::output::VersionOut;
 pub async fn run(ctx: &Ctx, cmd: Command) -> Result<u8> {
     match cmd {
         Command::Job(c) => job::run(ctx, c).await,
+        Command::Queue(c) => queue::run(ctx, c).await,
+        Command::Webhook(c) => webhook::run(ctx, c).await,
         Command::Auth(c) => auth::run(ctx, c),
         Command::Config(c) => config(ctx, c),
         Command::Version => version(ctx).await,

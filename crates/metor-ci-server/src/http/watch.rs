@@ -7,8 +7,10 @@ use axum::extract::{Path, State};
 use axum::response::Response;
 use metor_ci_auth::{Operation, ResourceKind};
 use metor_ci_types::api::headers::WS_PROTOCOL;
-use metor_ci_types::api::{JobFilter, Ref, Resource, RunnerFilter, WatchParams};
-use metor_ci_types::{Job, Runner};
+use metor_ci_types::api::{
+    JobFilter, QueueFilter, Ref, Resource, RunnerFilter, WatchParams, WebhookFilter,
+};
+use metor_ci_types::{Job, Queue, Runner, Webhook};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, interval};
 use tokio_util::sync::CancellationToken;
@@ -152,4 +154,68 @@ pub(crate) async fn pump(
             }
         }
     }
+}
+
+pub async fn watch_queues(
+    State(s): State<AppState>,
+    authed: Authed,
+    ApiQuery(q): ApiQuery<WatchParams>,
+    ApiQuery(f): ApiQuery<QueueFilter>,
+    ws: WebSocketUpgrade,
+) -> Result<Response> {
+    authed.authorize(Operation::Watch, ResourceKind::Queue, Target::default())?;
+    let sub = s.hub.subscribe(WatchFilter::queues(&f), q.since).await?;
+    Ok(upgrade(ws, &s, sub.into_inner()))
+}
+
+pub async fn watch_queue(
+    State(s): State<AppState>,
+    authed: Authed,
+    Path(r): Path<String>,
+    ApiQuery(q): ApiQuery<WatchParams>,
+    ws: WebSocketUpgrade,
+) -> Result<Response> {
+    let queue = s.db.get_ref(&Ref::<Queue>::parse(&r)).await?;
+    authed.authorize(
+        Operation::Watch,
+        ResourceKind::Queue,
+        Target::object(queue.id.0),
+    )?;
+    let sub = s
+        .hub
+        .subscribe(WatchFilter::all::<Queue>(Some(queue.id.0)), q.since)
+        .await?;
+    Ok(upgrade(ws, &s, sub.into_inner()))
+}
+
+pub async fn watch_webhooks(
+    State(s): State<AppState>,
+    authed: Authed,
+    ApiQuery(q): ApiQuery<WatchParams>,
+    ApiQuery(f): ApiQuery<WebhookFilter>,
+    ws: WebSocketUpgrade,
+) -> Result<Response> {
+    authed.authorize(Operation::Watch, ResourceKind::Webhook, Target::default())?;
+    let sub = s.hub.subscribe(WatchFilter::webhooks(&f), q.since).await?;
+    Ok(upgrade(ws, &s, sub.into_inner()))
+}
+
+pub async fn watch_webhook(
+    State(s): State<AppState>,
+    authed: Authed,
+    Path(r): Path<String>,
+    ApiQuery(q): ApiQuery<WatchParams>,
+    ws: WebSocketUpgrade,
+) -> Result<Response> {
+    let hook = s.db.get_ref(&Ref::<Webhook>::parse(&r)).await?;
+    authed.authorize(
+        Operation::Watch,
+        ResourceKind::Webhook,
+        Target::object(hook.id.0),
+    )?;
+    let sub = s
+        .hub
+        .subscribe(WatchFilter::all::<Webhook>(Some(hook.id.0)), q.since)
+        .await?;
+    Ok(upgrade(ws, &s, sub.into_inner()))
 }

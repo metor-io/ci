@@ -1,0 +1,48 @@
+---
+source: crates/metor-ci-cli/src/output/mod.rs
+expression: "all_formats(&view, 100)"
+---
+--- pretty ---
+#15  github-push
+  url           https://ci.example/hooks/github-push
+  verify        github
+  secret set    1h ago
+  when          headers['x-github-event'] == 'push'
+  version       120
+
+  job template
+  {
+    "name": "build {{ body.ref }}",
+    "tasks": [
+      {
+        "id": "build",
+        "cmds": [
+          "make {{ body.after | sh }}"
+        ]
+      }
+    ]
+  }
+--- pretty+ansi ---
+[38;2;255;95;175m#15[0m  github-push
+  [38;2;108;108;108murl         [0m  https://ci.example/hooks/github-push
+  [38;2;108;108;108mverify      [0m  github
+  [38;2;108;108;108msecret set  [0m  1h ago
+  [38;2;108;108;108mwhen        [0m  headers['x-github-event'] == 'push'
+  [38;2;108;108;108mversion     [0m  120
+
+  [38;2;108;108;108mjob template[0m
+  {
+    "name": "build {{ body.ref }}",
+    "tasks": [
+      {
+        "id": "build",
+        "cmds": [
+          "make {{ body.after | sh }}"
+        ]
+      }
+    ]
+  }
+--- raw ---
+15	github-push	github	true	https://ci.example/hooks/github-push
+--- json ---
+{"id":15,"name":"github-push","version":120,"created_at":"2026-11-17T11:06:40Z","updated_at":"2026-11-18T11:00:00Z","derived":{"secret_set":true},"job":{"name":"build {{ body.ref }}","tasks":[{"id":"build","cmds":["make {{ body.after | sh }}"]}]},"when":"headers['x-github-event'] == 'push'","verify":{"kind":"github"},"body_format":"auto","secret_set_at":"2026-11-18T10:06:40Z"}

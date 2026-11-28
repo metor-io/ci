@@ -16,13 +16,13 @@ mod ws;
 use std::sync::Arc;
 use std::time::Duration;
 
-use metor_ci_types::api::{Resource, ServerInfo, routes};
-use metor_ci_types::{Job, JobId, Runner, TaskKey};
+use metor_ci_types::api::{Ref, Resource, ServerInfo, routes};
+use metor_ci_types::{Job, JobId, Queue, Runner, TaskKey, Webhook};
 use reqwest::{Method, RequestBuilder, Response};
 use serde::de::DeserializeOwned;
 use url::Url;
 
-pub use api::{Api, Mutate};
+pub use api::{Api, CreateJobOutcome, EntryOutcome, Mutate};
 pub use backoff::Backoff;
 pub use error::{Error, Result};
 pub use logs::LogsApi;
@@ -186,6 +186,26 @@ impl Client {
         self.api()
     }
 
+    /// The queues collection.
+    pub fn queues(&self) -> Api<Queue> {
+        self.api()
+    }
+
+    /// The webhooks collection.
+    pub fn webhooks(&self) -> Api<Webhook> {
+        self.api()
+    }
+
+    /// The URL outside services post deliveries to: `/hooks/{name}` at the server root (D96).
+    pub fn hook_url(&self, name: &str) -> String {
+        let root = self
+            .inner
+            .base
+            .strip_suffix(routes::PREFIX)
+            .unwrap_or(&self.inner.base);
+        format!("{root}/hooks/{}", Ref::<Webhook>::Name(name.into()))
+    }
+
     /// Any resource collection.
     pub fn api<R: Resource>(&self) -> Api<R> {
         Api::new(self.clone())
@@ -207,6 +227,15 @@ impl Client {
 
     pub(crate) fn token(&self) -> Option<&str> {
         self.inner.token.as_deref()
+    }
+
+    /// A request to an absolute URL without the bearer token.
+    pub(crate) fn unauthenticated(&self, method: Method, url: &str) -> RequestBuilder {
+        let req = self.inner.http.request(method, url);
+        match self.inner.request_timeout {
+            Some(t) => req.timeout(t),
+            None => req,
+        }
     }
 
     pub(crate) fn request(&self, method: Method, path: &str) -> RequestBuilder {
@@ -232,6 +261,17 @@ impl Client {
     pub(crate) async fn send<T: DeserializeOwned>(&self, req: RequestBuilder) -> Result<T> {
         let body = success_body(req.send().await?).await?;
         Ok(serde_json::from_slice(&body)?)
+    }
+
+    /// Like `send`, also returning the success status, for endpoints whose 2xx codes differ in
+    /// body type.
+    pub(crate) async fn send_status(
+        &self,
+        req: RequestBuilder,
+    ) -> Result<(reqwest::StatusCode, Vec<u8>)> {
+        let resp = req.send().await?;
+        let status = resp.status();
+        Ok((status, success_body(resp).await?))
     }
 
     pub(crate) async fn send_empty(&self, req: RequestBuilder) -> Result<()> {

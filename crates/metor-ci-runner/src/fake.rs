@@ -114,6 +114,9 @@ pub(crate) fn job_spec(tasks: Vec<Task>) -> Job {
         depends_on: vec![],
         parent: None,
         queue: None,
+        queue_entry: None,
+        enqueued_at: None,
+        trigger: None,
         runner_selector: Default::default(),
         allow_failure: false,
     }

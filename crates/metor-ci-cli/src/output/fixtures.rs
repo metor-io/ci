@@ -36,6 +36,9 @@ fn job(id: i64, name: &str, state: JobState, tasks: Vec<Task>) -> Object<Job> {
         depends_on: vec![],
         parent: None,
         queue: None,
+        queue_entry: None,
+        enqueued_at: None,
+        trigger: None,
         runner_selector: RunnerSelector::default(),
         allow_failure: false,
     };
@@ -330,6 +333,57 @@ pub fn runners() -> Vec<Object<Runner>> {
             json!({"os":"macos","arch":"aarch64","core_count":8}),
         ),
         r(3, "bare", false, 600, json!({})),
+    ]
+}
+
+pub fn queues() -> Vec<Object<Queue>> {
+    let entry = |id: i64, name: &str, parent: Option<i64>, waited: i64| QueueEntry {
+        id: QueueEntryId(id),
+        job: serde_json::from_value(json!({
+            "name": name,
+            "tasks": [{"id": "a", "cmds": ["./a.sh"]}],
+            "parent": parent,
+            "queue": 1,
+        }))
+        .unwrap(),
+        trigger: None,
+        enqueued_at: ago(waited),
+    };
+    let q = |id: i64, name: &str, spec: Queue| Object {
+        id: QueueId(id),
+        name: name.into(),
+        version: id * 10,
+        created_at: ago(86400),
+        updated_at: ago(30),
+        derived: QueueDerived {
+            waiting: spec.entries.len() as u32,
+        },
+        spec,
+    };
+    vec![
+        q(
+            1,
+            "hil-bench",
+            Queue {
+                concurrency: 1,
+                paused: false,
+                entries: vec![
+                    entry(91, "flash", None, 300),
+                    entry(95, "soak", Some(7), 45),
+                ],
+                active: vec![JobId(7)],
+            },
+        ),
+        q(
+            2,
+            "deploy",
+            Queue {
+                concurrency: 2,
+                paused: true,
+                entries: vec![],
+                active: vec![],
+            },
+        ),
     ]
 }
 

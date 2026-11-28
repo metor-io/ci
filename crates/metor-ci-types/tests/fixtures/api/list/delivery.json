@@ -1,0 +1,14 @@
+{
+  "id": 314,
+  "webhook_id": 15,
+  "received_at": "2026-11-26T22:04:00Z",
+  "headers": { "content-type": "application/json", "x-github-event": "push" },
+  "body": "{\"ref\":\"refs/heads/main\"}",
+  "body_encoding": "utf8",
+  "outcome": {
+    "kind": "invalid",
+    "violations": [{ "path": "/tasks/0/cmds", "code": "MCI-1007", "message": "a task needs at least one command" }]
+  },
+  "job_id": null,
+  "entry_id": null
+}

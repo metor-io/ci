@@ -1,7 +1,7 @@
 //! Watch filters (plan 03 §7.4, D26, D79).
 
-use metor_ci_types::api::{JobFilter, RunnerFilter};
-use metor_ci_types::{Job, ObjectType, Runner, Spec};
+use metor_ci_types::api::{JobFilter, QueueFilter, RunnerFilter, WebhookFilter};
+use metor_ci_types::{Job, ObjectType, Queue, Runner, Spec, Webhook};
 use sea_orm::{ColumnTrait, QueryFilter, Select};
 use serde_json::Value;
 
@@ -12,7 +12,7 @@ use crate::model::list;
 ///
 /// The criteria fall into two groups. State criteria (`state`, `runner_id`, `ran_by`) pass if
 /// either the new state or `prev_state` matches, so watchers see objects leave the filter (D26).
-/// Fixed criteria (`parent`, `root`, `depends_on`, `name`) concern fields that never change after
+/// Fixed criteria (`parent`, `root`, `depends_on`, `name`, `queue`) concern fields that never change after
 /// creation, so the new payload alone decides them. A delete has no payload; see
 /// [`WatchFilter::has_fixed`].
 #[derive(Clone, Debug)]
@@ -24,6 +24,10 @@ pub struct WatchFilter {
     /// Runner criteria. Empty unless `ty` is [`ObjectType::Runner`]; `online` is never set,
     /// since it can't be watched.
     pub runners: RunnerFilter,
+    /// Queue criteria. Empty unless `ty` is [`ObjectType::Queue`].
+    pub queues: QueueFilter,
+    /// Webhook criteria. Empty unless `ty` is [`ObjectType::Webhook`].
+    pub webhooks: WebhookFilter,
 }
 
 impl WatchFilter {
@@ -34,6 +38,8 @@ impl WatchFilter {
             id,
             jobs: JobFilter::default(),
             runners: RunnerFilter::default(),
+            queues: QueueFilter::default(),
+            webhooks: WebhookFilter::default(),
         }
     }
 
@@ -56,6 +62,22 @@ impl WatchFilter {
         }
     }
 
+    /// Queue events matching `f`.
+    pub fn queues(f: &QueueFilter) -> Self {
+        Self {
+            queues: f.clone(),
+            ..Self::all::<Queue>(None)
+        }
+    }
+
+    /// Webhook events matching `f`.
+    pub fn webhooks(f: &WebhookFilter) -> Self {
+        Self {
+            webhooks: f.clone(),
+            ..Self::all::<Webhook>(None)
+        }
+    }
+
     /// Whether the filter has fixed criteria.
     ///
     /// A delete event carries only `prev_state`, so [`matches`](Self::matches) can't judge fixed
@@ -65,10 +87,16 @@ impl WatchFilter {
         match self.ty {
             ObjectType::Job => {
                 let f = &self.jobs;
-                f.parent.is_some() || f.root.is_some() || f.depends_on.is_some() || f.name.is_some()
+                f.parent.is_some()
+                    || f.root.is_some()
+                    || f.depends_on.is_some()
+                    || f.name.is_some()
+                    || f.queue.is_some()
+                    || f.webhook.is_some()
             }
             ObjectType::Runner => self.runners.name.is_some(),
-            _ => false,
+            ObjectType::Queue => self.queues.name.is_some(),
+            ObjectType::Webhook => self.webhooks.name.is_some(),
         }
     }
 
@@ -76,6 +104,8 @@ impl WatchFilter {
     pub fn query(&self) -> Select<objects::Entity> {
         let q = match self.ty {
             ObjectType::Runner => list::runner_query(&self.runners, 0),
+            ObjectType::Queue => list::queue_query(&self.queues),
+            ObjectType::Webhook => list::webhook_query(&self.webhooks),
             _ => list::job_query(&self.jobs),
         };
         match self.id {
@@ -116,13 +146,31 @@ impl WatchFilter {
                         deps.is_some_and(|ds| ds.iter().any(|x| x.as_i64() == Some(d.0)))
                     })
                     && f.name.as_deref().is_none_or(|n| name() == Some(n))
+                    && f.queue
+                        .is_none_or(|q| object.get("queue").and_then(Value::as_i64) == Some(q.0))
+                    && f.webhook.is_none_or(|w| {
+                        object
+                            .get("trigger")
+                            .and_then(|t| t.get("webhook_id"))
+                            .and_then(Value::as_i64)
+                            == Some(w.0)
+                    })
             }
             ObjectType::Runner => self
                 .runners
                 .name
                 .as_deref()
                 .is_none_or(|n| name() == Some(n)),
-            _ => true,
+            ObjectType::Queue => self
+                .queues
+                .name
+                .as_deref()
+                .is_none_or(|n| name() == Some(n)),
+            ObjectType::Webhook => self
+                .webhooks
+                .name
+                .as_deref()
+                .is_none_or(|n| name() == Some(n)),
         }
     }
 
