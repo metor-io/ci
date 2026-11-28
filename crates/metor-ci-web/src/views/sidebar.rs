@@ -1,5 +1,5 @@
 //! The sidebar (D70): Jobs, Runners, Webhooks, Queues and Settings as metor-gpui side tabs.
-//! Webhooks and Queues are disabled until the API has them. Collapsed, it is a rail of icons.
+//! Webhooks is disabled until the API has it. Collapsed, it is a rail of icons.
 
 use gpui::{App, IntoElement, div, prelude::*, px};
 use metor_gpui::{CONTROL_HEIGHT, CONTROL_RADIUS, Icon, TooltipText, side_tab, side_tabs, theme};
@@ -73,7 +73,7 @@ pub fn sidebar(active: Section, compact: bool, cx: &App) -> impl IntoElement {
             Route::Runners,
         ))
         .child(tab("Webhooks", Icon::Webhook).disabled(true))
-        .child(tab("Queues", Icon::Queue).disabled(true))
+        .child(page("Queues", Icon::Queue, Section::Queues, Route::Queues))
         .child(div().flex_1())
         .child(page(
             "Settings",

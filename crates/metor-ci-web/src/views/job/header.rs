@@ -101,7 +101,28 @@ impl JobPage {
                 "Duration",
                 SelectableText::new("job-duration", duration),
                 cx,
-            ));
+            ))
+            .when_some(job.spec.queue, |col, queue| {
+                let waited = job
+                    .spec
+                    .enqueued_at
+                    .map(|t| format!(" · waited {}", format_duration(job.created_at - t)))
+                    .unwrap_or_default();
+                col.child(field(
+                    "Queue",
+                    div()
+                        .flex()
+                        .flex_row()
+                        .child(link(
+                            "header-queue",
+                            format!("#{queue}"),
+                            Route::Queue(queue.to_string()),
+                            cx,
+                        ))
+                        .child(div().text_color(muted(cx)).child(waited)),
+                    cx,
+                ))
+            });
 
         let parent = match job.spec.parent {
             Some(parent) => link(

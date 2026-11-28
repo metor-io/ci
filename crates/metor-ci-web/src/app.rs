@@ -23,6 +23,7 @@ use crate::views::common::link;
 use crate::views::job::JobPage;
 use crate::views::jobs::JobsPage;
 use crate::views::login::LoginPage;
+use crate::views::queues::{QueuePage, QueuesPage};
 use crate::views::runners::{RunnerPage, RunnersPage};
 use crate::views::settings::SettingsPage;
 use crate::views::sidebar::{sidebar, toggle_sidebar};
@@ -66,6 +67,8 @@ enum Page {
     Job(Entity<JobPage>),
     Runners(Entity<RunnersPage>),
     Runner(Entity<RunnerPage>),
+    Queues(Entity<QueuesPage>),
+    Queue(Entity<QueuePage>),
     Settings(Entity<SettingsPage>),
     NotFound(String),
     /// Nothing, while the page is being replaced.
@@ -161,6 +164,22 @@ impl Root {
         }
     }
 
+    /// The queues page, if it is showing.
+    pub fn queues_page(&self) -> Option<&Entity<QueuesPage>> {
+        match &self.page {
+            Page::Queues(page) => Some(page),
+            _ => None,
+        }
+    }
+
+    /// The queue page, if it is showing.
+    pub fn queue_page(&self) -> Option<&Entity<QueuePage>> {
+        match &self.page {
+            Page::Queue(page) => Some(page),
+            _ => None,
+        }
+    }
+
     /// Navigates to `route`, updating the URL bar and history.
     fn open(&mut self, route: Route, history: History, cx: &mut Context<Self>) {
         let location = route.to_string();
@@ -201,6 +220,12 @@ impl Root {
                 Page::Runner(page.clone())
             }
             (Route::Runner(name), _) => Page::Runner(cx.new(|cx| RunnerPage::new(name, cx))),
+            (Route::Queues, Page::Queues(page)) => Page::Queues(page.clone()),
+            (Route::Queues, _) => Page::Queues(cx.new(QueuesPage::new)),
+            (Route::Queue(name), Page::Queue(page)) if page.read(cx).name() == name => {
+                Page::Queue(page.clone())
+            }
+            (Route::Queue(name), _) => Page::Queue(cx.new(|cx| QueuePage::new(name, cx))),
             (Route::Settings, Page::Settings(page)) => Page::Settings(page.clone()),
             (Route::Settings, _) => Page::Settings(cx.new(SettingsPage::new)),
             (Route::NotFound(path), _) => Page::NotFound(path),
@@ -267,6 +292,7 @@ impl Root {
             let route = match key {
                 "j" => Route::jobs(),
                 "r" => Route::Runners,
+                "q" => Route::Queues,
                 "s" => Route::Settings,
                 _ => return,
             };
@@ -277,6 +303,7 @@ impl Root {
             Page::Jobs(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
             Page::Job(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
             Page::Runner(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
+            Page::Queue(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
             _ => false,
         };
         if handled {
@@ -296,6 +323,8 @@ impl Root {
             Page::Job(page) => page.clone().into_any_element(),
             Page::Runners(page) => page.clone().into_any_element(),
             Page::Runner(page) => page.clone().into_any_element(),
+            Page::Queues(page) => page.clone().into_any_element(),
+            Page::Queue(page) => page.clone().into_any_element(),
             Page::Settings(page) => page.clone().into_any_element(),
             Page::Empty => div().into_any_element(),
             Page::NotFound(path) => div()

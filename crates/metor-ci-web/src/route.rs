@@ -20,6 +20,10 @@ pub enum Route {
     Runners,
     /// `/runners/{name}`.
     Runner(String),
+    /// `/queues`.
+    Queues,
+    /// `/queues/{name}`.
+    Queue(String),
     /// `/settings`.
     Settings,
     /// Any other path, kept so the page can show it.
@@ -143,7 +147,8 @@ impl Route {
                 None => format!("#{}", job.id),
             },
             Self::Runners => "Runners".to_string(),
-            Self::Runner(name) => name.clone(),
+            Self::Runner(name) | Self::Queue(name) => name.clone(),
+            Self::Queues => "Queues".to_string(),
             Self::Settings => "Settings".to_string(),
             Self::NotFound(_) => "Not found".to_string(),
         };
@@ -155,6 +160,7 @@ impl Route {
         match self {
             Self::Jobs(_) | Self::Job(_) | Self::NotFound(_) => Section::Jobs,
             Self::Runners | Self::Runner(_) => Section::Runners,
+            Self::Queues | Self::Queue(_) => Section::Queues,
             Self::Settings => Section::Settings,
         }
     }
@@ -165,6 +171,7 @@ impl Route {
 pub enum Section {
     Jobs,
     Runners,
+    Queues,
     Settings,
 }
 
@@ -204,6 +211,8 @@ impl From<&str> for Route {
             }
             ["runners"] => Self::Runners,
             ["runners", name] => Self::Runner((*name).to_string()),
+            ["queues"] => Self::Queues,
+            ["queues", name] => Self::Queue((*name).to_string()),
             ["settings"] => Self::Settings,
             _ => not_found(),
         }
@@ -238,6 +247,8 @@ impl fmt::Display for Route {
             }
             Self::Runners => f.write_str("/runners"),
             Self::Runner(name) => write!(f, "/runners/{name}"),
+            Self::Queues => f.write_str("/queues"),
+            Self::Queue(name) => write!(f, "/queues/{name}"),
             Self::Settings => f.write_str("/settings"),
             Self::NotFound(path) => f.write_str(path),
         }
@@ -312,6 +323,8 @@ mod tests {
             "/jobs/42/tasks/build#L120",
             "/runners",
             "/runners/local-1",
+            "/queues",
+            "/queues/hil-bench",
             "/settings",
         ] {
             assert_eq!(Route::from(location).to_string(), location, "{location}");

@@ -480,3 +480,22 @@ Choices made while finalizing the plan, beneath the level of the D-decisions:
     removed entry exits 21 (cancelled). Ctrl-C detaches, or with `--cancel-on-interrupt`
     removes the entry.
   - `queue move` clamps the target position to the end of the queue.
+
+### Q4 (GUI), as built
+
+- The sidebar's Queues entry is live, with routes `/queues` and `/queues/{name}` and the `g q`
+  chord. `/queues/{id}` works too, which the job header uses because a job knows only its
+  queue's id.
+- The list is a `Table` of name, active/limit, waiting count and a state pill: `paused` uses
+  the queued tone, since metor-gpui has no warning tone, and otherwise `running` or `idle`.
+- Detail page:
+  - Header: admin controls for pause/resume, concurrency −/+ and delete (with confirmation).
+  - Cards: slots and creation time; the waiting entries in order, each with Remove and, for
+    admins, ↑/↓; the running jobs (`JobFilter{queue, state: active}`, so inheriting children
+    show too); and recent finished jobs, paged.
+  - Writes go through the client's `retry_on_conflict`/`remove_entries`. Errors show on the
+    page, and a busy delete explains why.
+- The job header shows `Queue #id · waited …` for jobs in a queue.
+- `job_rows` moved from the runner page into `views::common` for reuse.
+- Not yet checked in a real browser; `TestAppContext` covers the list and the detail page's
+  live entries, removal and pop.
