@@ -437,7 +437,7 @@ impl JobsPage {
         let cards = self
             .merged_jobs(cx)
             .iter()
-            .map(|job| card(job, &runners, now, cx).into_any_element())
+            .map(|job| card(job, cx.entity().downgrade(), &runners, now, cx).into_any_element())
             .collect();
         let more = self
             .finished

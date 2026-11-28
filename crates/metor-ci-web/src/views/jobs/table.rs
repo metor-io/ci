@@ -5,12 +5,12 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use gpui::{
-    AnyElement, App, Context, Div, Hsla, IntoElement, MouseButton, MouseDownEvent, Pixels,
-    SharedString, Stateful, WeakEntity, Window, div, prelude::*, px, relative,
+    AnyElement, App, Context, Div, IntoElement, MouseButton, MouseDownEvent, Pixels, SharedString,
+    Stateful, WeakEntity, Window, div, prelude::*, px, relative,
 };
 use metor_ci_types::{Job, JobId, JobStateKind, Object, RunnerId, TaskCounts};
 use metor_gpui::motion::SECTION_SLIDE;
-use metor_gpui::row::{ACCENT_FILL, PILL_RADIUS};
+use metor_gpui::row::PILL_RADIUS;
 use metor_gpui::{
     CONTROL_RADIUS, Column, ColumnSort, Fade, Icon, StateTone, Table, TableDelegate, Theme, theme,
 };
@@ -309,11 +309,15 @@ fn cell() -> Div {
         .overflow_hidden()
 }
 
-/// A task progress bar: one segment per task state, sized by its count.
+/// Opacity of a progress segment's fill. It's stronger than an accent pill's, since a segment
+/// has no border of its own to carry its color.
+const SEGMENT_FILL: f32 = 0.7;
+
+/// A task progress bar: one rounded, bordered track holding a flush segment per task state,
+/// sized by its count.
 ///
-/// Each segment is drawn like an accent pill, its state's color around a dimmed fill. Segments
-/// are separate rounded rectangles rather than slices of one clipped bar, since gpui clips
-/// children to a rectangle and would square off a rounded bar's corners.
+/// Segments are flat fills with no gaps between them. gpui clips children to a rectangle, so the
+/// first and last segments round their outer corners to the track's inner radius themselves.
 pub fn progress_bar(counts: &TaskCounts, cx: &App) -> Div {
     let theme = theme(cx);
     let total = counts.pending
@@ -322,33 +326,42 @@ pub fn progress_bar(counts: &TaskCounts, cx: &App) -> Div {
         + counts.failed
         + counts.cancelled
         + counts.skipped;
-    let segments = [
+    let segments: Vec<_> = [
         (counts.succeeded, StateTone::Success),
         (counts.failed, StateTone::Failure),
         (counts.running, StateTone::Active),
         (counts.cancelled, StateTone::Cancelled),
         (counts.skipped, StateTone::Skipped),
         (counts.pending, StateTone::Queued),
-    ];
-    let segment = |color: Hsla| {
-        div()
-            .h_full()
-            .min_w(px(4.0))
-            .rounded(px(PILL_RADIUS))
-            .border_1()
-            .border_color(color)
-            .bg(Theme::dim(color, ACCENT_FILL))
-    };
-    let bar = div().flex().flex_row().gap(px(2.0)).w_full().h(px(8.0));
-    if total == 0 {
-        return bar.child(segment(theme.border_primary).w_full());
-    }
-    segments
-        .into_iter()
-        .filter(|&(count, _)| count > 0)
-        .fold(bar, |bar, (count, tone)| {
-            bar.child(segment(theme.state_color(tone)).w(relative(count as f32 / total as f32)))
-        })
+    ]
+    .into_iter()
+    .filter(|&(count, _)| count > 0)
+    .collect();
+    let inner = px(PILL_RADIUS - 1.0);
+    let last = segments.len().saturating_sub(1);
+    div()
+        .flex()
+        .flex_row()
+        .w_full()
+        .h(px(8.0))
+        .rounded(px(PILL_RADIUS))
+        .border_1()
+        .border_color(theme.border_primary)
+        .bg(theme.bg_primary)
+        .children(segments.into_iter().enumerate().map(|(ix, (count, tone))| {
+            let mut segment = div()
+                .h_full()
+                .min_w(px(2.0))
+                .w(relative(count as f32 / total as f32))
+                .bg(Theme::dim(theme.state_color(tone), SEGMENT_FILL));
+            if ix == 0 {
+                segment = segment.rounded_l(inner);
+            }
+            if ix == last {
+                segment = segment.rounded_r(inner);
+            }
+            segment
+        }))
 }
 
 impl TableDelegate for JobRows {
