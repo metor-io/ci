@@ -1,8 +1,8 @@
 //! The Tasks tab: the job's tasks in topological order, each expanding to its log inline.
 
-use gpui::{Context, IntoElement, div, prelude::*, px};
+use gpui::{App, Context, Entity, IntoElement, Window, div, prelude::*, px};
 use metor_ci_types::{Task, TaskFailure, TaskState};
-use metor_gpui::{Icon, StateTone, Theme, theme};
+use metor_gpui::{CONTROL_RADIUS, Icon, SelectableText, StateTone, Theme, theme};
 
 use crate::app::navigate;
 use crate::route::Route;
@@ -10,6 +10,7 @@ use crate::session::session;
 use crate::views::common::{format_duration, muted, pill, tone_pill};
 use crate::views::job::JobPage;
 use crate::views::job::graph::{task_duration, task_order};
+use crate::views::job::log_view::LogView;
 
 /// Height of an expanded log.
 const LOG_HEIGHT: f32 = 520.0;
@@ -29,8 +30,24 @@ pub fn outcome(task: &Task) -> Option<String> {
     }
 }
 
+/// An expanded log in its bordered frame, below its task's row.
+fn log_frame(log: Entity<LogView>, cx: &App) -> impl IntoElement {
+    div()
+        .h(px(LOG_HEIGHT))
+        .mb(px(8.0))
+        .rounded(px(CONTROL_RADIUS))
+        .overflow_hidden()
+        .border_1()
+        .border_color(theme(cx).border_primary)
+        .child(log)
+}
+
 impl JobPage {
-    pub(super) fn render_tasks(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_tasks(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let theme = theme(cx);
         let now = session(cx).now();
         let Some(job) = self.job(cx).cloned() else {
@@ -60,7 +77,7 @@ impl JobPage {
                 .gap(px(10.0))
                 .h(px(34.0))
                 .px(px(10.0))
-                .rounded(px(4.0))
+                .rounded(px(CONTROL_RADIUS))
                 .border_1()
                 .border_color(theme.border_primary)
                 .bg(if open {
@@ -82,13 +99,16 @@ impl JobPage {
                 .child(
                     div()
                         .text_color(theme.text_primary)
-                        .child(task.id.as_str().to_string()),
+                        .child(SelectableText::new(
+                            ("task-id", ix),
+                            task.id.as_str().to_string(),
+                        )),
                 )
-                .children(
-                    task.name
-                        .clone()
-                        .map(|name| div().text_color(muted(cx)).child(name)),
-                )
+                .children(task.name.clone().map(|name| {
+                    div()
+                        .text_color(muted(cx))
+                        .child(SelectableText::new(("task-name", ix), name))
+                }))
                 .when(task.allow_failure, |row| {
                     row.child(tone_pill(StateTone::Skipped, "allow failure", cx))
                 })
@@ -101,7 +121,7 @@ impl JobPage {
                         } else {
                             muted(cx)
                         })
-                        .child(text)
+                        .child(SelectableText::new(("task-outcome", ix), text))
                 }))
                 .child(
                     div()
@@ -112,18 +132,19 @@ impl JobPage {
                 )
                 .on_click(move |_, _, cx| navigate(Route::Job(route.clone()), cx));
             list = list.child(row);
-            if open && let Some(log) = &self.log {
-                list = list.child(
-                    div()
-                        .flex_none()
-                        .h(px(LOG_HEIGHT))
-                        .mb(px(8.0))
-                        .rounded(px(4.0))
-                        .overflow_hidden()
-                        .border_1()
-                        .border_color(theme.border_primary)
-                        .child(log.clone()),
-                );
+            if open && let Some(log) = self.log.clone() {
+                list = list.children(self.log_reveal.render(log_frame(log, cx), window, cx));
+            }
+            if let Some((_, log, reveal)) = self
+                .closing_log
+                .as_mut()
+                .filter(|(closing, ..)| *closing == task.id)
+            {
+                let frame = log_frame(log.clone(), cx);
+                match reveal.render(frame, window, cx) {
+                    Some(frame) => list = list.child(frame),
+                    None => self.closing_log = None,
+                }
             }
         }
         list

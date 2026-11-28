@@ -240,36 +240,43 @@ async fn the_job_page_tails_a_log_and_opens_the_failed_task(pool: PgPool) {
     .await;
 }
 
-/// The job ids of each section of the jobs table.
-fn sections(root: &WindowHandle<Root>, cx: &mut TestAppContext) -> Vec<(&'static str, Vec<JobId>)> {
+/// The top-level job ids of the jobs table, in order.
+fn job_ids(root: &WindowHandle<Root>, cx: &mut TestAppContext) -> Vec<JobId> {
     root.update(cx, |root, _, cx| {
         let Some(page) = root.jobs_page() else {
             return Vec::new();
         };
         let table = page.read(cx).table().clone();
-        table.read(cx).delegate().section_ids()
+        table.read(cx).delegate().job_ids()
     })
     .unwrap_or_default()
 }
 
 #[sqlx::test]
-async fn the_jobs_table_moves_a_cancelled_job_to_finished(pool: PgPool) {
+async fn the_jobs_table_updates_a_cancelled_job_in_place(pool: PgPool) {
     Harness::run(pool, None, |h| {
         let id = h.create_job("first");
         let root = h.open();
-        h.wait("the job in the active section", |cx| {
-            sections(&root, cx) == [("Active", vec![id]), ("Recently finished", vec![])]
-        });
+        let state = |root: &WindowHandle<Root>, cx: &mut TestAppContext| {
+            root.update(cx, |root, _, cx| {
+                let table = root.jobs_page()?.read(cx).table().clone();
+                let job = table.read(cx).delegate().job(id)?;
+                Some(job.spec.state.kind())
+            })
+            .ok()
+            .flatten()
+        };
+        h.wait("the job listed", |cx| job_ids(&root, cx) == [id]);
 
-        // The watch delivers the cancel, and the job changes section.
+        // The watch delivers the cancel, and the job stays where it is, finished.
         h.block(h.client.jobs().cancel(id)).expect("cancel");
-        h.wait("the job in the finished section", |cx| {
-            sections(&root, cx) == [("Active", vec![]), ("Recently finished", vec![id])]
+        h.wait("the job cancelled in place", |cx| {
+            job_ids(&root, cx) == [id] && state(&root, cx).is_some_and(|s| s.is_terminal())
         });
 
-        // A new job appears live.
+        // A new job appears live, above the older one.
         let second = h.create_job("second");
-        h.wait("the new job", |cx| sections(&root, cx)[0].1 == [second]);
+        h.wait("the new job", |cx| job_ids(&root, cx) == [second, id]);
     })
     .await;
 }
@@ -292,15 +299,14 @@ async fn a_rejected_token_returns_to_login(pool: PgPool) {
     .await;
 }
 
-/// The rows of the jobs table under the Active section: `(id, depth)`, by reading the
-/// sections' nodes.
-fn active_tree(root: &WindowHandle<Root>, cx: &mut TestAppContext) -> Vec<(JobId, usize)> {
+/// The rows of the jobs table as `(id, depth)`, by reading the list's nodes.
+fn tree(root: &WindowHandle<Root>, cx: &mut TestAppContext) -> Vec<(JobId, usize)> {
     root.update(cx, |root, _, cx| {
         let Some(page) = root.jobs_page() else {
             return Vec::new();
         };
         let table = page.read(cx).table().clone();
-        table.read(cx).delegate().active_tree()
+        table.read(cx).delegate().tree()
     })
     .unwrap_or_default()
 }
@@ -313,14 +319,10 @@ async fn filters_come_from_the_url_and_children_expand(pool: PgPool) {
         let other = h.create_job("other");
         let root = h.open();
         // Children never show at the top level.
-        h.wait("root jobs", |cx| {
-            sections(&root, cx).first().map(|s| s.1.clone()) == Some(vec![parent, other])
-        });
+        h.wait("root jobs", |cx| job_ids(&root, cx) == [other, parent]);
 
         go(&mut h.cx, "/jobs?name=parent&state=pending");
-        h.wait("the filtered list", |cx| {
-            sections(&root, cx).first().map(|s| s.1.clone()) == Some(vec![parent])
-        });
+        h.wait("the filtered list", |cx| job_ids(&root, cx) == [parent]);
 
         root.update(&mut h.cx, |root, _, cx| {
             let page = root.jobs_page().unwrap().clone();
@@ -328,14 +330,12 @@ async fn filters_come_from_the_url_and_children_expand(pool: PgPool) {
         })
         .unwrap();
         h.wait("the child under its parent", |cx| {
-            active_tree(&root, cx) == [(parent, 0), (child, 1)]
+            tree(&root, cx) == [(parent, 0), (child, 1)]
         });
 
         // Back to the unfiltered list.
         go(&mut h.cx, "/jobs");
-        h.wait("all root jobs", |cx| {
-            sections(&root, cx).first().map(|s| s.1.clone()) == Some(vec![parent, other])
-        });
+        h.wait("all root jobs", |cx| job_ids(&root, cx) == [other, parent]);
     })
     .await;
 }

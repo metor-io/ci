@@ -1,11 +1,14 @@
-//! The jobs filter bar (plan 08 §5.1): states, name, runner and parent. The filters live in the
-//! URL query; the bar edits them and the page follows the URL.
+//! The jobs filter inspector (plan 08 §5.1): states, name, runner and parent, in a popover
+//! opened from the Filter button or a right click on a value. The filters live in the URL query;
+//! the inspector edits them and the page follows the URL.
 
 use gpui::{
     Context, Entity, EventEmitter, Focusable, IntoElement, Render, Subscription, Window, div,
     prelude::*, px,
 };
-use metor_ci_types::JobStateKind;
+use metor_ci_types::{JobId, JobStateKind};
+use metor_gpui::menu::menu_heading;
+use metor_gpui::row::{ACCENT_FILL, PILL_RADIUS};
 use metor_gpui::{Theme, theme};
 
 use crate::route::JobsFilter;
@@ -119,7 +122,12 @@ impl EventEmitter<FilterChanged> for FilterBar {}
 impl Render for FilterBar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme(cx);
-        let mut states = div().flex().flex_row().flex_wrap().gap(px(4.0));
+        let mut states = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .gap(px(4.0))
+            .px(px(12.0));
         for &state in JobStateKind::ALL {
             let on = self.filter.states.contains(&state);
             let color = theme.state_color(state.tone());
@@ -132,11 +140,11 @@ impl Render for FilterBar {
                     .gap(px(4.0))
                     .h(px(22.0))
                     .px(px(7.0))
-                    .rounded(px(11.0))
+                    .rounded(px(PILL_RADIUS))
                     .border_1()
                     .border_color(if on { color } else { theme.border_primary })
                     .bg(if on {
-                        Theme::dim(color, 0.18)
+                        Theme::dim(color, ACCENT_FILL)
                     } else {
                         theme.bg_primary
                     })
@@ -153,33 +161,107 @@ impl Render for FilterBar {
             );
         }
         let has_filter = !self.filter.is_empty();
+        let input = |input: &Entity<Input>| div().px(px(12.0)).child(input.clone());
         div()
+            .w(px(300.0))
             .flex()
             .flex_col()
-            .gap(px(6.0))
-            .px(px(16.0))
-            .py(px(8.0))
-            .border_b_1()
-            .border_color(theme.border_primary)
+            .gap(px(2.0))
+            .pb(px(10.0))
+            .child(menu_heading("State", cx))
             .child(states)
+            .child(menu_heading("Name", cx))
+            .child(input(&self.name))
+            .child(menu_heading("Ran by", cx))
+            .child(input(&self.runner))
+            .child(menu_heading("Parent", cx))
+            .child(input(&self.parent))
             .child(
                 div()
                     .flex()
                     .flex_row()
-                    .items_center()
                     .gap(px(6.0))
-                    .child(div().w(px(220.0)).child(self.name.clone()))
-                    .child(div().w(px(160.0)).child(self.runner.clone()))
-                    .child(div().w(px(110.0)).child(self.parent.clone()))
+                    .px(px(12.0))
+                    .pt(px(8.0))
                     .child(
                         button("filters-apply", "Apply", cx)
                             .on_click(cx.listener(|this, _, _, cx| this.apply_inputs(cx))),
                     )
                     .when(has_filter, |row| {
-                        row.child(button("filters-clear", "Clear", cx).on_click(
+                        row.child(button("filters-clear", "Clear all", cx).on_click(
                             cx.listener(|this, _, _, cx| this.emit(JobsFilter::default(), cx)),
                         ))
                     }),
             )
     }
+}
+
+/// A filter offered for the value under a right click in the jobs table.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Suggestion {
+    State(JobStateKind),
+    Name(String),
+    Runner(String),
+    Parent(JobId),
+}
+
+impl Suggestion {
+    /// The menu row offering it.
+    pub fn label(&self) -> String {
+        match self {
+            Self::State(state) => format!("Only {} jobs", state.label().to_lowercase()),
+            Self::Name(name) => format!("Only jobs named {name}"),
+            Self::Runner(runner) => format!("Only jobs run by {runner}"),
+            Self::Parent(id) => format!("Children of #{id}"),
+        }
+    }
+
+    /// `filter` narrowed to it.
+    pub fn apply(&self, mut filter: JobsFilter) -> JobsFilter {
+        match self {
+            Self::State(state) => filter.states = vec![*state],
+            Self::Name(name) => filter.name = Some(name.clone()),
+            Self::Runner(runner) => filter.runner = Some(runner.clone()),
+            Self::Parent(id) => filter.parent = Some(*id),
+        }
+        filter
+    }
+}
+
+/// The filters set in `filter`, each with `filter` less it: what the removable chips show.
+pub fn active_filters(filter: &JobsFilter) -> Vec<(String, JobsFilter)> {
+    let mut chips = Vec::new();
+    for (ix, state) in filter.states.iter().enumerate() {
+        let mut rest = filter.clone();
+        rest.states.remove(ix);
+        chips.push((format!("state: {}", state.label().to_lowercase()), rest));
+    }
+    if let Some(name) = &filter.name {
+        chips.push((
+            format!("name: {name}"),
+            JobsFilter {
+                name: None,
+                ..filter.clone()
+            },
+        ));
+    }
+    if let Some(runner) = &filter.runner {
+        chips.push((
+            format!("ran by: {runner}"),
+            JobsFilter {
+                runner: None,
+                ..filter.clone()
+            },
+        ));
+    }
+    if let Some(parent) = filter.parent {
+        chips.push((
+            format!("parent: #{parent}"),
+            JobsFilter {
+                parent: None,
+                ..filter.clone()
+            },
+        ));
+    }
+    chips
 }

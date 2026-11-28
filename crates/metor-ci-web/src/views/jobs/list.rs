@@ -1,16 +1,18 @@
-//! The jobs page (D71): active jobs, then recently finished ones, root jobs only, with children
+//! The jobs page (D71): active and finished root jobs in one list, newest first, with children
 //! nested under their parent.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use gpui::{
-    App, Context, Entity, IntoElement, Render, SharedString, Subscription, Task, Window, div,
-    prelude::*, px,
+    Anchor, AnyElement, Context, Entity, IntoElement, MouseButton, MouseDownEvent, Pixels, Point,
+    Render, SharedString, Subscription, Task, Window, div, prelude::*, px,
 };
 use metor_ci_types::api::{JobFilter, RunnerFilter};
-use metor_ci_types::{Job, JobId, JobStateKind, Runner, RunnerId};
-use metor_gpui::{Modal, StateTone, Table, theme};
+use metor_ci_types::{Job, JobId, JobStateKind, Object, Runner, RunnerId};
+use metor_gpui::menu::{floating, menu_card, menu_heading, menu_item, menu_separator};
+use metor_gpui::row::PILL_RADIUS;
+use metor_gpui::{Icon, Modal, StateTone, Table, theme};
 
 use crate::actions;
 use crate::app::{History, navigate, navigate_with};
@@ -18,10 +20,10 @@ use crate::route::{JobRoute, JobsFilter, Route};
 use crate::session::session;
 use crate::settings::{JobsView, Settings, settings};
 use crate::store::{Scope, Status, Store, Stores};
-use crate::views::common::{button, message};
+use crate::views::common::{button, message, selector};
 use crate::views::jobs::cards::{card, grid};
-use crate::views::jobs::filters::{FilterBar, FilterChanged};
-use crate::views::jobs::table::{Children, JobNode, JobRows, Section};
+use crate::views::jobs::filters::{FilterBar, FilterChanged, Suggestion, active_filters};
+use crate::views::jobs::table::{Children, JobList, JobNode, JobRows};
 
 /// The states of the active section, in lifecycle order.
 pub const ACTIVE: [JobStateKind; 5] = [
@@ -62,6 +64,14 @@ pub fn section_filters(
     (section(&ACTIVE), section(JobStateKind::TERMINAL))
 }
 
+/// An open filter inspector.
+struct FilterMenu {
+    /// Where a right click opened it; `None` under the Filter button.
+    at: Option<Point<Pixels>>,
+    /// The filter offered for the right-clicked value.
+    suggestion: Option<Suggestion>,
+}
+
 /// The jobs page.
 pub struct JobsPage {
     filter: JobsFilter,
@@ -72,6 +82,13 @@ pub struct JobsPage {
     children: HashMap<JobId, Entity<Store<Job>>>,
     table: Entity<Table<JobRows>>,
     filter_bar: Entity<FilterBar>,
+    /// The filter inspector, while it is open.
+    filter_menu: Option<FilterMenu>,
+    /// How many times the filter inspector has opened, keying its entrance.
+    filter_menus: usize,
+    /// Where the press that last closed the inspector from outside landed, so the same press
+    /// on the Filter button doesn't reopen it.
+    filter_closed_at: Option<Point<Pixels>>,
     /// A runner filter naming no runner.
     unknown_runner: bool,
     /// The job a cancel is being confirmed for.
@@ -102,7 +119,8 @@ impl JobsPage {
             }
         });
         let filter_bar = cx.new(|cx| FilterBar::new(filter.clone(), cx));
-        let filter_changed = cx.subscribe(&filter_bar, |_, _, FilterChanged(filter), cx| {
+        let filter_changed = cx.subscribe(&filter_bar, |this, _, FilterChanged(filter), cx| {
+            this.filter_menu = None;
             navigate_with(Route::Jobs(filter.clone()), History::Replace, cx);
         });
         let mut page = Self {
@@ -113,6 +131,9 @@ impl JobsPage {
             children: HashMap::new(),
             table,
             filter_bar,
+            filter_menu: None,
+            filter_menus: 0,
+            filter_closed_at: None,
             unknown_runner: false,
             confirm: None,
             error: None,
@@ -218,29 +239,61 @@ impl JobsPage {
         }
     }
 
-    /// Rebuilds the table's sections from the stores.
-    fn sync(&mut self, cx: &mut Context<Self>) {
-        let section = |title, store: &Option<Entity<Store<Job>>>, empty, cx: &Context<Self>| {
-            let (status, jobs, more) = match store {
-                Some(store) => {
-                    let read = store.read(cx);
-                    let more = read.has_more().then_some(read.busy);
-                    (read.status.clone(), self.nodes(store, 0, cx), more)
+    /// The root jobs of both stores, newest first. A job moving from active to finished can
+    /// sit in both stores for a moment; the finished copy is the newer one.
+    fn merged_jobs(&self, cx: &Context<Self>) -> Vec<Object<Job>> {
+        let mut jobs: Vec<Object<Job>> = Vec::new();
+        let mut seen = HashSet::new();
+        for store in self.finished.iter().chain(&self.active) {
+            for job in store.read(cx).items.iter() {
+                if seen.insert(job.id) {
+                    jobs.push(job.clone());
                 }
-                None => (Status::Live, Vec::new(), None),
-            };
-            Section {
-                title,
-                status,
-                jobs,
-                more,
-                empty,
             }
-        };
-        let sections = vec![
-            section("Active", &self.active, "No active jobs", cx),
-            section("Recently finished", &self.finished, "No finished jobs", cx),
-        ];
+        }
+        jobs.sort_by_key(|job| std::cmp::Reverse(job.id));
+        jobs
+    }
+
+    /// The table's list: the merged jobs, the stores' combined status, and whether the finished
+    /// store has more pages.
+    fn job_list(&self, cx: &Context<Self>) -> JobList {
+        let statuses: Vec<Status> = self
+            .active
+            .iter()
+            .chain(&self.finished)
+            .map(|store| store.read(cx).status.clone())
+            .collect();
+        let status = statuses
+            .iter()
+            .find(|s| matches!(s, Status::Failed(_)))
+            .or_else(|| statuses.iter().find(|s| **s == Status::Loading))
+            .or_else(|| statuses.iter().find(|s| **s == Status::Reconnecting))
+            .cloned()
+            .unwrap_or(Status::Live);
+        let more = self.finished.as_ref().and_then(|store| {
+            let store = store.read(cx);
+            store.has_more().then_some(store.busy)
+        });
+        let jobs = self
+            .merged_jobs(cx)
+            .into_iter()
+            .map(|job| JobNode {
+                children: self.children_of(job.id, 0, cx),
+                job,
+            })
+            .collect();
+        JobList {
+            status,
+            jobs,
+            more,
+            empty: "No jobs",
+        }
+    }
+
+    /// Rebuilds the table's list from the stores.
+    fn sync(&mut self, cx: &mut Context<Self>) {
+        let list = self.job_list(cx);
         let names: HashMap<RunnerId, String> = self
             .runners
             .read(cx)
@@ -250,7 +303,7 @@ impl JobsPage {
             .collect();
         self.table.update(cx, |table, cx| {
             let rows = table.delegate_mut();
-            rows.set_sections(sections);
+            rows.set_list(list);
             rows.runner_names = names;
             cx.notify();
         });
@@ -355,6 +408,11 @@ impl JobsPage {
                 }
                 selected.is_some()
             }
+            "escape" if self.filter_menu.is_some() => {
+                self.filter_menu = None;
+                cx.notify();
+                true
+            }
             "escape" if self.confirm.is_some() || self.error.is_some() => {
                 self.confirm = None;
                 self.error = None;
@@ -371,21 +429,16 @@ impl JobsPage {
 }
 
 impl JobsPage {
-    /// The sections as card grids. Children don't nest in cards; their parent's page lists
+    /// The jobs as a grid of cards. Children don't nest in cards; their parent's page lists
     /// them.
     fn render_cards(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let now = session(cx).now();
         let runners = self.table.read(cx).delegate().runner_names.clone();
-        let cards = |store: &Option<Entity<Store<Job>>>, cx: &Context<Self>| {
-            store.as_ref().map_or(Vec::new(), |store| {
-                store
-                    .read(cx)
-                    .items
-                    .iter()
-                    .map(|job| card(job, &runners, now, cx).into_any_element())
-                    .collect()
-            })
-        };
+        let cards = self
+            .merged_jobs(cx)
+            .iter()
+            .map(|job| card(job, &runners, now, cx).into_any_element())
+            .collect();
         let more = self
             .finished
             .as_ref()
@@ -398,18 +451,7 @@ impl JobsPage {
             .flex_col()
             .gap(px(20.0))
             .p(px(16.0))
-            .child(grid(
-                "Active",
-                cards(&self.active, cx),
-                "No active jobs",
-                cx,
-            ))
-            .child(grid(
-                "Recently finished",
-                cards(&self.finished, cx),
-                "No finished jobs",
-                cx,
-            ))
+            .child(grid(cards, "No jobs", cx))
             .when(more, |grid| {
                 grid.child(
                     div().child(
@@ -421,8 +463,128 @@ impl JobsPage {
     }
 
     /// Focuses the filter bar, for `/`.
-    pub fn focus_filter(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn focus_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.filter_menu.is_none() {
+            self.open_filter_menu(None, None, cx);
+        }
         self.filter_bar.update(cx, |bar, cx| bar.focus(window, cx));
+    }
+
+    /// Opens the filter inspector at `at`, or under the Filter button, offering `suggestion`
+    /// first.
+    pub fn open_filter_menu(
+        &mut self,
+        at: Option<Point<Pixels>>,
+        suggestion: Option<Suggestion>,
+        cx: &mut Context<Self>,
+    ) {
+        self.filter_menus += 1;
+        self.filter_menu = Some(FilterMenu { at, suggestion });
+        cx.notify();
+    }
+
+    /// The filter inspector, while it is open: the suggestion for a right-clicked value, then
+    /// every filter.
+    fn render_filter_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = self.filter_menu.as_ref()?;
+        let card = menu_card(cx)
+            .when_some(menu.suggestion.clone(), |card, suggestion| {
+                let filter = suggestion.apply(self.filter.clone());
+                card.child(menu_heading("Filter by this value", cx))
+                    .child(
+                        menu_item(0, suggestion.label(), false, cx).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.filter_menu = None;
+                                navigate_with(Route::Jobs(filter.clone()), History::Replace, cx);
+                            },
+                        )),
+                    )
+                    .child(menu_separator(cx))
+            })
+            .child(self.filter_bar.clone())
+            .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                this.filter_menu = None;
+                this.filter_closed_at = Some(event.position);
+                cx.notify();
+            }));
+        Some(floating(
+            ("filter-menu", self.filter_menus),
+            menu.at,
+            Anchor::TopLeft,
+            card,
+            cx,
+        ))
+    }
+
+    /// The Filter button, with the inspector under it when it opened from there, and a
+    /// removable chip per active filter.
+    fn render_filter_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = theme(cx);
+        let chips = active_filters(&self.filter);
+        let label = match chips.len() {
+            0 => "Filter".to_string(),
+            n => format!("Filter · {n}"),
+        };
+        let open_here = self.filter_menu.as_ref().is_some_and(|m| m.at.is_none());
+        let button = div()
+            .flex()
+            .flex_col()
+            .child(
+                button("jobs-filter", label, cx)
+                    .when(!chips.is_empty() || self.filter_menu.is_some(), |b| {
+                        b.bg(theme.selection_bg)
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            if this.filter_closed_at.take() == Some(event.position) {
+                                return;
+                            }
+                            if this.filter_menu.take().is_none() {
+                                this.open_filter_menu(None, None, cx);
+                            }
+                            cx.notify();
+                        }),
+                    ),
+            )
+            .when(open_here, |b| b.children(self.render_filter_menu(cx)));
+        let pill_bg = theme.pill_bg;
+        let pill_border = theme.pill_border;
+        let chips = chips.into_iter().enumerate().map(|(ix, (label, rest))| {
+            div()
+                .id(("filter-chip", ix))
+                .flex()
+                .flex_row()
+                .flex_none()
+                .items_center()
+                .gap(px(4.0))
+                .h(px(22.0))
+                .pl(px(7.0))
+                .pr(px(5.0))
+                .rounded(px(PILL_RADIUS))
+                .border_1()
+                .border_color(pill_border)
+                .bg(pill_bg)
+                .text_size(px(11.0))
+                .text_color(theme.text_primary)
+                .cursor_pointer()
+                .hover(|s| s.border_color(theme.text_tertiary))
+                .child(label)
+                .child(Icon::Close.svg(8.0, theme.text_tertiary))
+                .on_click(move |_, _, cx| {
+                    navigate_with(Route::Jobs(rest.clone()), History::Replace, cx)
+                })
+        });
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .child(button)
+            .children(chips)
     }
 }
 
@@ -430,42 +592,34 @@ impl Render for JobsPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme(cx);
         let view = settings(cx).jobs_view;
-        let toggle = |id: &'static str, label: &'static str, this: JobsView, cx: &App| {
-            let b = button(id, label, cx).on_click(move |_, _, cx| {
-                Settings::update(cx, |s| s.jobs_view = this);
-            });
-            if view == this {
-                b.bg(theme.selection_bg)
-            } else {
-                b
-            }
-        };
-        let mut page = div()
-            .relative()
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.0))
-                    .h(px(44.0))
-                    .px(px(16.0))
-                    .border_b_1()
-                    .border_color(theme.border_primary)
-                    .child(
-                        div()
-                            .text_size(px(15.0))
-                            .text_color(theme.text_primary)
-                            .child("Jobs"),
-                    )
-                    .child(div().flex_1())
-                    .child(toggle("view-table", "Table", JobsView::Table, cx))
-                    .child(toggle("view-cards", "Cards", JobsView::Cards, cx)),
-            )
-            .child(self.filter_bar.clone());
+        let mut page = div().relative().size_full().flex().flex_col().child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .h(px(44.0))
+                .px(px(16.0))
+                .border_b_1()
+                .border_color(theme.border_primary)
+                .child(
+                    div()
+                        .text_size(px(15.0))
+                        .text_color(theme.text_primary)
+                        .child("Jobs"),
+                )
+                .child(self.render_filter_controls(cx))
+                .child(selector(
+                    "jobs-view",
+                    &[("Table", JobsView::Table), ("Cards", JobsView::Cards)],
+                    view,
+                    |view, cx| Settings::update(cx, |s| s.jobs_view = view),
+                    cx,
+                )),
+        );
+        if self.filter_menu.as_ref().is_some_and(|m| m.at.is_some()) {
+            page = page.children(self.render_filter_menu(cx));
+        }
         if let Some(error) = self.error.clone() {
             page = page.child(metor_gpui::Banner::new(StateTone::Failure, error).end(
                 button("dismiss-error", "Dismiss", cx).on_click(cx.listener(|this, _, _, cx| {

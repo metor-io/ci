@@ -26,6 +26,8 @@ pub struct Settings {
     pub utc: bool,
     pub motion: Motion,
     pub sidebar_width: f32,
+    /// Show the sidebar as a rail of icons.
+    pub sidebar_collapsed: bool,
     pub jobs_view: JobsView,
     /// The log viewer's per-chunk timestamp column.
     pub log_timestamps: bool,
@@ -42,6 +44,7 @@ impl Default for Settings {
             utc: false,
             motion: Motion::Full,
             sidebar_width: 200.0,
+            sidebar_collapsed: false,
             jobs_view: JobsView::Table,
             log_timestamps: false,
             log_wrap: false,

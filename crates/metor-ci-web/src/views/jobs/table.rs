@@ -1,15 +1,19 @@
-//! The jobs table (D71): sections of jobs with their children nested beneath, in one
-//! virtualized [`Table`].
+//! The jobs table (D71): active and finished jobs in one list, newest first, with their children
+//! nested beneath, in one virtualized [`Table`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use gpui::{
-    AnyElement, App, Context, Div, IntoElement, Pixels, SharedString, Stateful, WeakEntity, Window,
-    div, prelude::*, px, relative,
+    AnyElement, App, Context, Div, Hsla, IntoElement, MouseButton, MouseDownEvent, Pixels,
+    SharedString, Stateful, WeakEntity, Window, div, prelude::*, px, relative,
 };
 use metor_ci_types::{Job, JobId, JobStateKind, Object, RunnerId, TaskCounts};
-use metor_gpui::{Column, ColumnSort, Icon, StateTone, Table, TableDelegate, Theme, theme};
+use metor_gpui::motion::SECTION_SLIDE;
+use metor_gpui::row::{ACCENT_FILL, PILL_RADIUS};
+use metor_gpui::{
+    CONTROL_RADIUS, Column, ColumnSort, Fade, Icon, StateTone, Table, TableDelegate, Theme, theme,
+};
 
 use crate::app::navigate;
 use crate::route::{JobRoute, Route};
@@ -17,15 +21,15 @@ use crate::session::session;
 use crate::store::Status;
 use crate::views::common::{TimeStyle, format_duration, job_duration, link, muted, pill};
 use crate::views::jobs::JobsPage;
+use crate::views::jobs::filters::Suggestion;
 
-/// One section of the table: the active jobs, or the recently finished ones.
-pub struct Section {
-    pub title: &'static str,
+/// The jobs the table lists: active and finished root jobs together, newest first.
+pub struct JobList {
     pub status: Status,
     pub jobs: Vec<JobNode>,
     /// `Some(busy)` when more pages exist; `busy` while one is loading.
     pub more: Option<bool>,
-    /// The note shown when the section is empty.
+    /// The note shown when the list is empty.
     pub empty: &'static str,
 }
 
@@ -46,11 +50,6 @@ pub enum Children {
 
 /// One rendered row.
 enum Row {
-    Section {
-        title: &'static str,
-        count: usize,
-        status: Status,
-    },
     Job {
         job: Box<Object<Job>>,
         depth: usize,
@@ -77,11 +76,11 @@ const STARTED: usize = 6;
 const DURATION: usize = 7;
 const ACTIONS: usize = 8;
 
-/// The [`TableDelegate`] of the jobs table. The page hands it sections; it flattens them into
+/// The [`TableDelegate`] of the jobs table. The page hands it the job list; it flattens it into
 /// rows, applying the column sort within each level.
 pub struct JobRows {
     page: WeakEntity<JobsPage>,
-    sections: Vec<Section>,
+    list: JobList,
     rows: Vec<Row>,
     dirty: bool,
     sort: Option<(usize, ColumnSort)>,
@@ -91,13 +90,21 @@ pub struct JobRows {
     now: DateTime<Utc>,
     time: Option<TimeStyle>,
     row_height: f32,
+    /// The fade-in of each child row shown, so a parent's children appear gently as it
+    /// expands.
+    child_fades: HashMap<JobId, Fade>,
 }
 
 impl JobRows {
     pub fn new(page: WeakEntity<JobsPage>) -> Self {
         Self {
             page,
-            sections: Vec::new(),
+            list: JobList {
+                status: Status::Loading,
+                jobs: Vec::new(),
+                more: None,
+                empty: "",
+            },
             rows: Vec::new(),
             dirty: true,
             sort: None,
@@ -106,15 +113,16 @@ impl JobRows {
             now: DateTime::default(),
             time: None,
             row_height: 30.0,
+            child_fades: HashMap::new(),
         }
     }
 
-    pub fn set_sections(&mut self, sections: Vec<Section>) {
-        self.sections = sections;
+    pub fn set_list(&mut self, list: JobList) {
+        self.list = list;
         self.dirty = true;
     }
 
-    /// Moves the selection `by` job rows, skipping section headers and notes.
+    /// Moves the selection `by` job rows, skipping notes.
     pub fn select_next(&mut self, by: isize) -> Option<usize> {
         self.flatten();
         let jobs: Vec<usize> = (0..self.rows.len())
@@ -135,16 +143,22 @@ impl JobRows {
         self.selected
     }
 
-    /// Each section's title and the ids of its top-level jobs, in order.
-    pub fn section_ids(&self) -> Vec<(&'static str, Vec<JobId>)> {
-        self.sections
-            .iter()
-            .map(|s| (s.title, s.jobs.iter().map(|n| n.job.id).collect()))
-            .collect()
+    /// The ids of the top-level jobs, in order.
+    pub fn job_ids(&self) -> Vec<JobId> {
+        self.list.jobs.iter().map(|n| n.job.id).collect()
     }
 
-    /// The first section's jobs as `(id, depth)`, children after their parent.
-    pub fn active_tree(&self) -> Vec<(JobId, usize)> {
+    /// The top-level job `id`, as last listed.
+    pub fn job(&self, id: JobId) -> Option<&Object<Job>> {
+        self.list
+            .jobs
+            .iter()
+            .map(|n| &n.job)
+            .find(|job| job.id == id)
+    }
+
+    /// The jobs as `(id, depth)`, children after their parent.
+    pub fn tree(&self) -> Vec<(JobId, usize)> {
         fn walk(nodes: &[JobNode], depth: usize, out: &mut Vec<(JobId, usize)>) {
             for node in nodes {
                 out.push((node.job.id, depth));
@@ -154,9 +168,7 @@ impl JobRows {
             }
         }
         let mut out = Vec::new();
-        if let Some(section) = self.sections.first() {
-            walk(&section.jobs, 0, &mut out);
-        }
+        walk(&self.list.jobs, 0, &mut out);
         out
     }
 
@@ -175,36 +187,40 @@ impl JobRows {
         self.dirty = false;
         let selected = self.selected_job();
         self.rows.clear();
-        for section in &self.sections {
-            self.rows.push(Row::Section {
-                title: section.title,
-                count: section.jobs.len(),
-                status: section.status.clone(),
-            });
-            if section.jobs.is_empty() {
-                let text = match &section.status {
-                    Status::Loading => "Loading…".into(),
-                    Status::Failed(e) => format!("Couldn't load: {e}").into(),
-                    _ => section.empty.into(),
-                };
-                self.rows.push(Row::Note { text, depth: 0 });
-            }
-            push_nodes(
-                &mut self.rows,
-                &section.jobs,
-                0,
-                self.sort,
-                &self.runner_names,
-            );
-            if let Some(busy) = section.more {
-                self.rows.push(Row::More { busy });
-            }
+        let list = &self.list;
+        let note = match &list.status {
+            Status::Loading if list.jobs.is_empty() => Some("Loading…".into()),
+            Status::Failed(e) => Some(format!("Couldn't load: {e}").into()),
+            Status::Reconnecting => Some("Reconnecting…".into()),
+            _ if list.jobs.is_empty() => Some(list.empty.into()),
+            _ => None,
+        };
+        if let Some(text) = note {
+            self.rows.push(Row::Note { text, depth: 0 });
+        }
+        push_nodes(&mut self.rows, &list.jobs, 0, self.sort, &self.runner_names);
+        if let Some(busy) = list.more {
+            self.rows.push(Row::More { busy });
         }
         self.selected = selected.and_then(|id| {
             self.rows
                 .iter()
                 .position(|row| matches!(row, Row::Job { job, .. } if job.id == id))
         });
+        let children: HashSet<JobId> = self
+            .rows
+            .iter()
+            .filter_map(|row| match row {
+                Row::Job { job, depth, .. } if *depth > 0 => Some(job.id),
+                _ => None,
+            })
+            .collect();
+        self.child_fades.retain(|id, _| children.contains(id));
+        for id in children {
+            self.child_fades
+                .entry(id)
+                .or_insert_with(|| Fade::entrance(SECTION_SLIDE));
+        }
     }
 }
 
@@ -294,6 +310,10 @@ fn cell() -> Div {
 }
 
 /// A task progress bar: one segment per task state, sized by its count.
+///
+/// Each segment is drawn like an accent pill, its state's color around a dimmed fill. Segments
+/// are separate rounded rectangles rather than slices of one clipped bar, since gpui clips
+/// children to a rectangle and would square off a rounded bar's corners.
 pub fn progress_bar(counts: &TaskCounts, cx: &App) -> Div {
     let theme = theme(cx);
     let total = counts.pending
@@ -310,33 +330,25 @@ pub fn progress_bar(counts: &TaskCounts, cx: &App) -> Div {
         (counts.skipped, StateTone::Skipped),
         (counts.pending, StateTone::Queued),
     ];
-    let mut bar = div()
-        .flex()
-        .flex_row()
-        .w_full()
-        .h(px(6.0))
-        .rounded(px(3.0))
-        .overflow_hidden()
-        .bg(theme.bg_elevated);
+    let segment = |color: Hsla| {
+        div()
+            .h_full()
+            .min_w(px(4.0))
+            .rounded(px(PILL_RADIUS))
+            .border_1()
+            .border_color(color)
+            .bg(Theme::dim(color, ACCENT_FILL))
+    };
+    let bar = div().flex().flex_row().gap(px(2.0)).w_full().h(px(8.0));
     if total == 0 {
-        return bar;
+        return bar.child(segment(theme.border_primary).w_full());
     }
-    for (count, tone) in segments {
-        if count > 0 {
-            let color = if tone == StateTone::Queued {
-                Theme::dim(theme.state_color(tone), 0.5)
-            } else {
-                theme.state_color(tone)
-            };
-            bar = bar.child(
-                div()
-                    .h_full()
-                    .w(relative(count as f32 / total as f32))
-                    .bg(color),
-            );
-        }
-    }
-    bar
+    segments
+        .into_iter()
+        .filter(|&(count, _)| count > 0)
+        .fold(bar, |bar, (count, tone)| {
+            bar.child(segment(theme.state_color(tone)).w(relative(count as f32 / total as f32)))
+        })
 }
 
 impl TableDelegate for JobRows {
@@ -372,7 +384,6 @@ impl TableDelegate for JobRows {
     fn row_tint(&self, row_ix: usize, cx: &App) -> Option<gpui::Hsla> {
         let theme = theme(cx);
         match self.rows.get(row_ix)? {
-            Row::Section { .. } => Some(theme.bg_secondary),
             _ if self.selected == Some(row_ix) => Some(theme.selection_bg),
             _ => None,
         }
@@ -382,26 +393,11 @@ impl TableDelegate for JobRows {
         &mut self,
         row_ix: usize,
         col_ix: usize,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Table<Self>>,
     ) -> AnyElement {
         let theme = theme(cx);
         match &self.rows[row_ix] {
-            Row::Section {
-                title,
-                count,
-                status,
-            } => {
-                let label = match (col_ix, status) {
-                    (STATE, _) => format!("{title} · {count}"),
-                    (NAME, Status::Reconnecting) => "reconnecting…".to_string(),
-                    _ => String::new(),
-                };
-                cell()
-                    .text_color(theme.text_primary)
-                    .child(label)
-                    .into_any_element()
-            }
             Row::Note { text, depth } => {
                 if col_ix != NAME {
                     return cell().into_any_element();
@@ -435,7 +431,18 @@ impl TableDelegate for JobRows {
                 job,
                 depth,
                 expanded,
-            } => self.render_job_cell(job, *depth, *expanded, row_ix, col_ix, cx),
+            } => {
+                let id = job.id;
+                let cell = self.render_job_cell(job, *depth, *expanded, row_ix, col_ix, cx);
+                match self.child_fades.get_mut(&id) {
+                    Some(fade) => div()
+                        .size_full()
+                        .opacity(fade.opacity(window, cx))
+                        .child(cell)
+                        .into_any_element(),
+                    None => cell,
+                }
+            }
         }
     }
 
@@ -468,6 +475,19 @@ impl JobRows {
                 .cursor_pointer()
                 .on_click(open)
         };
+        let page = self.page.clone();
+        // A right click on a value offers to filter by it.
+        let suggest = move |suggestion: Suggestion| {
+            let page = page.clone();
+            move |event: &MouseDownEvent, _: &mut Window, cx: &mut App| {
+                cx.stop_propagation();
+                if let Some(page) = page.upgrade() {
+                    page.update(cx, |page, cx| {
+                        page.open_filter_menu(Some(event.position), Some(suggestion.clone()), cx)
+                    });
+                }
+            }
+        };
         let time = self.time.unwrap_or(TimeStyle {
             relative: true,
             offset: None,
@@ -496,15 +516,21 @@ impl JobRows {
                         .into_any_element()
                 }
             },
-            STATE => clickable(cell().child(pill(state.kind(), cx))).into_any_element(),
-            ID => {
-                clickable(cell().text_color(muted(cx)).child(format!("#{id}"))).into_any_element()
-            }
+            STATE => clickable(cell().child(pill(state.kind(), cx)))
+                .on_mouse_down(MouseButton::Right, suggest(Suggestion::State(state.kind())))
+                .into_any_element(),
+            ID => clickable(cell().text_color(muted(cx)).child(format!("#{id}")))
+                .on_mouse_down(MouseButton::Right, suggest(Suggestion::Parent(id)))
+                .into_any_element(),
             NAME => clickable(
                 cell()
                     .pl(px(10.0 + 16.0 * depth as f32))
                     .text_color(theme.text_primary)
                     .child(div().truncate().child(job.name.clone())),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                suggest(Suggestion::Name(job.name.clone())),
             )
             .into_any_element(),
             TASKS => {
@@ -532,6 +558,10 @@ impl JobRows {
                 });
                 match name {
                     Some(name) => cell()
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            suggest(Suggestion::Runner(name.clone())),
+                        )
                         .child(link(
                             ("runner", row_ix),
                             name.clone(),
@@ -574,7 +604,7 @@ impl JobRows {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(4.0))
+                .rounded(px(CONTROL_RADIUS))
                 .cursor_pointer()
                 .hover(|s| s.bg(theme.selection_bg))
                 .tooltip(move |_, cx| metor_gpui::TooltipText::build(tooltip.into(), cx))

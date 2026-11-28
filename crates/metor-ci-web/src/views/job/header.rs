@@ -1,7 +1,8 @@
 //! The job page header: state, id and name, runner, times, relatives and actions (D72).
 
 use gpui::{Context, IntoElement, Window, div, prelude::*, px};
-use metor_gpui::{Banner, StateTone, theme};
+use metor_gpui::row::PILL_RADIUS;
+use metor_gpui::{Banner, SelectableText, StateTone, theme};
 
 use crate::actions;
 use crate::route::{JobRoute, JobsFilter, Route};
@@ -51,7 +52,10 @@ impl JobPage {
                 div()
                     .text_size(px(16.0))
                     .text_color(theme.text_primary)
-                    .child(format!("#{} {}", job.id, job.name)),
+                    .child(SelectableText::new(
+                        "job-title",
+                        format!("#{} {}", job.id, job.name),
+                    )),
             )
             .child(div().flex_1())
             .when(actions::can_cancel(state), |row| {
@@ -78,10 +82,26 @@ impl JobPage {
             .flex()
             .flex_col()
             .child(field("Runner", runner_value, cx))
-            .child(field("Created", stamp(Some(job.created_at)), cx))
-            .child(field("Started", stamp(state.started_at()), cx))
-            .child(field("Finished", stamp(state.finished_at()), cx))
-            .child(field("Duration", duration, cx));
+            .child(field(
+                "Created",
+                SelectableText::new("job-created", stamp(Some(job.created_at))),
+                cx,
+            ))
+            .child(field(
+                "Started",
+                SelectableText::new("job-started", stamp(state.started_at())),
+                cx,
+            ))
+            .child(field(
+                "Finished",
+                SelectableText::new("job-finished", stamp(state.finished_at())),
+                cx,
+            ))
+            .child(field(
+                "Duration",
+                SelectableText::new("job-duration", duration),
+                cx,
+            ));
 
         let parent = match job.spec.parent {
             Some(parent) => link(
@@ -115,7 +135,7 @@ impl JobPage {
                     chips.child(
                         div()
                             .px(px(6.0))
-                            .rounded(px(4.0))
+                            .rounded(px(PILL_RADIUS))
                             .border_1()
                             .border_color(theme.border_primary)
                             .child(link(

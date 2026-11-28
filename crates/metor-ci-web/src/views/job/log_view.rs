@@ -2,12 +2,15 @@
 //! line links and per-chunk timestamps.
 
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight,
-    HighlightStyle, Hsla, IntoElement, ListAlignment, ListState, Render, SharedString, StyledText,
-    Subscription, UnderlineStyle, Window, div, list, prelude::*, px,
+    Anchor, AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontStyle,
+    FontWeight, HighlightStyle, Hsla, IntoElement, ListAlignment, ListState, MouseButton,
+    MouseDownEvent, Pixels, Point, Render, Subscription, UnderlineStyle, Window, div, list, point,
+    prelude::*, px,
 };
 use metor_ci_types::{JobId, LogStream, TaskKey};
-use metor_gpui::{Icon, StateTone, Theme, lerp_color, theme};
+use metor_gpui::button::{icon_button, pressable};
+use metor_gpui::menu::{floating, menu_card, menu_item};
+use metor_gpui::{CONTROL_RADIUS, Icon, SelectableText, StateTone, Theme, lerp_color, theme};
 
 use crate::log::ansi::{self, Color, Style};
 use crate::log::search::Search;
@@ -44,6 +47,13 @@ pub struct LogView {
     filter: bool,
     /// Whether the view shows a close button, as a side panel does.
     closable: bool,
+    /// Where the settings menu is open.
+    menu: Option<Point<Pixels>>,
+    /// How many times the settings menu has opened, keying its entrance.
+    menus_opened: usize,
+    /// Where the press that last closed the menu from outside landed, so the same press on
+    /// the menu's button doesn't reopen it.
+    menu_closed_at: Option<Point<Pixels>>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -76,6 +86,9 @@ impl LogView {
             find: None,
             filter: false,
             closable: false,
+            menu: None,
+            menus_opened: 0,
+            menu_closed_at: None,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
@@ -227,6 +240,17 @@ impl LogView {
         cx.notify();
     }
 
+    /// The corner radius of the view's fills. An inline log sits in a rounded frame one
+    /// border inside it, and gpui clips children to a rectangle, so the fills round their own
+    /// corners; a side panel is square.
+    fn frame_radius(&self) -> f32 {
+        if self.closable {
+            0.0
+        } else {
+            CONTROL_RADIUS - 1.0
+        }
+    }
+
     fn select_line(&mut self, number: u64, cx: &mut Context<Self>) {
         self.selected = Some(number);
         cx.emit(LogEvent::LineSelected(number));
@@ -275,7 +299,9 @@ impl LogView {
             None
         };
         let at = line.at;
-        let text = StyledText::new(SharedString::from(styled.text)).with_highlights(highlights);
+        let group = ("log-text", cx.entity_id().as_u64() as usize);
+        let text =
+            SelectableText::line(group, number as usize, styled.text).with_highlights(highlights);
         div()
             .id(("log-line", number as usize))
             .flex()
@@ -342,16 +368,23 @@ impl LogView {
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme(cx);
+        let radius = self.frame_radius();
         let feed = self.feed.read(cx);
-        let settings = settings(cx).clone();
         let status = match &feed.status {
             FeedStatus::Live => format!("{} lines · live", feed.index.len()),
             FeedStatus::Done => format!("{} lines", feed.index.len()),
             FeedStatus::Failed(e) => format!("log unavailable: {e}"),
         };
-        let toggle = |id: &'static str, label: &'static str, on: bool, cx: &App| {
-            let b = button(id, label, cx);
-            if on { b.bg(theme.selection_bg) } else { b }
+        let icon = |id: &'static str, icon: Icon, tooltip: &'static str, on: bool| {
+            let bg = if on {
+                theme.selection_bg
+            } else {
+                gpui::transparent_black()
+            };
+            pressable(
+                icon_button(id, icon, theme.text_secondary, bg, tooltip, 22.0),
+                &theme,
+            )
         };
         div()
             .flex()
@@ -360,6 +393,7 @@ impl LogView {
             .gap(px(6.0))
             .h(px(36.0))
             .px(px(10.0))
+            .rounded_t(px(radius))
             .border_b_1()
             .border_color(theme.border_primary)
             .bg(theme.bg_secondary)
@@ -372,28 +406,40 @@ impl LogView {
             .child(div().text_color(muted(cx)).child(status))
             .child(div().flex_1())
             .child(
-                toggle("log-find", "Find", self.find.is_some(), cx).on_click(cx.listener(
-                    |this, _, window, cx| {
+                icon("log-find", Icon::Search, "Find (/)", self.find.is_some()).on_click(
+                    cx.listener(|this, _, window, cx| {
                         if this.find.is_some() {
                             this.close_find(window, cx);
                         } else {
                             this.open_find(window, cx);
                         }
-                    },
-                )),
+                    }),
+                ),
             )
             .child(
-                toggle("log-times", "Times", settings.log_timestamps, cx).on_click(|_, _, cx| {
-                    Settings::update(cx, |s| s.log_timestamps = !s.log_timestamps)
-                }),
-            )
-            .child(
-                toggle("log-wrap", "Wrap", settings.log_wrap, cx).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        Settings::update(cx, |s| s.log_wrap = !s.log_wrap);
-                        this.list.remeasure();
-                    },
-                )),
+                icon(
+                    "log-settings",
+                    Icon::Setting,
+                    "Log settings",
+                    self.menu.is_some(),
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        if this.menu_closed_at.take() == Some(event.position) {
+                            return;
+                        }
+                        this.menu = match this.menu {
+                            Some(_) => None,
+                            None => {
+                                this.menus_opened += 1;
+                                Some(event.position + point(px(8.0), px(14.0)))
+                            }
+                        };
+                        cx.notify();
+                    }),
+                ),
             )
             .child(button("log-download", "Download raw", cx).on_click(
                 cx.listener(|this, _, _, cx| this.feed.update(cx, |feed, cx| feed.download(cx))),
@@ -406,13 +452,47 @@ impl LogView {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded(px(4.0))
+                        .rounded(px(CONTROL_RADIUS))
                         .cursor_pointer()
                         .hover(|s| s.bg(theme.selection_bg))
                         .child(Icon::Close.svg(10.0, theme.text_secondary))
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(LogEvent::Closed))),
                 )
             })
+    }
+
+    /// The settings menu, while it is open: the timestamp column and line wrapping.
+    fn render_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let position = self.menu?;
+        let settings = settings(cx).clone();
+        let card = menu_card(cx)
+            .child(
+                menu_item(0, "Show timestamps", settings.log_timestamps, cx).on_click(cx.listener(
+                    |_, _, _, cx| {
+                        Settings::update(cx, |s| s.log_timestamps = !s.log_timestamps);
+                    },
+                )),
+            )
+            .child(
+                menu_item(1, "Wrap lines", settings.log_wrap, cx).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        Settings::update(cx, |s| s.log_wrap = !s.log_wrap);
+                        this.list.remeasure();
+                    },
+                )),
+            )
+            .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                this.menu = None;
+                this.menu_closed_at = Some(event.position);
+                cx.notify();
+            }));
+        Some(floating(
+            ("log-menu", self.menus_opened),
+            Some(position),
+            Anchor::TopRight,
+            card,
+            cx,
+        ))
     }
 
     fn render_find(&self, input: Entity<Input>, cx: &mut Context<Self>) -> impl IntoElement {
@@ -536,8 +616,10 @@ impl Render for LogView {
             .size_full()
             .flex()
             .flex_col()
+            .rounded(px(self.frame_radius()))
             .bg(theme.bg_primary)
             .child(self.render_toolbar(cx))
+            .children(self.render_menu(cx))
             .children(self.find.clone().map(|input| self.render_find(input, cx)))
             .when(dropped > 0, |view| {
                 view.child(

@@ -10,7 +10,8 @@ use metor_ci_types::api::{JobFilter, Order, PageParams, RunnerFilter};
 use metor_ci_types::{Job, JobId, Object, Runner, TaskKey, TaskStateKind};
 use metor_gpui::gantt::{Gantt, GanttEvent};
 use metor_gpui::graph::{GraphEvent, GraphView};
-use metor_gpui::{Modal, StateTone, theme};
+use metor_gpui::motion::SECTION_SLIDE;
+use metor_gpui::{Fade, Modal, Reveal, StateTone, theme};
 
 use crate::actions;
 use crate::app::{History, navigate, navigate_with};
@@ -32,8 +33,16 @@ pub struct JobPage {
     pub(super) runners: Entity<Store<Runner>>,
     /// The Tasks tab's expanded log.
     pub(super) log: Option<Entity<LogView>>,
+    /// How far the expanded log has slid open.
+    pub(super) log_reveal: Reveal,
+    /// A log that was expanded and is sliding shut, with its task.
+    pub(super) closing_log: Option<(TaskKey, Entity<LogView>, Reveal)>,
     /// The Graph and Timeline tabs' side panel log.
     pub(super) panel: Option<Entity<LogView>>,
+    /// How far the side panel has slid in.
+    panel_open: Fade,
+    /// A side panel log sliding out after it was closed.
+    closing_panel: Option<Entity<LogView>>,
     pub(super) panel_width: f32,
     resizing: bool,
     pub(super) graph: Option<Entity<GraphView>>,
@@ -77,7 +86,11 @@ impl JobPage {
             store,
             runners,
             log: None,
+            log_reveal: Reveal::closed(),
+            closing_log: None,
             panel: None,
+            panel_open: Fade::settled(0.0),
+            closing_panel: None,
             panel_width: 520.0,
             resizing: false,
             graph: None,
@@ -113,8 +126,9 @@ impl JobPage {
     pub fn show(&mut self, route: JobRoute, cx: &mut Context<Self>) {
         let task_changed = route.task != self.route.task || self.log.is_none();
         if route.tab != JobTab::Tasks || route.task.is_none() {
-            self.log = None;
+            self.close_log(cx);
         } else if task_changed {
+            self.close_log(cx);
             self.open_log(route.task.clone().unwrap(), route.line, cx);
         } else if let (Some(line), Some(log)) = (route.line, &self.log)
             && route.line != self.route.line
@@ -123,6 +137,8 @@ impl JobPage {
         }
         if route.tab != self.route.tab {
             self.panel = None;
+            self.closing_panel = None;
+            self.panel_open = Fade::settled(0.0);
         }
         self.route = route;
         self.ensure_tab(cx);
@@ -141,6 +157,13 @@ impl JobPage {
     }
 
     fn open_log(&mut self, task: TaskKey, line: Option<u32>, cx: &mut Context<Self>) {
+        if self
+            .closing_log
+            .as_ref()
+            .is_some_and(|(closing, ..)| *closing == task)
+        {
+            self.closing_log = None;
+        }
         let live = self.is_live(&task, cx);
         let id = self.route.id;
         let log = cx.new(|cx| LogView::new(id, task, line.map(u64::from), live, cx));
@@ -155,6 +178,27 @@ impl JobPage {
         });
         self._subscriptions.push(subscription);
         self.log = Some(log);
+        self.log_reveal = Reveal::opening();
+    }
+
+    /// Starts the expanded log sliding shut.
+    fn close_log(&mut self, cx: &gpui::App) {
+        let Some(log) = self.log.take() else {
+            return;
+        };
+        let mut reveal = std::mem::replace(&mut self.log_reveal, Reveal::closed());
+        reveal.set_open(false);
+        self.closing_log = Some((log.read(cx).task(cx), log, reveal));
+    }
+
+    /// Starts the side panel sliding out. Returns whether one was open.
+    fn close_panel(&mut self) -> bool {
+        let Some(panel) = self.panel.take() else {
+            return false;
+        };
+        self.closing_panel = Some(panel);
+        self.panel_open.exit(SECTION_SLIDE);
+        true
     }
 
     /// Opens `task`'s log in the side panel.
@@ -171,12 +215,14 @@ impl JobPage {
         let panel = cx.new(|cx| LogView::new(id, task, None, live, cx).closable());
         let subscription = cx.subscribe(&panel, |this, _, event: &LogEvent, cx| {
             if *event == LogEvent::Closed {
-                this.panel = None;
+                this.close_panel();
                 cx.notify();
             }
         });
         self._subscriptions.push(subscription);
         self.panel = Some(panel);
+        self.closing_panel = None;
+        self.panel_open.enter(SECTION_SLIDE);
         cx.notify();
     }
 
@@ -380,7 +426,7 @@ impl JobPage {
                 if self.confirm_cancel || self.error.is_some() {
                     self.confirm_cancel = false;
                     self.error = None;
-                } else if self.panel.take().is_none() {
+                } else if !self.close_panel() {
                     return false;
                 }
                 cx.notify();
@@ -436,11 +482,23 @@ impl JobPage {
     }
 
     /// `content` with the side panel log beside it, when one is open.
-    fn with_panel(&self, content: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+    ///
+    /// The panel slides in from the right edge as it opens and back out as it closes.
+    fn with_panel(
+        &mut self,
+        content: AnyElement,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = theme(cx);
-        let Some(panel) = &self.panel else {
+        let open = self.panel_open.opacity(window, cx);
+        if open == 0.0 && self.panel.is_none() {
+            self.closing_panel = None;
+        }
+        let Some(panel) = self.panel.clone().or_else(|| self.closing_panel.clone()) else {
             return content;
         };
+        let resizable = self.panel.is_some();
         div()
             .size_full()
             .flex()
@@ -450,37 +508,49 @@ impl JobPage {
                 div()
                     .relative()
                     .flex_none()
-                    .w(px(self.panel_width))
+                    .w(px(self.panel_width * open))
                     .h_full()
                     .border_l_1()
                     .border_color(theme.border_primary)
-                    .child(panel.clone())
                     .child(
-                        div()
-                            .id("panel-edge")
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .left(px(-3.0))
-                            .w(px(6.0))
-                            .cursor_col_resize()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    this.resizing = true;
-                                    cx.stop_propagation();
-                                }),
-                            ),
-                    ),
+                        div().size_full().overflow_hidden().child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                .left_0()
+                                .w(px(self.panel_width))
+                                .child(panel),
+                        ),
+                    )
+                    .when(resizable, |column| {
+                        column.child(
+                            div()
+                                .id("panel-edge")
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                .left(px(-3.0))
+                                .w(px(6.0))
+                                .cursor_col_resize()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.resizing = true;
+                                        cx.stop_propagation();
+                                    }),
+                                ),
+                        )
+                    }),
             )
             .into_any_element()
     }
 
-    fn render_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match self.route.tab {
-            JobTab::Tasks => self.render_tasks(cx).into_any_element(),
-            JobTab::Graph => match &self.graph {
-                Some(graph) => self.with_panel(graph.clone().into_any_element(), cx),
+            JobTab::Tasks => self.render_tasks(window, cx).into_any_element(),
+            JobTab::Graph => match self.graph.clone() {
+                Some(graph) => self.with_panel(graph.into_any_element(), window, cx),
                 None => message("Loading…", cx).into_any_element(),
             },
             JobTab::Timeline => match self.gantt.clone() {
@@ -509,7 +579,7 @@ impl JobPage {
                             )
                             .child(div().flex_1().min_h_0().child(gantt))
                             .into_any_element();
-                    self.with_panel(content, cx)
+                    self.with_panel(content, window, cx)
                 }
                 None => message("Loading…", cx).into_any_element(),
             },
@@ -551,7 +621,7 @@ impl Render for JobPage {
         let mut page = page
             .child(self.render_header(window, cx))
             .child(self.render_tabs(cx))
-            .child(div().flex_1().min_h_0().child(self.render_tab(cx)));
+            .child(div().flex_1().min_h_0().child(self.render_tab(window, cx)));
         if self.confirm_cancel {
             let effect = self
                 .job(cx)

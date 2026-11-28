@@ -1,17 +1,18 @@
 //! The settings page (D77): connection and token, server info, and appearance.
 
 use gpui::{
-    App, Context, Div, Entity, IntoElement, Render, SharedString, Stateful, Subscription, Window,
-    div, prelude::*, px,
+    App, Context, Entity, IntoElement, Render, SharedString, Subscription, Window, div, prelude::*,
+    px,
 };
 use metor_ci_client::Client;
 use metor_ci_types::api::CallerInfo;
-use metor_gpui::{StateTone, theme, themes};
+use metor_gpui::{CONTROL_RADIUS, SelectableText, StateTone, theme, themes};
 
 use crate::session::{Health, Session, session};
 use crate::settings::{Density, Motion, Settings, settings};
 use crate::views::common::{
     TimeStyle, button, card, error_message, field, format_duration, heading, muted, primary_button,
+    selector,
 };
 use crate::views::input::{Input, InputEvent};
 
@@ -210,10 +211,10 @@ impl SettingsPage {
                 div()
                     .px(px(8.0))
                     .py(px(6.0))
-                    .rounded(px(4.0))
+                    .rounded(px(CONTROL_RADIUS))
                     .bg(theme.bg_primary)
                     .text_color(theme.text_primary)
-                    .child(command),
+                    .child(SelectableText::new("mint-command", command)),
             )
     }
 
@@ -269,10 +270,6 @@ impl SettingsPage {
     fn appearance(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme(cx);
         let settings = settings(cx).clone();
-        let choice = |id: &'static str, label: &'static str, on: bool, cx: &App| -> Stateful<Div> {
-            let b = button(id, label, cx);
-            if on { b.bg(theme.selection_bg) } else { b }
-        };
         let mut palettes = div().flex().flex_row().flex_wrap().gap(px(6.0));
         for palette in themes(cx) {
             let name = palette.name.clone();
@@ -286,7 +283,7 @@ impl SettingsPage {
                     .gap(px(6.0))
                     .h(px(26.0))
                     .px(px(8.0))
-                    .rounded(px(4.0))
+                    .rounded(px(CONTROL_RADIUS))
                     .border_1()
                     .border_color(if on {
                         theme.text_tertiary
@@ -309,80 +306,57 @@ impl SettingsPage {
                     }),
             );
         }
-        let density = settings.density;
-        let motion = settings.motion;
         card(cx)
             .child(heading("Appearance", cx))
             .child(field("Theme", palettes, cx))
             .child(field(
                 "Density",
-                div()
-                    .flex()
-                    .gap(px(4.0))
-                    .child(
-                        choice(
-                            "density-compact",
-                            "Compact",
-                            density == Density::Compact,
-                            cx,
-                        )
-                        .on_click(|_, _, cx| {
-                            Settings::update(cx, |s| s.density = Density::Compact)
-                        }),
-                    )
-                    .child(
-                        choice(
-                            "density-comfortable",
-                            "Comfortable",
-                            density == Density::Comfortable,
-                            cx,
-                        )
-                        .on_click(|_, _, cx| {
-                            Settings::update(cx, |s| s.density = Density::Comfortable)
-                        }),
-                    ),
+                selector(
+                    "density",
+                    &[
+                        ("Compact", Density::Compact),
+                        ("Comfortable", Density::Comfortable),
+                    ],
+                    settings.density,
+                    |density, cx| Settings::update(cx, |s| s.density = density),
+                    cx,
+                ),
                 cx,
             ))
             .child(field(
                 "Timestamps",
                 div()
                     .flex()
-                    .gap(px(4.0))
-                    .child(
-                        choice("times-relative", "Relative", settings.relative_times, cx)
-                            .on_click(|_, _, cx| Settings::update(cx, |s| s.relative_times = true)),
-                    )
-                    .child(
-                        choice("times-absolute", "Absolute", !settings.relative_times, cx)
-                            .on_click(|_, _, cx| {
-                                Settings::update(cx, |s| s.relative_times = false)
-                            }),
-                    )
-                    .child(div().w(px(12.0)))
-                    .child(
-                        choice("times-local", "Local", !settings.utc, cx)
-                            .on_click(|_, _, cx| Settings::update(cx, |s| s.utc = false)),
-                    )
-                    .child(
-                        choice("times-utc", "UTC", settings.utc, cx)
-                            .on_click(|_, _, cx| Settings::update(cx, |s| s.utc = true)),
-                    ),
+                    .gap(px(12.0))
+                    .child(selector(
+                        "times-relative",
+                        &[("Relative", true), ("Absolute", false)],
+                        settings.relative_times,
+                        |relative, cx| Settings::update(cx, |s| s.relative_times = relative),
+                        cx,
+                    ))
+                    .child(selector(
+                        "times-zone",
+                        &[("Local", false), ("UTC", true)],
+                        settings.utc,
+                        |utc, cx| Settings::update(cx, |s| s.utc = utc),
+                        cx,
+                    )),
                 cx,
             ))
             .child(field(
                 "Motion",
-                [
-                    ("motion-full", "Full", Motion::Full),
-                    ("motion-reduced", "Reduced", Motion::Reduced),
-                    ("motion-off", "Off", Motion::Off),
-                ]
-                .into_iter()
-                .fold(div().flex().gap(px(4.0)), |row, (id, label, value)| {
-                    row.child(
-                        choice(id, label, motion == value, cx)
-                            .on_click(move |_, _, cx| Settings::update(cx, |s| s.motion = value)),
-                    )
-                }),
+                selector(
+                    "motion",
+                    &[
+                        ("Full", Motion::Full),
+                        ("Reduced", Motion::Reduced),
+                        ("Off", Motion::Off),
+                    ],
+                    settings.motion,
+                    |motion, cx| Settings::update(cx, |s| s.motion = motion),
+                    cx,
+                ),
                 cx,
             ))
     }

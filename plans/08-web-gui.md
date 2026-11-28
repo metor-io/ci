@@ -58,7 +58,8 @@ crates/metor-ci-web/
 
 - **Layout:**
   - a **sidebar** on the left, 200 px wide, resizable from 140 to 420 like the panel; its width
-    is persisted
+    is persisted. It collapses to an icon rail with its toggle or `[`, sliding, and the choice is
+    persisted
   - the **page** on the right
   - a **status banner** across the top of the page when any socket is reconnecting, or when the
     server reports `/healthz` watch `stalled`
@@ -105,24 +106,38 @@ They are tested against recorded event sequences, including out-of-filter transi
 
 ### 5.1 Jobs list (D71)
 
-- **Active section:** a store with `root=true` and `state=blocked,pending,claimed,running,cancelling`,
-  ordered oldest first, so the longest-running jobs are on top.
-- **Recently finished:** a paged store with `root=true` and the terminal states, newest first.
-  "Load more" fetches the next page using the cursor. New terminal events prepend.
+- **One list:** active and finished root jobs share one table, newest first by id. This replaces
+  the earlier active and recently finished sections (user decision, overriding D71's split).
+  - Two stores feed it: a live store with `root=true` and the active states
+    (`blocked,pending,claimed,running,cancelling`), and a paged store with `root=true` and the
+    terminal states, newest first. The page merges them by id, so a job that finishes moves from
+    one store to the other and stays in its row, updated in place.
+  - A single "Load more" at the bottom fetches the finished store's next page using the cursor.
+    Every active job is always shown, so an old active job sits below newer finished ones and
+    older finished jobs fill in around it as pages load.
+  - A job briefly in both stores during its move shows once, from the finished store.
 - **Children:**
   - A row whose job has children (from `derived`, or the presence of `parent=<id>` results) shows
     a disclosure arrow.
-  - Expanding it opens a `parent=<id>` store and shows the children indented beneath.
+  - Expanding it opens a `parent=<id>` store and shows the children indented beneath; they fade
+    in.
   - Children can nest one more level; anything deeper links to the job.
 - **Table columns:** state pill, `#id`, name, task progress bar (segments per task state from
   `derived.task_counts`), runner, started (relative), duration (live for running jobs) and
   actions (cancel, re-run).
-  - Sortable columns sort client-side within the section.
+  - Sortable columns sort client-side within each level.
   - Rows use `metor_gpui::Table` (virtualized).
-- **Cards:** the same data as a grid of cards: state stripe, name, id, mini task-state strip,
-  runner and duration. A toggle in the header switches views and is remembered in localStorage.
-- **Filters** (a bar above, reflected in the URL query `?state=…&name=…&runner=…&parent=…`):
-  state multi-select, name (exact, D-api), runner (`ran_by`, D78), and parent.
+- **Cards:** the same list as a grid of cards: state bar, name, id, mini task-state strip,
+  runner and duration. A sliding selector in the header switches views and is remembered in
+  localStorage.
+- **Filters** (reflected in the URL query `?state=…&name=…&runner=…&parent=…`): state
+  multi-select, name (exact, D-api), runner (`ran_by`, D78), and parent, after Buildkite's
+  filter UI (user decision).
+  - A Filter button in the header opens them in an inspector popover; `/` opens it and focuses
+    the name.
+  - Right-clicking a state, id, name or runner cell opens the same inspector, offering to filter
+    by that value first.
+  - Active filters show beside the button as removable chips, and the button counts them.
 
 ### 5.2 Job page (D72)
 
@@ -215,13 +230,15 @@ It stops at 200 jobs and shows a "truncated" note when it does.
   (clickable; it sets `#L{n}` and selects), an optional timestamp column, and the text styled by
   `log/ansi.rs` spans.
   - stderr lines get a subtle left marker.
-  - Long lines wrap off by default, with a toggle.
+  - Long lines wrap off by default. A settings menu behind a gear icon holds "Show timestamps"
+    and "Wrap lines".
+  - Lines are selectable: drag across lines, double-click a word, and cmd/ctrl-C to copy.
 - **Tail:**
   - The view follows while scrolled to the bottom. Scrolling up stops following and shows a
     "jump to bottom · N new lines" button.
   - On open, it scrolls to `#L{n}` if the URL has one, otherwise to the bottom for running tasks
     and the top for finished ones.
-- **Search:** `/` opens find. It shows the match count, and `enter`/`shift-enter` move to the
+- **Search:** `/` or the search icon opens find. It shows the match count, and `enter`/`shift-enter` move to the
   next and previous match. A "filter" toggle shows only matching lines, with their original
   line numbers.
 - **Limits:** the viewer keeps up to 64 MiB of text per task. Beyond that it drops the oldest

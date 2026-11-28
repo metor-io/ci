@@ -9,7 +9,10 @@ use gpui::{
     MouseButton, MouseMoveEvent, Render, Subscription, Task, WeakEntity, Window, div, prelude::*,
     px,
 };
-use metor_gpui::{Banner, StateTone, font_family, theme};
+use metor_gpui::motion::SECTION_SLIDE;
+use metor_gpui::{
+    Banner, Fade, SIDE_RAIL_WIDTH, StateTone, font_family, primary_modifier, selection, theme,
+};
 
 use crate::platform;
 use crate::route::Route;
@@ -22,7 +25,7 @@ use crate::views::jobs::JobsPage;
 use crate::views::login::LoginPage;
 use crate::views::runners::{RunnerPage, RunnersPage};
 use crate::views::settings::SettingsPage;
-use crate::views::sidebar::sidebar;
+use crate::views::sidebar::{sidebar, toggle_sidebar};
 
 /// How a navigation changes the history.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,6 +81,10 @@ pub struct Root {
     chord: bool,
     /// The sidebar width while its edge is dragged.
     resizing: Option<f32>,
+    /// How far the sidebar is expanded from its icon rail, sliding when the setting changes.
+    sidebar_open: Fade,
+    /// The collapse setting `sidebar_open` last slid toward.
+    sidebar_collapsed: bool,
     _subscriptions: Vec<Subscription>,
     _pops: Task<()>,
 }
@@ -102,12 +109,17 @@ impl Root {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let route = Route::from(&*platform::location());
+        let collapsed = cx
+            .try_global::<Settings>()
+            .is_some_and(|s| s.sidebar_collapsed);
         let mut root = Self {
             route: route.clone(),
             page: Page::Empty,
             focus,
             chord: false,
             resizing: None,
+            sidebar_open: Fade::settled(if collapsed { 0.0 } else { 1.0 }),
+            sidebar_collapsed: collapsed,
             _subscriptions: subscriptions,
             _pops: pops,
         };
@@ -244,6 +256,9 @@ impl Root {
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let mods = &event.keystroke.modifiers;
+        if primary_modifier(mods) && event.keystroke.key == "c" && selection::copy(cx) {
+            return;
+        }
         if mods.control || mods.platform || mods.alt {
             return;
         }
@@ -264,8 +279,13 @@ impl Root {
             Page::Runner(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
             _ => false,
         };
-        if !handled && key == "g" && session(cx).is_signed_in() {
-            self.chord = true;
+        if handled {
+            return;
+        }
+        match key {
+            "g" if session(cx).is_signed_in() => self.chord = true,
+            "[" => toggle_sidebar(cx),
+            _ => {}
         }
     }
 
@@ -310,7 +330,7 @@ impl Root {
 }
 
 impl Render for Root {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme(cx);
         let root = div()
             .id("root")
@@ -337,7 +357,21 @@ impl Render for Root {
         if matches!(self.page, Page::Login(_)) {
             return root.child(self.page_element(cx));
         }
+        let collapsed = settings(cx).sidebar_collapsed;
+        if collapsed != self.sidebar_collapsed {
+            self.sidebar_collapsed = collapsed;
+            if collapsed {
+                self.sidebar_open.exit(SECTION_SLIDE);
+            } else {
+                self.sidebar_open.enter(SECTION_SLIDE);
+            }
+        }
+        let open = self.sidebar_open.opacity(window, cx);
         let width = self.resizing.unwrap_or(settings(cx).sidebar_width);
+        // The rail and its right border.
+        let rail = SIDE_RAIL_WIDTH + 1.0;
+        let shown = rail + (width - rail) * open;
+        let compact = collapsed && open == 0.0;
         root.on_mouse_move(cx.listener(|root, event: &MouseMoveEvent, _, cx| {
             if root.resizing.is_some() {
                 let x = f32::from(event.position.x);
@@ -357,28 +391,30 @@ impl Render for Root {
             div()
                 .relative()
                 .flex_none()
-                .w(px(width))
+                .w(px(shown))
                 .h_full()
                 .border_r_1()
                 .border_color(theme.border_primary)
-                .child(sidebar(self.route.section(), cx))
-                .child(
-                    div()
-                        .id("sidebar-edge")
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .right(px(-3.0))
-                        .w(px(6.0))
-                        .cursor_col_resize()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |root, _, _, cx| {
-                                root.resizing = Some(width);
-                                cx.stop_propagation();
-                            }),
-                        ),
-                ),
+                .child(sidebar(self.route.section(), compact, cx))
+                .when(!collapsed, |column| {
+                    column.child(
+                        div()
+                            .id("sidebar-edge")
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .right(px(-3.0))
+                            .w(px(6.0))
+                            .cursor_col_resize()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |root, _, _, cx| {
+                                    root.resizing = Some(width);
+                                    cx.stop_propagation();
+                                }),
+                            ),
+                    )
+                }),
         )
         .child(
             div()

@@ -1,10 +1,13 @@
 //! Small pieces every page uses: state pills, buttons, links, durations, timestamps and empty
 //! or error states.
 
+use std::rc::Rc;
+
 use chrono::{DateTime, FixedOffset, TimeDelta, Utc};
 use gpui::{App, Div, ElementId, Hsla, IntoElement, SharedString, Stateful, div, prelude::*, px};
 use metor_ci_types::{Job, JobState};
-use metor_gpui::{CONTROL_HEIGHT, CONTROL_RADIUS, StateTone, Theme, theme};
+use metor_gpui::row::accent_pill;
+use metor_gpui::{CONTROL_HEIGHT, CONTROL_RADIUS, StateTone, Switch, Theme, theme};
 
 use crate::app::navigate;
 use crate::platform;
@@ -19,22 +22,10 @@ pub fn pill(state: impl Tone, cx: &App) -> Div {
 
 /// A pill in `tone` labelled `label`.
 pub fn tone_pill(tone: StateTone, label: impl Into<SharedString>, cx: &App) -> Div {
-    let theme = theme(cx);
-    let color = theme.state_color(tone);
-    div()
-        .flex()
-        .flex_row()
-        .flex_none()
-        .items_center()
+    let color = theme(cx).state_color(tone);
+    accent_pill(color, cx)
         .gap(px(5.0))
         .h(px(20.0))
-        .px(px(7.0))
-        .rounded(px(10.0))
-        .bg(Theme::dim(color, 0.14))
-        .border_1()
-        .border_color(Theme::dim(color, 0.35))
-        .text_size(px(11.0))
-        .text_color(theme.text_primary)
         .child(div().size(px(6.0)).rounded_full().bg(color))
         .child(label.into())
 }
@@ -69,6 +60,23 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
         .child(label.into())
+}
+
+/// A choice between a few named options, drawn as the panel's sliding switch.
+///
+/// `pick` is called with the option clicked; the caller stores it and redraws with it chosen.
+pub fn selector<T: Copy + PartialEq + 'static>(
+    id: impl Into<ElementId>,
+    options: &'static [(&'static str, T)],
+    chosen: T,
+    pick: impl Fn(T, &mut App) + 'static,
+    cx: &App,
+) -> Stateful<Div> {
+    let labels = options.iter().map(|&(label, _)| label.into()).collect();
+    let chosen = options.iter().position(|&(_, value)| value == chosen);
+    Switch::choice(labels, chosen, CONTROL_HEIGHT - 4.0, cx)
+        .on_pick(Rc::new(move |ix, _, cx| pick(options[ix].1, cx)))
+        .apply(div().id(id), &theme(cx))
 }
 
 /// A button for the main action of a form, filled in the active tone.
@@ -132,6 +140,9 @@ pub fn error_message(text: impl Into<SharedString>, cx: &App) -> Div {
     message(text, cx).text_color(theme(cx).state_color(StateTone::Failure))
 }
 
+/// Corner radius of cards, the same as a dialog's.
+pub const CARD_RADIUS: f32 = 6.0;
+
 /// A bordered card on the secondary background.
 pub fn card(cx: &App) -> Div {
     let theme = theme(cx);
@@ -140,7 +151,7 @@ pub fn card(cx: &App) -> Div {
         .flex_col()
         .gap(px(8.0))
         .p(px(12.0))
-        .rounded(px(6.0))
+        .rounded(px(CARD_RADIUS))
         .border_1()
         .border_color(theme.border_primary)
         .bg(theme.bg_secondary)

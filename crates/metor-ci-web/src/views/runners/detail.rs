@@ -9,7 +9,7 @@ use gpui::{
 };
 use metor_ci_types::api::{JobFilter, Ref, RunnerFilter};
 use metor_ci_types::{Code, Job, Object, Runner, RunnerId};
-use metor_gpui::{JsonTree, Modal, StateTone, theme};
+use metor_gpui::{CONTROL_RADIUS, JsonTree, Modal, SelectableText, StateTone, theme};
 
 use crate::app::navigate;
 use crate::route::{JobRoute, Route};
@@ -169,7 +169,7 @@ fn job_rows<'a>(
                 .gap(px(10.0))
                 .h(px(28.0))
                 .px(px(8.0))
-                .rounded(px(4.0))
+                .rounded(px(CONTROL_RADIUS))
                 .cursor_pointer()
                 .hover(|s| s.bg(theme.selection_bg))
                 .child(pill(job.spec.state.kind(), cx))
@@ -220,13 +220,12 @@ impl Render for RunnerPage {
                 div()
                     .text_size(px(16.0))
                     .text_color(theme.text_primary)
-                    .child(runner.name.clone()),
+                    .child(SelectableText::new("runner-name", runner.name.clone())),
             )
-            .child(
-                div()
-                    .text_color(muted(cx))
-                    .child(format!("#{} · {state}", runner.id)),
-            )
+            .child(div().text_color(muted(cx)).child(SelectableText::new(
+                "runner-id",
+                format!("#{} · {state}", runner.id),
+            )))
             .child(div().flex_1())
             .when(admin, |row| {
                 row.child(button("runner-delete", "Delete", cx).on_click(cx.listener(
@@ -271,10 +270,14 @@ impl Render for RunnerPage {
                 card(cx)
                     .child(field(
                         "Last seen",
-                        time.format(runner.spec.last_seen, now),
+                        SelectableText::new("runner-seen", time.format(runner.spec.last_seen, now)),
                         cx,
                     ))
-                    .child(field("Registered", time.absolute(runner.created_at), cx)),
+                    .child(field(
+                        "Registered",
+                        SelectableText::new("runner-registered", time.absolute(runner.created_at)),
+                        cx,
+                    )),
             )
             .child(
                 card(cx)

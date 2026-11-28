@@ -10,10 +10,10 @@ use metor_gpui::theme;
 use crate::app::navigate;
 use crate::route::{JobRoute, Route};
 use crate::tone::Tone;
-use crate::views::common::{format_duration, job_duration, muted};
+use crate::views::common::{CARD_RADIUS, format_duration, job_duration, muted};
 use crate::views::jobs::table::progress_bar;
 
-/// One job's card: a state stripe, name and id, a task strip, runner and duration.
+/// One job's card: a state bar, name and id, a task strip, runner and duration.
 pub fn card(
     job: &Object<Job>,
     runners: &HashMap<RunnerId, String>,
@@ -34,14 +34,23 @@ pub fn card(
         .w(px(250.0))
         .flex()
         .flex_row()
-        .rounded(px(6.0))
-        .overflow_hidden()
+        .rounded(px(CARD_RADIUS))
         .border_1()
         .border_color(theme.border_primary)
         .bg(theme.bg_secondary)
         .cursor_pointer()
         .hover(|s| s.border_color(theme.text_tertiary))
-        .child(div().w(px(4.0)).bg(theme.state_color(kind.tone())))
+        // An inset bar rather than a full-height edge: gpui clips children to a rectangle, so an
+        // edge flush with the card would square off its rounded corners.
+        .child(
+            div()
+                .flex_none()
+                .w(px(3.0))
+                .my(px(8.0))
+                .ml(px(6.0))
+                .rounded(px(1.5))
+                .bg(theme.state_color(kind.tone())),
+        )
         .child(
             div()
                 .flex_1()
@@ -81,27 +90,15 @@ pub fn card(
         .on_click(move |_, _, cx| navigate(Route::Job(JobRoute::new(id)), cx))
 }
 
-/// A titled grid of cards.
-pub fn grid(title: &str, cards: Vec<gpui::AnyElement>, empty: &str, cx: &App) -> Div {
-    let theme = theme(cx);
-    let body = if cards.is_empty() {
-        div().text_color(muted(cx)).child(empty.to_string())
-    } else {
-        div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .gap(px(10.0))
-            .children(cards)
-    };
+/// A grid of cards, or `empty` when there are none.
+pub fn grid(cards: Vec<gpui::AnyElement>, empty: &str, cx: &App) -> Div {
+    if cards.is_empty() {
+        return div().text_color(muted(cx)).child(empty.to_string());
+    }
     div()
         .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .child(
-            div()
-                .text_color(theme.text_primary)
-                .child(title.to_string()),
-        )
-        .child(body)
+        .flex_row()
+        .flex_wrap()
+        .gap(px(10.0))
+        .children(cards)
 }
