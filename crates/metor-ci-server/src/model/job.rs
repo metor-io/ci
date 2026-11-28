@@ -10,7 +10,8 @@ use metor_ci_types::validate::{
     JobUpdate, validate_job_create, validate_job_delete, validate_job_update,
 };
 use metor_ci_types::{
-    Actor, Job, JobId, Object, Queue, QueueEntry, QueueEntryId, Runner, ValidationError, Violation,
+    Actor, Job, JobId, Object, Queue, QueueEntry, QueueEntryId, Runner, Trigger, ValidationError,
+    Violation,
 };
 use sea_orm::sea_query::LockType;
 use serde_json::json;
@@ -40,7 +41,20 @@ impl Created {
 
 /// `POST /jobs`: validates, then inserts the job with its initial state from dependencies, or,
 /// for a job with a queue, admits it to a free slot or enqueues it (D85, D88).
-pub async fn create(mut tx: Tx, actor: &Actor, mut req: CreateJob) -> Result<Created> {
+pub async fn create(mut tx: Tx, actor: &Actor, req: CreateJob) -> Result<Created> {
+    let created = create_in(&mut tx, actor, req, None).await?;
+    tx.commit().await?;
+    Ok(created)
+}
+
+/// [`create`] inside the caller's transaction, which commits. `trigger` is recorded on the job,
+/// or on its queue entry, for jobs a controller creates (D97).
+pub async fn create_in(
+    tx: &mut Tx,
+    actor: &Actor,
+    mut req: CreateJob,
+    trigger: Option<Trigger>,
+) -> Result<Created> {
     // A job token's parent defaults to its own job, before validation (D59).
     if let (Actor::Job(n), None) = (actor, req.parent) {
         req.parent = Some(*n);
@@ -57,6 +71,7 @@ pub async fn create(mut tx: Tx, actor: &Actor, mut req: CreateJob) -> Result<Cre
         req.queue = Some(Ref::Id(id));
     }
     let (name, mut job) = req.clone().into_parts();
+    job.trigger = trigger;
     validate_job_create(&name, &job, actor)?;
 
     // Referenced jobs are locked FOR SHARE and the queue FOR NO KEY UPDATE, all in ascending
@@ -107,7 +122,6 @@ pub async fn create(mut tx: Tx, actor: &Actor, mut req: CreateJob) -> Result<Cre
             .map(|j| &j.spec);
         job.apply_readiness(Readiness::of(deps), tx.now);
         let job = tx.insert(name, &job).await?;
-        tx.commit().await?;
         return Ok(Created::Job(Box::new(job)));
     };
 
@@ -117,7 +131,6 @@ pub async fn create(mut tx: Tx, actor: &Actor, mut req: CreateJob) -> Result<Cre
     }));
     if inherits {
         let job = tx.insert(name, &job).await?;
-        tx.commit().await?;
         return Ok(Created::Job(Box::new(job)));
     }
     if q.spec.admits_directly() {
@@ -125,7 +138,6 @@ pub async fn create(mut tx: Tx, actor: &Actor, mut req: CreateJob) -> Result<Cre
         let mut spec = q.spec.clone();
         spec.active.push(job.id);
         tx.update(&q, q.name.clone(), &spec).await?;
-        tx.commit().await?;
         return Ok(Created::Job(Box::new(job)));
     }
     let now = tx.now;
@@ -135,13 +147,12 @@ pub async fn create(mut tx: Tx, actor: &Actor, mut req: CreateJob) -> Result<Cre
             spec.entries.push(QueueEntry {
                 id: QueueEntryId(seq),
                 job: req,
-                trigger: None,
+                trigger,
                 enqueued_at: now,
             });
             spec
         })
         .await?;
-    tx.commit().await?;
     let entry = updated
         .spec
         .entries

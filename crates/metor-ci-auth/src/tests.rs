@@ -287,7 +287,7 @@ fn verified_token_is_send_sync() {
 #[test]
 fn policy_matrix() {
     use Operation::*;
-    use ResourceKind::{Job, Queue, Runner};
+    use ResourceKind::{Job, Queue, Runner, Webhook};
     let root = KeyPair::new();
     let pk = root.public();
     let tok = |role, name| {
@@ -405,6 +405,17 @@ fn policy_matrix() {
     }
     for op in [Create, Update, Delete] {
         check(&runner, req(op, Queue), deny);
+    }
+    // webhooks (D99): admins manage them and their secrets; everyone reads (job tokens fetch
+    // their delivery's payload).
+    for op in [Create, Update, Delete] {
+        check(&admin, req(op, Webhook), ok);
+        for t in [&user, &runner, &job] {
+            check(t, req(op, Webhook), deny);
+        }
+    }
+    for t in [&user, &runner, &job] {
+        check(t, req(Read, Webhook), ok);
     }
     // job token without the server-established job_scope fact
     let unscoped = job.authorize(&req(Read, Job));

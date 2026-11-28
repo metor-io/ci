@@ -19,7 +19,7 @@ use chrono::{TimeDelta, Utc};
 use metor_ci_types::api::watch::HEARTBEAT_SECS;
 use metor_ci_types::api::{ApiError, WatchFrame};
 use metor_ci_types::codes::Code;
-use metor_ci_types::{DeriveCtx, Event, Job, ObjectType, Queue, Runner, Spec};
+use metor_ci_types::{DeriveCtx, Event, Job, ObjectType, Queue, Runner, Spec, Webhook};
 use sea_orm::DatabaseConnection;
 use sqlx::PgPool;
 use tokio::sync::{Notify, broadcast, watch};
@@ -94,7 +94,7 @@ fn event_frame(row: &events::Model, ctx: &DeriveCtx) -> Result<Utf8Bytes, Conver
         ObjectType::Job => typed::<Job>(row, ctx)?,
         ObjectType::Runner => typed::<Runner>(row, ctx)?,
         ObjectType::Queue => typed::<Queue>(row, ctx)?,
-        other => return Err(ConvertError::BadOp(format!("unwatchable type {other:?}"))),
+        ObjectType::Webhook => typed::<Webhook>(row, ctx)?,
     };
     Ok(text.into())
 }

@@ -4446,9 +4446,13 @@ name = "metor-ci-server"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "chrono",
  "clap",
+ "form_urlencoded",
  "futures-util",
+ "hex",
+ "hmac 0.12.1",
  "metor-ci-auth",
  "metor-ci-client",
  "metor-ci-types",
@@ -4460,7 +4464,9 @@ dependencies = [
  "sea-orm-migration",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "sqlx",
+ "subtle",
  "thiserror 2.0.21",
  "tokio",
  "tokio-tungstenite 0.30.0",

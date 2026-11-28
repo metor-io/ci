@@ -522,3 +522,38 @@ Choices made while finalizing the plan, beneath the level of the D-decisions:
   `webhook_parent`. It can't update jobs or queues (`role_not_allowed`).
 - API types `CreateWebhook`, `WebhookFilter`, `SetSecret` (its `Debug` hides the secret),
   `Delivery`, `DeliveryOutcome`, `DeliveryList` and `HookResponse`, plus `JobFilter.webhook`.
+
+### W2 (server), as built
+
+- New dependencies: `hmac`, `sha2`, `subtle`, `hex`, `base64` and `form_urlencoded` on the
+  server. Codes 2009 and 2010 are registered.
+- Migration `m20261128_000004_webhooks`: `webhook_secrets`, `webhook_deliveries` (ids from
+  `webhook_delivery_seq`) and the partial index `objects_job_webhook`. Both tables
+  cascade-delete with their webhook.
+- `model::webhook::deliver`:
+  - Takes the delivery id from the sequence before rendering, so templates see
+    `delivery.id`.
+  - Order: verify → parse → `when`/render → `job::create_in` with `Actor::Webhook` and the
+    trigger, plus the delivery row in the same transaction. Every failure after the name
+    lookup is recorded in its own statement. A failure to record is logged and never hides
+    the sender's error.
+  - Body parse failures are recorded *with* the body (they passed verification); verification
+    failures without.
+  - Headers stored and shown to templates drop the verify header, `authorization` and
+    `cookie`.
+- `job::create` became `create_in(&mut Tx, actor, req, trigger)` plus a committing wrapper.
+  `trigger` lands on the job, or on its queue entry when enqueued.
+- A rendered job with no `name` takes the webhook's name.
+- `PUT`/`DELETE /webhooks/{ref}/secret` write the secret table and stamp `secret_set_at`
+  (a normal versioned update) in one transaction. Secrets are 1–1024 bytes.
+- The delivery list is paged with `PageParams` (newest first, `after` cursor) and leaves
+  bodies out. A single read returns the body, base64-encoded when it isn't UTF-8.
+- Every role may read webhooks and deliveries; writes need admin, via the policy's default
+  deny.
+- The pruner removes deliveries past `delivery_retention_hours` (default 168) after the event
+  prune, under the same advisory lock.
+- The runner injects `METOR_CI_WEBHOOK_ID` and `METOR_CI_WEBHOOK_DELIVERY` from
+  `Job.trigger`.
+- No exchange scenario for `/hooks`: the exchange harness only covers `/api/v1`. The
+  delivery flow is covered by `tests/webhooks.rs`, including GitHub's published HMAC vector
+  (unit test).

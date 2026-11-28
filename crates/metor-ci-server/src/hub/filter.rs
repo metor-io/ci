@@ -1,7 +1,7 @@
 //! Watch filters (plan 03 §7.4, D26, D79).
 
-use metor_ci_types::api::{JobFilter, QueueFilter, RunnerFilter};
-use metor_ci_types::{Job, ObjectType, Queue, Runner, Spec};
+use metor_ci_types::api::{JobFilter, QueueFilter, RunnerFilter, WebhookFilter};
+use metor_ci_types::{Job, ObjectType, Queue, Runner, Spec, Webhook};
 use sea_orm::{ColumnTrait, QueryFilter, Select};
 use serde_json::Value;
 
@@ -26,6 +26,8 @@ pub struct WatchFilter {
     pub runners: RunnerFilter,
     /// Queue criteria. Empty unless `ty` is [`ObjectType::Queue`].
     pub queues: QueueFilter,
+    /// Webhook criteria. Empty unless `ty` is [`ObjectType::Webhook`].
+    pub webhooks: WebhookFilter,
 }
 
 impl WatchFilter {
@@ -37,6 +39,7 @@ impl WatchFilter {
             jobs: JobFilter::default(),
             runners: RunnerFilter::default(),
             queues: QueueFilter::default(),
+            webhooks: WebhookFilter::default(),
         }
     }
 
@@ -67,6 +70,14 @@ impl WatchFilter {
         }
     }
 
+    /// Webhook events matching `f`.
+    pub fn webhooks(f: &WebhookFilter) -> Self {
+        Self {
+            webhooks: f.clone(),
+            ..Self::all::<Webhook>(None)
+        }
+    }
+
     /// Whether the filter has fixed criteria.
     ///
     /// A delete event carries only `prev_state`, so [`matches`](Self::matches) can't judge fixed
@@ -81,10 +92,11 @@ impl WatchFilter {
                     || f.depends_on.is_some()
                     || f.name.is_some()
                     || f.queue.is_some()
+                    || f.webhook.is_some()
             }
             ObjectType::Runner => self.runners.name.is_some(),
             ObjectType::Queue => self.queues.name.is_some(),
-            _ => false,
+            ObjectType::Webhook => self.webhooks.name.is_some(),
         }
     }
 
@@ -93,6 +105,7 @@ impl WatchFilter {
         let q = match self.ty {
             ObjectType::Runner => list::runner_query(&self.runners, 0),
             ObjectType::Queue => list::queue_query(&self.queues),
+            ObjectType::Webhook => list::webhook_query(&self.webhooks),
             _ => list::job_query(&self.jobs),
         };
         match self.id {
@@ -135,6 +148,13 @@ impl WatchFilter {
                     && f.name.as_deref().is_none_or(|n| name() == Some(n))
                     && f.queue
                         .is_none_or(|q| object.get("queue").and_then(Value::as_i64) == Some(q.0))
+                    && f.webhook.is_none_or(|w| {
+                        object
+                            .get("trigger")
+                            .and_then(|t| t.get("webhook_id"))
+                            .and_then(Value::as_i64)
+                            == Some(w.0)
+                    })
             }
             ObjectType::Runner => self
                 .runners
@@ -146,7 +166,11 @@ impl WatchFilter {
                 .name
                 .as_deref()
                 .is_none_or(|n| name() == Some(n)),
-            _ => true,
+            ObjectType::Webhook => self
+                .webhooks
+                .name
+                .as_deref()
+                .is_none_or(|n| name() == Some(n)),
         }
     }
 

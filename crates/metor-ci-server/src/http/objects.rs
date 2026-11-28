@@ -9,11 +9,12 @@ use metor_ci_auth::{Operation, ResourceKind};
 use metor_ci_types::api::headers::{X_METOR_SEQ, etag, parse_if_match};
 use metor_ci_types::api::routes::{PREFIX, item_path};
 use metor_ci_types::api::{
-    ApiError, CreateJob, CreateQueue, CreateRunner, JobFilter, ListResponse, PageParams, Put,
-    QueueFilter, Ref, Resource, RunnerFilter,
+    ApiError, CreateJob, CreateQueue, CreateRunner, CreateWebhook, Delivery, DeliveryList,
+    JobFilter, ListResponse, PageParams, Put, QueueFilter, Ref, Resource, RunnerFilter, SetSecret,
+    WebhookFilter,
 };
 use metor_ci_types::codes::Code;
-use metor_ci_types::{Job, Object, Queue, Runner, Spec};
+use metor_ci_types::{DeliveryId, Job, Object, Queue, Runner, Spec, Webhook};
 use serde::Deserialize;
 
 use super::{ApiJson, ApiQuery, job_id};
@@ -391,6 +392,179 @@ fn queue_target(q: &Object<Queue>) -> Target {
     Target {
         object_id: Some(q.id.0),
         object_name: Some(q.name.clone()),
+        ..Target::default()
+    }
+}
+
+// ---------- webhooks ----------
+
+pub async fn list_webhooks(
+    State(s): State<AppState>,
+    authed: Authed,
+    ApiQuery(page): ApiQuery<PageParams>,
+    ApiQuery(filter): ApiQuery<WebhookFilter>,
+) -> Result<Response> {
+    authed.authorize(Operation::Read, ResourceKind::Webhook, Target::default())?;
+    let as_of = s.hub.head();
+    let list = model::list::webhooks(&s.db, &filter, &page, as_of).await?;
+    Ok(list_response(&s, list))
+}
+
+/// A single insert, like queues and runners: a lost name race is 409, not retried.
+pub async fn create_webhook(
+    State(s): State<AppState>,
+    authed: Authed,
+    ApiJson(req): ApiJson<CreateWebhook>,
+) -> Result<Response> {
+    authed.authorize(
+        Operation::Create,
+        ResourceKind::Webhook,
+        Target {
+            object_name: Some(req.name.clone()),
+            ..Default::default()
+        },
+    )?;
+    let tx = Tx::begin(&s.db).await?;
+    let hook = model::webhook::create(tx, req).await?;
+    Ok(object_response(&s, StatusCode::CREATED, hook))
+}
+
+pub async fn get_webhook(
+    State(s): State<AppState>,
+    authed: Authed,
+    Path(r): Path<String>,
+) -> Result<Response> {
+    let hook = s.db.get_ref(&Ref::<Webhook>::parse(&r)).await?;
+    authed.authorize(
+        Operation::Read,
+        ResourceKind::Webhook,
+        webhook_target(&hook),
+    )?;
+    Ok(object_response(&s, StatusCode::OK, hook))
+}
+
+pub async fn put_webhook(
+    State(s): State<AppState>,
+    authed: Authed,
+    Path(r): Path<String>,
+    headers: HeaderMap,
+    ApiJson(put): ApiJson<Put<Webhook>>,
+) -> Result<Response> {
+    let current = s.db.get_ref(&Ref::<Webhook>::parse(&r)).await?;
+    check_put(&headers, &put, current.id)?;
+    authed.authorize(
+        Operation::Update,
+        ResourceKind::Webhook,
+        webhook_target(&current),
+    )?;
+    let actor = authed.actor()?;
+    let hook = with_retry(&s.db, |tx| {
+        let put = put.clone();
+        async move { model::webhook::update(tx, &actor, current.id, put).await }
+    })
+    .await
+    .map_err(|e| e.with_derived_current::<Webhook>(&s.derive_ctx()))?;
+    Ok(object_response(&s, StatusCode::OK, hook))
+}
+
+pub async fn delete_webhook(
+    State(s): State<AppState>,
+    authed: Authed,
+    Path(r): Path<String>,
+    headers: HeaderMap,
+    ApiQuery(q): ApiQuery<DeleteParams>,
+) -> Result<StatusCode> {
+    let current = s.db.get_ref(&Ref::<Webhook>::parse(&r)).await?;
+    authed.authorize(
+        Operation::Delete,
+        ResourceKind::Webhook,
+        webhook_target(&current),
+    )?;
+    let expected = expected_version(&headers, q.version)?;
+    with_retry(&s.db, |tx| model::webhook::delete(tx, current.id, expected))
+        .await
+        .map_err(|e| e.with_derived_current::<Webhook>(&s.derive_ctx()))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `PUT /webhooks/{ref}/secret`: admins only; answers with the webhook, never the secret.
+pub async fn put_webhook_secret(
+    State(s): State<AppState>,
+    authed: Authed,
+    Path(r): Path<String>,
+    ApiJson(body): ApiJson<SetSecret>,
+) -> Result<Response> {
+    secret(s, authed, r, Some(body.secret)).await
+}
+
+/// `DELETE /webhooks/{ref}/secret`.
+pub async fn delete_webhook_secret(
+    State(s): State<AppState>,
+    authed: Authed,
+    Path(r): Path<String>,
+) -> Result<Response> {
+    secret(s, authed, r, None).await
+}
+
+async fn secret(
+    s: AppState,
+    authed: Authed,
+    r: String,
+    secret: Option<String>,
+) -> Result<Response> {
+    let current = s.db.get_ref(&Ref::<Webhook>::parse(&r)).await?;
+    authed.authorize(
+        Operation::Update,
+        ResourceKind::Webhook,
+        webhook_target(&current),
+    )?;
+    let hook = with_retry(&s.db, |tx| {
+        let secret = secret.clone();
+        async move { model::webhook::set_secret(tx, current.id, secret.as_deref()).await }
+    })
+    .await?;
+    Ok(object_response(&s, StatusCode::OK, hook))
+}
+
+/// `GET /webhooks/{ref}/deliveries`: newest first, without bodies.
+pub async fn list_deliveries(
+    State(s): State<AppState>,
+    authed: Authed,
+    Path(r): Path<String>,
+    ApiQuery(page): ApiQuery<PageParams>,
+) -> Result<Json<DeliveryList>> {
+    let hook = s.db.get_ref(&Ref::<Webhook>::parse(&r)).await?;
+    authed.authorize(
+        Operation::Read,
+        ResourceKind::Webhook,
+        webhook_target(&hook),
+    )?;
+    Ok(Json(
+        model::webhook::deliveries(&s.pool, hook.id, &page).await?,
+    ))
+}
+
+/// `GET /webhooks/{ref}/deliveries/{id}`, with the body.
+pub async fn get_delivery(
+    State(s): State<AppState>,
+    authed: Authed,
+    Path((r, id)): Path<(String, i64)>,
+) -> Result<Json<Delivery>> {
+    let hook = s.db.get_ref(&Ref::<Webhook>::parse(&r)).await?;
+    authed.authorize(
+        Operation::Read,
+        ResourceKind::Webhook,
+        webhook_target(&hook),
+    )?;
+    Ok(Json(
+        model::webhook::delivery(&s.pool, hook.id, DeliveryId(id)).await?,
+    ))
+}
+
+fn webhook_target(h: &Object<Webhook>) -> Target {
+    Target {
+        object_id: Some(h.id.0),
+        object_name: Some(h.name.clone()),
         ..Target::default()
     }
 }

@@ -34,6 +34,9 @@ impl Matches<Job> for JobFilter {
                 .is_none_or(|runner| spec.state.ran_by() == Some(runner))
             && self.name.as_ref().is_none_or(|name| job.name == *name)
             && self.queue.is_none_or(|queue| spec.queue == Some(queue))
+            && self.webhook.is_none_or(|hook| {
+                matches!(spec.trigger, Some(metor_ci_types::Trigger::Webhook { webhook_id, .. }) if webhook_id == hook)
+            })
     }
 }
 

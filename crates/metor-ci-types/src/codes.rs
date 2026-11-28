@@ -121,6 +121,8 @@ codes! {
     KeyFileInvalid = 2006, "key_file_invalid", -, "the key file could not be read or parsed";
     MintInvalid = 2007, "mint_invalid", -, "check the role and runner name passed to mint";
     KeyExists = 2008, "key_exists", -, "a key already exists there; pass --force to overwrite";
+    WebhookSignatureInvalid = 2009, "webhook_signature_invalid", 401, "the sender's signature or token doesn't match the webhook's secret";
+    WebhookSecretMissing = 2010, "webhook_secret_missing", 401, "the webhook verifies deliveries but has no secret; set one with `metor-ci webhook secret set`";
     // 3000–3094: API transport (plan 02)
     BadRequest = 3001, "bad_request", 400, "the request was malformed";
     IfMatchMismatch = 3002, "if_match_mismatch", 400, "If-Match must equal the body version";

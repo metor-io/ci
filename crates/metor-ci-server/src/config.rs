@@ -28,6 +28,9 @@ pub struct ServerConfig {
     pub event_retention_hours: u64,
     #[serde(default = "defaults::prune_interval_secs")]
     pub prune_interval_secs: u64,
+    /// Webhook deliveries older than this are pruned (D95).
+    #[serde(default = "defaults::delivery_retention_hours")]
+    pub delivery_retention_hours: u64,
     #[serde(default = "defaults::db_max_connections")]
     pub db_max_connections: u32,
     /// Events a slow watcher may fall behind before it is backfilled from the table.
@@ -61,6 +64,9 @@ mod defaults {
     }
     pub fn prune_interval_secs() -> u64 {
         3600
+    }
+    pub fn delivery_retention_hours() -> u64 {
+        168
     }
     pub fn db_max_connections() -> u32 {
         20
@@ -97,6 +103,7 @@ impl ServerConfig {
             reaper_interval_secs: defaults::reaper_interval_secs(),
             event_retention_hours: defaults::event_retention_hours(),
             prune_interval_secs: defaults::prune_interval_secs(),
+            delivery_retention_hours: defaults::delivery_retention_hours(),
             db_max_connections: defaults::db_max_connections(),
             watch_buffer: defaults::watch_buffer(),
             watch_stall_warn_secs: defaults::watch_stall_warn_secs(),

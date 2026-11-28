@@ -85,6 +85,7 @@ pub enum ResourceKind {
     Job,
     Runner,
     Queue,
+    Webhook,
 }
 
 impl ResourceKind {
@@ -94,6 +95,7 @@ impl ResourceKind {
             ResourceKind::Job => "job",
             ResourceKind::Runner => "runner",
             ResourceKind::Queue => "queue",
+            ResourceKind::Webhook => "webhook",
         }
     }
 }

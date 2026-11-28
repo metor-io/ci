@@ -61,6 +61,8 @@
 | MCI-2006 | `key_file_invalid` | – | the key file could not be read or parsed |
 | MCI-2007 | `mint_invalid` | – | check the role and runner name passed to mint |
 | MCI-2008 | `key_exists` | – | a key already exists there; pass --force to overwrite |
+| MCI-2009 | `webhook_signature_invalid` | 401 | the sender's signature or token doesn't match the webhook's secret |
+| MCI-2010 | `webhook_secret_missing` | 401 | the webhook verifies deliveries but has no secret; set one with `metor-ci webhook secret set` |
 
 ## API and server (3000–3089)
 

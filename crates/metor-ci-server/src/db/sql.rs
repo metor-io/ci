@@ -108,3 +108,28 @@ pub const LOG_INSERT: &str = "INSERT INTO log_chunks (job_id, task_key, seq, str
 pub const NOTIFY_LOGS: &str = "SELECT pg_notify('metor_logs', $1)";
 pub const LOG_READ: &str = "SELECT seq, stream, data, created_at FROM log_chunks \
      WHERE job_id = $1 AND task_key = $2 AND seq > $3 ORDER BY seq LIMIT $4";
+
+/// List filter: jobs created by webhook `$1`'s deliveries (D97). Uses `objects_job_webhook`.
+pub const FILTER_WEBHOOK: &str = "(payload->'trigger'->>'webhook_id')::bigint = $1";
+
+// ---------- webhooks (plan 09 §2.3) ----------
+
+pub const SECRET_GET: &str = "SELECT secret FROM webhook_secrets WHERE webhook_id = $1";
+pub const SECRET_SET: &str = "INSERT INTO webhook_secrets (webhook_id, secret, set_at) VALUES ($1, $2, $3) \
+     ON CONFLICT (webhook_id) DO UPDATE SET secret = EXCLUDED.secret, set_at = EXCLUDED.set_at";
+pub const SECRET_DELETE: &str = "DELETE FROM webhook_secrets WHERE webhook_id = $1";
+pub const DELIVERY_NEXT_ID: &str = "SELECT nextval('webhook_delivery_seq')";
+pub const DELIVERY_INSERT: &str = "INSERT INTO webhook_deliveries \
+     (id, webhook_id, received_at, headers, body, outcome, job_id, entry_id) \
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)";
+/// One page of a webhook's deliveries, newest first, without bodies: `$2` is the exclusive id
+/// cursor (or NULL), `$3` the limit.
+pub const DELIVERY_LIST: &str = "SELECT id, webhook_id, received_at, headers, NULL::bytea AS body, \
+     outcome, job_id, entry_id FROM webhook_deliveries \
+     WHERE webhook_id = $1 AND ($2::bigint IS NULL OR id < $2) ORDER BY id DESC LIMIT $3";
+pub const DELIVERY_GET: &str = "SELECT id, webhook_id, received_at, headers, body, outcome, job_id, \
+     entry_id FROM webhook_deliveries WHERE webhook_id = $1 AND id = $2";
+/// One prune batch: deletes up to 10000 deliveries older than `$1` seconds and returns how many.
+pub const DELIVERY_PRUNE: &str = "WITH d AS (DELETE FROM webhook_deliveries WHERE id IN \
+     (SELECT id FROM webhook_deliveries WHERE received_at < now() - make_interval(secs => $1::double precision) \
+     ORDER BY id LIMIT 10000) RETURNING 1) SELECT count(*) FROM d";

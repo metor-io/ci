@@ -1,7 +1,9 @@
 //! Paged, filtered reads (plan 03 §6).
 
-use metor_ci_types::api::{JobFilter, ListResponse, Order, PageParams, QueueFilter, RunnerFilter};
-use metor_ci_types::{Job, Object, ObjectType, Queue, Runner, Spec};
+use metor_ci_types::api::{
+    JobFilter, ListResponse, Order, PageParams, QueueFilter, RunnerFilter, WebhookFilter,
+};
+use metor_ci_types::{Job, Object, ObjectType, Queue, Runner, Spec, Webhook};
 use sea_orm::sea_query::{Condition, Expr};
 use sea_orm::{
     ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, QuerySelect, Select,
@@ -41,6 +43,16 @@ pub async fn queues(
     as_of: i64,
 ) -> Result<ListResponse<Object<Queue>>> {
     run(db, queue_query(f), page, as_of).await
+}
+
+/// `GET /webhooks`: one page of webhooks matching `f`.
+pub async fn webhooks(
+    db: &DatabaseConnection,
+    f: &WebhookFilter,
+    page: &PageParams,
+    as_of: i64,
+) -> Result<ListResponse<Object<Webhook>>> {
+    run(db, webhook_query(f), page, as_of).await
 }
 
 /// The ids of every object `q` selects, unpaged.
@@ -86,6 +98,18 @@ pub fn job_query(f: &JobFilter) -> Select<objects::Entity> {
     }
     if let Some(queue) = f.queue {
         q = q.filter(Expr::cust_with_values(sql::FILTER_QUEUE, [queue.0]));
+    }
+    if let Some(hook) = f.webhook {
+        q = q.filter(Expr::cust_with_values(sql::FILTER_WEBHOOK, [hook.0]));
+    }
+    q
+}
+
+/// The webhooks matching `f`.
+pub fn webhook_query(f: &WebhookFilter) -> Select<objects::Entity> {
+    let mut q = base(ObjectType::Webhook);
+    if let Some(n) = &f.name {
+        q = q.filter(objects::Column::Name.eq(n.as_str()));
     }
     q
 }
