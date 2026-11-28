@@ -58,5 +58,5 @@ depends_on = ["checkout"]
 env_vars = { CARGO_TERM_COLOR = "always" }
 cmds = [
   "cd src && CARGO_TARGET_DIR=\"$METOR_CI_WORKDIR/../../cache/target\" nix develop -c just web",
-  "ls -lh src/dist",
+  "ls -lh dist",
 ]
