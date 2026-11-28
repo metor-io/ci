@@ -46,6 +46,10 @@ just web            # GUI bundle into dist/ (wasm-release profile, wasm-bindgen,
 just build-web      # just web, then cargo build -p metor-ci --features web
 ```
 
+`nix build .#metor-ci` builds the binary with the GUI embedded (`.#metor-ci-web` is the bundle
+alone), and `.#server-image` / `.#runner-image` are OCI images (`nix/images.nix`).
+`example/k8s/` deploys Postgres, the server and runners to Kubernetes with kustomize.
+
 `example/` has a full single-machine setup (config, keys, sample jobs) and a README that walks
 through it, including the GUI. `example/jobs/build-ci.toml` clones this repo and builds and tests
 it as a metor-ci job.
@@ -113,8 +117,8 @@ it as a metor-ci job.
 - **ANSI colors in logs:** the viewer renders them, but tools turn color off when their output
   isn't a terminal. Jobs set `CARGO_TERM_COLOR=always` themselves today. Whether the runner
   should force color by default, or run tasks in a PTY, is undecided.
-- **Nix:** the flake has a dev shell only. The `metor-ci` and `metor-ci-web` packages aren't
-  done, and the git dependency on metor-gpui needs an output hash for that.
+- **Nix:** the flake builds `metor-ci`, `metor-ci-web` and the two images with crane. The
+  `checks` (clippy, non-DB tests) haven't been run since the source filter changed.
 - **Known test issues:**
   - `just check` currently fails on existing `clippy::result_large_err` warnings in
     `metor-ci-types` and `metor-ci-server`.

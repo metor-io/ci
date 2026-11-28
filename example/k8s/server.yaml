@@ -1,0 +1,90 @@
+# The API server. It serves the API, watch streams and the web GUI on one port, and migrates
+# the database on startup, so only one replica runs at a time.
+apiVersion: v1
+kind: Service
+metadata:
+  name: metor-ci-server
+spec:
+  selector:
+    app.kubernetes.io/name: metor-ci-server
+  ports:
+    - name: http
+      port: 8420
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: metor-ci-server
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: metor-ci-server
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: metor-ci-server
+    spec:
+      containers:
+        - name: server
+          image: metor-ci-server
+          imagePullPolicy: Never
+          args: ["serve"]
+          env:
+            - name: METOR_CI_CONFIG
+              value: /etc/metor-ci/config.toml
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: metor-ci-postgres
+                  key: POSTGRES_PASSWORD
+            - name: METOR_CI_DATABASE_URL
+              value: postgres://metor:$(POSTGRES_PASSWORD)@metor-ci-postgres:5432/metor_ci
+            - name: RUST_LOG
+              value: info
+          ports:
+            - name: http
+              containerPort: 8420
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+          volumeMounts:
+            - name: config
+              mountPath: /etc/metor-ci/config.toml
+              subPath: config.toml
+            - name: root-key
+              mountPath: /etc/metor-ci/keys
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: metor-ci-config
+        - name: root-key
+          secret:
+            secretName: metor-ci-root-key
+---
+# The GUI and API on port 80 of every node, through k3s's Traefik.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: metor-ci-server
+spec:
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: metor-ci-server
+                port:
+                  name: http

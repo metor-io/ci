@@ -1,5 +1,7 @@
 # metor-ci example
 
+For Postgres, the server and runners in Kubernetes pods instead, see [`k8s/`](k8s/README.md).
+
 A single-machine setup: one API server, one local runner, and the CLI, all configured by
 [`config.toml`](config.toml). Run every command from the **repository root**, because the
 config's paths (`example/keys/…`, `example/work`) are relative.

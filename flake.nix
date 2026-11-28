@@ -23,9 +23,23 @@
         inherit system;
         overlays = [rust-overlay.overlays.default];
       };
+      inherit (pkgs) lib;
       rustToolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
       craneLib = (crane.mkLib pkgs).overrideToolchain rustToolchain;
-      src = craneLib.cleanCargoSource ./.;
+      # Everything cargo reads: sources plus include_str! files, fixtures, snapshots, the GUI's
+      # index.html and codes.lock. Docs, plans and the example stay out so editing them doesn't
+      # rebuild anything.
+      src = lib.fileset.toSource {
+        root = ./.;
+        fileset = lib.fileset.unions [
+          ./Cargo.toml
+          ./Cargo.lock
+          ./rust-toolchain.toml
+          ./.config
+          ./justfile
+          ./crates
+        ];
+      };
       commonArgs = {
         inherit src;
         strictDeps = true;
@@ -44,7 +58,53 @@
           hash = "sha256-j81sUf1m5yXU4FJfGj7GV+hdqVCV8mRmNb0QIsMCjqw=";
         };
       };
+
+      # The web GUI bundle (`just web`): the same recipe, with the wasm build cached by crane.
+      webArgs =
+        commonArgs
+        // {
+          pname = "metor-ci-web";
+          cargoExtraArgs = "-p metor-ci-web";
+          CARGO_BUILD_TARGET = "wasm32-unknown-unknown";
+          CARGO_PROFILE = "wasm-release";
+          doCheck = false;
+        };
+      metor-ci-web = craneLib.buildPackage (webArgs
+        // {
+          cargoArtifacts = craneLib.buildDepsOnly webArgs;
+          nativeBuildInputs = with pkgs; [just wasm-bindgen-cli binaryen brotli];
+          # The sandbox has no /usr/bin/env for the recipe's shebang.
+          buildPhaseCargoCommand = ''
+            substituteInPlace justfile --replace-fail '#!/usr/bin/env bash' '#!${pkgs.bash}/bin/bash'
+            just web
+          '';
+          installPhaseCommand = "cp -r dist $out";
+          doNotPostBuildInstallCargoBinaries = true;
+        });
+
+      # The single binary with the GUI embedded.
+      binArgs =
+        commonArgs
+        // {
+          pname = "metor-ci";
+          cargoExtraArgs = "-p metor-ci --features web";
+          doCheck = false;
+        };
+      metor-ci = craneLib.buildPackage (binArgs
+        // {
+          cargoArtifacts = craneLib.buildDepsOnly binArgs;
+          METOR_CI_WEB_DIST = metor-ci-web;
+        });
+
+      images = import ./nix/images.nix {inherit pkgs metor-ci;};
     in {
+      packages = {
+        inherit metor-ci metor-ci-web;
+        default = metor-ci;
+        server-image = images.server;
+        runner-image = images.runner;
+      };
+
       checks = {
         clippy = craneLib.cargoClippy (commonArgs
           // {

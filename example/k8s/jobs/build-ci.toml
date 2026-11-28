@@ -1,0 +1,68 @@
+# example/jobs/build-ci.toml for the Kubernetes runners: clones metor-ci over HTTPS and builds
+# the workspace, clippy, the web GUI bundle and the test suite with `nix develop`, inside a
+# runner pod. The test task starts its own throwaway Postgres in the checkout.
+#
+# To clone a private fork, put a GitHub token with read access in secrets/runner.env as
+# GH_TOKEN=... (see README.md). Tasks inherit it from the runner.
+#   metor-ci job create -f example/k8s/jobs/build-ci.toml --follow
+#
+# The cargo target dir lives on the runner's work volume (/work/cache/target), so reruns on the
+# same pod build incrementally. A new pod downloads the Nix dev shell again.
+name = "build-ci"
+runner_selector = { kind = "contains", key = "tags", value = "k8s" }
+
+[[tasks]]
+id = "checkout"
+name = "clone metor-io/ci"
+env_vars = { REPO = "https://github.com/metor-io/ci.git", REF = "main" }
+cmds = [
+  "rm -rf src",
+  "auth=()",
+  "if [ -n \"${GH_TOKEN:-}\" ]; then auth=(-c \"url.https://x-access-token:$GH_TOKEN@github.com/.insteadOf=https://github.com/\"); fi",
+  "git \"${auth[@]}\" clone --depth 1 --branch \"$REF\" \"$REPO\" src",
+  "git -C src log -1 --format='%h %s'",
+]
+
+[[tasks]]
+id = "build"
+name = "cargo build"
+depends_on = ["checkout"]
+env_vars = { CARGO_TERM_COLOR = "always" }
+cmds = [
+  "cd src && CARGO_TARGET_DIR=/work/cache/target nix develop -c cargo build --workspace --all-targets --locked",
+]
+
+[[tasks]]
+id = "clippy"
+name = "cargo clippy"
+depends_on = ["build"]
+env_vars = { CARGO_TERM_COLOR = "always" }
+cmds = [
+  "cd src && CARGO_TARGET_DIR=/work/cache/target nix develop -c cargo clippy --workspace --all-targets --locked",
+]
+
+[[tasks]]
+id = "web"
+name = "web GUI bundle"
+depends_on = ["checkout"]
+env_vars = { CARGO_TERM_COLOR = "always" }
+cmds = [
+  "cd src && CARGO_TARGET_DIR=/work/cache/target nix develop -c just web",
+  "ls -lh dist",
+]
+
+# Last, as in example/jobs/build-ci.toml: the e2e tests wait on real time. The suite runs
+# without the task's METOR_CI_* variables.
+[[tasks]]
+id = "test"
+name = "cargo nextest"
+depends_on = ["clippy", "web"]
+env_vars = { CARGO_TERM_COLOR = "always" }
+cmds = [
+  "cd src",
+  "export CARGO_TARGET_DIR=/work/cache/target",
+  "unset $(compgen -e | grep '^METOR_CI_')",
+  "nix develop -c just db-up",
+  "trap 'nix develop -c just db-down' EXIT",
+  "nix develop -c cargo nextest run --workspace --locked --no-fail-fast",
+]
