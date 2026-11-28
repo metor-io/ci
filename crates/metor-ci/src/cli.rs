@@ -76,7 +76,10 @@ mod tests {
         let cli = parse("--api-url http://x:1 job list").unwrap();
         assert!(cli.global.api_url.is_some());
         assert!(!cli.global.api_url_from_env);
-        assert!(!parse("job list").unwrap().global.api_url_from_env);
+        // A metor-ci task has `METOR_CI_API_URL` set, which this case would read.
+        if std::env::var_os("METOR_CI_API_URL").is_none() {
+            assert!(!parse("job list").unwrap().global.api_url_from_env);
+        }
     }
 
     fn job(args: &str) -> JobCmd {

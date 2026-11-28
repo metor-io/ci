@@ -42,13 +42,19 @@ cmds = [
   "cd src && CARGO_TARGET_DIR=\"$METOR_CI_WORKDIR/../../cache/target\" nix develop -c cargo clippy --workspace --all-targets --locked",
 ]
 
+# Last, on an otherwise idle runner: the runner e2e tests wait on real time and can time out
+# while clippy and the release wasm build load the machine. The suite runs without the task's
+# METOR_CI_* variables, so it never sees this job's token or the live server's URL.
 [[tasks]]
 id = "test"
 name = "cargo nextest"
-depends_on = ["build"]
+depends_on = ["clippy", "web"]
 env_vars = { CARGO_TERM_COLOR = "always" }
 cmds = [
-  "cd src && CARGO_TARGET_DIR=\"$METOR_CI_WORKDIR/../../cache/target\" nix develop -c cargo nextest run --workspace --locked",
+  "cd src",
+  "export CARGO_TARGET_DIR=\"$METOR_CI_WORKDIR/../../cache/target\"",
+  "unset $(compgen -e | grep '^METOR_CI_')",
+  "nix develop -c cargo nextest run --workspace --locked --no-fail-fast",
 ]
 
 [[tasks]]
