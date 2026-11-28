@@ -33,8 +33,8 @@ pub fn outcome(task: &Task) -> Option<String> {
 /// An expanded log in its bordered frame, below its task's row.
 fn log_frame(log: Entity<LogView>, cx: &App) -> impl IntoElement {
     div()
+        .flex_none()
         .h(px(LOG_HEIGHT))
-        .mb(px(8.0))
         .rounded(px(CONTROL_RADIUS))
         .overflow_hidden()
         .border_1()
@@ -71,6 +71,7 @@ impl JobPage {
             let duration = task_duration(task, now).map(format_duration);
             let row = div()
                 .id(("task", ix))
+                .flex_none()
                 .flex()
                 .flex_row()
                 .items_center()
