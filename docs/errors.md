@@ -69,6 +69,8 @@
 | MCI-2011 | `delegation_invalid` | 401 | the session certificate is invalid, expired or for another key; run `metor-ci auth delegate` again |
 | MCI-2012 | `grant_exceeds_delegation` | 401 | the session grants more than the server's certificate allows; raise --max-role on `auth delegate` or narrow the binding |
 | MCI-2013 | `session_revoked` | 401 | your session was signed out or revoked; sign in again |
+| MCI-2014 | `login_failed` | 401 | sign-in didn't complete; start again from the sign-in page |
+| MCI-2015 | `login_no_access` | 403 | you signed in, but no role binding grants you anything; ask an admin to add one |
 
 ## API and server (3000–3089)
 
@@ -92,8 +94,10 @@
 | MCI-3016 | `queue_busy` | 409 | remove the queue's entries and let its active jobs finish first |
 | MCI-3017 | `webhook_render_failed` | 422 | the delivery lacks a field the template uses; guard it with `when`, `default` or `is defined` |
 | MCI-3018 | `provider_in_use` | 409 | role bindings still reference this provider; delete them first |
+| MCI-3019 | `provider_secret_missing` | 409 | the provider has no client secret; set one with `metor-ci identity-provider secret set` |
 | MCI-3020 | `migration_failed` | – | check database connectivity and migration state |
 | MCI-3021 | `bind_failed` | – | the listen address is in use or not permitted |
+| MCI-3022 | `provider_unreachable` | 502 | the identity provider didn't answer as expected; check its URLs and try again |
 
 ## Internal and database (3090–3099)
 

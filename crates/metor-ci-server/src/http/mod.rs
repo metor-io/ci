@@ -6,6 +6,7 @@ mod hooks;
 mod info;
 mod logs;
 mod objects;
+mod signin;
 mod watch;
 mod web;
 
@@ -133,6 +134,8 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(info::healthz))
         .route("/hooks/{name}", post(hooks::deliver))
+        .route("/auth/{provider}/login", get(signin::login))
+        .route("/auth/{provider}/callback", get(signin::callback))
         .nest(PREFIX, api)
         .fallback(web::serve)
         .layer(RequestBodyLimitLayer::new(body_limit))

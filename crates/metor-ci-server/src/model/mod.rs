@@ -11,4 +11,5 @@ pub mod list;
 pub mod queue;
 pub mod runner;
 pub mod session;
+pub mod signin;
 pub mod webhook;

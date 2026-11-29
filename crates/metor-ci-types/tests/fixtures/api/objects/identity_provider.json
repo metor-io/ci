@@ -7,6 +7,8 @@
   "derived": { "secret_set": true },
   "kind": "entra",
   "tenant": "9188040d-6c67-4c5b-b112-36a304b66dad",
+  "authority": null,
+  "graph_url": null,
   "display_name": "Corp Entra",
   "client_id": "6731de76-14a6-49ae-97bc-6eba6914391e",
   "enabled": true,

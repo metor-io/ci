@@ -182,3 +182,17 @@ pub const ATTEMPT_PRUNE: &str = "WITH d AS (DELETE FROM login_attempts WHERE id 
 pub const ATTEMPT_LIST: &str = "SELECT id, provider_id, at, outcome, subject, name, email, groups, \
      session_id FROM login_attempts \
      WHERE provider_id = $1 AND ($2::bigint IS NULL OR id < $2) ORDER BY id DESC LIMIT $3";
+/// Starts a sign-in attempt; returns its id.
+pub const ATTEMPT_BEGIN: &str = "INSERT INTO login_attempts \
+     (provider_id, state, nonce, pkce_verifier, return_to, outcome) \
+     VALUES ($1, $2, $3, $4, $5, '{\"kind\":\"pending\"}') RETURNING id";
+/// Takes the pending attempt with state `$1` for provider `$2`, if it is under ten minutes old,
+/// and clears its secrets so the state can't be replayed. Returns what the callback needs.
+pub const ATTEMPT_TAKE: &str = "WITH a AS (SELECT id, nonce, pkce_verifier, return_to FROM login_attempts \
+     WHERE state = $1 AND provider_id = $2 AND outcome->>'kind' = 'pending' \
+     AND at > now() - interval '10 minutes' FOR UPDATE) \
+     UPDATE login_attempts l SET state = NULL, nonce = NULL, pkce_verifier = NULL FROM a \
+     WHERE l.id = a.id RETURNING a.id, a.nonce, a.pkce_verifier, a.return_to";
+/// Records how attempt `$1` ended.
+pub const ATTEMPT_FINISH: &str = "UPDATE login_attempts SET outcome = $2, subject = $3, name = $4, \
+     email = $5, groups = $6, session_id = $7 WHERE id = $1";
