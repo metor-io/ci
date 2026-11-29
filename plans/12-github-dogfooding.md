@@ -370,3 +370,16 @@ being reaped, but nothing bounded the work. Now:
   pending. After the snapshot it now reposts every job updated in the last day, oldest first.
   The sweep runs once the watch is subscribed, so a job finishing in between arrives as an
   event.
+
+### Sign-in on ci.metor.io
+
+With plan 10 merged in, adding a GitHub identity provider showed no button: the server had no
+session key, so `/auth/providers` answered `sign_in: false` and the login page hid the
+providers. The overlay now configures sign-in:
+
+- `setup.sh` generates the session key and delegates it with **`--max-role admin`** (the
+  user's choice), so role bindings decide who is admin.
+- The server gets its own ConfigMap from `github/server.toml`: the base `[server]` block plus
+  `public_url = "https://ci.metor.io"` and the session paths. The server reads only `[server]`,
+  and runners keep the base config, so sign-in changes don't restart runners. The shared
+  `[server]` settings are duplicated and must stay in step with the base.

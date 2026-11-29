@@ -4,8 +4,8 @@ An overlay on [`example/k8s/base`](../README.md) that runs this repository's CI 
 (plan 12):
 
 - A **Cloudflare Tunnel** (`cloudflared`) serves the server at `https://ci.metor.io`: the GUI,
-  the API it calls, and `/hooks/`. Every API call needs a metor-ci token, so the GUI asks for
-  one at login.
+  the API it calls, and `/hooks/`. Every API call needs a metor-ci token: people sign in
+  through an identity provider (plan 10) or paste a token.
 - The **`github` webhook** ([`webhook.toml`](webhook.toml)) turns each push to a branch of
   `metor-io/ci` into a job. That job creates [`.ci/main.toml`](../../../.ci/main.toml) from
   the pushed commit, which runs `.ci/pipeline.py`, which creates the build jobs.
@@ -52,13 +52,24 @@ kubectl -n metor-ci rollout restart deploy/metor-ci-server sts/metor-ci-runner
 ```
 
 `setup.sh` writes `example/k8s/github/secrets/` (git-ignored): the tunnel credentials, the
-tunnel id, and the reporter's tokens (a metor-ci `user` token it mints, and `GITHUB_TOKEN`).
+tunnel id, the reporter's tokens (a metor-ci `user` token it mints, and `GITHUB_TOKEN`), and the
+server's session key with a certificate from the root key, capped at `admin`, for sign-in. The
+server gets its own config, [`server.toml`](server.toml): the base `[server]` block plus
+`public_url = "https://ci.metor.io"` and the session key paths.
 Run it again with a new `GITHUB_TOKEN` to replace the token, then re-apply.
 
 Check the tunnel: `curl -i https://ci.metor.io/healthz` answers 200, and
 <https://ci.metor.io/> shows the GUI's login. Sign in with a `user` token rather than the
 admin token in browsers, and give it an expiry:
 `metor-ci auth mint --role user --ttl 30days --private-key example/k8s/base/secrets/root.key`.
+
+## Sign-in
+
+Add identity providers and role bindings as admin, in the GUI's Access section or with
+`metor-ci identity-provider` and `metor-ci role-binding`. For a GitHub OAuth app, the callback
+URL is `https://ci.metor.io/auth/github/callback` (`{public_url}/auth/{provider}/callback`).
+The login page shows a provider's button once the server has sign-in configured and the
+provider is enabled.
 
 ## 4. The webhook
 

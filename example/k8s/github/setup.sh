@@ -4,6 +4,8 @@
 #   cloudflared.json   the tunnel's credentials, copied from $CLOUDFLARED_CREDENTIALS
 #   tunnel.env         TUNNEL_ID, read from the credentials
 #   reporter.env       METOR_CI_TOKEN (minted here, role user) and GITHUB_TOKEN
+#   session.key        the server's session key, for sign-in through identity providers
+#   session.cert       its certificate from the root key, capped at the admin role
 #
 # Run ../setup.sh first: minting needs its root key. Existing files are kept, so re-running it
 # only fills in what's missing. Set GITHUB_TOKEN to store or replace the reporter's token:
@@ -41,6 +43,12 @@ metor_token=$(sed -n 's/^METOR_CI_TOKEN=//p' "$dir/reporter.env")
 github_token=${GITHUB_TOKEN:-$(sed -n 's/^GITHUB_TOKEN=//p' "$dir/reporter.env")}
 printf 'METOR_CI_TOKEN=%s\nGITHUB_TOKEN=%s\n' "$metor_token" "$github_token" > "$dir/reporter.env"
 [ -n "$github_token" ] || echo "no GITHUB_TOKEN yet: the reporter will only log statuses" >&2
+
+if [ ! -f "$dir/session.key" ]; then
+    "${mci[@]}" auth keygen --session --out-dir "$dir"
+    "${mci[@]}" auth delegate --session-pub "$dir/session.pub" --max-role admin \
+        --private-key "$root_key" > "$dir/session.cert"
+fi
 
 chmod 600 "$dir"/*
 echo "wrote $dir"
