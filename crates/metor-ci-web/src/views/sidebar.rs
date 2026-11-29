@@ -64,6 +64,7 @@ pub fn sidebar(active: Section, compact: bool, cx: &App) -> impl IntoElement {
                 })
                 .child(toggle),
         )
+        .child(page("Home", Icon::Dashboard, Section::Home, Route::Home))
         .child(page("Jobs", Icon::Job, Section::Jobs, Route::jobs()))
         .child(page("Specs", Icon::Play, Section::Specs, Route::Specs))
         .child(page(

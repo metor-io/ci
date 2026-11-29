@@ -13,7 +13,7 @@ use metor_gpui::StateTone;
 use crate::views::common::tone_pill;
 
 /// The verify mode as a short label.
-fn verify_label(v: &Verify) -> String {
+pub(super) fn verify_label(v: &Verify) -> String {
     match v {
         Verify::None => "none".into(),
         Verify::Token { header } => format!("token · {header}"),

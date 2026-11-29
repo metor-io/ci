@@ -87,6 +87,25 @@ fn button_frame(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
 /// A choice between a few named options, drawn as the panel's sliding switch.
 ///
 /// `pick` is called with the option clicked; the caller stores it and redraws with it chosen.
+/// The List/Table switch of a list page (D146), saved per page.
+pub fn view_selector(page: &'static str, cx: &App) -> Stateful<Div> {
+    let chosen = crate::settings::settings(cx).view(page);
+    selector(
+        (page, 0usize),
+        &[
+            ("List", crate::settings::ListView::List),
+            ("Table", crate::settings::ListView::Table),
+        ],
+        chosen,
+        move |view, cx| {
+            crate::settings::Settings::update(cx, |s| {
+                s.views.insert(page.to_string(), view);
+            })
+        },
+        cx,
+    )
+}
+
 pub fn selector<T: Copy + PartialEq + 'static>(
     id: impl Into<ElementId>,
     options: &'static [(&'static str, T)],

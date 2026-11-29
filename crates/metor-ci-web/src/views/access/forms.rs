@@ -11,8 +11,8 @@ use gpui::{
 use metor_ci_types::api::{CreateIdentityProvider, CreateRoleBinding, Ref};
 use metor_ci_types::validate::{validate_identity_provider_create, validate_role_binding_create};
 use metor_ci_types::{
-    Grant, GrantRole, IdentityProvider, IdentityProviderId, Object, Operation, ProviderKind, ResourceKind, Right,
-    RoleBinding, Subject,
+    Grant, GrantRole, IdentityProvider, IdentityProviderId, Object, Operation, ProviderKind,
+    ResourceKind, Right, RoleBinding, Subject,
 };
 use metor_gpui::{DialogButton, Modal, StateTone, theme};
 
@@ -166,8 +166,7 @@ impl BindingForm {
         let (kind, value) = match s {
             Subject::Group { id } => (SubjectKind::Group, id),
             Subject::User {
-                login: Some(login),
-                ..
+                login: Some(login), ..
             } => (SubjectKind::User, login),
             Subject::User { id, .. } => (SubjectKind::User, id),
             Subject::Email { email } => (SubjectKind::Email, email),
@@ -209,10 +208,11 @@ impl BindingForm {
         if let Some(Object {
             spec:
                 RoleBinding {
-                    subject: Subject::User {
-                        id,
-                        login: Some(login),
-                    },
+                    subject:
+                        Subject::User {
+                            id,
+                            login: Some(login),
+                        },
                     ..
                 },
             ..
@@ -460,12 +460,15 @@ impl Render for BindingForm {
                 cx,
             ))
             .child(self.subject.clone())
-            .when(self.subject_kind == SubjectKind::User && self.github(), |c| {
-                c.child(div().text_color(muted(cx)).child(
-                    "A GitHub login or numeric user id. The binding keeps the id, so a renamed \
+            .when(
+                self.subject_kind == SubjectKind::User && self.github(),
+                |c| {
+                    c.child(div().text_color(muted(cx)).child(
+                        "A GitHub login or numeric user id. The binding keeps the id, so a renamed \
                      login can't be taken over.",
-                ))
-            })
+                    ))
+                },
+            )
             .child(heading("Only when", cx))
             .child(self.when.clone())
             .child(heading("Role", cx))

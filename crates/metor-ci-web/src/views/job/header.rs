@@ -1,9 +1,9 @@
 //! The job page header: state, id and name, runner, times, relatives and actions (D72).
 
 use gpui::{Context, IntoElement, Window, div, prelude::*, px};
+use metor_ci_types::{JobFailure, JobState};
 use metor_gpui::row::PILL_RADIUS;
 use metor_gpui::{Banner, SelectableText, StateTone, theme};
-use metor_ci_types::{JobFailure, JobState};
 
 use crate::actions;
 use crate::route::{JobRoute, JobsFilter, Route};
@@ -140,7 +140,7 @@ impl JobPage {
                     link(
                         "header-spec-run",
                         format!("{label} #{}", run.number),
-                        Route::Spec(target),
+                        Route::SpecRun(target, run.number),
                         cx,
                     ),
                     cx,

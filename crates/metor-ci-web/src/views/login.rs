@@ -6,8 +6,8 @@
 //! once, so the token never stays in the address bar or the history.
 
 use gpui::{
-    App, Context, Div, Entity, Focusable, IntoElement, Render, SharedString, Stateful, Subscription,
-    Window, div, prelude::*, px,
+    App, Context, Div, Entity, Focusable, IntoElement, Render, SharedString, Stateful,
+    Subscription, Window, div, prelude::*, px,
 };
 use metor_ci_client::Client;
 use metor_ci_types::api::ProviderButton;
@@ -300,12 +300,12 @@ impl LoginPage {
             .child(heading("Sign in with", cx))
             .child(buttons)
             .child(
-                link("login-advanced", "Use a token or another server", cx).on_click(
-                    cx.listener(|this, _, window, cx| {
+                link("login-advanced", "Use a token or another server", cx).on_click(cx.listener(
+                    |this, _, window, cx| {
                         this.set_advanced(true, cx);
                         window.focus(&this.token.focus_handle(cx), cx);
-                    }),
-                ),
+                    },
+                )),
             )
     }
 

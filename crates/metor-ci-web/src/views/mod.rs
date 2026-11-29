@@ -2,7 +2,9 @@
 
 pub mod access;
 pub mod common;
+pub mod home;
 pub mod input;
+pub mod items;
 pub mod job;
 pub mod jobs;
 pub mod login;

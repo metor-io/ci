@@ -10,8 +10,11 @@ use metor_ci_types::spec::JobSpec;
 use metor_gpui::{Column, ColumnSort, Table, TableDelegate, theme};
 
 use crate::route::Route;
+use crate::settings::{ListView, settings};
 use crate::store::{Scope, Status, Store, Stores};
+use crate::views::common::view_selector;
 use crate::views::common::{link, message, muted};
+use crate::views::items::{Item, Items};
 
 /// The [`TableDelegate`] of the specs table.
 pub struct SpecRows {
@@ -93,7 +96,11 @@ impl TableDelegate for SpecRows {
             }
             _ => cell
                 .text_color(muted(cx))
-                .child(div().truncate().child(s.spec.description.clone().unwrap_or_default()))
+                .child(
+                    div()
+                        .truncate()
+                        .child(s.spec.description.clone().unwrap_or_default()),
+                )
                 .into_any_element(),
         }
     }
@@ -110,6 +117,7 @@ impl TableDelegate for SpecRows {
 pub struct SpecsPage {
     specs: Entity<Store<JobSpec>>,
     table: Entity<Table<SpecRows>>,
+    list: Entity<metor_gpui::List<Items>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -124,7 +132,9 @@ impl SpecsPage {
             })
         });
         let subscriptions = vec![cx.observe(&specs, |this, _, cx| this.sync(cx))];
+        let list = cx.new(|cx| metor_gpui::List::new(Items::new("No specs yet."), cx));
         let mut page = Self {
+            list,
             specs,
             table,
             _subscriptions: subscriptions,
@@ -150,6 +160,34 @@ impl SpecsPage {
             table.delegate_mut().set_rows(rows);
             cx.notify();
         });
+        let items: Vec<Item> = self
+            .specs
+            .read(cx)
+            .items
+            .iter()
+            .map(|s| Item {
+                key: s.name.clone().into(),
+                route: Route::Spec(s.name.clone()),
+                lines: Vec::new(),
+                row: metor_gpui::ListRow {
+                    badge: Some(format!("rev {}", s.spec.revision).into()),
+                    subtitle: s.spec.description.clone().map(Into::into),
+                    meta: (!s.spec.inputs.is_empty())
+                        .then(|| {
+                            let names: Vec<&str> =
+                                s.spec.inputs.iter().map(|i| i.name.as_str()).collect();
+                            format!("inputs: {}", names.join(", ")).into()
+                        })
+                        .into_iter()
+                        .collect(),
+                    ..metor_gpui::ListRow::new(s.name.clone())
+                },
+            })
+            .collect();
+        self.list.update(cx, |list, cx| {
+            list.delegate_mut().set_items(items);
+            cx.notify();
+        });
         cx.notify();
     }
 }
@@ -159,14 +197,19 @@ impl Render for SpecsPage {
         let theme = theme(cx);
         let store = self.specs.read(cx);
         let body = match &store.status {
-            Status::Failed(e) => message(format!("Couldn't load specs: {e}"), cx).into_any_element(),
+            Status::Failed(e) => {
+                message(format!("Couldn't load specs: {e}"), cx).into_any_element()
+            }
             Status::Loading => message("Loading…", cx).into_any_element(),
             _ if store.items.is_empty() => message(
                 "No specs yet. An admin adds one with `metor-ci spec apply -f NAME.star`.",
                 cx,
             )
             .into_any_element(),
-            _ => self.table.clone().into_any_element(),
+            _ if settings(cx).view("specs") == ListView::Table => {
+                self.table.clone().into_any_element()
+            }
+            _ => self.list.clone().into_any_element(),
         };
         div()
             .size_full()
@@ -182,7 +225,9 @@ impl Render for SpecsPage {
                     .border_color(theme.border_primary)
                     .text_size(px(15.0))
                     .text_color(theme.text_primary)
-                    .child("Specs"),
+                    .gap(px(6.0))
+                    .child(div().flex_1().child("Specs"))
+                    .child(view_selector("specs", cx)),
             )
             .child(div().flex_1().min_h_0().child(body))
     }

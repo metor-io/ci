@@ -134,14 +134,21 @@ mod tests {
         // 1 is the root, 2 its child; 9 is upstream context.
         let mut f = Family {
             root: JobId(1),
-            jobs: [job(1, None, &[9], 1), job(2, Some(1), &[], 1), job(9, None, &[], 1)]
-                .into_iter()
-                .map(|j| (j.id, j))
-                .collect(),
+            jobs: [
+                job(1, None, &[9], 1),
+                job(2, Some(1), &[], 1),
+                job(9, None, &[], 1),
+            ]
+            .into_iter()
+            .map(|j| (j.id, j))
+            .collect(),
             down: [JobId(1), JobId(2)].into_iter().collect(),
             truncated: false,
         };
-        assert!(!f.merge([job(2, Some(1), &[], 1)]), "an old version changes nothing");
+        assert!(
+            !f.merge([job(2, Some(1), &[], 1)]),
+            "an old version changes nothing"
+        );
         assert!(!f.merge([job(2, Some(1), &[], 3)]));
         assert_eq!(f.jobs[&JobId(2)].version, 3);
         // A new dependent of upstream context isn't family.

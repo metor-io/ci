@@ -12,6 +12,8 @@ use url::form_urlencoded;
 /// One page of the app.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Route {
+    /// `/`: what is running and waiting now, then what finished (D147).
+    Home,
     /// `/jobs`, with its filters in the query.
     Jobs(JobsFilter),
     /// `/jobs/{id}` and its tabs.
@@ -28,6 +30,8 @@ pub enum Route {
     Specs,
     /// `/specs/{name}`.
     Spec(String),
+    /// `/specs/{name}/runs/{n}` (D148).
+    SpecRun(String, u64),
     /// `/webhooks`.
     Webhooks,
     /// `/webhooks/{name}`.
@@ -174,6 +178,8 @@ impl Route {
     /// The browser tab title for this page.
     pub fn title(&self) -> String {
         let page = match self {
+            Self::Home => "Home".to_string(),
+            Self::SpecRun(name, n) => format!("{name} #{n}"),
             Self::Jobs(_) => "Jobs".to_string(),
             Self::Job(job) => match &job.task {
                 Some(task) => format!("#{} {}", job.id, task.as_str()),
@@ -199,10 +205,11 @@ impl Route {
     /// The sidebar section the page belongs to.
     pub fn section(&self) -> Section {
         match self {
+            Self::Home => Section::Home,
             Self::Jobs(_) | Self::Job(_) | Self::NotFound(_) => Section::Jobs,
             Self::Runners | Self::Runner(_) => Section::Runners,
             Self::Queues | Self::Queue(_) => Section::Queues,
-            Self::Specs | Self::Spec(_) => Section::Specs,
+            Self::Specs | Self::Spec(_) | Self::SpecRun(..) => Section::Specs,
             Self::Webhooks | Self::Webhook(_) => Section::Webhooks,
             Self::Access(_) | Self::Provider(_) => Section::Access,
             Self::Settings => Section::Settings,
@@ -213,6 +220,7 @@ impl Route {
 /// The entries of the sidebar (D70).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
+    Home,
     Jobs,
     Specs,
     Runners,
@@ -230,6 +238,8 @@ impl From<&str> for Route {
         let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
         let not_found = || Self::NotFound(path.to_string());
         match segments.as_slice() {
+            // Before Home, `/` was the jobs list; its filtered links still lead there.
+            [] if query.is_empty() => Self::Home,
             [] | ["jobs"] => Self::Jobs(JobsFilter::from_query(query)),
             ["jobs", id, rest @ ..] => {
                 let Some(id) = parse_id(id) else {
@@ -261,6 +271,10 @@ impl From<&str> for Route {
             ["runners", name] => Self::Runner((*name).to_string()),
             ["specs"] => Self::Specs,
             ["specs", name] => Self::Spec((*name).to_string()),
+            ["specs", name, "runs", n] => match n.parse() {
+                Ok(n) if n > 0 => Self::SpecRun((*name).to_string(), n),
+                _ => not_found(),
+            },
             ["queues"] => Self::Queues,
             ["queues", name] => Self::Queue((*name).to_string()),
             ["webhooks"] => Self::Webhooks,
@@ -279,6 +293,8 @@ impl fmt::Display for Route {
     /// Renders the location: path, then query and fragment when there are any.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Home => f.write_str("/"),
+            Self::SpecRun(name, n) => write!(f, "/specs/{name}/runs/{n}"),
             Self::Jobs(filter) => {
                 f.write_str("/jobs")?;
                 let query = filter.to_query();
@@ -402,9 +418,21 @@ mod tests {
     }
 
     #[test]
-    fn root_and_trailing_slashes_open_the_jobs_list() {
-        assert_eq!(Route::from("/"), Route::jobs());
-        assert_eq!(Route::from(""), Route::jobs());
+    fn root_opens_home_and_trailing_slashes_are_dropped() {
+        assert_eq!(Route::from("/"), Route::Home);
+        assert_eq!(
+            Route::from("/?state=running").to_string(),
+            "/jobs?state=running"
+        );
+        assert_eq!(
+            Route::from("/specs/release/runs/3"),
+            Route::SpecRun("release".into(), 3)
+        );
+        assert_eq!(
+            Route::SpecRun("release".into(), 3).to_string(),
+            "/specs/release/runs/3"
+        );
+        assert_eq!(Route::from(""), Route::Home);
         assert_eq!(Route::from("/jobs/"), Route::jobs());
         assert_eq!(Route::from("/jobs/42/").to_string(), "/jobs/42");
     }

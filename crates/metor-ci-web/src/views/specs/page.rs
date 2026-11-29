@@ -2,8 +2,8 @@
 //! saved revisions. **Run** opens the dialog built from its inputs.
 
 use gpui::{
-    App, Context, Entity, IntoElement, Render, SharedString, Subscription, Window, div,
-    prelude::*, px,
+    App, Context, Entity, IntoElement, Render, SharedString, Subscription, Window, div, prelude::*,
+    px,
 };
 use metor_ci_types::Object;
 use metor_ci_types::api::{JobSpecFilter, RunPage};
@@ -11,7 +11,7 @@ use metor_ci_types::spec::{JobSpec, RunTrigger, SpecRevision, SpecRun};
 use metor_gpui::{SelectableText, theme};
 
 use super::run_dialog::{RunDialog, RunEvent};
-use crate::route::{JobRoute, Route};
+use crate::route::Route;
 use crate::session::{Session, session};
 use crate::store::{Scope, Status, Store, Stores};
 use crate::views::common::{
@@ -73,11 +73,7 @@ impl SpecPage {
 
     /// The run numbers listed, newest first.
     pub fn run_numbers(&self) -> Vec<u64> {
-        self.runs
-            .iter()
-            .flatten()
-            .map(|r| r.number)
-            .collect()
+        self.runs.iter().flatten().map(|r| r.number).collect()
     }
 
     /// The open Run dialog.
@@ -182,19 +178,17 @@ impl SpecPage {
         runs.iter().fold(card(cx).gap(px(2.0)), |list, r| {
             let trigger = match &r.trigger {
                 RunTrigger::Manual => r.created_by.as_ref().map_or("manual".into(), |p| p.label()),
-                RunTrigger::Webhook { delivery_id, .. } => format!("webhook delivery {delivery_id}"),
+                RunTrigger::Webhook { delivery_id, .. } => {
+                    format!("webhook delivery {delivery_id}")
+                }
                 RunTrigger::Job { job_id } => format!("job #{job_id}"),
             };
-            let title = match r.jobs.first() {
-                Some(first) => link(
-                    ("spec-run", r.number as usize),
-                    format!("#{}", r.number),
-                    Route::Job(JobRoute::new(*first)),
-                    cx,
-                )
-                .into_any_element(),
-                None => div().child(format!("#{}", r.number)).into_any_element(),
-            };
+            let title = link(
+                ("spec-run", r.number as usize),
+                format!("#{}", r.number),
+                Route::SpecRun(self.name.clone(), r.number),
+                cx,
+            );
             let again = r
                 .rerun_of
                 .map(|n| format!("again of #{n}"))
@@ -207,8 +201,18 @@ impl SpecPage {
                     .gap(px(12.0))
                     .h(px(28.0))
                     .child(div().w(px(60.0)).child(title))
-                    .child(div().w(px(110.0)).text_color(muted(cx)).child(time.format(r.created_at, now)))
-                    .child(div().w(px(70.0)).text_color(muted(cx)).child(format!("rev {}", r.revision)))
+                    .child(
+                        div()
+                            .w(px(110.0))
+                            .text_color(muted(cx))
+                            .child(time.format(r.created_at, now)),
+                    )
+                    .child(
+                        div()
+                            .w(px(70.0))
+                            .text_color(muted(cx))
+                            .child(format!("rev {}", r.revision)),
+                    )
                     .child(div().w(px(180.0)).truncate().child(trigger))
                     .child(
                         div()
@@ -218,7 +222,11 @@ impl SpecPage {
                             .text_color(theme.text_secondary)
                             .child(serde_json::to_string(&r.args).unwrap_or_default()),
                     )
-                    .child(div().text_color(muted(cx)).child(format!("{} jobs {again}", r.jobs.len()))),
+                    .child(
+                        div()
+                            .text_color(muted(cx))
+                            .child(format!("{} jobs {again}", r.jobs.len())),
+                    ),
             )
         })
     }
@@ -308,7 +316,11 @@ impl Render for SpecPage {
                             .text_color(theme.text_primary)
                             .child(spec.name.clone()),
                     )
-                    .child(div().text_color(muted(cx)).child(format!("revision {}", spec.spec.revision)))
+                    .child(
+                        div()
+                            .text_color(muted(cx))
+                            .child(format!("revision {}", spec.spec.revision)),
+                    )
                     .child(div().flex_1())
                     .child(
                         primary_button("spec-run", "Run…", cx)
@@ -316,11 +328,11 @@ impl Render for SpecPage {
                     ),
             )
             .children(spec.spec.description.clone().map(|d| div().child(d)))
-            .child(
-                div()
-                    .text_color(muted(cx))
-                    .child(if inputs.is_empty() { "No inputs".into() } else { format!("Inputs: {inputs}") }),
-            )
+            .child(div().text_color(muted(cx)).child(if inputs.is_empty() {
+                "No inputs".into()
+            } else {
+                format!("Inputs: {inputs}")
+            }))
             .child(
                 div()
                     .flex()
@@ -335,7 +347,10 @@ impl Render for SpecPage {
             Tab::Runs => self.runs_tab(cx),
             Tab::Program => card(cx)
                 .child(heading("Program", cx))
-                .child(SelectableText::new("spec-program", spec.spec.program.clone())),
+                .child(SelectableText::new(
+                    "spec-program",
+                    spec.spec.program.clone(),
+                )),
             Tab::Revisions => self.revisions_tab(cx),
         };
         div()

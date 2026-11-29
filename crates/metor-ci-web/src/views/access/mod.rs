@@ -14,8 +14,7 @@ use metor_ci_types::api::{
     Session as SignInSession, SessionFilter,
 };
 use metor_ci_types::{
-    Code, Grant, IdentityProvider, Object, ProviderKind, RoleBinding,
-    SessionId, Subject,
+    Code, Grant, IdentityProvider, Object, ProviderKind, RoleBinding, SessionId, Subject,
 };
 use metor_gpui::{Modal, SelectableText, StateTone, theme};
 

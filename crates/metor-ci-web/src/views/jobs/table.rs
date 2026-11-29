@@ -20,8 +20,8 @@ use crate::route::{JobRoute, Route};
 use crate::session::session;
 use crate::store::Status;
 use crate::views::common::{TimeStyle, format_duration, job_duration, link, muted, pill};
-use crate::views::jobs::JobsPage;
 use crate::views::job::graph::{task_duration, task_order};
+use crate::views::jobs::JobsPage;
 use crate::views::jobs::filters::Suggestion;
 
 /// The jobs the table lists: active and finished root jobs together, newest first.

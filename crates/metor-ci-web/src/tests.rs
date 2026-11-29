@@ -14,7 +14,8 @@ use metor_ci_client::Mutate;
 use metor_ci_server::testing::{TestServer, spawn_test_server};
 use metor_ci_types::api::{CreateJob, CreateTask, LogChunkIn};
 use metor_ci_types::{
-    Job, JobId, JobState, JobStateKind, LogStream, Object, RunnerId, TaskFailure, TaskKey, TaskState,
+    Job, JobId, JobState, JobStateKind, LogStream, Object, RunnerId, TaskFailure, TaskKey,
+    TaskState,
 };
 use sqlx::PgPool;
 use tokio::runtime::Handle;
@@ -272,6 +273,7 @@ fn job_ids(root: &WindowHandle<Root>, cx: &mut TestAppContext) -> Vec<JobId> {
 async fn the_jobs_table_updates_a_cancelled_job_in_place(pool: PgPool) {
     Harness::run(pool, None, |h| {
         let id = h.create_job("first");
+        crate::platform::replace("/jobs");
         let root = h.open();
         let state = |root: &WindowHandle<Root>, cx: &mut TestAppContext| {
             root.update(cx, |root, _, cx| {
@@ -302,6 +304,7 @@ async fn a_waiting_parent_stays_active_until_its_child_finishes(pool: PgPool) {
     Harness::run(pool, None, |h| {
         let parent = h.create_job("parent");
         let child = h.create(spec("child", &[], Some(parent)));
+        crate::platform::replace("/jobs");
         let root = h.open();
         let state = |root: &WindowHandle<Root>, cx: &mut TestAppContext| {
             root.update(cx, |root, _, cx| {
@@ -345,12 +348,15 @@ async fn specs_run_from_a_dialog_built_from_their_inputs(pool: PgPool) {
                       return job('deploy-' + env, [task('go', 'echo ' + shell_quote(ref))])"
                 .into(),
         };
-        h.block(h.client.job_specs().create(&spec)).expect("create spec");
+        h.block(h.client.job_specs().create(&spec))
+            .expect("create spec");
         let root = h.open();
         go(&mut h.cx, "/specs");
         h.wait("the spec listed", |cx| {
             root.update(cx, |root, _, cx| {
-                root.specs_page().map(|p| p.read(cx).names(cx)).unwrap_or_default()
+                root.specs_page()
+                    .map(|p| p.read(cx).names(cx))
+                    .unwrap_or_default()
             })
             .unwrap_or_default()
                 == ["release"]
@@ -359,7 +365,8 @@ async fn specs_run_from_a_dialog_built_from_their_inputs(pool: PgPool) {
         go(&mut h.cx, "/specs/release");
         h.wait("the spec's page", |cx| {
             root.update(cx, |root, _, cx| {
-                root.spec_page().is_some_and(|p| p.read(cx).spec(cx).is_some())
+                root.spec_page()
+                    .is_some_and(|p| p.read(cx).spec(cx).is_some())
             })
             .unwrap_or(false)
         });
@@ -389,8 +396,23 @@ async fn specs_run_from_a_dialog_built_from_their_inputs(pool: PgPool) {
                 d.run(cx);
             })
         });
-        h.wait("the new job's page", |cx| {
-            job_page(&root, cx).is_some_and(|(path, _)| path.starts_with("/jobs/"))
+        // The run opens on its own page (D148), listing its job.
+        h.wait("the run's page", |cx| {
+            root.update(cx, |root, _, cx| {
+                root.run_page().is_some_and(|p| {
+                    let p = p.read(cx);
+                    p.is("release", 1)
+                        && p.list()
+                            .read(cx)
+                            .delegate()
+                            .items()
+                            .iter()
+                            .map(|i| i.row.title.to_string())
+                            .collect::<Vec<_>>()
+                            == ["deploy-prod"]
+                })
+            })
+            .unwrap_or(false)
         });
         let jobs = h
             .block(h.client.jobs().list(
@@ -407,7 +429,9 @@ async fn specs_run_from_a_dialog_built_from_their_inputs(pool: PgPool) {
         go(&mut h.cx, "/specs/release");
         h.wait("the run listed", |cx| {
             root.update(cx, |root, _, cx| {
-                root.spec_page().map(|p| p.read(cx).run_numbers()).unwrap_or_default()
+                root.spec_page()
+                    .map(|p| p.read(cx).run_numbers())
+                    .unwrap_or_default()
             })
             .unwrap_or_default()
                 == [1]
@@ -429,7 +453,7 @@ async fn a_rejected_token_returns_to_login(pool: PgPool) {
         });
         // The route asked for survives the detour through login.
         let route = root.read_with(&h.cx, |root, _| root.route().clone());
-        assert_eq!(route.ok(), Some(crate::route::Route::jobs()));
+        assert_eq!(route.ok(), Some(crate::route::Route::Home));
     })
     .await;
 }
@@ -452,7 +476,15 @@ async fn filters_come_from_the_url_and_children_expand(pool: PgPool) {
         let parent = h.create_job("parent");
         let child = h.create(spec("child", &[], Some(parent)));
         let other = h.create_job("other");
+        crate::platform::replace("/jobs");
         let root = h.open();
+        // This test reads the table's rows, which it only lays out while it shows.
+        h.cx.update(|cx| {
+            crate::settings::Settings::update(cx, |s| {
+                s.views
+                    .insert("jobs".into(), crate::settings::ListView::Table);
+            })
+        });
         // Children never show at the top level.
         h.wait("root jobs", |cx| job_ids(&root, cx) == [other, parent]);
 
@@ -533,14 +565,18 @@ async fn the_graph_tab_shows_the_whole_family_live(pool: PgPool) {
 
         // A new child of a member joins without a refresh.
         let late = h.create(spec("late", &[], Some(child)));
-        h.wait("the new grandchild", |cx| members(&root, cx).contains(&late));
+        h.wait("the new grandchild", |cx| {
+            members(&root, cx).contains(&late)
+        });
 
         // A task in another job's box opens that job's log in the side panel.
         root.update(&mut h.cx, |root, _, cx| {
             let family = root.job_page().unwrap().read(cx).family().unwrap().clone();
             let graph = family.read(cx).graph().unwrap().clone();
             graph.update(cx, |_, cx| {
-                cx.emit(metor_gpui::graph::GraphEvent::NodeClicked(task_id(child, 0)))
+                cx.emit(metor_gpui::graph::GraphEvent::NodeClicked(task_id(
+                    child, 0,
+                )))
             });
         })
         .unwrap();
@@ -659,8 +695,12 @@ async fn the_webhook_pages_show_deliveries(pool: PgPool) {
                       return job('echo', [task('a', 'echo ' + shell_quote(ref))])"
                 .into(),
         };
-        h.block(h.client.api::<metor_ci_types::spec::JobSpec>().create(&spec))
-            .expect("create spec");
+        h.block(
+            h.client
+                .api::<metor_ci_types::spec::JobSpec>()
+                .create(&spec),
+        )
+        .expect("create spec");
         let body: CreateWebhook = serde_json::from_value(serde_json::json!({
             "name": "gh",
             "spec": "echo",
@@ -854,6 +894,45 @@ async fn role_bindings_are_made_on_the_access_page(pool: PgPool) {
             .block(h.client.role_bindings().get("staff"))
             .expect("the binding exists");
         assert_eq!(b.spec.grant.rights, [right]);
+    })
+    .await;
+}
+
+#[sqlx::test]
+async fn home_shows_a_spec_run_as_one_row_beside_loose_jobs(pool: PgPool) {
+    Harness::run(pool, None, |h| {
+        let spec = metor_ci_types::api::CreateJobSpec {
+            name: "release".into(),
+            description: None,
+            program: "def main():\n    \
+                      return [job('a', [task('go', 'true')]), job('b', [task('go', 'true')])]"
+                .into(),
+        };
+        h.block(h.client.job_specs().create(&spec))
+            .expect("create spec");
+        h.block(h.client.job_specs().run("release", Default::default()))
+            .expect("run spec");
+        h.create_job("loose");
+        let root = h.open();
+        let titles = |root: &WindowHandle<Root>, cx: &mut TestAppContext| {
+            root.update(cx, |root, _, cx| {
+                let Some(page) = root.home_page() else {
+                    return Vec::new();
+                };
+                let list = page.read(cx).list().clone();
+                list.read(cx)
+                    .delegate()
+                    .items()
+                    .iter()
+                    .map(|i| (i.row.title.to_string(), i.lines.len()))
+                    .collect()
+            })
+            .unwrap_or_default()
+        };
+        // The run's two jobs are one row, its jobs behind the chevron; the loose job is newest.
+        h.wait("the run and the loose job", |cx| {
+            titles(&root, cx) == [("loose".to_string(), 1), ("release #1".to_string(), 2)]
+        });
     })
     .await;
 }

@@ -458,10 +458,7 @@ impl Render for WebhookPage {
                     .unwrap_or_else(|| "(none: the spec's defaults)".into());
                 card(cx)
                     .child(heading("Runs spec", cx))
-                    .child(SelectableText::new(
-                        "webhook-spec",
-                        h.spec.spec.to_string(),
-                    ))
+                    .child(SelectableText::new("webhook-spec", h.spec.spec.to_string()))
                     .child(heading("Args", cx))
                     .child(SelectableText::new("webhook-args", args))
             }

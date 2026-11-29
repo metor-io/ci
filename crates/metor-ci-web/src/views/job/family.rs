@@ -9,8 +9,8 @@ use gpui::{
     Context, Entity, EventEmitter, IntoElement, Render, SharedString, Subscription, Task, Window,
     div, prelude::*, px,
 };
-use metor_ci_types::api::MAX_FAMILY;
-use metor_ci_types::{Job, JobId, JobStateKind, Object, TaskKey, TaskStateKind};
+use metor_ci_types::api::{JobFilter, MAX_FAMILY};
+use metor_ci_types::{Job, JobId, JobSpecId, JobStateKind, Object, TaskKey, TaskStateKind};
 use metor_gpui::graph::{EdgeStyle, GraphEdge, GraphEvent, GraphGroup, GraphModel, GraphView};
 use metor_gpui::theme;
 
@@ -126,8 +126,18 @@ pub enum FamilyEvent {
     TaskClicked(JobId, TaskKey),
 }
 
+/// Where a [`FamilyGraph`] gets its jobs.
+enum Source {
+    /// The family of the anchor job, from the family endpoint (D122).
+    Family,
+    /// Every job of a spec run, linked or not (D148).
+    Run,
+}
+
 /// The Graph tab.
 pub struct FamilyGraph {
+    source: Source,
+    /// The job being viewed; none for a run.
     anchor: JobId,
     family: Option<Family>,
     error: Option<SharedString>,
@@ -144,8 +154,51 @@ pub struct FamilyGraph {
 impl EventEmitter<FamilyEvent> for FamilyGraph {}
 
 impl FamilyGraph {
+    /// The graph of every job of run `number` of `spec`, kept live.
+    pub fn for_run(spec: JobSpecId, number: u64, cx: &mut Context<Self>) -> Self {
+        let store = Stores::open(
+            Scope::All(JobFilter {
+                spec: Some(spec),
+                spec_run: Some(number),
+                ..JobFilter::default()
+            }),
+            cx,
+        );
+        let watching = vec![cx.observe(&store, |this, store, cx| {
+            let jobs: std::collections::BTreeMap<JobId, Object<Job>> = store
+                .read(cx)
+                .items
+                .iter()
+                .map(|j| (j.id, j.clone()))
+                .collect();
+            if jobs.is_empty() {
+                return;
+            }
+            this.family = Some(Family {
+                root: *jobs.keys().next().expect("a job"),
+                down: jobs.keys().copied().collect(),
+                jobs,
+                truncated: false,
+            });
+            this.rebuild(cx);
+        })];
+        Self {
+            source: Source::Run,
+            anchor: JobId(0),
+            family: None,
+            error: None,
+            toggled: HashMap::new(),
+            graph: None,
+            watches: vec![store],
+            _watching: watching,
+            _subscriptions: Vec::new(),
+            _fetch: Task::ready(()),
+        }
+    }
+
     pub fn new(anchor: JobId, cx: &mut Context<Self>) -> Self {
         let mut view = Self {
+            source: Source::Family,
             anchor,
             family: None,
             error: None,
@@ -185,6 +238,12 @@ impl FamilyGraph {
 
     /// Fetches the family again.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        if let Source::Run = self.source {
+            for store in &self.watches {
+                store.update(cx, |s, cx| s.refresh(cx));
+            }
+            return;
+        }
         let Some(client) = session(cx).client().cloned() else {
             return;
         };

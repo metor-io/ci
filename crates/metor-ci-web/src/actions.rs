@@ -82,18 +82,20 @@ pub fn rerun_spec(
     let Some(client) = session(cx).client().cloned() else {
         return Task::ready(Err("not signed in".into()));
     };
-    cx.spawn(async move |cx| match client.job_specs().rerun(spec, number, latest).await {
-        Ok(created) => {
-            if let Some(first) = created.first_job() {
-                cx.update(|cx| navigate(Route::Job(JobRoute::new(first)), cx));
+    cx.spawn(
+        async move |cx| match client.job_specs().rerun(spec, number, latest).await {
+            Ok(created) => {
+                if let Some(first) = created.first_job() {
+                    cx.update(|cx| navigate(Route::Job(JobRoute::new(first)), cx));
+                }
+                Ok(())
             }
-            Ok(())
-        }
-        Err(e) => {
-            cx.update(|cx| Session::expire(&e, cx));
-            Err(e.to_string().into())
-        }
-    })
+            Err(e) => {
+                cx.update(|cx| Session::expire(&e, cx));
+                Err(e.to_string().into())
+            }
+        },
+    )
 }
 
 /// Re-runs job `id` and opens the new job. Resolves to the error message on failure.

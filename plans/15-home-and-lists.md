@@ -126,5 +126,45 @@ Before merging, the user pushes metor-gpui and the rev is bumped, as in plan 13.
 
 ## Implementation notes
 
-- List is the default on every page, jobs included (D146 settled the toggle, not the default),
-  since the list is the new look.
+H1–H4 are built on `home-and-lists`. The metor-gpui commits (`List`, then its footer) are on the
+local `metor-gpui` worktree and not pushed, so the workspace has a `path` dependency on it for
+now.
+
+- **Defaults:** List is the default on every page, jobs included (D146 settled the toggle, not
+  the default), since the list is the new look.
+- **`List` (metor-gpui):** `ListRow` has no `id`; rows are keyed by index, and hosts keep
+  expansion by their own key. Sections are a field on the row rather than a delegate method, and
+  a `footer` hook carries "Load more". The state glyphs are the CLI's.
+- **One delegate for plain rows:** `views/items.rs` (`Item`, `Line`, `Items`, `More`) serves
+  specs, webhooks, queues, runners, Home and the run page's jobs. The jobs page has its own
+  delegate (`views/jobs/rows.rs`), because its children load on expand. `JobLabels` builds a
+  job's row everywhere.
+- **What rows show and expand to:**
+  - Specs and webhooks don't expand. A spec's latest runs and a webhook's latest deliveries
+    would need a fetch per row; their pages show them.
+  - A spec row's meta lists its inputs.
+  - A webhook row's badge is its verification and its subtitle its `when`.
+  - Queues expand to their waiting entries; runners to the jobs they hold.
+- **Jobs page:** the Cards view and `views/jobs/cards.rs` are gone. Old stored `cards` settings
+  read as List.
+- **Home:**
+  - A run's row has its revision as the badge. Its subtitle gives job counts and its arguments,
+    fetched once per run with `GET /job_specs/{id}/runs/{n}`.
+  - Its state is the worst of its root jobs by `views::home::severity`, which the run page
+    shares.
+  - A run counts as active while any root job is.
+  - The "Now" and "Recently finished" headings sit on the first row of each group, so with
+    nothing running only the second shows, and the empty message appears only when both are
+    empty.
+  - The tick refreshes durations once a second while anything is active.
+- **Runs and the run page:**
+  - The run page looks the run up by `Ref::parse(name)`, so `/specs/4/runs/2` works too; the job
+    header links by id until spec names load.
+  - `FamilyGraph::for_run` builds a `Family` from the live `JobFilter { spec, spec_run }` store.
+    Upstream jobs outside the run are not added.
+  - The Run dialog now opens the new run's page. A re-run still opens the new run's first job,
+    since `rerun_spec` has only the spec id.
+- **Tests:** web tests that open the jobs list now open `/jobs`, since `/` is Home. The filter
+  test switches the jobs page to Table, because it reads the table's rows. New tests:
+  `home_shows_a_spec_run_as_one_row_beside_loose_jobs`, `runs_are_one_row_and_loose_jobs_their_own`,
+  and the spec dialog test now ends on the run page.

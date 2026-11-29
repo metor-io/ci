@@ -1,0 +1,550 @@
+//! Home (D147): what is running and waiting now, then what finished recently.
+//!
+//! A spec run is one row however many jobs it made; jobs outside specs get their own rows, and
+//! queue entries still waiting show beside them.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
+use std::time::Duration;
+
+use chrono::{DateTime, TimeDelta, Utc};
+use gpui::{Context, Entity, IntoElement, Render, Subscription, Task, Window, div, prelude::*, px};
+use metor_ci_types::api::{JobFilter, JobSpecFilter, QueueFilter, RunnerFilter};
+use metor_ci_types::spec::{JobSpec, SpecRun, SpecRunRef};
+use metor_ci_types::{Job, JobSpecId, JobStateKind, Object, Queue, Runner};
+use metor_gpui::{List, ListRow, StateTone, theme};
+
+use crate::route::{JobRoute, Route};
+use crate::session::{Session, session};
+use crate::store::{Scope, Store, Stores};
+use crate::tone::Tone;
+use crate::views::common::{format_duration, job_duration, message};
+use crate::views::items::{Item, Items, Line, More};
+use crate::views::job::graph::{task_duration, task_order};
+use crate::views::jobs::ACTIVE;
+use crate::views::jobs::rows::JobLabels;
+
+/// A run, by spec and number.
+type RunKey = (JobSpecId, u64);
+
+/// How bad a state is, so a run shows its worst job's: a failure first, then work in progress,
+/// then the finished states.
+pub fn severity(tone: StateTone) -> u8 {
+    match tone {
+        StateTone::Failure => 0,
+        StateTone::Active => 1,
+        StateTone::Queued => 2,
+        StateTone::Idle => 3,
+        StateTone::Cancelled => 4,
+        StateTone::Success => 5,
+        StateTone::Skipped => 6,
+    }
+}
+
+/// One row of Home before it is labelled.
+enum Entry<'a> {
+    Run(SpecRunRef, Vec<&'a Object<Job>>),
+    Job(&'a Object<Job>),
+    Waiting(&'a Object<Queue>, usize),
+}
+
+impl Entry<'_> {
+    /// When the row last started something, for newest-first order.
+    fn at(&self) -> DateTime<Utc> {
+        match self {
+            Self::Run(_, jobs) => jobs.iter().map(|j| j.created_at).max().unwrap_or_default(),
+            Self::Job(job) => job.created_at,
+            Self::Waiting(q, ix) => q.spec.entries[*ix].enqueued_at,
+        }
+    }
+
+    /// When the row finished, for the finished section's order.
+    fn finished_at(&self) -> DateTime<Utc> {
+        match self {
+            Self::Run(_, jobs) => jobs
+                .iter()
+                .filter_map(|j| j.spec.state.finished_at())
+                .max()
+                .unwrap_or_default(),
+            Self::Job(job) => job.spec.state.finished_at().unwrap_or(job.created_at),
+            Self::Waiting(..) => self.at(),
+        }
+    }
+}
+
+/// What Home is built from: the stores' contents and what is known about runs.
+pub struct HomeData<'a> {
+    /// Active root jobs.
+    pub active: &'a [Object<Job>],
+    /// Recently finished root jobs.
+    pub finished: &'a [Object<Job>],
+    pub queues: &'a [Object<Queue>],
+    /// Runs fetched so far, for their arguments.
+    pub runs: &'a HashMap<RunKey, SpecRun>,
+    pub labels: &'a JobLabels,
+}
+
+impl HomeData<'_> {
+    /// Home's rows: Now, newest first, then Recently finished, newest first.
+    pub fn items(&self) -> Vec<Item> {
+        // The newest copy of each root job, since one finishing sits in both stores for a moment.
+        let mut jobs: BTreeMap<_, &Object<Job>> = BTreeMap::new();
+        for job in self.active.iter().chain(self.finished) {
+            match jobs.get(&job.id) {
+                Some(held) if held.version >= job.version => {}
+                _ => {
+                    jobs.insert(job.id, job);
+                }
+            }
+        }
+        let mut runs: BTreeMap<RunKey, (SpecRunRef, Vec<&Object<Job>>)> = BTreeMap::new();
+        let mut alone = Vec::new();
+        for job in jobs.values() {
+            match &job.spec.spec_run {
+                Some(r) => runs
+                    .entry((r.spec, r.number))
+                    .or_insert_with(|| (*r, Vec::new()))
+                    .1
+                    .push(job),
+                None => alone.push(*job),
+            }
+        }
+        let active_run = |jobs: &[&Object<Job>]| jobs.iter().any(|j| !j.spec.state.is_terminal());
+        let (mut now, mut done): (Vec<Entry>, Vec<Entry>) = (Vec::new(), Vec::new());
+        for (r, jobs) in runs.into_values() {
+            if active_run(&jobs) {
+                now.push(Entry::Run(r, jobs));
+            } else {
+                done.push(Entry::Run(r, jobs));
+            }
+        }
+        for job in alone {
+            if job.spec.state.is_terminal() {
+                done.push(Entry::Job(job));
+            } else {
+                now.push(Entry::Job(job));
+            }
+        }
+        for q in self.queues {
+            now.extend((0..q.spec.entries.len()).map(|ix| Entry::Waiting(q, ix)));
+        }
+        now.sort_by_key(|e| std::cmp::Reverse(e.at()));
+        done.sort_by_key(|e| std::cmp::Reverse(e.finished_at()));
+        let mut items: Vec<Item> = Vec::new();
+        for (ix, e) in now.iter().enumerate() {
+            let mut item = self.item(e);
+            if ix == 0 {
+                item.row.section = Some("Now".into());
+            }
+            items.push(item);
+        }
+        for (ix, e) in done.iter().enumerate() {
+            let mut item = self.item(e);
+            if ix == 0 {
+                item.row.section = Some("Recently finished".into());
+            }
+            items.push(item);
+        }
+        items
+    }
+
+    fn item(&self, entry: &Entry) -> Item {
+        let labels = self.labels;
+        match entry {
+            Entry::Run(r, jobs) => self.run_item(r, jobs),
+            Entry::Job(job) => Item {
+                key: format!("job-{}", job.id).into(),
+                row: labels.row(job),
+                route: Route::Job(JobRoute::new(job.id)),
+                lines: task_order(&job.spec)
+                    .into_iter()
+                    .map(|ix| {
+                        let task = &job.spec.tasks[ix];
+                        let mut line = Line::new(task.display_name().to_owned())
+                            .with_tone(task.state.kind().tone())
+                            .with_route(Route::Job(
+                                JobRoute::new(job.id).with_task(Some(task.id.clone())),
+                            ));
+                        if let Some(d) = task_duration(task, labels.now) {
+                            line = line.with_note(format_duration(d));
+                        }
+                        line
+                    })
+                    .collect(),
+            },
+            Entry::Waiting(q, ix) => {
+                let e = &q.spec.entries[*ix];
+                let name = e
+                    .job
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| format!("entry {}", e.id));
+                Item {
+                    key: format!("entry-{}", e.id).into(),
+                    route: Route::Queue(q.name.clone()),
+                    lines: Vec::new(),
+                    row: ListRow {
+                        state: Some(StateTone::Queued),
+                        badge: e.spec_run.as_ref().map(|r| labels.run_label(r).into()),
+                        subtitle: Some(
+                            format!("waiting in {} · position {}", q.name, ix + 1).into(),
+                        ),
+                        meta: vec![labels.time.format(e.enqueued_at, labels.now).into()],
+                        ..ListRow::new(name)
+                    },
+                }
+            }
+        }
+    }
+
+    fn run_item(&self, r: &SpecRunRef, jobs: &[&Object<Job>]) -> Item {
+        let labels = self.labels;
+        let tone = jobs
+            .iter()
+            .map(|j| j.spec.state.kind().tone())
+            .min_by_key(|&t| severity(t))
+            .unwrap_or(StateTone::Idle);
+        let running = jobs
+            .iter()
+            .filter(|j| j.spec.state.kind().tone() == StateTone::Active)
+            .count();
+        let failed = jobs
+            .iter()
+            .filter(|j| j.spec.state.kind() == JobStateKind::Failed)
+            .count();
+        let mut subtitle = match jobs.len() {
+            1 => "1 job".to_string(),
+            n => format!("{n} jobs"),
+        };
+        if running > 0 {
+            subtitle.push_str(&format!(" · {running} running"));
+        }
+        if failed > 0 {
+            subtitle.push_str(&format!(" · {failed} failed"));
+        }
+        if let Some(run) = self.runs.get(&(r.spec, r.number)) {
+            let args: Vec<String> = run
+                .args
+                .iter()
+                .map(|(k, v)| match v {
+                    serde_json::Value::String(s) => format!("{k}={s}"),
+                    v => format!("{k}={v}"),
+                })
+                .collect();
+            if !args.is_empty() {
+                subtitle.push_str(" · ");
+                subtitle.push_str(&args.join(" "));
+            }
+        }
+        let started = jobs.iter().filter_map(|j| j.spec.state.started_at()).min();
+        let end = if jobs.iter().any(|j| !j.spec.state.is_terminal()) {
+            Some(labels.now)
+        } else {
+            jobs.iter().filter_map(|j| j.spec.state.finished_at()).max()
+        };
+        let mut meta = Vec::new();
+        if let (Some(s), Some(e)) = (started, end) {
+            meta.push(format_duration((e - s).max(TimeDelta::zero())).into());
+        }
+        let at = jobs
+            .iter()
+            .map(|j| j.created_at)
+            .max()
+            .unwrap_or(labels.now);
+        meta.push(labels.time.format(at, labels.now).into());
+        let route = match labels.specs.get(&r.spec) {
+            Some(name) => Route::SpecRun(name.clone(), r.number),
+            None => Route::Job(JobRoute::new(jobs[0].id)),
+        };
+        Item {
+            key: format!("run-{}-{}", r.spec, r.number).into(),
+            route,
+            lines: jobs
+                .iter()
+                .map(|j| {
+                    let mut line = Line::new(format!("#{} {}", j.id, j.name))
+                        .with_tone(j.spec.state.kind().tone())
+                        .with_route(Route::Job(JobRoute::new(j.id)));
+                    if let Some(d) = job_duration(&j.spec, labels.now) {
+                        line = line.with_note(format_duration(d));
+                    }
+                    line
+                })
+                .collect(),
+            row: ListRow {
+                state: Some(tone),
+                badge: Some(format!("rev {}", r.revision).into()),
+                subtitle: Some(subtitle.into()),
+                meta,
+                ..ListRow::new(labels.run_label(r))
+            },
+        }
+    }
+}
+
+/// The home page.
+pub struct HomePage {
+    active: Entity<Store<Job>>,
+    finished: Entity<Store<Job>>,
+    queues: Entity<Store<Queue>>,
+    specs: Entity<Store<JobSpec>>,
+    runners: Entity<Store<Runner>>,
+    /// Runs whose arguments were fetched, and those being fetched.
+    runs: HashMap<RunKey, SpecRun>,
+    fetching: HashSet<RunKey>,
+    list: Entity<List<Items>>,
+    _subscriptions: Vec<Subscription>,
+    _tick: Task<()>,
+}
+
+impl HomePage {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let active = Stores::open(
+            Scope::All(JobFilter {
+                root: Some(true),
+                state: Some(ACTIVE.to_vec()),
+                ..JobFilter::default()
+            }),
+            cx,
+        );
+        let finished = Stores::open(
+            Scope::Paged(JobFilter {
+                root: Some(true),
+                state: Some(JobStateKind::TERMINAL.to_vec()),
+                ..JobFilter::default()
+            }),
+            cx,
+        );
+        let queues = Stores::open(Scope::All(QueueFilter::default()), cx);
+        let specs = Stores::open(Scope::All(JobSpecFilter::default()), cx);
+        let runners = Stores::open(Scope::All(RunnerFilter::default()), cx);
+        let list = cx.new(|cx| {
+            List::new(
+                Items::new("Nothing running. Run a spec or create a job to see it here."),
+                cx,
+            )
+        });
+        let subscriptions = vec![
+            cx.observe(&active, |this, _, cx| this.sync(cx)),
+            cx.observe(&finished, |this, _, cx| this.sync(cx)),
+            cx.observe(&queues, |this, _, cx| this.sync(cx)),
+            cx.observe(&specs, |this, _, cx| this.sync(cx)),
+            cx.observe(&runners, |this, _, cx| this.sync(cx)),
+        ];
+        // Durations of running work grow, so redraw once a second while anything runs.
+        let tick = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let alive = this.update(cx, |this, cx| {
+                    if !this.active.read(cx).items.is_empty() {
+                        this.sync(cx);
+                    }
+                });
+                if alive.is_err() {
+                    return;
+                }
+            }
+        });
+        let mut page = Self {
+            active,
+            finished,
+            queues,
+            specs,
+            runners,
+            runs: HashMap::new(),
+            fetching: HashSet::new(),
+            list,
+            _subscriptions: subscriptions,
+            _tick: tick,
+        };
+        page.sync(cx);
+        page
+    }
+
+    /// The list of rows, for tests.
+    pub fn list(&self) -> &Entity<List<Items>> {
+        &self.list
+    }
+
+    fn sync(&mut self, cx: &mut Context<Self>) {
+        let active: Vec<Object<Job>> = self.active.read(cx).items.iter().cloned().collect();
+        let finished: Vec<Object<Job>> = self.finished.read(cx).items.iter().cloned().collect();
+        let queues: Vec<Object<Queue>> = self.queues.read(cx).items.iter().cloned().collect();
+        let labels = JobLabels::new(self.runners.read(cx), self.specs.read(cx), cx);
+        let items = HomeData {
+            active: &active,
+            finished: &finished,
+            queues: &queues,
+            runs: &self.runs,
+            labels: &labels,
+        }
+        .items();
+        let runs: Vec<SpecRunRef> = active
+            .iter()
+            .chain(&finished)
+            .filter_map(|j| j.spec.spec_run)
+            .collect();
+        for r in runs {
+            self.fetch_run(r, cx);
+        }
+        let finished = self.finished.read(cx);
+        let more = finished.has_more().then(|| {
+            let store = self.finished.downgrade();
+            More {
+                busy: finished.busy,
+                load: Rc::new(move |cx| {
+                    if let Some(store) = store.upgrade() {
+                        store.update(cx, |s, cx| s.load_more(cx));
+                    }
+                }),
+            }
+        });
+        self.list.update(cx, |list, cx| {
+            let d = list.delegate_mut();
+            d.set_items(items);
+            d.set_more(more);
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    /// Fetches a run's arguments once.
+    fn fetch_run(&mut self, r: SpecRunRef, cx: &mut Context<Self>) {
+        let key = (r.spec, r.number);
+        if self.runs.contains_key(&key) || !self.fetching.insert(key) {
+            return;
+        }
+        let Some(client) = session(cx).client().cloned() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let result = client.job_specs().spec_run(r.spec, r.number).await;
+            this.update(cx, |this, cx| match result {
+                Ok(run) => {
+                    this.runs.insert(key, run);
+                    this.sync(cx);
+                }
+                Err(e) => {
+                    Session::expire(&e, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Handles a page key: `j`/`k` move the selection and `enter` opens it.
+    pub fn key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        match key {
+            "j" | "k" => {
+                let by = if key == "j" { 1 } else { -1 };
+                self.list.update(cx, |list, cx| list.select_next(by, cx));
+                true
+            }
+            "enter" => {
+                let list = self.list.read(cx);
+                let Some(ix) = list.selected() else {
+                    return false;
+                };
+                let route = list.delegate().items().get(ix).map(|i| i.route.clone());
+                if let Some(route) = route {
+                    crate::app::navigate(route, cx);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+impl Render for HomePage {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = theme(cx);
+        let loading = self.active.read(cx).status == crate::store::Status::Loading;
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(px(44.0))
+                    .px(px(16.0))
+                    .border_b_1()
+                    .border_color(theme.border_primary)
+                    .text_size(px(15.0))
+                    .text_color(theme.text_primary)
+                    .child("Home"),
+            )
+            .child(div().flex_1().min_h_0().child(if loading {
+                message("Loading…", cx).into_any_element()
+            } else {
+                self.list.clone().into_any_element()
+            }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::views::common::TimeStyle;
+    use metor_ci_types::{JobId, JobState};
+
+    fn job(id: i64, run: Option<u64>, state: JobState) -> Object<Job> {
+        let at = DateTime::from_timestamp(1_800_000_000 + id, 0).unwrap();
+        Object {
+            id: JobId(id),
+            name: format!("j{id}"),
+            version: 1,
+            created_at: at,
+            updated_at: at,
+            derived: Default::default(),
+            spec: Job {
+                state,
+                spec_run: run.map(|number| SpecRunRef {
+                    spec: JobSpecId(1),
+                    revision: 2,
+                    number,
+                }),
+                ..serde_json::from_value(
+                    serde_json::json!({"tasks": [], "state": {"state": "pending"}}),
+                )
+                .expect("a job")
+            },
+        }
+    }
+
+    #[test]
+    fn runs_are_one_row_and_loose_jobs_their_own() {
+        let labels = JobLabels {
+            runners: HashMap::new(),
+            specs: [(JobSpecId(1), "release".to_string())].into(),
+            now: DateTime::from_timestamp(1_800_000_100, 0).unwrap(),
+            time: TimeStyle {
+                relative: true,
+                offset: None,
+            },
+        };
+        let pending =
+            || serde_json::from_value::<JobState>(serde_json::json!({"state": "pending"})).unwrap();
+        let active = [
+            job(1, Some(3), pending()),
+            job(2, Some(3), pending()),
+            job(3, None, pending()),
+        ];
+        let data = HomeData {
+            active: &active,
+            finished: &[],
+            queues: &[],
+            runs: &HashMap::new(),
+            labels: &labels,
+        };
+        let items = data.items();
+        let titles: Vec<&str> = items.iter().map(|i| i.row.title.as_ref()).collect();
+        assert_eq!(titles, ["j3", "release #3"]);
+        assert_eq!(items[0].row.section.as_deref(), Some("Now"));
+        assert_eq!(items[1].lines.len(), 2);
+        assert_eq!(items[1].route, Route::SpecRun("release".into(), 3));
+    }
+}

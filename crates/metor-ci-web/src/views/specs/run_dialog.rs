@@ -14,7 +14,7 @@ use metor_gpui::{DialogButton, Modal, StateTone, theme};
 use serde_json::{Map, Value};
 
 use crate::app::navigate;
-use crate::route::{JobRoute, Route};
+use crate::route::Route;
 use crate::session::{Session, session};
 use crate::views::common::{button, error_message, muted, primary_button};
 use crate::views::input::{Input as TextInput, InputEvent};
@@ -58,7 +58,9 @@ impl Field {
             }
             Control::Boolean(b) => Some(Value::Bool(*b)),
             Control::Choice(c) => c.clone().map(Value::String),
-            Control::Choices(cs) => Some(Value::Array(cs.iter().cloned().map(Value::String).collect())),
+            Control::Choices(cs) => Some(Value::Array(
+                cs.iter().cloned().map(Value::String).collect(),
+            )),
         }
     }
 
@@ -97,18 +99,30 @@ impl RunDialog {
             .enumerate()
             .map(|(i, input)| {
                 let control = match &input.kind {
-                    InputKind::Boolean => {
-                        Control::Boolean(input.default.as_ref().and_then(Value::as_bool).unwrap_or(false))
-                    }
+                    InputKind::Boolean => Control::Boolean(
+                        input
+                            .default
+                            .as_ref()
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
+                    ),
                     InputKind::Choice { .. } => Control::Choice(
-                        input.default.as_ref().and_then(Value::as_str).map(str::to_owned),
+                        input
+                            .default
+                            .as_ref()
+                            .and_then(Value::as_str)
+                            .map(str::to_owned),
                     ),
                     InputKind::Choices { .. } => Control::Choices(
                         input
                             .default
                             .as_ref()
                             .and_then(Value::as_array)
-                            .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(|v| v.as_str().map(str::to_owned))
+                                    .collect()
+                            })
                             .unwrap_or_default(),
                     ),
                     _ => {
@@ -121,16 +135,17 @@ impl RunDialog {
                         let text = cx.new(|cx| TextInput::new(placeholder, cx));
                         let start = default_text(&input.default);
                         text.update(cx, |t, cx| t.set_text(start, cx));
-                        subscriptions.push(cx.subscribe(&text, move |this, _, event: &InputEvent, cx| {
-                            match event {
+                        subscriptions.push(cx.subscribe(
+                            &text,
+                            move |this, _, event: &InputEvent, cx| match event {
                                 InputEvent::Changed => {
                                     this.fields[i].check(cx);
                                     cx.notify();
                                 }
                                 InputEvent::Submitted => this.run(cx),
                                 _ => {}
-                            }
-                        }));
+                            },
+                        ));
                         Control::Text(text)
                     }
                 };
@@ -216,9 +231,10 @@ impl RunDialog {
                 match result {
                     Ok(created) => {
                         cx.emit(RunEvent::Ran(created.run.number));
-                        if let Some(first) = created.first_job() {
-                            navigate(Route::Job(JobRoute::new(first)), cx);
-                        }
+                        navigate(
+                            Route::SpecRun(this.spec.name.clone(), created.run.number),
+                            cx,
+                        );
                     }
                     Err(e) => {
                         if !Session::expire(&e, cx) {
@@ -236,15 +252,16 @@ impl RunDialog {
     fn render_field(&self, ix: usize, f: &Field, cx: &mut Context<Self>) -> gpui::Div {
         let theme = theme(cx);
         let name = f.input.name.clone();
-        let option_button = |id: (&'static str, usize), label: String, on: bool, cx: &mut Context<Self>| {
-            let (name, value) = (name.clone(), label.clone());
-            let b = if on {
-                primary_button(id, label, cx)
-            } else {
-                button(id, label, cx)
+        let option_button =
+            |id: (&'static str, usize), label: String, on: bool, cx: &mut Context<Self>| {
+                let (name, value) = (name.clone(), label.clone());
+                let b = if on {
+                    primary_button(id, label, cx)
+                } else {
+                    button(id, label, cx)
+                };
+                b.on_click(cx.listener(move |this, _, _, cx| this.pick(&name, &value, cx)))
             };
-            b.on_click(cx.listener(move |this, _, _, cx| this.pick(&name, &value, cx)))
-        };
         let control = match &f.control {
             Control::Text(t) => div().child(t.clone()),
             Control::Boolean(b) => div()
@@ -273,13 +290,20 @@ impl RunDialog {
                     div().flex().flex_row().flex_wrap().gap(px(6.0)),
                     |row, (o_ix, o)| {
                         let on = picked.contains(o);
-                        row.child(option_button(("choices", ix * 64 + o_ix), o.clone(), on, cx))
+                        row.child(option_button(
+                            ("choices", ix * 64 + o_ix),
+                            o.clone(),
+                            on,
+                            cx,
+                        ))
                     },
                 )
             }
         };
         let required = if f.input.required() {
-            div().text_color(theme.state_color(StateTone::Failure)).child("required")
+            div()
+                .text_color(theme.state_color(StateTone::Failure))
+                .child("required")
         } else {
             div()
         };
@@ -293,7 +317,11 @@ impl RunDialog {
                     .flex_row()
                     .items_center()
                     .gap(px(8.0))
-                    .child(div().text_color(theme.text_primary).child(f.input.name.clone()))
+                    .child(
+                        div()
+                            .text_color(theme.text_primary)
+                            .child(f.input.name.clone()),
+                    )
                     .child(div().text_color(muted(cx)).child(f.input.kind.as_str()))
                     .child(required),
             )
@@ -329,7 +357,11 @@ impl Render for RunDialog {
             .flex_col()
             .gap(px(14.0))
             .when(fields.is_empty(), |b| {
-                b.child(div().text_color(muted(cx)).child("This spec takes no inputs."))
+                b.child(
+                    div()
+                        .text_color(muted(cx))
+                        .child("This spec takes no inputs."),
+                )
             })
             .children(fields)
             .children(self.error.clone().map(|e| error_message(e, cx).p(px(0.0))));

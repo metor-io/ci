@@ -12,17 +12,16 @@ use metor_ci_types::api::{JobFilter, RunnerFilter};
 use metor_ci_types::{Job, JobId, JobStateKind, Object, Runner, RunnerId};
 use metor_gpui::menu::{floating, menu_card, menu_heading, menu_item, menu_separator};
 use metor_gpui::row::PILL_RADIUS;
-use metor_gpui::{Icon, Modal, StateTone, Table, theme};
+use metor_gpui::{Icon, List, Modal, StateTone, Table, theme};
 
 use crate::actions;
 use crate::app::{History, navigate, navigate_with};
 use crate::route::{JobRoute, JobsFilter, Route};
-use crate::session::session;
-use crate::settings::{JobsView, Settings, settings};
+use crate::settings::{ListView, settings};
 use crate::store::{Scope, Status, Store, Stores};
-use crate::views::common::{button, message, selector};
-use crate::views::jobs::cards::{card, grid};
+use crate::views::common::{button, message, view_selector};
 use crate::views::jobs::filters::{FilterBar, FilterChanged, Suggestion, active_filters};
+use crate::views::jobs::rows::{JobLabels, JobListRows};
 use crate::views::jobs::table::{Children, JobList, JobNode, JobRows};
 
 /// The states of the active section, in lifecycle order.
@@ -79,9 +78,12 @@ pub struct JobsPage {
     active: Option<Entity<Store<Job>>>,
     finished: Option<Entity<Store<Job>>>,
     runners: Entity<Store<Runner>>,
+    /// Spec names, for the run badges.
+    specs: Entity<Store<metor_ci_types::spec::JobSpec>>,
     /// Child stores of expanded rows, by parent.
     children: HashMap<JobId, Entity<Store<Job>>>,
     table: Entity<Table<JobRows>>,
+    list: Entity<List<JobListRows>>,
     filter_bar: Entity<FilterBar>,
     /// The filter inspector, while it is open.
     filter_menu: Option<FilterMenu>,
@@ -104,7 +106,12 @@ impl JobsPage {
     pub fn new(filter: JobsFilter, cx: &mut Context<Self>) -> Self {
         let runners = Stores::open(Scope::All(RunnerFilter::default()), cx);
         let page = cx.entity().downgrade();
-        let table = cx.new(|_| Table::new(JobRows::new(page)));
+        let specs = Stores::open(
+            Scope::All(metor_ci_types::api::JobSpecFilter::default()),
+            cx,
+        );
+        let table = cx.new(|_| Table::new(JobRows::new(page.clone())));
+        let list = cx.new(|cx| List::new(JobListRows::new(page), cx));
         // Durations of running jobs grow, so redraw once a second.
         let tick = cx.spawn(async move |this, cx| {
             loop {
@@ -112,6 +119,7 @@ impl JobsPage {
                 let alive = this.update(cx, |this, cx| {
                     if this.has_running(cx) {
                         this.table.update(cx, |_, cx| cx.notify());
+                        this.list.update(cx, |_, cx| cx.notify());
                     }
                 });
                 if alive.is_err() {
@@ -129,8 +137,10 @@ impl JobsPage {
             active: None,
             finished: None,
             runners,
+            specs,
             children: HashMap::new(),
             table,
+            list,
             filter_bar,
             filter_menu: None,
             filter_menus: 0,
@@ -194,6 +204,7 @@ impl JobsPage {
             }
             this.sync(cx);
         })];
+        subscriptions.push(cx.observe(&self.specs, |this, _, cx| this.sync(cx)));
         let stores = self
             .active
             .iter()
@@ -308,6 +319,12 @@ impl JobsPage {
             rows.runner_names = names;
             cx.notify();
         });
+        let labels = JobLabels::new(self.runners.read(cx), self.specs.read(cx), cx);
+        let list = self.job_list(cx);
+        self.list.update(cx, |l, cx| {
+            l.delegate_mut().set_list(list, labels);
+            cx.notify();
+        });
         cx.notify();
     }
 
@@ -392,6 +409,19 @@ impl JobsPage {
                 self.focus_filter(window, cx);
                 true
             }
+            "j" | "k" if settings(cx).view("jobs") == ListView::List => {
+                let by = if key == "j" { 1 } else { -1 };
+                self.list.update(cx, |list, cx| list.select_next(by, cx));
+                true
+            }
+            "enter" if settings(cx).view("jobs") == ListView::List => {
+                let list = self.list.clone();
+                let selected = list.read(cx).selected();
+                if let Some(ix) = selected {
+                    list.update(cx, |list, cx| list.delegate_mut().open_row(ix, cx));
+                }
+                selected.is_some()
+            }
             "j" | "k" => {
                 let by = if key == "j" { 1 } else { -1 };
                 self.table.update(cx, |table, cx| {
@@ -430,39 +460,6 @@ impl JobsPage {
 }
 
 impl JobsPage {
-    /// The jobs as a grid of cards. Children don't nest in cards; their parent's page lists
-    /// them.
-    fn render_cards(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let now = session(cx).now();
-        let runners = self.table.read(cx).delegate().runner_names.clone();
-        let cards = self
-            .merged_jobs(cx)
-            .iter()
-            .map(|job| card(job, cx.entity().downgrade(), &runners, now, cx).into_any_element())
-            .collect();
-        let more = self
-            .finished
-            .as_ref()
-            .is_some_and(|store| store.read(cx).has_more());
-        div()
-            .id("job-cards")
-            .size_full()
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(px(20.0))
-            .p(px(16.0))
-            .child(grid(cards, "No jobs", cx))
-            .when(more, |grid| {
-                grid.child(
-                    div().child(
-                        button("cards-more", "Load more", cx)
-                            .on_click(cx.listener(|this, _, _, cx| this.load_more(cx))),
-                    ),
-                )
-            })
-    }
-
     /// Focuses the filter bar, for `/`.
     pub fn focus_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.filter_menu.is_none() {
@@ -592,7 +589,7 @@ impl JobsPage {
 impl Render for JobsPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme(cx);
-        let view = settings(cx).jobs_view;
+        let view = settings(cx).view("jobs");
         let mut page = div().relative().size_full().flex().flex_col().child(
             div()
                 .flex()
@@ -610,13 +607,7 @@ impl Render for JobsPage {
                         .child("Jobs"),
                 )
                 .child(self.render_filter_controls(cx))
-                .child(selector(
-                    "jobs-view",
-                    &[("Table", JobsView::Table), ("Cards", JobsView::Cards)],
-                    view,
-                    |view, cx| Settings::update(cx, |s| s.jobs_view = view),
-                    cx,
-                )),
+                .child(view_selector("jobs", cx)),
         );
         if self.filter_menu.as_ref().is_some_and(|m| m.at.is_some()) {
             page = page.children(self.render_filter_menu(cx));
@@ -639,8 +630,8 @@ impl Render for JobsPage {
             ));
         }
         page = match view {
-            JobsView::Table => page.child(div().flex_1().min_h_0().child(self.table.clone())),
-            JobsView::Cards => page.child(div().flex_1().min_h_0().child(self.render_cards(cx))),
+            ListView::Table => page.child(div().flex_1().min_h_0().child(self.table.clone())),
+            ListView::List => page.child(div().flex_1().min_h_0().child(self.list.clone())),
         };
         if let Some(id) = self.confirm {
             let effect = self.job_state(id, cx).map_or("", actions::cancel_effect);
