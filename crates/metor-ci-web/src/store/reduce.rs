@@ -48,6 +48,18 @@ impl Matches<Job> for JobFilter {
                 spec.parent.is_some_and(|p| ids.contains(&p))
                     || spec.depends_on.iter().any(|d| ids.contains(d))
             })
+            && self
+                .spec
+                .is_none_or(|s| spec.spec_run.is_some_and(|r| r.spec == s))
+            && self
+                .spec_run
+                .is_none_or(|n| spec.spec_run.is_some_and(|r| r.number == n))
+    }
+}
+
+impl Matches<metor_ci_types::spec::JobSpec> for metor_ci_types::api::JobSpecFilter {
+    fn matches(&self, spec: &Object<metor_ci_types::spec::JobSpec>) -> bool {
+        self.name.as_ref().is_none_or(|name| spec.name == *name)
     }
 }
 

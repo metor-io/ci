@@ -70,8 +70,14 @@ impl JobPage {
             })
             .child(
                 button("job-rerun", "Re-run", cx)
-                    .on_click(cx.listener(|this, _, _, cx| this.rerun(cx))),
-            );
+                    .on_click(cx.listener(|this, _, _, cx| this.rerun(false, cx))),
+            )
+            .when(job.spec.spec_run.is_some(), |row| {
+                row.child(
+                    button("job-rerun-latest", "Re-run with latest", cx)
+                        .on_click(cx.listener(|this, _, _, cx| this.rerun(true, cx))),
+                )
+            });
 
         let runner_value = match runner {
             Some(name) => {
@@ -114,6 +120,29 @@ impl JobPage {
                 col.child(field(
                     "Created by",
                     SelectableText::new("job-created-by", label),
+                    cx,
+                ))
+            })
+            .when_some(job.spec.spec_run, |col, run| {
+                // The spec page takes an id too, for a spec whose name isn't loaded yet.
+                let (label, target) = self
+                    .specs
+                    .read(cx)
+                    .items
+                    .iter()
+                    .find(|s| s.id == run.spec)
+                    .map_or_else(
+                        || (format!("spec #{}", run.spec), run.spec.to_string()),
+                        |s| (s.name.clone(), s.name.clone()),
+                    );
+                col.child(field(
+                    "Run",
+                    link(
+                        "header-spec-run",
+                        format!("{label} #{}", run.number),
+                        Route::Spec(target),
+                        cx,
+                    ),
                     cx,
                 ))
             })

@@ -356,3 +356,47 @@ its binding never match, which is safe because `when` only narrows. `/healthz` a
 - **Tests:** e2e `db_spec_commands` covers apply, get, the missing-input error without a
   terminal, run, runs, apply of revision 2, rerun with `--latest`, revisions `--show`, check
   and delete.
+
+### S5 (GUI), as built
+
+- **Navigation:** a **Specs** sidebar entry (icon `Play`) right after Jobs. Routes `/specs` and
+  `/specs/{name}`; the page also accepts an id. The key chord `g p` opens it.
+- **Specs list** (`views/specs/list.rs`): a table of name (a link), revision, inputs and
+  description, kept live by a `Scope::All(JobSpecFilter)` store. The client-side store
+  matching gained `JobSpecFilter`, and `JobFilter.spec` and `spec_run`.
+- **Spec page** (`views/specs/page.rs`):
+  - The header shows the name, revision, description and inputs, with required ones starred,
+    and a **Run…** button.
+  - Tabs:
+    - **Runs:** loaded with `runs(limit 50)` and reloaded after a run from the dialog. Each
+      row shows the number (linking to the run's first job), when, revision, trigger or who
+      ran it, args, job count and "again of #n".
+    - **Program.**
+    - **Revisions:** loaded when the tab opens, with a button per revision showing its
+      program.
+  - Runs aren't live: no watch exists for them.
+- **Run dialog** (`views/specs/run_dialog.rs`): a `Modal`, built from `spec.inputs`.
+  - **Controls:**
+    - text field for strings and numbers;
+    - true/false buttons for a boolean;
+    - a wrapping row of option buttons for a choice;
+    - the same, toggling, for choices.
+
+    Multi-line strings get the one-line field; the GUI has no text area yet.
+  - **Starting values:** always the defaults (D143). Each field shows its name, kind,
+    "required" and description.
+  - **Checking:** every field is checked with `Input::check` on change and on Run. An emptied
+    string with a default sends `""`; an emptied number sends nothing, so its default applies.
+  - **Run:** `DialogButton` has no disabled state, so Run checks the fields first and sends
+    nothing while one fails. A server error shows as a banner. On success it opens the run's
+    first job and the page reloads its runs.
+- **Job page:**
+  - A **Run** field links to the spec and names the run (`release #3`), by spec id while the
+    specs store loads.
+  - For a spec job, **Re-run** replays the whole run (D135) and **Re-run with latest**
+    re-evaluates. Other jobs are copied as before (D76).
+- **Tests:** `specs_run_from_a_dialog_built_from_their_inputs` covers the list, the page, both
+  field problems at once, fixing them, picking a choice, running, the new job's run and args,
+  and the page listing run #1.
+- **Not done:** jobs table rows don't show `release #3` (the plan's "job rows"). The header
+  does.

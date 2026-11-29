@@ -31,6 +31,8 @@ pub struct JobPage {
     pub(super) route: JobRoute,
     pub(super) store: Entity<Store<Job>>,
     pub(super) runners: Entity<Store<Runner>>,
+    /// Specs, to name the run a job came from.
+    pub(super) specs: Entity<Store<metor_ci_types::spec::JobSpec>>,
     /// The Tasks tab's expanded log.
     pub(super) log: Option<Entity<LogView>>,
     /// How far the expanded log has slid open.
@@ -65,6 +67,10 @@ impl JobPage {
     pub fn new(route: JobRoute, cx: &mut Context<Self>) -> Self {
         let store = Stores::open(Scope::One(route.id), cx);
         let runners = Stores::open(Scope::All(RunnerFilter::default()), cx);
+        let specs = Stores::open(
+            Scope::All(metor_ci_types::api::JobSpecFilter::default()),
+            cx,
+        );
         let subscriptions = vec![
             cx.observe(&store, |this, _, cx| this.job_changed(cx)),
             cx.observe(&runners, |_, _, cx| cx.notify()),
@@ -86,6 +92,7 @@ impl JobPage {
             route: route.clone(),
             store,
             runners,
+            specs,
             log: None,
             log_reveal: Reveal::closed(),
             closing_log: None,
@@ -367,8 +374,14 @@ impl JobPage {
         cx.notify();
     }
 
-    pub(super) fn rerun(&mut self, cx: &mut Context<Self>) {
-        let task = actions::rerun(self.route.id, cx);
+    /// Re-runs the job: a job from a spec run replays the whole run, or with `latest`
+    /// re-evaluates the newest revision (D135); any other job is copied (D76).
+    pub(super) fn rerun(&mut self, latest: bool, cx: &mut Context<Self>) {
+        let run = self.job(cx).and_then(|j| j.spec.spec_run);
+        let task = match run {
+            Some(r) => actions::rerun_spec(r.spec, r.number, latest, cx),
+            None => actions::rerun(self.route.id, cx),
+        };
         cx.spawn(async move |this, cx| {
             if let Err(e) = task.await {
                 this.update(cx, |this, cx| {

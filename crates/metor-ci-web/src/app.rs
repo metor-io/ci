@@ -25,6 +25,7 @@ use crate::views::job::JobPage;
 use crate::views::jobs::JobsPage;
 use crate::views::login::LoginPage;
 use crate::views::queues::{QueuePage, QueuesPage};
+use crate::views::specs::{SpecPage, SpecsPage};
 use crate::views::runners::{RunnerPage, RunnersPage};
 use crate::views::settings::SettingsPage;
 use crate::views::sidebar::{sidebar, toggle_sidebar};
@@ -71,6 +72,8 @@ enum Page {
     Runner(Entity<RunnerPage>),
     Queues(Entity<QueuesPage>),
     Queue(Entity<QueuePage>),
+    Specs(Entity<SpecsPage>),
+    Spec(Entity<SpecPage>),
     Webhooks(Entity<WebhooksPage>),
     Webhook(Entity<WebhookPage>),
     Access(Entity<AccessPage>),
@@ -183,6 +186,20 @@ impl Root {
     }
 
     /// The queue page, if it is showing.
+    pub fn specs_page(&self) -> Option<&Entity<SpecsPage>> {
+        match &self.page {
+            Page::Specs(page) => Some(page),
+            _ => None,
+        }
+    }
+
+    pub fn spec_page(&self) -> Option<&Entity<SpecPage>> {
+        match &self.page {
+            Page::Spec(page) => Some(page),
+            _ => None,
+        }
+    }
+
     pub fn queue_page(&self) -> Option<&Entity<QueuePage>> {
         match &self.page {
             Page::Queue(page) => Some(page),
@@ -262,6 +279,12 @@ impl Root {
                 Page::Runner(page.clone())
             }
             (Route::Runner(name), _) => Page::Runner(cx.new(|cx| RunnerPage::new(name, cx))),
+            (Route::Specs, Page::Specs(page)) => Page::Specs(page.clone()),
+            (Route::Specs, _) => Page::Specs(cx.new(SpecsPage::new)),
+            (Route::Spec(name), Page::Spec(page)) if page.read(cx).name() == name => {
+                Page::Spec(page.clone())
+            }
+            (Route::Spec(name), _) => Page::Spec(cx.new(|cx| SpecPage::new(name, cx))),
             (Route::Queues, Page::Queues(page)) => Page::Queues(page.clone()),
             (Route::Queues, _) => Page::Queues(cx.new(QueuesPage::new)),
             (Route::Queue(name), Page::Queue(page)) if page.read(cx).name() == name => {
@@ -350,6 +373,7 @@ impl Root {
                 "j" => Route::jobs(),
                 "r" => Route::Runners,
                 "q" => Route::Queues,
+                "p" => Route::Specs,
                 "w" => Route::Webhooks,
                 "a" => Route::Access(AccessTab::Providers),
                 "s" => Route::Settings,
@@ -363,6 +387,7 @@ impl Root {
             Page::Job(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
             Page::Runner(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
             Page::Queue(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
+            Page::Spec(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
             Page::Webhook(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
             Page::Access(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
             Page::Provider(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
@@ -387,6 +412,8 @@ impl Root {
             Page::Runner(page) => page.clone().into_any_element(),
             Page::Queues(page) => page.clone().into_any_element(),
             Page::Queue(page) => page.clone().into_any_element(),
+            Page::Specs(page) => page.clone().into_any_element(),
+            Page::Spec(page) => page.clone().into_any_element(),
             Page::Webhooks(page) => page.clone().into_any_element(),
             Page::Webhook(page) => page.clone().into_any_element(),
             Page::Access(page) => page.clone().into_any_element(),

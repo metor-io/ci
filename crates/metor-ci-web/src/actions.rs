@@ -71,6 +71,31 @@ pub fn rerun_request(job: &Object<Job>) -> CreateJob {
     }
 }
 
+/// Runs run `number` of spec `spec` again (D135): its exact jobs, or with `latest` the newest
+/// revision with its arguments. Opens the new run's first job.
+pub fn rerun_spec(
+    spec: metor_ci_types::JobSpecId,
+    number: u64,
+    latest: bool,
+    cx: &mut App,
+) -> Task<Result<(), SharedString>> {
+    let Some(client) = session(cx).client().cloned() else {
+        return Task::ready(Err("not signed in".into()));
+    };
+    cx.spawn(async move |cx| match client.job_specs().rerun(spec, number, latest).await {
+        Ok(created) => {
+            if let Some(first) = created.first_job() {
+                cx.update(|cx| navigate(Route::Job(JobRoute::new(first)), cx));
+            }
+            Ok(())
+        }
+        Err(e) => {
+            cx.update(|cx| Session::expire(&e, cx));
+            Err(e.to_string().into())
+        }
+    })
+}
+
 /// Re-runs job `id` and opens the new job. Resolves to the error message on failure.
 pub fn rerun(id: JobId, cx: &mut App) -> Task<Result<(), SharedString>> {
     let Some(client) = session(cx).client().cloned() else {

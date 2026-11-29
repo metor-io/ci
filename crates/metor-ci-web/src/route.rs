@@ -24,6 +24,10 @@ pub enum Route {
     Queues,
     /// `/queues/{name}`.
     Queue(String),
+    /// `/specs` (plan 14).
+    Specs,
+    /// `/specs/{name}`.
+    Spec(String),
     /// `/webhooks`.
     Webhooks,
     /// `/webhooks/{name}`.
@@ -176,7 +180,10 @@ impl Route {
                 None => format!("#{}", job.id),
             },
             Self::Runners => "Runners".to_string(),
-            Self::Runner(name) | Self::Queue(name) | Self::Webhook(name) => name.clone(),
+            Self::Runner(name) | Self::Queue(name) | Self::Webhook(name) | Self::Spec(name) => {
+                name.clone()
+            }
+            Self::Specs => "Specs".to_string(),
             Self::Queues => "Queues".to_string(),
             Self::Webhooks => "Webhooks".to_string(),
             Self::Access(AccessTab::Providers) => "Identity providers".to_string(),
@@ -195,6 +202,7 @@ impl Route {
             Self::Jobs(_) | Self::Job(_) | Self::NotFound(_) => Section::Jobs,
             Self::Runners | Self::Runner(_) => Section::Runners,
             Self::Queues | Self::Queue(_) => Section::Queues,
+            Self::Specs | Self::Spec(_) => Section::Specs,
             Self::Webhooks | Self::Webhook(_) => Section::Webhooks,
             Self::Access(_) | Self::Provider(_) => Section::Access,
             Self::Settings => Section::Settings,
@@ -206,6 +214,7 @@ impl Route {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
     Jobs,
+    Specs,
     Runners,
     Webhooks,
     Queues,
@@ -250,6 +259,8 @@ impl From<&str> for Route {
             }
             ["runners"] => Self::Runners,
             ["runners", name] => Self::Runner((*name).to_string()),
+            ["specs"] => Self::Specs,
+            ["specs", name] => Self::Spec((*name).to_string()),
             ["queues"] => Self::Queues,
             ["queues", name] => Self::Queue((*name).to_string()),
             ["webhooks"] => Self::Webhooks,
@@ -292,6 +303,8 @@ impl fmt::Display for Route {
             }
             Self::Runners => f.write_str("/runners"),
             Self::Runner(name) => write!(f, "/runners/{name}"),
+            Self::Specs => f.write_str("/specs"),
+            Self::Spec(name) => write!(f, "/specs/{name}"),
             Self::Queues => f.write_str("/queues"),
             Self::Queue(name) => write!(f, "/queues/{name}"),
             Self::Webhooks => f.write_str("/webhooks"),
@@ -374,6 +387,8 @@ mod tests {
             "/runners/local-1",
             "/queues",
             "/queues/hil-bench",
+            "/specs",
+            "/specs/release",
             "/webhooks",
             "/webhooks/github-push",
             "/access",

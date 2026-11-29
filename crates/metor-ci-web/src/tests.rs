@@ -332,6 +332,91 @@ async fn a_waiting_parent_stays_active_until_its_child_finishes(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn specs_run_from_a_dialog_built_from_their_inputs(pool: PgPool) {
+    Harness::run(pool, None, |h| {
+        let spec = metor_ci_types::api::CreateJobSpec {
+            name: "release".into(),
+            description: Some("Builds and deploys".into()),
+            program: "def main(\n\
+                      env = choice(['staging', 'prod'], default = 'staging'),\n\
+                      shards = integer(2, min = 1, max = 4),\n\
+                      ref = string(None, description = 'Branch'),\n\
+                      ctx = None):\n    \
+                      return job('deploy-' + env, [task('go', 'echo ' + shell_quote(ref))])"
+                .into(),
+        };
+        h.block(h.client.job_specs().create(&spec)).expect("create spec");
+        let root = h.open();
+        go(&mut h.cx, "/specs");
+        h.wait("the spec listed", |cx| {
+            root.update(cx, |root, _, cx| {
+                root.specs_page().map(|p| p.read(cx).names(cx)).unwrap_or_default()
+            })
+            .unwrap_or_default()
+                == ["release"]
+        });
+
+        go(&mut h.cx, "/specs/release");
+        h.wait("the spec's page", |cx| {
+            root.update(cx, |root, _, cx| {
+                root.spec_page().is_some_and(|p| p.read(cx).spec(cx).is_some())
+            })
+            .unwrap_or(false)
+        });
+        let dialog = root
+            .update(&mut h.cx, |root, _, cx| {
+                let page = root.spec_page().unwrap().clone();
+                page.update(cx, |p, cx| p.open_run(cx));
+                page.read(cx).dialog().cloned()
+            })
+            .unwrap()
+            .expect("the dialog opens");
+        // Running with a required input empty and a number out of range marks both fields.
+        h.cx.update(|cx| {
+            dialog.update(cx, |d, cx| {
+                d.set_text("shards", "9", cx);
+                d.run(cx);
+            })
+        });
+        let problems = h.cx.read(|cx| dialog.read(cx).problems());
+        let names: Vec<&str> = problems.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["shards", "ref"], "{problems:?}");
+        h.cx.update(|cx| {
+            dialog.update(cx, |d, cx| {
+                d.set_text("shards", "3", cx);
+                d.set_text("ref", "main", cx);
+                d.pick("env", "prod", cx);
+                d.run(cx);
+            })
+        });
+        h.wait("the new job's page", |cx| {
+            job_page(&root, cx).is_some_and(|(path, _)| path.starts_with("/jobs/"))
+        });
+        let jobs = h
+            .block(h.client.jobs().list(
+                &metor_ci_types::api::JobFilter::default(),
+                &Default::default(),
+            ))
+            .expect("list jobs")
+            .items;
+        let job = &jobs[0];
+        assert_eq!(job.name, "deploy-prod");
+        assert_eq!(job.spec.spec_run.map(|r| r.number), Some(1));
+        assert_eq!(job.spec.tasks[0].cmds, ["echo 'main'"]);
+
+        go(&mut h.cx, "/specs/release");
+        h.wait("the run listed", |cx| {
+            root.update(cx, |root, _, cx| {
+                root.spec_page().map(|p| p.read(cx).run_numbers()).unwrap_or_default()
+            })
+            .unwrap_or_default()
+                == [1]
+        });
+    })
+    .await;
+}
+
+#[sqlx::test]
 async fn a_rejected_token_returns_to_login(pool: PgPool) {
     Harness::run(pool, Some("bm90LWEtdG9rZW4"), |h| {
         let root = h.open();
