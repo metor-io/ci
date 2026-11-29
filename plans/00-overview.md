@@ -23,6 +23,7 @@ Base design: [`../DESIGN.md`](../DESIGN.md).
 | 11 | [Parents wait for their children](11-child-jobs.md) | all crates | 01–10 |
 | 12 | [Dog-fooding on GitHub](12-github-dogfooding.md) | `metor-ci-cli`, `metor-ci-runner`, `example/k8s`, `.ci` | 09 |
 | 13 | [One graph for jobs and tasks](13-unified-graph.md) | types, server, client, web, metor-gpui | 01–11 |
+| 14 | [JobSpecs and Starlark](14-job-specs.md) | all crates | 01–13 |
 
 Plans 03 and 04 run in parallel. Both code against the contract and client from plan 02.
 
@@ -395,6 +396,25 @@ tasks running inside a job reach the API.
 | D125 | Tasks in the jobs list | An expanded job row shows its **tasks as rows**, above its child jobs. A task row opens that task's log. |
 | D126 | Plan shape | **Plan 13** on the stacked branch `unified-graph` off `github-dogfooding`. |
 
+### JobSpecs and Starlark (plan 14)
+
+| # | Decision | Choice |
+|---|---|---|
+| D127 | Language (replaces D91, D92's template, D107's `when` syntax) | **Starlark replaces minijinja everywhere**: JobSpec programs, webhook `when` and `args`, and role binding `when`. minijinja is removed. |
+| D128 | Migration | **Break and recreate.** Existing jinja webhooks and expressions aren't converted; they are recreated by hand. |
+| D129 | Where it runs | **Server only.** Stored specs, webhooks and `when` expressions are evaluated by the server. In-repo dynamic pipelines stay scripts that call `metor-ci job create`. |
+| D130 | Output | A program returns a **tree of jobs**: one or more jobs, each with optional `children`, and `depends_on` that may name other jobs of the same program. The server creates the tree in one transaction. |
+| D131 | Name | **`job_spec`**: `/job_specs`, `metor-ci spec …`, "Specs" in the GUI. |
+| D132 | Webhooks (amends D91–D93) | A webhook is a **trigger for a spec**: `spec`, a Starlark `when`, and a Starlark `args` expression over the delivery. It no longer builds jobs itself. |
+| D133 | Params | A spec's params are the **typed signature of its `main` function**. The server reads it on save and stores it in `derived`; args are checked against it before running. |
+| D134 | Shared code | **No `load()` in v1.** A spec is self-contained apart from the builtins. |
+| D135 | Re-runs | **Re-run replays** a run's stored output exactly, as a new run number. **"Run with latest"** re-evaluates the newest spec version with the same args. |
+| D136 | Numbering | **Per spec, per run**, assigned when the run is requested. Every job the program creates records `{spec, version, number}`. Counters live outside the spec object. |
+| D137 | Rights (extends D105) | New op **`run`** on resource **`job_spec`**, with name globs. Running creates exactly what the program returns, without needing `create job`. Users may run every spec; job tokens may run specs, and the tree becomes children of their job. |
+| D138 | History | Every saved version of a spec's program is kept. A run records the version it used. |
+| D139 | Sandbox | starlark-rust, with type annotations checked. No I/O, clock or randomness, so the same version and args always give the same jobs. Step and memory limits apply. Builtins: `job()`, `task()`, selector helpers, `json`, `struct`. |
+| D140 | Plan shape | **Plan 14** on the stacked branch `job-specs` off `unified-graph`. |
+
 The type sketches and the transition table near the top of this file are superseded by D25–D60 wherever they conflict. That includes If-Match (now D33), the "job role" (now D30) and the cancel forms (now D51).
 
 ## Error code allocation (authoritative; plan 01 §3 holds the registry)
@@ -455,6 +475,7 @@ The type sketches and the transition table near the top of this file are superse
 | 3017 | webhook_render_failed | 422 | 09 |
 | 1027–1029 | bad_right, bad_subject, bad_provider | 422 | 10 |
 | 1030 | depends_on_ancestor | 422 | 11 |
+| 1031–1033 | spec_invalid, bad_args, bad_spec_output | 422 | 14 |
 | 2011 | delegation_invalid | — / 401 | 10 |
 | 2012 | grant_exceeds_delegation | 401 | 10 |
 | 2013 | session_revoked | 401 | 10 |
@@ -463,6 +484,7 @@ The type sketches and the transition table near the top of this file are superse
 | 3018 | provider_in_use | 409 | 10 |
 | 3019 | provider_secret_missing | 409 | 10 |
 | 3022 | provider_unreachable | 502 | 10 |
+| 3023–3024 | spec_failed, spec_limit | 422 | 14 |
 | 5110–5111 | login_timeout, browser_open_failed | — | 10 |
 
 The numbering is compacted, with no unissued gaps, because `codes.lock` doesn't exist yet. The CLI exit code for 50xx client errors is 6. A job found locally to be non-terminal raises 3007.
