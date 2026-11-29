@@ -24,6 +24,7 @@ Base design: [`../DESIGN.md`](../DESIGN.md).
 | 12 | [Dog-fooding on GitHub](12-github-dogfooding.md) | `metor-ci-cli`, `metor-ci-runner`, `example/k8s`, `.ci` | 09 |
 | 13 | [One graph for jobs and tasks](13-unified-graph.md) | types, server, client, web, metor-gpui | 01–11 |
 | 14 | [JobSpecs and Starlark](14-job-specs.md) | all crates | 01–13 |
+| 15 | [Home, lists and run pages](15-home-and-lists.md) | web, metor-gpui, types, server | 01–14 |
 
 Plans 03 and 04 run in parallel. Both code against the contract and client from plan 02.
 
@@ -418,6 +419,16 @@ tasks running inside a job reach the API.
 | D142 | Input kinds | v1: one-line and multi-line strings, integers and floats with optional bounds, booleans as checkboxes, a choice as a dropdown, and a multi-select over options. Server-object pickers and masked inputs are deferred. |
 | D143 | Run dialog | The GUI's **Run** dialog is generated from the inputs and **always starts from the defaults**, with no prefill from past runs. Re-run (D135) replays without a dialog. |
 | D144 | Other surfaces | `metor-ci spec run` **prompts** for missing required inputs when stdin is a terminal, with choices shown as a picker, and `spec get` lists the inputs. Webhook `args` are **validated with the same rules**, and a delivery that fails is recorded with the inputs it failed on. |
+
+### Home, lists and run pages (plan 15)
+
+| # | Decision | Choice |
+|---|---|---|
+| D145 | List rows | A shared **list of two-line row cards** in the style of Buildkite's list view: a status icon, a title over a muted subtitle, right-aligned metadata (runner or owner, duration, age) and a chevron. The chevron expands the row in place; a click elsewhere opens the item. It is a generic widget in **metor-gpui** (extends D74). |
+| D146 | List or table (amends D71) | **Every list page has a List/Table toggle**, remembered per page in the browser: jobs, specs, webhooks, queues and runners. The jobs page's Cards view is replaced by List. |
+| D147 | Home | A **home screen at `/`**; the jobs list moves to `/jobs`. It shows **Now**, then **Recently finished**. Now holds running and waiting spec runs, standalone root jobs, and queue entries still waiting. A spec run is one row, with its jobs hidden. It is live. |
+| D148 | Run page | A spec run has its own page, **`/specs/{name}/runs/{n}`**: its args, trigger and state, its jobs as the family graph (every job of the run, linked or not), and re-run buttons. A run row's chevron lists its top-level jobs. |
+| D149 | Plan shape | **Plan 15** on the stacked branch `home-and-lists` off `job-specs`. |
 
 The type sketches and the transition table near the top of this file are superseded by D25–D60 wherever they conflict. That includes If-Match (now D33), the "job role" (now D30) and the cancel forms (now D51).
 
