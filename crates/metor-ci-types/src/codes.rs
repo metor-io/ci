@@ -128,6 +128,7 @@ codes! {
     WebhookSecretMissing = 2010, "webhook_secret_missing", 401, "the webhook verifies deliveries but has no secret; set one with `metor-ci webhook secret set`";
     DelegationInvalid = 2011, "delegation_invalid", 401, "the session certificate is invalid, expired or for another key; run `metor-ci auth delegate` again";
     GrantExceedsDelegation = 2012, "grant_exceeds_delegation", 401, "the session grants more than the server's certificate allows; raise --max-role on `auth delegate` or narrow the binding";
+    SessionRevoked = 2013, "session_revoked", 401, "your session was signed out or revoked; sign in again";
     // 3000–3094: API transport (plan 02)
     BadRequest = 3001, "bad_request", 400, "the request was malformed";
     IfMatchMismatch = 3002, "if_match_mismatch", 400, "If-Match must equal the body version";
@@ -146,6 +147,7 @@ codes! {
     PreconditionRequired = 3015, "precondition_required", 428, "PUT requires the current version in the body";
     QueueBusy = 3016, "queue_busy", 409, "remove the queue's entries and let its active jobs finish first";
     WebhookRenderFailed = 3017, "webhook_render_failed", 422, "the delivery lacks a field the template uses; guard it with `when`, `default` or `is defined`";
+    ProviderInUse = 3018, "provider_in_use", 409, "role bindings still reference this provider; delete them first";
     // 3020–3089: server (plan 03)
     MigrationFailed = 3020, "migration_failed", -, "check database connectivity and migration state";
     BindFailed = 3021, "bind_failed", -, "the listen address is in use or not permitted";

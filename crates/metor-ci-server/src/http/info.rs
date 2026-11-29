@@ -22,18 +22,25 @@ pub async fn info(State(s): State<AppState>, authed: Authed) -> Json<ServerInfo>
         now: Utc::now(),
         caller: authed.caller(),
         token_expires_at: authed.token_expires_at(),
-        // Set once sign-in is configured (plan 10 O3).
-        public_url: None,
+        public_url: s.cfg.public_url.clone(),
     })
 }
 
+/// How long before the session certificate expires `/healthz` starts warning.
+const DELEGATION_WARN: std::time::Duration = std::time::Duration::from_secs(14 * 24 * 3600);
+
 /// `GET /healthz`: unauthenticated. 503 if the DB or the event listener is down; 200 with
-/// `degraded` while watch delivery is stalled (D50).
+/// `degraded` while watch delivery is stalled (D50) or the session certificate expires within
+/// 14 days (D104).
 pub async fn healthz(State(s): State<AppState>) -> impl IntoResponse {
     let db = s.db.execute_unprepared("SELECT 1").await.is_ok();
     let listener = s.hub.listener_ok();
     let stalled = s.hub.stalled();
-    let status = match (db && listener, stalled) {
+    let expiring = s
+        .signer
+        .as_ref()
+        .is_some_and(|signer| signer.expiring(std::time::SystemTime::now(), DELEGATION_WARN));
+    let status = match (db && listener, stalled || expiring) {
         (false, _) => "down",
         (true, true) => "degraded",
         (true, false) => "ok",
@@ -48,6 +55,11 @@ pub async fn healthz(State(s): State<AppState>) -> impl IntoResponse {
         "db": if db { "ok" } else { "down" },
         "listener": if listener { "ok" } else { "down" },
         "watch": if stalled { "stalled" } else { "ok" },
+        "delegation": match (&s.signer, expiring) {
+            (None, _) => "none",
+            (Some(_), true) => "expiring",
+            (Some(_), false) => "ok",
+        },
     });
     (code, Json(body))
 }

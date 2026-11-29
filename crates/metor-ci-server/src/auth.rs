@@ -10,9 +10,11 @@ use axum::http::request::Parts;
 use chrono::{DateTime, Utc};
 use metor_ci_auth::{AuthError, Operation, RequestFacts, ResourceKind, Role, VerifiedToken};
 use metor_ci_types::api::headers::{WS_PROTOCOL, token_from_protocol};
-use metor_ci_types::api::{ApiError, CallerInfo, Ref};
+use metor_ci_types::api::{ApiError, CallerInfo, Ref, Session};
 use metor_ci_types::codes::Code;
-use metor_ci_types::{Actor, Job, JobId, Object, Runner, RunnerCreator, RunnerId};
+use metor_ci_types::{
+    Actor, Job, JobId, Object, Principal, Runner, RunnerCreator, RunnerId, SessionId,
+};
 use serde_json::json;
 
 use crate::AppState;
@@ -27,6 +29,8 @@ pub struct Authed {
     pub runner_id: Option<RunnerId>,
     /// Set only when a job token's scope was checked against job ownership (D31).
     pub job_scope: Option<JobId>,
+    /// The live session behind a session token (D109).
+    pub session: Option<Session>,
 }
 
 /// Facts about the target object, for the policy.
@@ -89,10 +93,24 @@ impl FromRequestParts<AppState> for Authed {
                 Some(JobId(n))
             }
         };
+        let session = match &token.session {
+            None => None,
+            Some(claims) => {
+                let session = model::session::live(&state.pool, SessionId(claims.id)).await?;
+                if session.provider != claims.provider || session.subject != claims.subject {
+                    return Err(AuthError::Unauthenticated(
+                        "the token's identity doesn't match its session".into(),
+                    )
+                    .into());
+                }
+                Some(session)
+            }
+        };
         let authed = Self {
             token,
             runner_id,
             job_scope,
+            session,
         };
         authed.check_live()?;
         Ok(authed)
@@ -144,10 +162,46 @@ fn bearer_token(headers: &HeaderMap) -> Result<String, AuthError> {
 }
 
 impl Authed {
-    /// The token's role. Session tokens may carry only rights; until sessions get their own
-    /// actor (plan 10 O3), those count as users and the policy alone decides.
+    /// The token's role. A session token with rights only counts as a user here; the policy
+    /// decides what its rights allow.
     pub fn role(&self) -> Role {
         self.token.role.unwrap_or(Role::User)
+    }
+
+    /// The actor for a validator judging `op` on a `resource` named `name`. A session whose
+    /// rights cover the operation acts as an admin for that one object, so a right like
+    /// `update queue bench-*` can change those queues' config, not just remove entries (D105).
+    /// Rights never reach identity providers or role bindings.
+    pub fn actor_for(
+        &self,
+        op: Operation,
+        resource: ResourceKind,
+        name: Option<&str>,
+    ) -> Result<Actor, ServerError> {
+        if let Some(s) = &self.session
+            && s.grant.rights_cover(op, resource, name)
+        {
+            return Ok(Actor::Admin);
+        }
+        self.actor()
+    }
+
+    /// Who is creating something, for `created_by` (D110).
+    pub fn principal(&self) -> Principal {
+        if let Some(s) = &self.session {
+            return Principal::Session {
+                provider: s.provider.clone(),
+                subject: s.subject.clone(),
+                name: s.name.clone(),
+            };
+        }
+        match (self.role(), self.job_scope, self.runner_id) {
+            (Role::Runner, Some(j), _) => Principal::Job { id: j },
+            (Role::Runner, None, Some(r)) => Principal::Runner { id: r },
+            (role, ..) => Principal::Token {
+                role: role.as_str().to_string(),
+            },
+        }
     }
 
     /// Rejects an expired token (D32, D31) on every route, including ones such as `/info` that
@@ -234,6 +288,15 @@ impl Authed {
 
     /// The caller as `/info` reports it.
     pub fn caller(&self) -> CallerInfo {
+        if let Some(s) = &self.session {
+            return CallerInfo::Session {
+                session_id: s.id,
+                provider: s.provider.clone(),
+                subject: s.subject.clone(),
+                name: s.name.clone(),
+                grant: s.grant.clone(),
+            };
+        }
         match self.role() {
             Role::Admin => CallerInfo::Admin,
             Role::User => CallerInfo::User,

@@ -10,8 +10,8 @@ use metor_ci_types::validate::{
     JobUpdate, validate_job_create, validate_job_delete, validate_job_update,
 };
 use metor_ci_types::{
-    Actor, Job, JobId, Object, Queue, QueueEntry, QueueEntryId, Runner, Trigger, ValidationError,
-    Violation,
+    Actor, Job, JobId, Object, Principal, Queue, QueueEntry, QueueEntryId, Runner, Trigger,
+    ValidationError, Violation,
 };
 use sea_orm::sea_query::LockType;
 use serde_json::json;
@@ -39,21 +39,39 @@ impl Created {
     }
 }
 
+/// Where a job came from, recorded on it or on its queue entry. Server-set.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Origin {
+    /// The controller that created it (D97).
+    pub trigger: Option<Trigger>,
+    /// The caller that created it (D110).
+    pub created_by: Option<Principal>,
+}
+
 /// `POST /jobs`: validates, then inserts the job with its initial state from dependencies, or,
 /// for a job with a queue, admits it to a free slot or enqueues it (D85, D88).
-pub async fn create(mut tx: Tx, actor: &Actor, req: CreateJob) -> Result<Created> {
-    let created = create_in(&mut tx, actor, req, None).await?;
+pub async fn create(tx: Tx, actor: &Actor, req: CreateJob) -> Result<Created> {
+    create_with(tx, actor, req, Origin::default()).await
+}
+
+/// [`create`], recording `origin`.
+pub async fn create_with(
+    mut tx: Tx,
+    actor: &Actor,
+    req: CreateJob,
+    origin: Origin,
+) -> Result<Created> {
+    let created = create_in(&mut tx, actor, req, origin).await?;
     tx.commit().await?;
     Ok(created)
 }
 
-/// [`create`] inside the caller's transaction, which commits. `trigger` is recorded on the job,
-/// or on its queue entry, for jobs a controller creates (D97).
+/// [`create_with`] inside the caller's transaction, which commits.
 pub async fn create_in(
     tx: &mut Tx,
     actor: &Actor,
     mut req: CreateJob,
-    trigger: Option<Trigger>,
+    origin: Origin,
 ) -> Result<Created> {
     // A job token's parent defaults to its own job, before validation (D59).
     if let (Actor::Job(n), None) = (actor, req.parent) {
@@ -71,7 +89,8 @@ pub async fn create_in(
         req.queue = Some(Ref::Id(id));
     }
     let (name, mut job) = req.clone().into_parts();
-    job.trigger = trigger;
+    job.trigger = origin.trigger;
+    job.created_by = origin.created_by.clone();
     validate_job_create(&name, &job, actor)?;
 
     // Referenced jobs are locked FOR SHARE and the queue FOR NO KEY UPDATE, all in ascending
@@ -147,9 +166,8 @@ pub async fn create_in(
             spec.entries.push(QueueEntry {
                 id: QueueEntryId(seq),
                 job: req,
-                trigger,
-                // Stamped from the caller in plan 10 O3.
-                created_by: None,
+                trigger: origin.trigger,
+                created_by: origin.created_by,
                 enqueued_at: now,
             });
             spec

@@ -127,5 +127,6 @@ fixtures! { EXCHANGES;
         PAGING = "11-paging",
         PUT_WITHOUT_VERSION = "12-put-without-version",
         QUEUE = "13-queue",
+        ACCESS = "14-access",
     }
 }

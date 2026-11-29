@@ -18,6 +18,7 @@ use std::time::Duration;
 use chrono::Utc;
 use metor_ci_auth::{PublicKey, TrustedKeys};
 use metor_ci_types::DeriveCtx;
+use model::session::SessionSigner;
 use sea_orm::{DatabaseConnection, SqlxPostgresConnector};
 use sea_orm_migration::MigratorTrait;
 use sqlx::PgPool;
@@ -38,6 +39,8 @@ pub struct AppState {
     pub pool: PgPool,
     /// The keys tokens are verified against (D104).
     pub keys: Arc<TrustedKeys>,
+    /// Signs session tokens; `None` when sign-in isn't configured.
+    pub signer: Option<Arc<SessionSigner>>,
     pub cfg: Arc<ServerConfig>,
     pub hub: hub::Hub,
     pub shutdown: CancellationToken,
@@ -95,6 +98,14 @@ async fn wait_for_signal() {
 pub async fn run(cfg: ServerConfig, shutdown: CancellationToken) -> Result<(), ServerError> {
     let cfg = cfg.finalize()?;
     let root = metor_ci_auth::load_public_key(&cfg.root_public_key_path)?;
+    let signer = cfg.load_signer(&root)?;
+    if let Some(s) = &signer {
+        tracing::info!(
+            max_role = s.delegation.max_role.as_str(),
+            expires_at = %chrono::DateTime::<Utc>::from(s.delegation.expires_at),
+            "sign-in enabled"
+        );
+    }
     let pool = PgPoolOptions::new()
         .max_connections(cfg.db_max_connections)
         .connect(&cfg.database_url)
@@ -111,14 +122,31 @@ pub async fn run(cfg: ServerConfig, shutdown: CancellationToken) -> Result<(), S
             addr: cfg.listen,
             source,
         })?;
-    serve_on(listener, cfg, root, db, shutdown).await
+    serve_on(
+        listener,
+        cfg,
+        Trust {
+            root,
+            signer: signer.map(Arc::new),
+        },
+        db,
+        shutdown,
+    )
+    .await
+}
+
+/// What the server trusts and signs with.
+pub struct Trust {
+    pub root: PublicKey,
+    /// The delegated session key, when sign-in is configured (D104).
+    pub signer: Option<Arc<SessionSigner>>,
 }
 
 /// Serves on an already-bound listener with an already-migrated database.
 pub async fn serve_on(
     listener: TcpListener,
     cfg: ServerConfig,
-    root: PublicKey,
+    trust: Trust,
     db: DatabaseConnection,
     shutdown: CancellationToken,
 ) -> Result<(), ServerError> {
@@ -126,7 +154,11 @@ pub async fn serve_on(
         pool: db.get_postgres_connection_pool().clone(),
         hub: hub::Hub::new(db.clone(), &cfg),
         db,
-        keys: Arc::new(TrustedKeys::root(root)),
+        keys: Arc::new(TrustedKeys {
+            root: trust.root,
+            session: trust.signer.as_ref().map(|s| s.delegation.clone()),
+        }),
+        signer: trust.signer,
         cfg: Arc::new(cfg),
         shutdown: shutdown.clone(),
     };
