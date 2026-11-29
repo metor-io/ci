@@ -1,0 +1,8 @@
+{
+  "role": "session",
+  "session_id": 88,
+  "provider": "corp",
+  "subject": "3d0b9c2e-8f7a-4b61-9a54-0c7e1d2f3a4b",
+  "name": "Ada Lovelace",
+  "grant": { "role": "user", "rights": [] }
+}

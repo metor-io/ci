@@ -22,6 +22,8 @@ pub async fn info(State(s): State<AppState>, authed: Authed) -> Json<ServerInfo>
         now: Utc::now(),
         caller: authed.caller(),
         token_expires_at: authed.token_expires_at(),
+        // Set once sign-in is configured (plan 10 O3).
+        public_url: None,
     })
 }
 

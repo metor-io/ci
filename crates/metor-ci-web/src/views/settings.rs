@@ -118,6 +118,9 @@ impl SettingsPage {
                 Some(job) => format!("runner {name}, scoped to job #{job}"),
                 None => format!("runner {name}"),
             },
+            CallerInfo::Session { provider, name, .. } => {
+                format!("{name}, signed in with {provider}")
+            }
         });
         let expiry = session
             .info

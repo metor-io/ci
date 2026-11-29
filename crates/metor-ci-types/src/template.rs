@@ -1,5 +1,6 @@
 //! Webhook templates (D91, D92, D98, D101): parsing a delivery's body, and rendering the job
-//! template's string leaves with minijinja.
+//! template's string leaves with minijinja. Also role bindings' `when` expressions and grant
+//! resolution (D107), which use the same environment.
 //!
 //! Each string leaf is rendered on its own, so a payload can change the text of a string but
 //! never the structure of the job. Task ids, task `depends_on` and env var names stay literal,
@@ -14,10 +15,14 @@ use minijinja::{Environment, Error as JinjaError, ErrorKind, UndefinedBehavior, 
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::api::CreateJob;
+use crate::api::{CreateJob, Ref};
 use crate::coded_diagnostic;
 use crate::codes::Code;
+use crate::identity::{
+    BindingMatch, GrantResolution, Identity, IdentityProvider, MatchOutcome, RoleBinding,
+};
 use crate::ids::{DeliveryId, WebhookId};
+use crate::object::Object;
 use crate::validate::{ValidationError, Violation};
 use crate::webhook::{BodyFormat, Webhook};
 
@@ -210,6 +215,95 @@ fn environment() -> Environment<'static> {
     env.add_filter("sh", shell_quote);
     env.add_filter("fromjson", fromjson);
     env
+}
+
+/// A compiled `when` expression of a role binding (D107), evaluated over an [`Identity`].
+pub struct WhenExpr {
+    env: Environment<'static>,
+    expr: String,
+}
+
+impl std::fmt::Debug for WhenExpr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("WhenExpr").field(&self.expr).finish()
+    }
+}
+
+impl WhenExpr {
+    /// Compiles `expr`, or returns the parse error's message.
+    pub fn new(expr: &str) -> Result<Self, String> {
+        let env = environment();
+        env.compile_expression(expr).map_err(|e| e.to_string())?;
+        Ok(Self {
+            env,
+            expr: expr.to_owned(),
+        })
+    }
+
+    /// Evaluates the expression with the identity's fields as variables (`subject`, `email`,
+    /// `name`, `groups`, `claims`). Undefined names are errors, not false.
+    pub fn eval(&self, identity: &Identity) -> Result<bool, String> {
+        let ctx = Jinja::from(Serde(identity));
+        self.env
+            .compile_expression(&self.expr)
+            .and_then(|e| e.eval(&ctx))
+            .map(|v| v.is_true())
+            .map_err(|e| match e.detail() {
+                Some(d) => format!("{}: {d}", e.kind()),
+                None => e.to_string(),
+            })
+    }
+}
+
+impl GrantResolution {
+    /// Resolves a sign-in's grant (§4.3): the provider's default grant, joined with every
+    /// binding of the provider whose subject names `identity` and whose `when`, if any, is true.
+    /// A `when` that fails to evaluate counts as no match.
+    pub fn resolve(
+        provider: &Object<IdentityProvider>,
+        bindings: &[Object<RoleBinding>],
+        identity: &Identity,
+    ) -> Self {
+        let default_applied = provider.spec.default_grant.is_some();
+        let mut grant = provider.spec.default_grant.clone().unwrap_or_default();
+        let mut sorted: Vec<&Object<RoleBinding>> = bindings
+            .iter()
+            .filter(|b| b.spec.provider == Ref::Id(provider.id))
+            .collect();
+        sorted.sort_by_key(|b| b.id);
+        let matches = sorted
+            .into_iter()
+            .map(|b| {
+                let outcome = if !b.spec.subject.matches(identity) {
+                    MatchOutcome::SubjectMismatch
+                } else {
+                    match b
+                        .spec
+                        .when
+                        .as_deref()
+                        .map(|w| WhenExpr::new(w)?.eval(identity))
+                    {
+                        None | Some(Ok(true)) => MatchOutcome::Matched,
+                        Some(Ok(false)) => MatchOutcome::WhenFalse,
+                        Some(Err(message)) => MatchOutcome::WhenError { message },
+                    }
+                };
+                if outcome == MatchOutcome::Matched {
+                    grant = std::mem::take(&mut grant).join(&b.spec.grant);
+                }
+                BindingMatch {
+                    binding: b.id,
+                    name: b.name.clone(),
+                    outcome,
+                }
+            })
+            .collect();
+        Self {
+            default_applied,
+            matches,
+            grant,
+        }
+    }
 }
 
 /// Quotes `s` as one POSIX shell word: `it's` becomes `'it'\''s'`.
@@ -437,5 +531,116 @@ mod tests {
             .unwrap();
         let job = t.render(&ctx(body)).unwrap().unwrap();
         assert_eq!(job.tasks[0].cmds, ["main"]);
+    }
+}
+
+#[cfg(test)]
+mod grant_tests {
+
+    use super::*;
+    use crate::grant::{Grant, GrantRole, Operation, ResourceKind, Right};
+    use crate::identity::{ProviderKind, Subject};
+    use crate::ids::{IdentityProviderId, RoleBindingId};
+
+    fn obj<T: crate::Spec>(id: T::Id, name: &str, spec: T) -> Object<T>
+    where
+        T::Derived: Default,
+    {
+        Object {
+            id,
+            name: name.into(),
+            version: 1,
+            created_at: DateTime::<Utc>::UNIX_EPOCH,
+            updated_at: DateTime::<Utc>::UNIX_EPOCH,
+            derived: Default::default(),
+            spec,
+        }
+    }
+
+    fn binding(id: i64, subject: Subject, when: Option<&str>, grant: Grant) -> Object<RoleBinding> {
+        obj(
+            RoleBindingId(id),
+            &format!("b{id}"),
+            RoleBinding {
+                provider: Ref::Id(IdentityProviderId(1)),
+                subject,
+                when: when.map(str::to_owned),
+                grant,
+                description: None,
+            },
+        )
+    }
+
+    #[test]
+    fn resolves_default_plus_matching_bindings() {
+        let read = Grant {
+            role: None,
+            rights: vec![Right {
+                op: Operation::Read,
+                resource: ResourceKind::Job,
+                name: None,
+            }],
+        };
+        let user = Grant {
+            role: Some(GrantRole::User),
+            rights: vec![],
+        };
+        let admin = Grant {
+            role: Some(GrantRole::Admin),
+            rights: vec![],
+        };
+        let provider = obj(
+            IdentityProviderId(1),
+            "gh",
+            IdentityProvider {
+                kind: ProviderKind::Github { api_url: None },
+                display_name: "GitHub".into(),
+                client_id: "c".into(),
+                enabled: true,
+                default_grant: Some(read.clone()),
+                extra_scopes: vec![],
+                secret_set_at: None,
+            },
+        );
+        let group = |g: &str| Subject::Group { id: g.into() };
+        let bindings = [
+            binding(3, group("metor-io/core"), Some("name != 'bot'"), admin),
+            binding(1, group("metor-io"), None, user),
+            binding(2, group("other"), None, Grant::default()),
+            binding(
+                4,
+                group("metor-io"),
+                Some("claims.nope.deeper"),
+                Grant::default(),
+            ),
+        ];
+        let who = Identity {
+            subject: "1".into(),
+            email: None,
+            name: "ada".into(),
+            groups: vec!["metor-io".into(), "metor-io/core".into()],
+            claims: serde_json::json!({}),
+        };
+        let r = GrantResolution::resolve(&provider, &bindings, &who);
+        assert!(r.default_applied);
+        let outcomes: Vec<_> = r
+            .matches
+            .iter()
+            .map(|m| (m.binding.0, &m.outcome))
+            .collect();
+        assert_eq!(outcomes[0], (1, &MatchOutcome::Matched));
+        assert_eq!(outcomes[1], (2, &MatchOutcome::SubjectMismatch));
+        assert_eq!(outcomes[2], (3, &MatchOutcome::Matched));
+        assert!(matches!(outcomes[3], (4, MatchOutcome::WhenError { .. })));
+        assert_eq!(r.grant.role, Some(GrantRole::Admin));
+        assert_eq!(r.grant.rights, read.rights);
+
+        let bot = Identity {
+            name: "bot".into(),
+            ..who
+        };
+        let r = GrantResolution::resolve(&provider, &bindings, &bot);
+        assert_eq!(r.matches[2].outcome, MatchOutcome::WhenFalse);
+        assert_eq!(r.grant.role, Some(GrantRole::User));
     }
 }

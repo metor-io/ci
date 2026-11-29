@@ -461,3 +461,55 @@ Choices made without a decision, for review:
   - `auth keygen --session` writes `session.key` and `session.pub` (`write_session`).
   - `auth delegate --session-pub --max-role admin|user [--ttl 365d] [--private-key]` prints the
     certificate to stdout.
+
+### O2 (types), as built
+
+- **`identity.rs`:**
+  - `IdentityProvider`, with `kind` **flattened** on the wire (`{"kind":"entra","tenant":…}`),
+    and `ProviderKind`.
+  - `RoleBinding`, `Subject` with `matches(&Identity)`, and `Identity`.
+  - `GrantResolution`, `BindingMatch` and `MatchOutcome`.
+- **`IdentityProviderDerived` is only `{secret_set}`.** The callback URL needs the server's public
+  URL, which objects don't know. `ServerInfo` gains `public_url`, and clients build
+  `{public_url}{IdentityProvider::callback_path(name)}`.
+- **`principal.rs`:** `Principal` (token, runner, job, webhook, session) with `label()`.
+  `Job.created_by` and `QueueEntry.created_by` are `Option<Principal>`. They stay `null` until O3
+  stamps them, and every fixture now carries the field.
+- **New ids:** `IdentityProviderId`, `RoleBindingId`, `SessionId`, `LoginAttemptId`.
+  `ObjectType` gains `IdentityProvider` and `RoleBinding` (`/identity_providers`,
+  `/role_bindings`).
+- **`api/access.rs`:**
+  - creates: `CreateIdentityProvider` (with `into_parts`), `CreateRoleBinding` (`provider` by id
+    or name)
+  - filters: `IdentityProviderFilter`, `RoleBindingFilter` (`provider` is an id),
+    `SessionFilter` (`all` includes revoked and expired sessions)
+  - sign-in page: `AuthProviders`, `ProviderButton`
+  - sessions and attempts: `Session`, `SessionList`, `LoginAttempt`, `LoginOutcome` (including
+    `pending` for a redirect that never came back), `LoginAttemptList`
+- **`CallerInfo::Session`** carries `{session_id, provider, subject, name, grant}`.
+- **Validators** (`validate/access.rs`), returning `AccessUpdate`:
+  - **Providers:** https URLs, with plain http only for localhost, `[::1]` and `127.0.0.1`.
+    Tenants are GUIDs or domains. Scopes are printable ASCII. `default_grant` goes through
+    `validate_grant`.
+  - **Bindings:** subjects are 1–256 characters, and emails need an `@`. The grant may not be
+    empty. `when` must compile (template feature). The provider can't change on update.
+  - **Codes:** 1028 `bad_subject`, 1029 `bad_provider`.
+- **`template.rs`:**
+  - `WhenExpr` compiles and evaluates a binding's `when` over an `Identity`.
+    `GrantResolution::resolve` implements §4.3.
+  - minijinja's strict mode treats a missing top-level attribute (`claims.nope`) as falsy, not as
+    an error. Only deeper access (`claims.nope.x`) errors. Both fail closed: the binding doesn't
+    apply.
+- **New fixtures:**
+  - `objects/identity_provider`, `objects/role_binding`
+  - `write/create_identity_provider`, `write/create_role_binding`
+  - `list/sessions_page`, `list/login_attempts_page`
+  - `info/auth_providers`, `info/caller_session`
+  - `job_running`, `job_popped` and `queue` now carry non-null principals.
+- **Moved to O3:** the exchange scenario, which needs the server routes.
+- **Server changes needed to compile:**
+  - `DbObjectType` variants (the enum values arrive in O3's migration)
+  - watch filters for both types (`RoleBindingFilter.provider` matches the payload's
+    `provider`)
+  - `public_url: None` in `/info`
+  - `created_by: None` placeholders

@@ -33,6 +33,8 @@
 | MCI-1025 | `webhook_parent` | 422 | webhook jobs are root jobs; remove `parent` from the template |
 | MCI-1026 | `bad_header_name` | 422 | verify headers are 1-64 characters of [A-Za-z0-9-] |
 | MCI-1027 | `bad_right` | 422 | rights take an operation, a resource and an optional name glob of [A-Za-z0-9._*?-]; jobs and access objects take no name |
+| MCI-1028 | `bad_subject` | 422 | subjects name a user id, a verified email or a group id of 1-256 characters |
+| MCI-1029 | `bad_provider` | 422 | check the provider's URLs (https, or http on localhost), tenant, client id and scopes |
 
 ## Update and transition validation (1100–1999)
 

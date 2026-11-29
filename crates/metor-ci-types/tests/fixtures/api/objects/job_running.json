@@ -79,6 +79,7 @@
   "queue_entry": null,
   "enqueued_at": null,
   "trigger": null,
+  "created_by": { "kind": "session", "provider": "github", "subject": "583231", "name": "Ada Lovelace" },
   "runner_selector": {
     "kind": "contains",
     "key": "tags",
