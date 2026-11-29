@@ -35,6 +35,7 @@
 | MCI-1027 | `bad_right` | 422 | rights take an operation, a resource and an optional name glob of [A-Za-z0-9._*?-]; jobs and access objects take no name |
 | MCI-1028 | `bad_subject` | 422 | subjects name a user id, a verified email or a group id of 1-256 characters |
 | MCI-1029 | `bad_provider` | 422 | check the provider's URLs (https, or http on localhost), tenant, client id and scopes |
+| MCI-1030 | `depends_on_ancestor` | 422 | a job can't depend on its parent or another ancestor, which waits for it (D116); depend on a sibling instead |
 
 ## Update and transition validation (1100–1999)
 
@@ -43,7 +44,7 @@
 | MCI-1100 | `immutable_field` | 422 | only state and task states may change after creation |
 | MCI-1101 | `illegal_transition` | 422 | this state change is not allowed; see the transition table |
 | MCI-1102 | `server_only_transition` | 422 | this state is derived by the server |
-| MCI-1103 | `wrong_cancel_form` | 422 | PUT cancelled for blocked/pending jobs, cancelling{runner_id} for claimed/running jobs |
+| MCI-1103 | `wrong_cancel_form` | 422 | PUT cancelled for blocked/pending/waiting jobs, cancelling{runner_id} for claimed/running jobs |
 | MCI-1104 | `owner_mismatch` | 422 | cancelling.runner_id must be the job's current runner |
 | MCI-1105 | `dependency_not_satisfied` | 422 | start a task only after its dependencies succeed |
 | MCI-1106 | `not_owner` | 403 | only the owning runner may do this |

@@ -659,8 +659,11 @@ async fn db_list_root_and_depends_on(pool: PgPool) {
     let a = new_job(&db, &[]).await;
     // `b` finishes, so `depends_on` must also find terminal dependents (outside the D54 index).
     let b = new_job(&db, &[a.id]).await;
+    // `c` is a child, of a job that never runs: depending on its own parent would deadlock
+    // (D116).
+    let x = new_job(&db, &[]).await;
     let mut req = create_job(&[("a", &[])], &[a.id]);
-    req.parent = Some(a.id);
+    req.parent = Some(x.id);
     let c = model::job::create(Tx::begin(&db).await.unwrap(), &Actor::Admin, req)
         .await
         .unwrap()
@@ -683,7 +686,7 @@ async fn db_list_root_and_depends_on(pool: PgPool) {
         root: Some(root),
         ..Default::default()
     };
-    assert_eq!(list(root(true)).await, [b.id, a.id]);
+    assert_eq!(list(root(true)).await, [x.id, b.id, a.id]);
     assert_eq!(list(root(false)).await, [c.id]);
     let deps = JobFilter {
         depends_on: Some(a.id),

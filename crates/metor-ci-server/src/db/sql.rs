@@ -38,6 +38,32 @@ pub const BLOCKED_DEPENDENT_CLOSURE: &str = concat!(
     " AND o.payload->'state'->>'state' = 'blocked') SELECT id FROM c ORDER BY id LIMIT $2"
 );
 
+/// One non-terminal child of job `$1`, if any (D116). Uses the `objects_job_parent` index.
+pub const NONTERMINAL_CHILD: &str = "SELECT id FROM objects WHERE type = 'job' \
+     AND (payload->>'parent')::bigint = $1 \
+     AND payload->'state'->>'state' NOT IN ('succeeded', 'failed', 'cancelled', 'skipped') LIMIT 1";
+
+/// Children of job `$1` that ended failed or cancelled; [`Job::fails_parent`] decides (D117).
+///
+/// [`Job::fails_parent`]: metor_ci_types::Job::fails_parent
+pub const UNSUCCESSFUL_CHILDREN: &str = "SELECT id FROM objects WHERE type = 'job' \
+     AND (payload->>'parent')::bigint = $1 \
+     AND payload->'state'->>'state' IN ('failed', 'cancelled') ORDER BY id";
+
+/// Queues holding an entry whose job's parent is `$1`: a child that doesn't exist yet (D116).
+pub const QUEUES_WITH_CHILD_ENTRY: &str = "SELECT id FROM objects WHERE type = 'queue' \
+     AND payload->'entries' @> jsonb_build_array(jsonb_build_object('job', \
+     jsonb_build_object('parent', $1::bigint))) ORDER BY id";
+
+/// The non-terminal descendants of job `$1`, for the cancel cascade (D118).
+pub const NONTERMINAL_DESCENDANTS: &str = "WITH RECURSIVE d(id) AS (\
+     SELECT id FROM objects WHERE type = 'job' AND (payload->>'parent')::bigint = $1 \
+     UNION SELECT o.id FROM objects o JOIN d ON o.type = 'job' \
+     AND (o.payload->>'parent')::bigint = d.id) \
+     SELECT o.id FROM objects o JOIN d ON o.id = d.id \
+     WHERE o.payload->'state'->>'state' NOT IN ('succeeded', 'failed', 'cancelled', 'skipped') \
+     ORDER BY o.id LIMIT $2";
+
 /// List filter: jobs depending directly on `$1`, in any state (D79). Uses the full
 /// `objects_job_depends_on_all` index, not the D54 one, which covers only non-terminal jobs.
 pub const FILTER_DEPENDS_ON: &str = "payload->'depends_on' @> jsonb_build_array($1::bigint)";

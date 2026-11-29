@@ -81,6 +81,20 @@ pub enum JobState {
         #[serde(default)]
         requested_at: DateTime<Utc>,
     },
+    /// The job's own tasks have finished, but some of its child jobs haven't (D116). No runner
+    /// owns it; it settles when its last child does.
+    Waiting {
+        /// The runner that ran the tasks.
+        #[serde(default)]
+        runner_id: Option<RunnerId>,
+        #[serde(default)]
+        started_at: Option<DateTime<Utc>>,
+        #[serde(default)]
+        tasks_finished_at: DateTime<Utc>,
+        /// How the job's own tasks failed; `None` if they succeeded.
+        #[serde(default)]
+        failure: Option<JobFailure>,
+    },
     Succeeded {
         #[serde(default)]
         runner_id: Option<RunnerId>,
@@ -126,6 +140,8 @@ pub enum JobFailure {
     RunnerLost,
     /// Every unallowed failure was the runner's, such as a setup failure.
     RunnerError,
+    /// The job's tasks succeeded, but a child job failed or was cancelled (D117).
+    ChildFailed,
 }
 
 /// Defines a state-kind enum (the discriminant of a state enum) with its wire names, the set of
@@ -182,7 +198,7 @@ state_kind! {
     /// The discriminant of a [`JobState`].
     JobStateKind {
         Blocked = "blocked", Pending = "pending", Claimed = "claimed", Running = "running",
-        Cancelling = "cancelling", Succeeded = "succeeded", Failed = "failed",
+        Cancelling = "cancelling", Waiting = "waiting", Succeeded = "succeeded", Failed = "failed",
         Cancelled = "cancelled", Skipped = "skipped",
     } terminal [Succeeded, Failed, Cancelled, Skipped]
     /// A string that names no [`JobStateKind`].
@@ -197,6 +213,7 @@ impl JobState {
             Self::Claimed { .. } => JobStateKind::Claimed,
             Self::Running { .. } => JobStateKind::Running,
             Self::Cancelling { .. } => JobStateKind::Cancelling,
+            Self::Waiting { .. } => JobStateKind::Waiting,
             Self::Succeeded { .. } => JobStateKind::Succeeded,
             Self::Failed { .. } => JobStateKind::Failed,
             Self::Cancelled { .. } => JobStateKind::Cancelled,
@@ -225,7 +242,8 @@ impl JobState {
             Self::Claimed { runner_id, .. }
             | Self::Running { runner_id, .. }
             | Self::Cancelling { runner_id, .. } => Some(*runner_id),
-            Self::Succeeded { runner_id, .. }
+            Self::Waiting { runner_id, .. }
+            | Self::Succeeded { runner_id, .. }
             | Self::Failed { runner_id, .. }
             | Self::Cancelled { runner_id, .. }
             | Self::Skipped { runner_id, .. } => *runner_id,
@@ -238,6 +256,7 @@ impl JobState {
             Self::Blocked | Self::Pending | Self::Claimed { .. } => None,
             Self::Running { started_at, .. } => Some(*started_at),
             Self::Cancelling { started_at, .. }
+            | Self::Waiting { started_at, .. }
             | Self::Succeeded { started_at, .. }
             | Self::Failed { started_at, .. }
             | Self::Cancelled { started_at, .. }
@@ -273,7 +292,12 @@ impl JobState {
         match self {
             Self::Blocked | Self::Pending | Self::Claimed { .. } | Self::Running { .. } => {}
             Self::Cancelling { started_at, .. } => *started_at = started,
-            Self::Succeeded {
+            Self::Waiting {
+                runner_id,
+                started_at,
+                ..
+            }
+            | Self::Succeeded {
                 runner_id,
                 started_at,
                 ..
@@ -326,6 +350,73 @@ impl Job {
     /// The task with this key, mutably.
     pub fn task_mut(&mut self, key: &str) -> Option<&mut Task> {
         self.tasks.iter_mut().find(|t| t.id.as_str() == key)
+    }
+
+    /// Turns a just-derived `succeeded` or `failed` into `waiting`, for a job with unfinished
+    /// children (D116). Other states are left alone: a cancelled job doesn't wait (D118).
+    pub fn wait_for_children(&mut self) {
+        let (runner_id, started_at, finished_at, failure) = match &self.state {
+            JobState::Succeeded {
+                runner_id,
+                started_at,
+                finished_at,
+            } => (*runner_id, *started_at, *finished_at, None),
+            JobState::Failed {
+                reason,
+                runner_id,
+                started_at,
+                finished_at,
+            } => (*runner_id, *started_at, *finished_at, Some(reason.clone())),
+            _ => return,
+        };
+        self.state = JobState::Waiting {
+            runner_id,
+            started_at,
+            tasks_finished_at: finished_at,
+            failure,
+        };
+    }
+
+    /// Settles a `waiting` job once its children have all finished (D117). Its own failure wins;
+    /// otherwise `child_failed` (a direct child failed without `allow_failure`, or was cancelled)
+    /// fails it. Returns whether the state changed.
+    pub fn settle(&mut self, child_failed: bool, now: DateTime<Utc>) -> bool {
+        let JobState::Waiting {
+            runner_id,
+            started_at,
+            failure,
+            ..
+        } = &self.state
+        else {
+            return false;
+        };
+        let (runner_id, started_at) = (*runner_id, *started_at);
+        let reason = failure
+            .clone()
+            .or(child_failed.then_some(JobFailure::ChildFailed));
+        self.state = match reason {
+            Some(reason) => JobState::Failed {
+                reason,
+                runner_id,
+                started_at,
+                finished_at: now,
+            },
+            None => JobState::Succeeded {
+                runner_id,
+                started_at,
+                finished_at: now,
+            },
+        };
+        true
+    }
+
+    /// Whether this job, now finished, fails a parent that waited for it (D117).
+    pub fn fails_parent(&self) -> bool {
+        match self.state {
+            JobState::Failed { .. } => !self.allow_failure,
+            JobState::Cancelled { .. } => true,
+            _ => false,
+        }
     }
 
     /// How this job affects the jobs that depend on it.

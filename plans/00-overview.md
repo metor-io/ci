@@ -440,6 +440,7 @@ The type sketches and the transition table near the top of this file are superse
 | 3016 | queue_busy | 409 | 09 |
 | 3017 | webhook_render_failed | 422 | 09 |
 | 1027–1029 | bad_right, bad_subject, bad_provider | 422 | 10 |
+| 1030 | depends_on_ancestor | 422 | 11 |
 | 2011 | delegation_invalid | — / 401 | 10 |
 | 2012 | grant_exceeds_delegation | 401 | 10 |
 | 2013 | session_revoked | 401 | 10 |

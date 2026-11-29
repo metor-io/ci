@@ -103,11 +103,12 @@ codes! {
     BadRight = 1027, "bad_right", 422, "rights take an operation, a resource and an optional name glob of [A-Za-z0-9._*?-]; jobs and access objects take no name";
     BadSubject = 1028, "bad_subject", 422, "subjects name a user id, a verified email or a group id of 1-256 characters";
     BadProvider = 1029, "bad_provider", 422, "check the provider's URLs (https, or http on localhost), tenant, client id and scopes";
+    DependsOnAncestor = 1030, "depends_on_ancestor", 422, "a job can't depend on its parent or another ancestor, which waits for it (D116); depend on a sibling instead";
     // 1100–1199: update / transition validation (plan 01)
     ImmutableField = 1100, "immutable_field", 422, "only state and task states may change after creation";
     IllegalTransition = 1101, "illegal_transition", 422, "this state change is not allowed; see the transition table";
     ServerOnlyTransition = 1102, "server_only_transition", 422, "this state is derived by the server";
-    WrongCancelForm = 1103, "wrong_cancel_form", 422, "PUT cancelled for blocked/pending jobs, cancelling{runner_id} for claimed/running jobs";
+    WrongCancelForm = 1103, "wrong_cancel_form", 422, "PUT cancelled for blocked/pending/waiting jobs, cancelling{runner_id} for claimed/running jobs";
     OwnerMismatch = 1104, "owner_mismatch", 422, "cancelling.runner_id must be the job's current runner";
     DependencyNotSatisfied = 1105, "dependency_not_satisfied", 422, "start a task only after its dependencies succeed";
     NotOwner = 1106, "not_owner", 403, "only the owning runner may do this";

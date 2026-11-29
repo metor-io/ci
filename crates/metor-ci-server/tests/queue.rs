@@ -287,10 +287,14 @@ async fn db_child_inherits_parent_slot(pool: PgPool) {
     let grandchild = job(submit(&db, Actor::Job(child.id), q.id, "grandchild").await);
     assert_eq!(grandchild.spec.queue, Some(q.id));
 
-    // Finishing a child frees nothing; finishing the parent pops the next entry.
+    // Finishing a child frees nothing, and neither does a parent that waits for its subtree
+    // (D116). The slot frees when the last descendant finishes and the parent settles.
     run_job(&db, &child, r.id, succeeded()).await;
     assert!(popped(&db, q.id, waiting.entry_id).await.is_none());
-    run_job(&db, &parent, r.id, succeeded()).await;
+    let parent = run_job(&db, &parent, r.id, succeeded()).await;
+    assert_eq!(parent.spec.state.kind(), JobStateKind::Waiting);
+    assert!(popped(&db, q.id, waiting.entry_id).await.is_none());
+    run_job(&db, &grandchild, r.id, succeeded()).await;
     assert!(popped(&db, q.id, waiting.entry_id).await.is_some());
 }
 

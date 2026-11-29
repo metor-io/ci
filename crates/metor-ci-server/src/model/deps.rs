@@ -12,7 +12,16 @@ use crate::error::Result;
 const CLOSURE_CAP: i64 = 10_000;
 
 /// Re-evaluates the blocked dependents of `finished`, a job this transaction just made terminal.
-pub async fn propagate(tx: &mut Tx, finished: &Object<Job>) -> Result<()> {
+/// Returns the dependents it skipped, which are now terminal too.
+///
+/// `late` is for a job that finished as a consequence of another, such as a parent its last child
+/// settled (D116): the transaction already holds higher ids, so the dependents are locked out of
+/// order and a deadlock is retried by `with_retry`.
+pub async fn propagate(
+    tx: &mut Tx,
+    finished: &Object<Job>,
+    late: bool,
+) -> Result<Vec<Object<Job>>> {
     let query = if finished.spec.dep_outcome() == DepOutcome::Poisoned {
         sql::BLOCKED_DEPENDENT_CLOSURE
     } else {
@@ -20,7 +29,12 @@ pub async fn propagate(tx: &mut Tx, finished: &Object<Job>) -> Result<()> {
     };
     let params = || vec![finished.id.0.into(), CLOSURE_CAP.into()];
     let first = tx.conn().ids(query, params()).await?;
-    let mut dependents = tx.lock_many::<Job>(&first, LockType::NoKeyUpdate).await?;
+    let mut dependents = if late {
+        tx.lock_many_unordered::<Job>(&first, LockType::NoKeyUpdate)
+            .await?
+    } else {
+        tx.lock_many::<Job>(&first, LockType::NoKeyUpdate).await?
+    };
     // Dependents created between the scan and the lock (plan 03 §5.2).
     let seen: BTreeSet<i64> = first.into_iter().collect();
     let extra: Vec<i64> = tx
@@ -37,6 +51,7 @@ pub async fn propagate(tx: &mut Tx, finished: &Object<Job>) -> Result<()> {
         );
         dependents.sort_by_key(|j| j.id);
     }
+    let mut skipped = Vec::new();
     for old in dependents {
         if old.spec.state != JobState::Blocked {
             continue;
@@ -48,8 +63,11 @@ pub async fn propagate(tx: &mut Tx, finished: &Object<Job>) -> Result<()> {
         }
         let mut spec = old.spec.clone();
         if spec.apply_readiness(Readiness::of(&deps), tx.now) {
-            tx.update(&old, old.name.clone(), &spec).await?;
+            let new = tx.update(&old, old.name.clone(), &spec).await?;
+            if new.spec.state.is_terminal() {
+                skipped.push(new);
+            }
         }
     }
-    Ok(())
+    Ok(skipped)
 }

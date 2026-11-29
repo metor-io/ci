@@ -28,6 +28,7 @@
 1027 bad_right
 1028 bad_subject
 1029 bad_provider
+1030 depends_on_ancestor
 1100 immutable_field
 1101 illegal_transition
 1102 server_only_transition

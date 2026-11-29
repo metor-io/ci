@@ -311,6 +311,12 @@ fn server_row(o: &JobState, n: &JobState) -> bool {
                     ..
                 }
             )
+            // Tasks done, children not (D116), and settling once they are (D117).
+            | (
+                S::Claimed { .. } | S::Running { .. } | S::Cancelling { .. },
+                S::Waiting { .. }
+            )
+            | (S::Waiting { .. }, S::Succeeded { .. } | S::Failed { .. })
     )
 }
 
@@ -370,7 +376,7 @@ fn job_transition(old: &Object<Job>, n: &JobState, actor: &Actor) -> Option<Viol
             _ => illegal(),
         },
         Actor::Admin | Actor::User | Actor::Job(_) => match (o, n) {
-            (S::Blocked | S::Pending, S::Cancelled { .. }) => None,
+            (S::Blocked | S::Pending | S::Waiting { .. }, S::Cancelled { .. }) => None,
             (
                 S::Claimed { runner_id: a, .. } | S::Running { runner_id: a, .. },
                 S::Cancelling { runner_id: b, .. },
@@ -382,7 +388,7 @@ fn job_transition(old: &Object<Job>, n: &JobState, actor: &Actor) -> Option<Viol
                     )
                 })
                 .flatten(),
-            (S::Blocked | S::Pending, S::Cancelling { .. })
+            (S::Blocked | S::Pending | S::Waiting { .. }, S::Cancelling { .. })
             | (S::Claimed { .. } | S::Running { .. }, S::Cancelled { .. }) => at(
                 Code::WrongCancelForm,
                 format!("a {} job is cancelled with {}", o.kind(), cancel_form(o)),
@@ -400,14 +406,14 @@ fn user_row(o: &JobState, n: &JobState) -> bool {
     use JobState as S;
     matches!(
         (o, n),
-        (S::Blocked | S::Pending, S::Cancelled { .. })
+        (S::Blocked | S::Pending | S::Waiting { .. }, S::Cancelled { .. })
             | (S::Claimed { .. } | S::Running { .. }, S::Cancelling { .. })
     )
 }
 
 fn cancel_form(o: &JobState) -> &'static str {
     match o {
-        JobState::Blocked | JobState::Pending => "state=cancelled",
+        JobState::Blocked | JobState::Pending | JobState::Waiting { .. } => "state=cancelled",
         _ => "state=cancelling with the current runner_id",
     }
 }

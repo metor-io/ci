@@ -1566,3 +1566,139 @@ mod webhooks {
         );
     }
 }
+
+fn waiting(failure: Option<JobFailure>) -> JobState {
+    JobState::Waiting {
+        runner_id: Some(R),
+        started_at: Some(earlier()),
+        tasks_finished_at: earlier(),
+        failure,
+    }
+}
+
+#[test]
+fn waiting_jobs_cancel_with_cancelled_and_settle_as_server() {
+    let old = with_state(two_tasks(), waiting(None));
+    let cancelled = JobState::Cancelled {
+        runner_id: None,
+        started_at: None,
+        finished_at: earlier(),
+    };
+    for actor in [Actor::User, Actor::Job(old.id)] {
+        assert_eq!(
+            put(&old, actor, |j| j.state = cancelled.clone()),
+            Ok(JobUpdate::Change)
+        );
+    }
+    assert_eq!(
+        code(put(&old, Actor::User, |j| j.state = cancelling(R))),
+        Code::WrongCancelForm
+    );
+    assert_eq!(
+        code(put(&old, Actor::Runner(R), |j| j.state = cancelled.clone())),
+        Code::NotOwner,
+        "nobody owns a waiting job"
+    );
+    let child_failed = JobState::Failed {
+        reason: JobFailure::ChildFailed,
+        runner_id: None,
+        started_at: None,
+        finished_at: earlier(),
+    };
+    assert_eq!(
+        code(put(&old, Actor::Admin, |j| j.state = child_failed.clone())),
+        Code::ServerOnlyTransition
+    );
+    assert_eq!(
+        put(&old, Actor::Server, |j| j.state = child_failed.clone()),
+        Ok(JobUpdate::Change)
+    );
+    // Only a waiting job fails for its children.
+    let run = with_state(two_tasks(), running(R));
+    assert_eq!(
+        code(put(&run, Actor::Server, |j| j.state = child_failed.clone())),
+        Code::IllegalTransition
+    );
+    assert_eq!(
+        put(&run, Actor::Server, |j| j.state = waiting(None)),
+        Ok(JobUpdate::Change)
+    );
+}
+
+#[test]
+fn waiting_keeps_the_run_and_settles_to_the_worse_outcome() {
+    let done = |state| Job { state, ..two_tasks() };
+    let succeeded = JobState::Succeeded {
+        runner_id: Some(R),
+        started_at: Some(earlier()),
+        finished_at: earlier(),
+    };
+    let mut j = done(succeeded.clone());
+    j.wait_for_children();
+    assert_eq!(j.state, waiting(None));
+    assert!(j.state.owner().is_none() && !j.state.is_terminal());
+    assert_eq!(j.state.ran_by(), Some(R));
+
+    let mut ok = j.clone();
+    assert!(ok.settle(false, now()));
+    assert_eq!(
+        ok.state,
+        JobState::Succeeded {
+            runner_id: Some(R),
+            started_at: Some(earlier()),
+            finished_at: now(),
+        }
+    );
+    let mut child = j.clone();
+    child.settle(true, now());
+    assert!(matches!(
+        child.state,
+        JobState::Failed {
+            reason: JobFailure::ChildFailed,
+            ..
+        }
+    ));
+    // The job's own failure wins over a child's.
+    let mut own = done(JobState::Failed {
+        reason: JobFailure::TaskFailed,
+        runner_id: Some(R),
+        started_at: Some(earlier()),
+        finished_at: earlier(),
+    });
+    own.wait_for_children();
+    own.settle(true, now());
+    assert!(matches!(
+        own.state,
+        JobState::Failed {
+            reason: JobFailure::TaskFailed,
+            ..
+        }
+    ));
+    // A cancelled job never waits, and a settled one doesn't settle again.
+    let mut c = done(JobState::Cancelled {
+        runner_id: None,
+        started_at: None,
+        finished_at: earlier(),
+    });
+    c.wait_for_children();
+    assert!(c.state.is_terminal());
+    assert!(!ok.settle(true, now()));
+
+    // `allow_failure` children don't fail their parent; cancelled ones do.
+    let failed = JobState::Failed {
+        reason: JobFailure::TaskFailed,
+        runner_id: None,
+        started_at: None,
+        finished_at: earlier(),
+    };
+    assert!(done(failed.clone()).fails_parent());
+    assert!(
+        !Job {
+            allow_failure: true,
+            ..done(failed)
+        }
+        .fails_parent()
+    );
+    assert!(c.fails_parent());
+    assert!(!done(succeeded).fails_parent());
+}

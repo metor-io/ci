@@ -91,6 +91,10 @@ fn with_job_times(s: JobState, t: DateTime<Utc>) -> JobState {
         | JobState::Cancelling {
             requested_at: at, ..
         }
+        | JobState::Waiting {
+            tasks_finished_at: at,
+            ..
+        }
         | JobState::Succeeded {
             finished_at: at, ..
         }

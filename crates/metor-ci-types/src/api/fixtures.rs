@@ -33,6 +33,7 @@ fixtures! { ALL;
         JOB_FAILED_RUNNER_ERROR = "job_failed_runner_error",
         JOB_CANCELLING = "job_cancelling",
         JOB_POPPED = "job_popped",
+        JOB_WAITING = "job_waiting",
         RUNNER = "runner",
         QUEUE = "queue",
         WEBHOOK = "webhook",

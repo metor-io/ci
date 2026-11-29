@@ -102,6 +102,26 @@ fn every_state_variant_golden() {
                    "started_at": "2026-01-01T00:00:00Z", "finished_at": "2026-01-01T00:00:00Z"}),
         ),
         (
+            JobState::Waiting {
+                runner_id: Some(RunnerId(1)),
+                started_at: Some(at),
+                tasks_finished_at: at,
+                failure: None,
+            },
+            json!({"state": "waiting", "runner_id": 1, "started_at": "2026-01-01T00:00:00Z",
+                   "tasks_finished_at": "2026-01-01T00:00:00Z", "failure": null}),
+        ),
+        (
+            JobState::Failed {
+                runner_id: Some(RunnerId(1)),
+                started_at: Some(at),
+                reason: JobFailure::ChildFailed,
+                finished_at: at,
+            },
+            json!({"state": "failed", "reason": {"kind": "child_failed"}, "runner_id": 1,
+                   "started_at": "2026-01-01T00:00:00Z", "finished_at": "2026-01-01T00:00:00Z"}),
+        ),
+        (
             JobState::Skipped {
                 runner_id: None,
                 started_at: None,
