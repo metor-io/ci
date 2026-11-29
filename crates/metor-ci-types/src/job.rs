@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::derive::DepOutcome;
 use crate::ids::{JobId, QueueEntryId, QueueId, RunnerId};
 use crate::object::{DeriveCtx, ObjectType, Spec};
+use crate::principal::Principal;
 use crate::selector::RunnerSelector;
 use crate::task::{Task, TaskStateKind};
 use crate::trigger::Trigger;
@@ -38,6 +39,10 @@ pub struct Job {
     /// The controller that created the job, such as a webhook (D97). Server-set.
     #[serde(default)]
     pub trigger: Option<Trigger>,
+    /// The caller that created the job, or the queue entry it was popped from (D110).
+    /// Server-set.
+    #[serde(default)]
+    pub created_by: Option<Principal>,
     /// Which runners may claim the job (D9).
     #[serde(default)]
     pub runner_selector: RunnerSelector,

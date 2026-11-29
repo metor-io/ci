@@ -148,6 +148,8 @@ pub async fn create_in(
                 id: QueueEntryId(seq),
                 job: req,
                 trigger,
+                // Stamped from the caller in plan 10 O3.
+                created_by: None,
                 enqueued_at: now,
             });
             spec

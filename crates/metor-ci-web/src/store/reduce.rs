@@ -220,6 +220,7 @@ mod tests {
                 queue_entry: None,
                 enqueued_at: None,
                 trigger: None,
+                created_by: None,
                 runner_selector: Default::default(),
                 allow_failure: false,
             },

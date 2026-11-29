@@ -3,7 +3,8 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::ids::{JobId, RunnerId};
+use crate::grant::Grant;
+use crate::ids::{JobId, RunnerId, SessionId};
 
 /// What the server tells every authenticated caller about itself.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -21,6 +22,9 @@ pub struct ServerInfo {
     /// When the caller's token expires: its earliest time check, or `None` if it has none.
     #[serde(default)]
     pub token_expires_at: Option<DateTime<Utc>>,
+    /// The server's public URL, which providers redirect back to; `None` when unset (D108).
+    #[serde(default)]
+    pub public_url: Option<String>,
 }
 
 /// The caller as resolved from their token.
@@ -35,5 +39,14 @@ pub enum CallerInfo {
         runner_id: Option<RunnerId>,
         /// Set for job-scoped tokens.
         job_scope: Option<JobId>,
+    },
+    /// Someone signed in through an identity provider (D109, D110).
+    Session {
+        session_id: SessionId,
+        /// The provider's name.
+        provider: String,
+        subject: String,
+        name: String,
+        grant: Grant,
     },
 }

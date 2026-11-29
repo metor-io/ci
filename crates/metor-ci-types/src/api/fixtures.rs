@@ -36,6 +36,8 @@ fixtures! { ALL;
         RUNNER = "runner",
         QUEUE = "queue",
         WEBHOOK = "webhook",
+        IDENTITY_PROVIDER = "identity_provider",
+        ROLE_BINDING = "role_binding",
     }
     write {
         CREATE_JOB_MIN = "create_job_min",
@@ -51,6 +53,8 @@ fixtures! { ALL;
         SET_SECRET = "set_secret",
         HOOK_RESPONSE_CREATED = "hook_response_created",
         HOOK_RESPONSE_SKIPPED = "hook_response_skipped",
+        CREATE_IDENTITY_PROVIDER = "create_identity_provider",
+        CREATE_ROLE_BINDING = "create_role_binding",
     }
     errors {
         UNAUTHENTICATED = "unauthenticated",
@@ -80,6 +84,8 @@ fixtures! { ALL;
         JOBS_PAGE = "jobs_page",
         DELIVERIES_PAGE = "deliveries_page",
         DELIVERY = "delivery",
+        SESSIONS_PAGE = "sessions_page",
+        LOGIN_ATTEMPTS_PAGE = "login_attempts_page",
     }
     watch {
         CAUGHT_UP = "caught_up",
@@ -92,6 +98,8 @@ fixtures! { ALL;
     }
     info {
         SERVER_INFO = "server_info",
+        AUTH_PROVIDERS = "auth_providers",
+        CALLER_SESSION = "caller_session",
     }
     logs {
         APPEND_REQUEST = "append_request",

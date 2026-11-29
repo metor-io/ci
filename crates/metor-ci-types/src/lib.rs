@@ -14,10 +14,12 @@ pub mod codes;
 pub mod derive;
 pub mod event;
 pub mod grant;
+pub mod identity;
 pub mod ids;
 pub mod job;
 pub mod log;
 pub mod object;
+pub mod principal;
 pub mod queue;
 pub mod runner;
 pub mod selector;
@@ -33,10 +35,18 @@ pub use actor::{Actor, RunnerCreator};
 pub use codes::{Code, Coded};
 pub use event::Event;
 pub use grant::{Grant, GrantRole, Operation, ResourceKind, Right};
-pub use ids::{DeliveryId, JobId, QueueEntryId, QueueId, RunnerId, TaskKey, WebhookId};
+pub use identity::{
+    BindingMatch, GrantResolution, Identity, IdentityProvider, IdentityProviderDerived,
+    MatchOutcome, ProviderKind, RoleBinding, Subject,
+};
+pub use ids::{
+    DeliveryId, IdentityProviderId, JobId, LoginAttemptId, QueueEntryId, QueueId, RoleBindingId,
+    RunnerId, SessionId, TaskKey, WebhookId,
+};
 pub use job::{Job, JobDerived, JobFailure, JobState, JobStateKind, TaskCounts, UnknownJobState};
 pub use log::{LogStream, UnknownLogStream};
 pub use object::{DeriveCtx, Object, ObjectType, Spec};
+pub use principal::Principal;
 pub use queue::{Queue, QueueDerived, QueueEntry};
 pub use runner::{Runner, RunnerDerived};
 pub use selector::RunnerSelector;

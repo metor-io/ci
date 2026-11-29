@@ -1,0 +1,7 @@
+{
+  "sign_in": true,
+  "providers": [
+    { "name": "corp", "display_name": "Corp Entra", "kind": "entra" },
+    { "name": "github", "display_name": "GitHub", "kind": "github" }
+  ]
+}

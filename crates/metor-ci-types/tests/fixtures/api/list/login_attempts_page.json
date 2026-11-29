@@ -1,0 +1,38 @@
+{
+  "items": [
+    {
+      "id": 140,
+      "provider_id": 21,
+      "at": "2026-11-26T21:10:00Z",
+      "outcome": { "kind": "no_access" },
+      "subject": "77aa0c11-2b3c-4d5e-8f90-1a2b3c4d5e6f",
+      "name": "Grace Hopper",
+      "email": null,
+      "groups": ["a1b2c3d4-0000-4000-8000-000000000001"],
+      "session_id": null
+    },
+    {
+      "id": 139,
+      "provider_id": 21,
+      "at": "2026-11-26T21:00:00Z",
+      "outcome": { "kind": "signed_in" },
+      "subject": "3d0b9c2e-8f7a-4b61-9a54-0c7e1d2f3a4b",
+      "name": "Ada Lovelace",
+      "email": "ada@example.com",
+      "groups": ["2f6c3a10-5d1e-4d57-8a8f-3c9b5c3e0a11"],
+      "session_id": 88
+    },
+    {
+      "id": 138,
+      "provider_id": 21,
+      "at": "2026-11-26T20:59:00Z",
+      "outcome": { "kind": "failed", "code": "MCI-2014", "message": "state mismatch" },
+      "subject": null,
+      "name": null,
+      "email": null,
+      "groups": [],
+      "session_id": null
+    }
+  ],
+  "next_after": 138
+}

@@ -53,6 +53,7 @@ async fn info_and_auth_header() {
             job_scope: None,
         },
         token_expires_at: Some("2026-11-28T00:00:00Z".parse().unwrap()),
+        public_url: None,
     };
     Mock::given(method("GET"))
         .and(path("/api/v1/info"))

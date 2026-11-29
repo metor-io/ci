@@ -1,0 +1,6 @@
+{
+  "name": "metor-core",
+  "provider": "github",
+  "subject": { "kind": "group", "id": "metor-io/core" },
+  "grant": { "role": "admin", "rights": [] }
+}

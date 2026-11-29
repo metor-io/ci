@@ -26,6 +26,7 @@
   "queue_entry": 1071,
   "enqueued_at": "2026-11-26T21:40:00Z",
   "trigger": { "kind": "webhook", "webhook_id": 15, "delivery_id": 311 },
+  "created_by": { "kind": "webhook", "id": 15 },
   "runner_selector": { "kind": "all", "selectors": [] },
   "allow_failure": false
 }

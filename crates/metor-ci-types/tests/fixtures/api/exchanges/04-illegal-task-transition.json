@@ -141,6 +141,7 @@
         "queue_entry": null,
         "enqueued_at": null,
         "trigger": null,
+        "created_by": null,
         "runner_selector": {
           "kind": "all",
           "selectors": []
@@ -254,6 +255,7 @@
         "queue_entry": null,
         "enqueued_at": null,
         "trigger": null,
+        "created_by": null,
         "runner_selector": {
           "kind": "all",
           "selectors": []
@@ -605,6 +607,7 @@
         "queue_entry": null,
         "enqueued_at": null,
         "trigger": null,
+        "created_by": null,
         "runner_selector": {
           "kind": "all",
           "selectors": []
@@ -721,6 +724,7 @@
         "queue_entry": null,
         "enqueued_at": null,
         "trigger": null,
+        "created_by": null,
         "runner_selector": {
           "kind": "all",
           "selectors": []
