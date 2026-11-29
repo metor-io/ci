@@ -8,6 +8,7 @@ pub mod error;
 pub mod http;
 pub mod hub;
 pub mod model;
+pub mod oidc;
 pub mod tasks;
 pub mod testing;
 
@@ -41,6 +42,8 @@ pub struct AppState {
     pub keys: Arc<TrustedKeys>,
     /// Signs session tokens; `None` when sign-in isn't configured.
     pub signer: Option<Arc<SessionSigner>>,
+    /// Provider adapters and their discovery cache (plan 10 §4.2).
+    pub oidc: Arc<oidc::Flows>,
     pub cfg: Arc<ServerConfig>,
     pub hub: hub::Hub,
     pub shutdown: CancellationToken,
@@ -159,6 +162,7 @@ pub async fn serve_on(
             session: trust.signer.as_ref().map(|s| s.delegation.clone()),
         }),
         signer: trust.signer,
+        oidc: Arc::new(oidc::Flows::default()),
         cfg: Arc::new(cfg),
         shutdown: shutdown.clone(),
     };

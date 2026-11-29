@@ -52,6 +52,8 @@
 2011 delegation_invalid
 2012 grant_exceeds_delegation
 2013 session_revoked
+2014 login_failed
+2015 login_no_access
 3001 bad_request
 3002 if_match_mismatch
 3003 filter_not_watchable
@@ -70,8 +72,10 @@
 3016 queue_busy
 3017 webhook_render_failed
 3018 provider_in_use
+3019 provider_secret_missing
 3020 migration_failed
 3021 bind_failed
+3022 provider_unreachable
 3090 internal
 3091 unavailable
 3095 db_wrong_object_type

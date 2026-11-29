@@ -129,6 +129,8 @@ codes! {
     DelegationInvalid = 2011, "delegation_invalid", 401, "the session certificate is invalid, expired or for another key; run `metor-ci auth delegate` again";
     GrantExceedsDelegation = 2012, "grant_exceeds_delegation", 401, "the session grants more than the server's certificate allows; raise --max-role on `auth delegate` or narrow the binding";
     SessionRevoked = 2013, "session_revoked", 401, "your session was signed out or revoked; sign in again";
+    LoginFailed = 2014, "login_failed", 401, "sign-in didn't complete; start again from the sign-in page";
+    LoginNoAccess = 2015, "login_no_access", 403, "you signed in, but no role binding grants you anything; ask an admin to add one";
     // 3000–3094: API transport (plan 02)
     BadRequest = 3001, "bad_request", 400, "the request was malformed";
     IfMatchMismatch = 3002, "if_match_mismatch", 400, "If-Match must equal the body version";
@@ -148,9 +150,11 @@ codes! {
     QueueBusy = 3016, "queue_busy", 409, "remove the queue's entries and let its active jobs finish first";
     WebhookRenderFailed = 3017, "webhook_render_failed", 422, "the delivery lacks a field the template uses; guard it with `when`, `default` or `is defined`";
     ProviderInUse = 3018, "provider_in_use", 409, "role bindings still reference this provider; delete them first";
+    ProviderSecretMissing = 3019, "provider_secret_missing", 409, "the provider has no client secret; set one with `metor-ci identity-provider secret set`";
     // 3020–3089: server (plan 03)
     MigrationFailed = 3020, "migration_failed", -, "check database connectivity and migration state";
     BindFailed = 3021, "bind_failed", -, "the listen address is in use or not permitted";
+    ProviderUnreachable = 3022, "provider_unreachable", 502, "the identity provider didn't answer as expected; check its URLs and try again";
     Internal = 3090, "internal", 500, "an internal server error occurred; see the server logs";
     Unavailable = 3091, "unavailable", 503, "the server is temporarily unavailable; retry";
     // 3095–3099: database (plan 01)

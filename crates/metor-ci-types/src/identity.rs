@@ -53,8 +53,16 @@ pub enum ProviderKind {
     },
     /// Microsoft Entra ID, one tenant. Users are keyed by `oid`, groups by object id (D111).
     Entra {
-        /// The tenant id (a GUID) or a verified domain.
+        /// The tenant id, a GUID.
         tenant: String,
+        /// The sign-in authority for sovereign clouds, such as `https://login.microsoftonline.us`.
+        /// `None` means the global `https://login.microsoftonline.com`.
+        #[serde(default)]
+        authority: Option<String>,
+        /// The Microsoft Graph root for group overage, such as `https://graph.microsoft.us`.
+        /// `None` means `https://graph.microsoft.com`.
+        #[serde(default)]
+        graph_url: Option<String>,
     },
     /// GitHub over OAuth2 and its REST API; groups are `org` and `org/team` slugs.
     Github {

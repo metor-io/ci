@@ -585,3 +585,74 @@ Choices made without a decision, for review:
   - **`tests/access.rs`:** CRUD and validation, sessions (identity, `created_by`, listing,
     revoke, sign-out, provider deletion), rights end to end, and `healthz`.
 - **Example config:** sign-in keys are listed as comments.
+
+### O4 (sign-in), as built
+
+- **`src/oidc.rs`, one module, not a directory:** `Flows`, in `AppState.oidc`, holds a reqwest
+  client (redirects off, 15 s timeout, `metor-ci/<version>` user agent) and a one-hour discovery
+  cache per issuer. `openidconnect` 4.1 and `oauth2` 5 run without default features, through a
+  closure adapter over the workspace's reqwest 0.13, so there is one reqwest.
+- **`Flows::begin`:** a fresh state, nonce (OIDC kinds) and S256 PKCE challenge for every kind,
+  GitHub included.
+- **`Flows::finish` per kind:**
+  - **Common to OIDC kinds:** after `openidconnect` verifies the ID token (signature via JWKS,
+    issuer, audience, expiry, nonce), its payload is read as plain JSON for the claims the core
+    types don't model.
+  - **Generic OIDC:** `sub`. `email` only when `email_verified` is `true` (or `"true"`). Groups
+    from the top-level `groups_claim`. **No userinfo call** (deviates from §4.2): everything
+    used comes from the ID token.
+  - **Entra:**
+    - The issuer is `{authority}/{tenant}/v2.0`, and `tid` must equal the tenant. The subject
+      is `oid`.
+    - `email` counts only with `xms_edov: true`, Entra's verified-email optional claim.
+      Otherwise Entra users match by id or group, not by email.
+    - On overage (`_claim_names.groups`) the groups come from
+      `POST {graph}/v1.0/me/getMemberObjects` with the access token.
+    - **Kind changes (amend O2):** `ProviderKind::Entra` gains optional `authority` and
+      `graph_url` for sovereign clouds (which also lets tests point it at the mock). The
+      tenant must be a GUID, because a domain or `common` makes discovery report a different
+      issuer.
+  - **GitHub:**
+    - The web and API roots come from `api_url` (`https://ghe.example.com/api/v3` means web
+      `https://ghe.example.com`).
+    - The subject is the numeric user id. The name is `name`, else `login`.
+    - The email is the primary verified one.
+    - Groups are `org` plus `org/team` from `/user/orgs` and `/user/teams`, in pages of 100,
+      capped at 500.
+- **`model/signin.rs`:**
+  - **`begin`** stores a `pending` attempt with the state, nonce, verifier and `return_to`.
+  - **`finish`** takes the attempt atomically: a `FOR UPDATE` CTE clears the secrets, matches
+    only pending attempts under 10 minutes old, and is scoped to the provider. It then
+    exchanges the code, resolves the grant through `GrantResolution::resolve`, checks the cap,
+    starts the session and records the outcome with the identity.
+  - **Refusals and failures:**
+    - `no_access` (2015) and `exceeds_delegation` (2012) record the identity.
+    - Provider and exchange errors record `failed {code, message}`.
+    - A provider's `?error=` is `login_failed` (2014), carrying `error_description`.
+- **`return_to`:**
+  - Allowed: a path on this server (`/`, but not `//`), or `http://` on a loopback host with a
+    port and no user info. Default `/login`.
+  - Anything else is a 400 JSON error before any redirect.
+  - The outcome travels as `#token=…` or `#error=MCI-…&message=…`.
+- **`/auth/{provider}/login`:** errors such as a disabled provider, no secret (`3019`) or
+  sign-in being off redirect back with an error fragment.
+- **`/auth/{provider}/callback`:** a state that is unknown, replayed or expired has nowhere safe
+  to go, so it gets a small 400 HTML page with a link to `/login`.
+- **`testing::MockIdp`:**
+  - It serves discovery at any `…/.well-known/openid-configuration`, with the issuer taken
+    from the path prefix.
+  - `/authorize` signs in at once and redirects. `/token` checks client auth and PKCE and
+    signs RS256 ID tokens with an embedded test-only key (`testing/mock_idp_key.pem`).
+  - It also serves `/jwks`, GitHub's `/login/oauth/*` and `/api/v3/user*`, and Graph's
+    `getMemberObjects`.
+  - It ships in the library because other crates' tests use `testing`; it is never
+    reachable from `serve`.
+- **`tests/signin.rs`:**
+  - generic OIDC with a group binding, the no-access attempt record, and the loopback
+    `return_to`
+  - verified and unverified email
+  - Entra with a wrong tenant, and overage via Graph
+  - GitHub teams with a default grant
+  - open-redirect refusal, the missing secret, replay, and a provider declining
+  - **Not covered end to end:** `exceeds_delegation`, because the test server's certificate is
+    admin-capped. The cap itself is tested in `metor-ci-auth`.

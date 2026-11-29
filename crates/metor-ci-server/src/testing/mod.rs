@@ -16,6 +16,9 @@ use crate::config::ServerConfig;
 use crate::db::Migrator;
 use crate::model::session::SessionSigner;
 
+mod mock_idp;
+pub use mock_idp::MockIdp;
+
 /// A running server on 127.0.0.1; stops when dropped.
 pub struct TestServer {
     /// Base URL, e.g. `http://127.0.0.1:41234`.

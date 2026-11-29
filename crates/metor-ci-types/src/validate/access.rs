@@ -153,16 +153,22 @@ fn provider_violations(p: &IdentityProvider) -> Vec<Violation> {
                 );
             }
         }
-        ProviderKind::Entra { tenant } => {
-            let ok = (1..=64).contains(&tenant.len())
-                && tenant
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.');
-            if !ok {
+        ProviderKind::Entra {
+            tenant,
+            authority,
+            graph_url,
+        } => {
+            if !is_guid(tenant) {
                 bad(
                     "/tenant",
-                    "tenants are a GUID or a domain: 1-64 characters of [A-Za-z0-9.-]".into(),
+                    "use the tenant id, a GUID; domains and `common` aren't one tenant".into(),
                 );
+            }
+            if let Some(msg) = authority.as_deref().and_then(url_problem) {
+                bad("/authority", msg);
+            }
+            if let Some(msg) = graph_url.as_deref().and_then(url_problem) {
+                bad("/graph_url", msg);
             }
         }
         ProviderKind::Github { api_url } => {
@@ -190,6 +196,16 @@ fn provider_violations(p: &IdentityProvider) -> Vec<Violation> {
         v.extend(validate_grant("/default_grant", g));
     }
     v
+}
+
+/// `8-4-4-4-12` hex digits.
+fn is_guid(s: &str) -> bool {
+    let groups: Vec<&str> = s.split('-').collect();
+    groups.len() == 5
+        && groups
+            .iter()
+            .zip([8, 4, 4, 4, 12])
+            .all(|(g, n)| g.len() == n && g.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// Why `url` can't be a provider URL: it must be https, or http on a loopback host (for local
@@ -311,15 +327,23 @@ mod tests {
                 "{bad}"
             );
         }
-        let entra = |t: &str| provider(ProviderKind::Entra { tenant: t.into() });
+        let entra = |t: &str| {
+            provider(ProviderKind::Entra {
+                tenant: t.into(),
+                authority: None,
+                graph_url: None,
+            })
+        };
         assert!(
             validate_identity_provider_create("e", &entra("9188040d-6c67-4c5b-b112-36a304b66dad"))
                 .is_ok()
         );
-        assert_eq!(
-            codes(validate_identity_provider_create("e", &entra("a/b"))),
-            [("/tenant".to_string(), Code::BadProvider)]
-        );
+        for bad in ["a/b", "common", "corp.example.com"] {
+            assert_eq!(
+                codes(validate_identity_provider_create("e", &entra(bad))),
+                [("/tenant".to_string(), Code::BadProvider)]
+            );
+        }
     }
 
     #[test]
