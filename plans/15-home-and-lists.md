@@ -126,9 +126,9 @@ Before merging, the user pushes metor-gpui and the rev is bumped, as in plan 13.
 
 ## Implementation notes
 
-H1–H4 are built on `home-and-lists`. The metor-gpui commits (`List`, then its footer) are on the
-local `metor-gpui` worktree and not pushed, so the workspace has a `path` dependency on it for
-now.
+H1–H4 are built on `home-and-lists`. The metor-gpui side (`List`, `arg_pill`, `state_badge`,
+plus graph and Gantt fixes made along the way) is on metor's `metor-gpui` branch, pinned at
+`a0fcaf2`.
 
 - **Defaults:** List is the default on every page, jobs included (D146 settled the toggle, not
   the default), since the list is the new look.
