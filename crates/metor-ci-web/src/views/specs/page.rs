@@ -8,15 +8,15 @@ use gpui::{
 use metor_ci_types::Object;
 use metor_ci_types::api::{JobSpecFilter, RunPage};
 use metor_ci_types::spec::{JobSpec, RunTrigger, SpecRevision, SpecRun};
-use metor_gpui::{SelectableText, theme};
+use metor_gpui::{ListRow, SelectableText, theme};
 
 use super::run_dialog::{RunDialog, RunEvent};
+use crate::app::navigate;
 use crate::route::Route;
 use crate::session::{Session, session};
 use crate::store::{Scope, Status, Store, Stores};
 use crate::views::common::{
-    TimeStyle, arg_pills, button, card, error_message, heading, link, message, muted,
-    primary_button,
+    TimeStyle, arg_pairs, button, card, error_message, heading, message, muted, primary_button,
 };
 
 /// The page's tabs.
@@ -175,59 +175,38 @@ impl SpecPage {
         if runs.is_empty() {
             return message("No runs yet. Run it with the button above.", cx);
         }
-        runs.iter().fold(card(cx).gap(px(2.0)), |list, r| {
-            let trigger = match &r.trigger {
-                RunTrigger::Manual => r.created_by.as_ref().map_or("manual".into(), |p| p.label()),
-                RunTrigger::Webhook { delivery_id, .. } => {
-                    format!("webhook delivery {delivery_id}")
+        let theme = theme(cx);
+        let name = self.name.clone();
+        runs.iter()
+            .fold(div().flex().flex_col().gap(px(4.0)), |list, r| {
+                let trigger = match &r.trigger {
+                    RunTrigger::Manual => {
+                        r.created_by.as_ref().map_or("manual".into(), |p| p.label())
+                    }
+                    RunTrigger::Webhook { delivery_id, .. } => {
+                        format!("webhook delivery {delivery_id}")
+                    }
+                    RunTrigger::Job { job_id } => format!("job #{job_id}"),
+                };
+                let mut subtitle = match r.jobs.len() {
+                    1 => format!("{trigger} · 1 job"),
+                    n => format!("{trigger} · {n} jobs"),
+                };
+                if let Some(n) = r.rerun_of {
+                    subtitle.push_str(&format!(" · again of #{n}"));
                 }
-                RunTrigger::Job { job_id } => format!("job #{job_id}"),
-            };
-            let title = link(
-                ("spec-run", r.number as usize),
-                format!("#{}", r.number),
-                Route::SpecRun(self.name.clone(), r.number),
-                cx,
-            );
-            let again = r
-                .rerun_of
-                .map(|n| format!("again of #{n}"))
-                .unwrap_or_default();
-            list.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(12.0))
-                    .h(px(28.0))
-                    .child(div().w(px(60.0)).child(title))
-                    .child(
-                        div()
-                            .w(px(110.0))
-                            .text_color(muted(cx))
-                            .child(time.format(r.created_at, now)),
-                    )
-                    .child(
-                        div()
-                            .w(px(70.0))
-                            .text_color(muted(cx))
-                            .child(format!("rev {}", r.revision)),
-                    )
-                    .child(div().w(px(180.0)).truncate().child(trigger))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .child(arg_pills(&r.args, cx).flex_nowrap()),
-                    )
-                    .child(
-                        div()
-                            .text_color(muted(cx))
-                            .child(format!("{} jobs {again}", r.jobs.len())),
-                    ),
-            )
-        })
+                let route = Route::SpecRun(name.clone(), r.number);
+                list.child(
+                    ListRow {
+                        subtitle: Some(subtitle.into()),
+                        args: arg_pairs(&r.args),
+                        meta: vec![time.format(r.created_at, now).into()],
+                        ..ListRow::new(format!("#{}", r.number))
+                    }
+                    .card(("spec-run", r.number as usize), false, None, &theme)
+                    .on_click(move |_, _, cx| navigate(route.clone(), cx)),
+                )
+            })
     }
 
     fn revisions_tab(&self, cx: &mut Context<Self>) -> gpui::Div {

@@ -5,18 +5,19 @@ use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
 use gpui::{
-    AnyElement, App, Context, Div, IntoElement, SharedString, WeakEntity, Window, div, prelude::*,
-    px,
+    AnyElement, App, Context, Div, Entity, IntoElement, SharedString, Subscription, WeakEntity,
+    Window, div, prelude::*, px,
 };
+use metor_ci_types::api::{JobSpecFilter, RunnerFilter};
 use metor_ci_types::spec::{JobSpec, SpecRunRef};
 use metor_ci_types::{Job, JobSpecId, Object, RunnerId, TaskCounts};
 use metor_gpui::{CONTROL_RADIUS, List, ListDelegate, ListRow, state_badge, theme};
 
 use crate::app::navigate;
 use crate::route::{JobRoute, Route};
-use crate::store::Store;
+use crate::store::{Scope, Store, Stores};
 use crate::tone::Tone;
-use crate::views::common::{TimeStyle, button, format_duration, job_duration, job_rows, muted};
+use crate::views::common::{TimeStyle, button, format_duration, job_duration, muted};
 use crate::views::job::graph::{task_duration, task_order};
 use crate::views::jobs::JobsPage;
 use crate::views::jobs::table::{Children, JobList, JobNode};
@@ -30,7 +31,60 @@ pub struct JobLabels {
     pub time: TimeStyle,
 }
 
+/// The runner and spec names a page labels its jobs with, kept live: the page re-renders when
+/// either changes.
+pub struct Names {
+    runners: Entity<Store<metor_ci_types::Runner>>,
+    specs: Entity<Store<JobSpec>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Names {
+    pub fn open<V: 'static>(cx: &mut Context<V>) -> Self {
+        let runners = Stores::open(Scope::All(RunnerFilter::default()), cx);
+        let specs = Stores::open(Scope::All(JobSpecFilter::default()), cx);
+        let subscriptions = vec![
+            cx.observe(&runners, |_, _, cx| cx.notify()),
+            cx.observe(&specs, |_, _, cx| cx.notify()),
+        ];
+        Self {
+            runners,
+            specs,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// Labels at the session's clock.
+    pub fn labels(&self, cx: &App) -> JobLabels {
+        JobLabels::new(self.runners.read(cx), self.specs.read(cx), cx)
+    }
+}
+
 impl JobLabels {
+    /// Jobs as row cards that each open the job, inside a page that scrolls; `empty` when
+    /// there are none.
+    pub fn job_rows<'a>(
+        &self,
+        id_prefix: &'static str,
+        jobs: impl Iterator<Item = &'a Object<Job>>,
+        empty: &str,
+        cx: &App,
+    ) -> Div {
+        let theme = theme(cx);
+        let cards: Vec<_> = jobs
+            .map(|job| {
+                let id = job.id;
+                self.row(job)
+                    .card((id_prefix, id.0 as usize), false, None, &theme)
+                    .on_click(move |_, _, cx| navigate(Route::Job(JobRoute::new(id)), cx))
+            })
+            .collect();
+        if cards.is_empty() && !empty.is_empty() {
+            return div().text_color(muted(cx)).child(empty.to_owned());
+        }
+        div().flex().flex_col().gap(px(4.0)).children(cards)
+    }
+
     /// Labels from the runners and specs stores, at the session's clock.
     pub fn new(runners: &Store<metor_ci_types::Runner>, specs: &Store<JobSpec>, cx: &App) -> Self {
         Self {
@@ -158,18 +212,15 @@ pub fn task_strip(job: &Object<Job>, now: DateTime<Utc>, cx: &App) -> Div {
 pub fn job_detail(
     job: &Object<Job>,
     children: &Children,
-    now: DateTime<Utc>,
+    labels: &JobLabels,
     cx: &App,
 ) -> AnyElement {
+    let now = labels.now;
     let kids = match children {
         Children::Loading => Some(div().text_color(muted(cx)).child("Loading child jobs…")),
-        Children::Expanded(nodes) if !nodes.is_empty() => Some(job_rows(
-            "child-job",
-            nodes.iter().map(|n| &n.job),
-            now,
-            "",
-            cx,
-        )),
+        Children::Expanded(nodes) if !nodes.is_empty() => {
+            Some(labels.job_rows("child-job", nodes.iter().map(|n| &n.job), "", cx))
+        }
         _ => None,
     };
     div()
@@ -244,9 +295,9 @@ impl ListDelegate for JobListRows {
         _window: &mut Window,
         cx: &mut Context<List<Self>>,
     ) -> Option<AnyElement> {
-        let now = self.labels.as_ref()?.now;
-        let node = self.node(ix);
-        Some(job_detail(&node.job, &node.children, now, cx))
+        let labels = self.labels.as_ref()?;
+        let node = &self.list.jobs[ix];
+        Some(job_detail(&node.job, &node.children, labels, cx))
     }
 
     fn open(&mut self, ix: usize, _window: &mut Window, cx: &mut Context<List<Self>>) {

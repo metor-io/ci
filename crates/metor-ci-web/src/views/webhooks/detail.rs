@@ -18,9 +18,10 @@ use crate::route::{JobRoute, Route};
 use crate::session::{Session, session};
 use crate::store::{Scope, Status, Store, Stores};
 use crate::views::common::{
-    TimeStyle, button, card, error_message, field, heading, job_rows, link, message, muted,
-    selector, tone_pill,
+    TimeStyle, button, card, error_message, field, heading, link, message, muted, selector,
+    tone_pill,
 };
+use crate::views::jobs::rows::Names;
 
 /// Deliveries fetched per page.
 const DELIVERY_PAGE: u32 = 50;
@@ -41,6 +42,8 @@ const TABS: &[(&str, Tab)] = &[
 
 /// A webhook's page.
 pub struct WebhookPage {
+    /// Runner and spec names for the job rows.
+    names: Names,
     name: String,
     hooks: Entity<Store<Webhook>>,
     tab: Tab,
@@ -63,6 +66,7 @@ impl WebhookPage {
         let hooks = Stores::open(Scope::All(WebhookFilter::default()), cx);
         let subscriptions = vec![cx.observe(&hooks, |this, _, cx| this.sync(cx))];
         let mut page = Self {
+            names: Names::open(cx),
             name,
             hooks,
             tab: Tab::Deliveries,
@@ -379,6 +383,7 @@ impl Render for WebhookPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme(cx);
         let now = session(cx).now();
+        let labels = self.names.labels(cx);
         let time = TimeStyle::from_settings(cx);
         let Some(h) = self.hook(cx).cloned() else {
             let status = self.hooks.read(cx).status.clone();
@@ -466,9 +471,9 @@ impl Render for WebhookPage {
                 Some(jobs) => {
                     let store = jobs.read(cx);
                     let more = store.has_more();
-                    job_rows("webhook-job", store.items.iter(), now, "No jobs yet", cx).when(
-                        more,
-                        |rows| {
+                    labels
+                        .job_rows("webhook-job", store.items.iter(), "No jobs yet", cx)
+                        .when(more, |rows| {
                             rows.child(div().pt(px(6.0)).child(
                                 button("webhook-more-jobs", "Load more", cx).on_click(cx.listener(
                                     |this, _, _, cx| {
@@ -478,8 +483,7 @@ impl Render for WebhookPage {
                                     },
                                 )),
                             ))
-                        },
-                    )
+                        })
                 }
                 None => message("Loading…", cx),
             },
