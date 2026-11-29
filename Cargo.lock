@@ -4598,6 +4598,7 @@ dependencies = [
  "metor-ci-server",
  "metor-ci-types",
  "miette",
+ "reqwest",
  "serde",
  "serde_json",
  "sqlx",

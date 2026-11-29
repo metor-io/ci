@@ -16,9 +16,16 @@ use crate::input::read_source;
 use crate::output::{DelegateOut, KeygenOut, MintOut, TokenOut};
 use crate::style::{DIM, OK};
 
-pub fn run(ctx: &Ctx, cmd: AuthCmd) -> Result<u8> {
+mod login;
+
+pub async fn run(ctx: &Ctx, cmd: AuthCmd) -> Result<u8> {
     let p = &ctx.p;
     match cmd {
+        AuthCmd::Login {
+            provider,
+            no_browser,
+        } => return login::login(ctx, provider, no_browser).await,
+        AuthCmd::Logout => return login::logout(ctx).await,
         AuthCmd::Keygen {
             out_dir,
             force,
@@ -159,7 +166,7 @@ fn read_token_arg(t: &str) -> Result<String> {
 }
 
 /// Writes `data` with mode 0600, creating parent directories.
-fn write_secret(path: &Path, data: &str) -> Result<()> {
+pub(super) fn write_secret(path: &Path, data: &str) -> Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
