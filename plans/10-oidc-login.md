@@ -704,3 +704,59 @@ Choices made without a decision, for review:
   - `auth login` against `MockIdp`, with the test as the browser (three redirects, then a POST
     of the fragment to the listener)
   - the session used by `session list` and `auth inspect`, then `auth logout` revoking it
+
+### O6 (GUI), as built
+
+- **Sign-in page:**
+  - It fetches `/auth/providers` with an anonymous client and shows a button per enabled
+    provider above the paste-a-token form.
+  - A button leaves the app (`platform::open`, which is `location.assign`) for
+    `login_url(provider, <current path>)`.
+  - `Handoff::take` reads `#token=` or `#error=` from the location, and the page clears the
+    fragment with `history.replaceState`. A token goes through the usual `/info` check; an
+    error shows in words (2015 and 2012 get their own sentences).
+  - `Root::new` signs out an existing session when a handoff arrives, so the new token wins.
+- **Session expiry:** `Session::expire` sets `notice` ("Your session ended. Sign in again.") when
+  the expired token was a session, and the sign-in page shows it.
+- **Session state:** `Session::is_admin` also counts sessions with the admin role, and
+  `is_session` reports a session token.
+- **Navigation:** routes `/access`, `/access/bindings`, `/access/sessions` and
+  `/access/providers/{name}`, an **Access** sidebar entry (lock icon), and `g a`.
+- **Access page (deviates from §7):**
+  - Tabs **Identity providers | Role bindings | Sessions**, as buttons.
+  - Sign-ins live on each provider's page rather than in a fourth tab, because attempts are
+    per provider.
+  - Lists are plain rows rather than metor-gpui `Table`s, since they are short.
+  - Admins get **Add provider**, **Add binding**, and Edit/Delete on bindings.
+  - Sessions list with Revoke: everything for admins, your own otherwise.
+- **Provider page:**
+  - Kind, button label, issuer, tenant or API, client id, the callback URL (from `/info`'s
+    `public_url`, selectable), secret status, and the default grant.
+  - Admin actions: Enable/Disable, Set/Replace secret, Delete. Deleting is refused with a
+    message while bindings still use the provider.
+  - The provider's bindings, with Add.
+  - Recent sign-ins, admin only, with a Refresh button and **Bind** on `no access` attempts.
+    Bind opens the binding form for that user id.
+- **Forms** (`views/access/forms.rs`, each an entity rendered as a `Modal`, emitting
+  `FormEvent::{Saved, Closed}`):
+  - **`BindingForm`:**
+    - Fields: name, fixed when editing. Provider as buttons, fixed when editing. Subject kind
+      (Group / User id / Email) plus a value. `when`.
+    - Role selector: No role / User / Admin.
+    - Rights rows: an operation and a resource selector each, plus an optional name glob.
+      The selectors only offer the resources rights may target.
+    - Description.
+    - It validates locally with `validate_role_binding_create` before saving.
+  - **`ProviderForm`:** kind selector, name, button label, issuer, tenant or API URL by kind,
+    groups claim (OIDC), client id, and an optional secret that is set right after create.
+    Saving opens the new provider's page.
+  - **`SecretForm`:** one field.
+- **Job header:** shows **Created by** from `created_by` ("Ada · github" for sessions,
+  `Principal::label` otherwise).
+- **Tests:**
+  - `signing_in_through_a_provider`: the login page lists GitHub, the button opens the login
+    URL, and a `#token=` handoff signs in with a session and clears the fragment.
+  - `role_bindings_are_made_on_the_access_page`: the form creates a binding with a scoped
+    right.
+  - A route round-trip covers the new paths.
+- **Not checked in a real browser yet** (CLAUDE.md: GUI changes are checked by the user).

@@ -102,6 +102,19 @@ impl JobPage {
                 SelectableText::new("job-duration", duration),
                 cx,
             ))
+            .when_some(job.spec.created_by.clone(), |col, by| {
+                let label = match &by {
+                    metor_ci_types::Principal::Session { name, provider, .. } => {
+                        format!("{name} · {provider}")
+                    }
+                    other => other.label(),
+                };
+                col.child(field(
+                    "Created by",
+                    SelectableText::new("job-created-by", label),
+                    cx,
+                ))
+            })
             .when_some(job.spec.trigger, |col, trigger| {
                 let metor_ci_types::Trigger::Webhook {
                     webhook_id,
