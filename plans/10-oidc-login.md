@@ -791,3 +791,8 @@ From trying sign-in against real GitHub:
   pins `BUNDLED_FAMILY`, so it survives a different UI font. No new assets.
 - **Binding dialog width.** The form body was 520 px inside a `Modal` capped at 520 px
   including 16 px padding, so it overflowed. It is 480 px, like the provider form.
+- **Sign-in page.** When the server offers providers, the card shows only their buttons and a
+  "Use a token or another server" link. The link reveals the token and server fields, with
+  "Back to sign-in options" to return. With no providers, the token form is the page as before.
+  The card shows "Loading…" until `/auth/providers` answers, so the token form doesn't flash
+  first; a failed request counts as no providers.

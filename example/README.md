@@ -154,7 +154,8 @@ For GitHub, create an OAuth app whose callback URL is
 `http://127.0.0.1:8420/auth/github/callback`. Entra ID takes `"kind": "entra"` with the tenant id,
 and other providers `"kind": "oidc"` with their issuer URL.
 
-The GUI's sign-in page now shows a **GitHub** button, and `metor-ci auth login` signs the CLI in
+The GUI's sign-in page now shows a **GitHub** button (the token field moves behind **Use a token
+or another server**), and `metor-ci auth login` signs the CLI in
 through the browser. `metor-ci role-binding test github --attempt <id>` shows which bindings a
 recorded sign-in matched, and `metor-ci session list` and `session revoke` manage who is signed
 in. **Sign out** in the GUI's Settings ends the session on the server too.
