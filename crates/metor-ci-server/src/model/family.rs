@@ -1,4 +1,4 @@
-//! A job's family (plan 12 §1, D120, D122): its root's descendants and dependents all the way
+//! A job's family (plan 13 §1, D120, D122): its root's descendants and dependents all the way
 //! down, and everything they descend from or depend on all the way up.
 
 use metor_ci_types::api::{JobFamily, JobFilter, MAX_FAMILY, Order, PageParams};

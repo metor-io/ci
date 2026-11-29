@@ -64,7 +64,7 @@ pub const NONTERMINAL_DESCENDANTS: &str = "WITH RECURSIVE d(id) AS (\
      WHERE o.payload->'state'->>'state' NOT IN ('succeeded', 'failed', 'cancelled', 'skipped') \
      ORDER BY o.id LIMIT $2";
 
-/// The family of job `$1` (D120, plan 12 §1), at most `$2` rows of `(id, down, root)`.
+/// The family of job `$1` (D120, plan 13 §1), at most `$2` rows of `(id, down, root)`.
 ///
 /// `anc` walks `parent` up to the root: the ancestor whose parent is gone or absent. `down`
 /// walks children and dependents from the root, and `up` walks parents and dependencies from

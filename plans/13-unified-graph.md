@@ -216,7 +216,11 @@ git dependency at the new rev.
   - web: `the_graph_tab_shows_the_whole_family_live`, task rows in
     `filters_come_from_the_url_and_children_expand`, the store merge test, and id encoding.
   - Full suite: 566 tests, 562 pass. The 4 failures are the known environment ones.
-- **Not done:**
-  - Checking it in a browser.
-  - Pushing metor-gpui and bumping the rev; the root `Cargo.toml` still has the path
-    dependency.
+- **metor-gpui rev:** the user pushed the `metor-gpui` branch, and the root `Cargo.toml` pins
+  `a73cb2469` again instead of the path dependency.
+- **Renumbered:** this plan was written as 12, then became 13 when it was stacked on
+  `github-dogfooding`, whose plan took 12.
+- **Example:** `example/jobs/family.toml` spawns nested children and a dependent child to try
+  the graph on. Tasks call `metor-ci`, so the runner needs `target/debug` first on `PATH`, as
+  the example README says.
+- **Not done:** checking it in a browser.

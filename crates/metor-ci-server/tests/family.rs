@@ -1,4 +1,4 @@
-//! Plan 12 §1–§2: a job's family, and the `ids` and `linked_to` filters that keep it live.
+//! Plan 13 §1–§2: a job's family, and the `ids` and `linked_to` filters that keep it live.
 
 mod common;
 

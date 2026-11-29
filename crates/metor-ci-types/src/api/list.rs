@@ -133,7 +133,7 @@ impl JobFilter {
 /// The most jobs one family holds (D122).
 pub const MAX_FAMILY: usize = 1000;
 
-/// `GET /jobs/{id}/family`: a job's whole family (D120, plan 12 §1). Its root's descendants and
+/// `GET /jobs/{id}/family`: a job's whole family (D120, plan 13 §1). Its root's descendants and
 /// dependents, all the way down, then everything they depend on or descend from, all the way
 /// up.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
