@@ -331,3 +331,25 @@ watcher:
   claimed and running, then its result. Checked locally in log-only mode.
 - `webhook test` against a local server confirmed the template: a branch push renders, and a
   tag push, a branch deletion, a `pull_request` event and another repository are skipped.
+
+### The first run (PR #3), and what it changed
+
+The push ran end to end through the webhook, the pipeline and the statuses, but both `build`
+and `web` were reaped as **runner lost** about 8 minutes in. Two cold builds (Nix fetches and
+fresh `target/` dirs) saturated the node's disk, which Postgres shares: I/O pressure stayed near
+50%, queries took seconds, in-cluster DNS failed, and heartbeats went unanswered past the 60 s
+`runner_stale_after_secs`. Fixes:
+
+- **Token checks no longer fail under load.** The first failed heartbeats were 401s, `Reached
+  Datalog execution limits`: the authorizer's 50 ms budget is wall-clock, so a stalled machine
+  exceeds it. It is now 1 s (`metor-ci-auth/src/verify.rs`); the fact and iteration limits still
+  bound the work.
+- **The runner drops logs on `forbidden`.** After a reap, appends answer `forbidden` (the job
+  isn't the runner's any more), which the runner retried forever. It now treats `forbidden` and
+  `not_owner` like `task_terminal`: drop the rest and finish. The server's answer is unchanged;
+  returning `not_owner` there would be more precise but changes the wire.
+- **tini is PID 1 in the runner image**, so processes orphaned by killed tasks are reaped
+  instead of piling up as zombies under `metor-ci`.
+- **The example tolerates stalls:** `runner_stale_after_secs = 300`, and Postgres runs with
+  `synchronous_commit = off` so commits don't wait on a busy disk. A dead runner now shows as
+  online, and keeps its jobs, for up to 5 minutes.

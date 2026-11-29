@@ -7,6 +7,10 @@ listen = "0.0.0.0:8420"
 # Overridden by METOR_CI_DATABASE_URL, which the Deployment builds from the Postgres secret.
 database_url = "postgres://metor@metor-ci-postgres:5432/metor_ci"
 root_public_key_path = "/etc/metor-ci/keys/root.pub"
+# How long a runner may go without a heartbeat before its jobs are failed as runner lost. The
+# default, 60 s, is too short here: builds share the node with Postgres, and heavy disk load has
+# delayed heartbeats past it while the runners were fine.
+runner_stale_after_secs = 300
 
 [runner]
 api_url = "http://metor-ci-server.metor-ci.svc:8420"

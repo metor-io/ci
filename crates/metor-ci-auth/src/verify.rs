@@ -39,11 +39,13 @@ allow if right($r, $op, ".*"), resource($r), operation($op);
 deny if true;
 "#;
 
-/// Datalog limits for every authorizer run. The default 1 ms time budget is too tight for loaded
-/// CI machines; the policy is tiny, so a larger budget costs nothing in practice.
+/// Datalog limits for every authorizer run. The time budget is wall-clock, so a stalled machine
+/// exceeds it however small the work, and a valid token gets a 401: 50 ms failed under heavy disk
+/// load. The default fact and iteration limits already bound the work, so the budget only
+/// catches runaway evaluation.
 pub(crate) fn limits() -> AuthorizerLimits {
     AuthorizerLimits {
-        max_time: Duration::from_millis(50),
+        max_time: Duration::from_secs(1),
         ..AuthorizerLimits::default()
     }
 }

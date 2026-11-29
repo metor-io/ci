@@ -53,7 +53,8 @@ pub(crate) struct LogConfig {
 pub(crate) enum FlushOutcome {
     /// Every chunk was accepted.
     Complete,
-    /// The server said the task is terminal (`MCI-3012`, only after a reap); the rest was dropped.
+    /// The server stopped accepting logs: the task finished or the job was reaped and is no
+    /// longer this runner's. The rest was dropped.
     TaskTerminal,
 }
 
@@ -474,7 +475,9 @@ impl<S: LogSink> Pipeline<S> {
         };
         let (job, task) = (self.job, self.task.as_str());
         match Coded::code(&err) {
-            Code::TaskTerminal | Code::NotFound => {
+            // `forbidden` means this runner may not append to the job, usually because the
+            // reaper gave it up (runner lost); like a finished task, that never heals.
+            Code::TaskTerminal | Code::NotFound | Code::Forbidden | Code::NotOwner => {
                 tracing::warn!(%job, task, error = %err, dropped = self.queue.len(), "task no longer accepts logs; dropping the rest");
                 self.terminal = true;
                 self.pop(self.queue.len());
@@ -656,6 +659,15 @@ mod tests {
         log.system("a");
         tokio::time::sleep(10 * MS).await;
         log.system("b");
+        drop(tx);
+        assert_eq!(log.flush().await, FlushOutcome::TaskTerminal);
+        assert!(sink.accepted().is_empty());
+
+        // A job the reaper took away answers `forbidden`, which no retry fixes.
+        let sink = FakeLogSink::default();
+        sink.fail_next(FakeLogSink::api_error(Code::Forbidden, None));
+        let (log, tx) = TaskLog::start(sink.clone(), JobId(1), key(), cfg(1024, 1 << 20));
+        log.system("a");
         drop(tx);
         assert_eq!(log.flush().await, FlushOutcome::TaskTerminal);
         assert!(sink.accepted().is_empty());

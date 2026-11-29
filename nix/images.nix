@@ -79,6 +79,8 @@ in {
     contents = with pkgs; [
       metor-ci
       etc
+      # PID 1: reaps processes orphaned by killed tasks, which would otherwise stay zombies.
+      tini
       bashInteractive
       coreutils
       findutils
@@ -114,7 +116,7 @@ in {
     '';
     enableFakechroot = false;
     config = {
-      Entrypoint = ["${metor-ci}/bin/metor-ci"];
+      Entrypoint = ["${pkgs.tini}/bin/tini" "--" "${metor-ci}/bin/metor-ci"];
       Cmd = ["runner" "start"];
       User = "${toString uid}:${toString gid}";
       WorkingDir = "/home/${user}";

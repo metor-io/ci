@@ -38,7 +38,8 @@ spec:
           image: metor-ci-runner
           imagePullPolicy: Never
           # The runner name defaults to the hostname, which is the pod name.
-          command: ["bash", "-c"]
+          # tini is PID 1 so that processes orphaned by killed tasks are reaped.
+          command: ["tini", "--", "bash", "-c"]
           args:
             - |
               export METOR_CI_TOKEN="$(cat "/etc/metor-ci/tokens/$HOSTNAME")"
