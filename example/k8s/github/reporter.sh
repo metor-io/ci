@@ -3,8 +3,10 @@
 #
 # Watches every job. A job is reported if its first task has GITHUB_REPOSITORY and GITHUB_SHA
 # in its env_vars, which .ci/metor_ci.py adds to every job it creates. The status context is
-# `metor-ci/<job name>`. A state is posted when it changes; on start, the watch snapshot
-# reposts every active job, which is harmless because GitHub keeps the latest per context.
+# `metor-ci/<job name>`. A state is posted when it changes. On start it reposts the watch
+# snapshot (active jobs) and then every job updated in the last day, so results that landed
+# while it was down still reach GitHub. Repeats are harmless: GitHub keeps the latest per
+# context.
 #
 # Environment: METOR_CI_API_URL and METOR_CI_TOKEN (a `user` token) for metor-ci, and
 # GITHUB_TOKEN (Commit statuses: write). Without GITHUB_TOKEN it only logs what it would post.
@@ -56,9 +58,27 @@ post() {
 
 [ -n "${GITHUB_TOKEN:-}" ] || echo "GITHUB_TOKEN is not set: logging statuses without posting them" >&2
 
-# `job watch` covers active jobs and delivers each one's move to a terminal state (D26).
+# Posts jobs updated in the last day, oldest first, so the newest run of a context wins.
+sweep() {
+    metor-ci -o json job list --limit 200 |
+        jq -r "reverse[]
+          | select((.updated_at | sub(\"\\\\.[0-9]+\"; \"\") | fromdateiso8601) > now - 86400)
+          | $summarize" |
+        while IFS=$'\t' read -r id repo sha context state desc; do
+            post "$id" "$repo" "$sha" "$context" "$state" "$desc"
+        done
+}
+
+# `job watch` covers active jobs and delivers each one's move to a terminal state (D26). The
+# sweep runs once the snapshot is in: the watch is subscribed by then, so a job that finishes
+# afterwards arrives as an event and nothing falls between the two.
 metor-ci -o json job watch |
-    jq --unbuffered -r "if .op == \"snapshot\" then .objects[] elif .object then .object else empty end | $summarize" |
+    jq --unbuffered -r "if .op == \"snapshot\" then (.objects[] | $summarize), \"sweep\"
+      elif .object then .object | $summarize else empty end" |
     while IFS=$'\t' read -r id repo sha context state desc; do
-        post "$id" "$repo" "$sha" "$context" "$state" "$desc"
+        if [ "$id" = sweep ]; then
+            sweep
+        else
+            post "$id" "$repo" "$sha" "$context" "$state" "$desc"
+        fi
     done

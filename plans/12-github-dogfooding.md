@@ -365,3 +365,8 @@ being reaped, but nothing bounded the work. Now:
 - The example runs **one runner** with **`max_concurrent_jobs = 1`**, so builds queue instead
   of piling up. `build` and `web` run one after the other.
 - The pipeline sets **`CARGO_BUILD_JOBS=8`**, capping rustc and linker processes per build.
+- **The reporter sweeps recent jobs on start.** It was crash-looping while that run's jobs
+  failed, and its watch snapshot holds only active jobs, so GitHub kept showing them as
+  pending. After the snapshot it now reposts every job updated in the last day, oldest first.
+  The sweep runs once the watch is subscribed, so a job finishing in between arrives as an
+  event.
