@@ -22,6 +22,7 @@ Base design: [`../DESIGN.md`](../DESIGN.md).
 | 10 | [Sign-in through identity providers](10-oidc-login.md) | all crates | 01–09 |
 | 11 | [Parents wait for their children](11-child-jobs.md) | all crates | 01–10 |
 | 12 | [Dog-fooding on GitHub](12-github-dogfooding.md) | `metor-ci-cli`, `metor-ci-runner`, `example/k8s`, `.ci` | 09 |
+| 13 | [One graph for jobs and tasks](13-unified-graph.md) | types, server, client, web, metor-gpui | 01–11 |
 
 Plans 03 and 04 run in parallel. Both code against the contract and client from plan 02.
 
@@ -381,6 +382,18 @@ tasks running inside a job reach the API.
 | D117 | Outcome | A parent settles to **the worse of its own tasks and its children**. Any child that ends `failed` or `cancelled` makes a parent whose tasks succeeded end **`failed {child_failed}`**, a new `JobFailure`. Skipped children don't count. |
 | D118 | Cancel cascade | Cancelling a job **cancels its whole non-terminal subtree**, whether the job is running or waiting, using the D51 form each child's state needs. A waiting job that is cancelled ends `cancelled` at once. |
 | D119 | Plan shape | **Plan 11, GUI included**, on the stacked branch `child-jobs` off `oidc`. |
+
+### One graph for jobs and tasks (plan 13)
+
+| # | Decision | Choice |
+|---|---|---|
+| D120 | Family graph | The job page's graph shows the job's whole **family**, walked all the way up and down. Each job is a **collapsible box** with its tasks inside as nodes. Task→task arrows run inside a box, and job→job arrows run between boxes (solid for `depends_on`, dashed for parent→child). |
+| D121 | Widget (extends D74) | **metor-gpui's `GraphView` gains groups**: a node may contain a sub-graph, laid out recursively (inner graph first, then the box's size feeds the outer layout), with a header and a collapse toggle. The work happens on metor's `metor-gpui` branch through a path dependency; the user pushes it before the rev is bumped. |
+| D122 | Fetching (amends D73) | New **`GET /jobs/{id}/family`**: one recursive query, capped, that reports truncation. New watchable multi-id `JobFilter` fields keep every member live and discover new children and dependents. This is a wire change. |
+| D123 | Tabs (amends D70, D72) | **Graph** (the family) is the **default tab**, then Tasks and Timeline. Related is folded into Graph. Clicking a task in any box opens its log in the side panel; clicking another job's header opens that job. |
+| D124 | Expanded boxes | Initially expanded: the job being viewed, plus every job that is unfinished or failed. Toggles stick while the page is open. |
+| D125 | Tasks in the jobs list | An expanded job row shows its **tasks as rows**, above its child jobs. A task row opens that task's log. |
+| D126 | Plan shape | **Plan 13** on the stacked branch `unified-graph` off `github-dogfooding`. |
 
 The type sketches and the transition table near the top of this file are superseded by D25–D60 wherever they conflict. That includes If-Match (now D33), the "job role" (now D30) and the cancel forms (now D51).
 
