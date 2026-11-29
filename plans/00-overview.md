@@ -414,6 +414,10 @@ tasks running inside a job reach the API.
 | D138 | History | Every saved version of a spec's program is kept. A run records the version it used. |
 | D139 | Sandbox | starlark-rust, with type annotations checked. No I/O, clock or randomness, so the same version and args always give the same jobs. Step and memory limits apply. Builtins: `job()`, `task()`, selector helpers, `json`, `struct`. |
 | D140 | Plan shape | **Plan 14** on the stacked branch `job-specs` off `unified-graph`. |
+| D141 | Inputs (amends D133) | A spec declares its inputs with **input builtins as `main`'s defaults**: `string`, `integer`, `number`, `boolean`, `choice` and `choices`, each taking `default`, `description` and kind-specific options. Choices and choices lists take `options`; numbers take `min` and `max`; strings take `pattern` and `multiline`. The server evaluates the defaults on save, so the program stays the one source of truth; `main` receives plain values. |
+| D142 | Input kinds | v1: one-line and multi-line strings, integers and floats with optional bounds, booleans as checkboxes, a choice as a dropdown, and a multi-select over options. Server-object pickers and masked inputs are deferred. |
+| D143 | Run dialog | The GUI's **Run** dialog is generated from the inputs and **always starts from the defaults**, with no prefill from past runs. Re-run (D135) replays without a dialog. |
+| D144 | Other surfaces | `metor-ci spec run` **prompts** for missing required inputs when stdin is a terminal, with choices shown as a picker, and `spec get` lists the inputs. Webhook `args` are **validated with the same rules**, and a delivery that fails is recorded with the inputs it failed on. |
 
 The type sketches and the transition table near the top of this file are superseded by D25–D60 wherever they conflict. That includes If-Match (now D33), the "job role" (now D30) and the cancel forms (now D51).
 

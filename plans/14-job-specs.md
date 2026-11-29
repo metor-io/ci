@@ -5,7 +5,7 @@ parent jobs run it with typed arguments. Each run gets a number per spec (`build
 can be re-run exactly or re-evaluated with the latest version. **Starlark replaces minijinja
 everywhere**: in spec programs, in webhook `when` and `args`, and in role binding `when`.
 
-Decisions: D127–D140. The research behind them surveyed Buildkite, GitHub Actions, GitLab,
+Decisions: D127–D144 (D141 amends D133). The research behind them surveyed Buildkite, GitHub Actions, GitLab,
 Tekton, Argo and others: per-constructor numbering, trigger kept separate from constructor,
 and runs that snapshot what they ran.
 
@@ -39,15 +39,60 @@ pub struct JobSpec {
     pub program: String,
 }
 pub struct JobSpecDerived {
-    /// From `main`'s typed signature, read on save.
-    pub params: Vec<Param>,
+    /// From `main`'s defaults, read on save (D141).
+    pub inputs: Vec<Input>,
     /// The program's current version number, 1, 2, 3, …
     pub revision: u32,
     pub runs: u64,
 }
-pub struct Param { pub name: String, pub ty: ParamType, pub default: Option<Value>, pub required: bool }
-pub enum ParamType { Str, Int, Bool, Float, List(Box<ParamType>), Any }
+pub struct Input {
+    pub name: String,
+    pub kind: InputKind,
+    /// `None` means required.
+    pub default: Option<serde_json::Value>,
+    pub description: Option<String>,
+}
+pub enum InputKind {
+    String { multiline: bool, pattern: Option<String> },
+    Integer { min: Option<i64>, max: Option<i64> },
+    Number { min: Option<f64>, max: Option<f64> },
+    Boolean,
+    Choice { options: Vec<String> },
+    /// Zero or more of `options`.
+    Choices { options: Vec<String> },
+}
 ```
+
+**Declaring inputs (D141).** Each input is a parameter of `main` whose default is an input
+builtin:
+
+```python
+def main(
+    env = choice(["staging", "prod"], default = "staging", description = "Where to deploy"),
+    ref = string("main", description = "Branch or tag to build"),
+    platforms = choices(["linux", "macos", "windows"], default = ["linux"]),
+    shards = integer(4, min = 1, max = 16),
+    dry_run = boolean(False, description = "Print the plan without deploying"),
+    notes = string(None, multiline = True),
+    ctx = None,
+):
+    ...
+```
+
+- `string(default, …)`, `integer`, `number`, `boolean`, `choice(options, …)` and
+  `choices(options, …)` return input descriptors.
+- `default = None` makes an input required, except for a boolean. A parameter without a
+  descriptor default is refused on save, apart from `ctx`.
+- At run time `main` is called with plain values, filled from the defaults and checked by one
+  function, `Input::check`:
+  - the kind;
+  - membership in `options`;
+  - `min` and `max`;
+  - a full match of `pattern`, via the `regex` crate.
+
+  The GUI dialog, the CLI prompts, the API and webhooks all use that same check, so a bad
+  value is refused the same way everywhere, with 1032 `bad_args` listing each input that
+  failed.
 
 - **Validation on save:** the program parses and type-checks; `main` exists; every parameter
   has a supported annotation; and defaults evaluate. A failure is 422 `spec_invalid`, with the
@@ -64,7 +109,8 @@ pub enum ParamType { Str, Int, Bool, Float, List(Box<ParamType>), Any }
 - `POST /job_specs/{ref}/runs {args, queue?}` returns `201 {number, jobs: [ids]}`, or `202`
   when the root job was enqueued.
 - **Steps:**
-  1. Check the args against `params`. A mismatch is 422 `bad_args`, listing each problem.
+  1. Check the args against the inputs with `Input::check`. A mismatch is 422 `bad_args`,
+     listing each input that failed.
   2. Evaluate the program; an error is 422 `spec_failed`.
   3. Validate the tree: every job and task as at create, `depends_on` between jobs of the
      program resolved to ids, and no ancestor cycles (1030).
@@ -100,6 +146,8 @@ pub struct Webhook {
 - The delivery context is unchanged from D92: `body`, `query`, `headers`, `webhook` and
   `delivery`.
 - A delivery runs the spec with `ctx.trigger = webhook{id, delivery}`.
+- `args` must return a dict. Its values go through `Input::check`, like any other run's
+  (D144); a failure records the delivery as failed with the inputs it failed on.
 - `delivery.job` is replaced by `delivery.run {spec, number}`.
 - `metor-ci webhook test` evaluates `when` and `args` locally against a sample payload, and
   checks them against the spec's params.
@@ -123,12 +171,28 @@ its binding never match, which is safe because `when` only narrows. `/healthz` a
   - `metor-ci spec apply -f build-ci.star [--name] [--description]` creates or updates by name.
   - `spec list|get|delete`, and `spec run NAME -a k=v … [--follow|--wait]`.
   - `spec rerun NAME N [--latest]`, `spec revisions NAME`.
+  - When stdin is a terminal, `spec run` **prompts** for required inputs that `-a` left out
+    (D144): a picker for a choice, a toggle list for choices, y/n for a boolean, and a check
+    on each answer. Without a terminal, a missing input is `bad_args`.
+  - `spec get` lists the inputs with their kinds, defaults, options and descriptions.
   - `spec check -f x.star`, which evaluates locally with sample args and prints the tree.
   - In a task, `spec run` creates the tree under the task's job.
 - **GUI:**
   - A **Specs** sidebar section with a list of specs and their last run.
-  - A spec page with runs, a **Run** form generated from `params`, the program (read-only,
-    with revisions and a diff), and its webhooks.
+  - A spec page with runs, the program (read-only, with revisions and a diff), and its
+    webhooks.
+  - A **Run dialog** (D142, D143), a `Modal` generated from the inputs:
+    - one row per input, with its name, its description as help text, and a control by kind;
+    - controls: a text field (or a multi-line area), a number field with its bounds, a
+      checkbox, a dropdown (`selector`), and a toggle list for choices;
+    - required inputs are marked;
+    - it always opens on the defaults;
+    - each field is checked with the same rules as the server, and Run stays disabled until
+      every field passes;
+    - the server's `bad_args` details land on the matching fields;
+    - on success it opens the new run's root job.
+
+    The dialog uses the inputs from `derived`, so the GUI never runs Starlark.
   - Job rows and headers show `build-ci #142`, and a job's page links to its spec run.
   - "Re-run" on a spec job offers replay and "with latest".
 - **Jobs list filter:** `JobFilter.spec` and `spec_run`.
