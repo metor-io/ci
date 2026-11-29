@@ -18,7 +18,7 @@ use crate::route::{JobRoute, Route};
 use crate::session::{Session, session};
 use crate::store::{Scope, Store, Stores};
 use crate::tone::Tone;
-use crate::views::common::{format_duration, job_duration, message};
+use crate::views::common::{arg_pairs, format_duration, job_duration, message};
 use crate::views::items::{Item, Items, Line, More};
 use crate::views::job::graph::{task_duration, task_order};
 use crate::views::jobs::ACTIVE;
@@ -222,20 +222,6 @@ impl HomeData<'_> {
         if failed > 0 {
             subtitle.push_str(&format!(" · {failed} failed"));
         }
-        if let Some(run) = self.runs.get(&(r.spec, r.number)) {
-            let args: Vec<String> = run
-                .args
-                .iter()
-                .map(|(k, v)| match v {
-                    serde_json::Value::String(s) => format!("{k}={s}"),
-                    v => format!("{k}={v}"),
-                })
-                .collect();
-            if !args.is_empty() {
-                subtitle.push_str(" · ");
-                subtitle.push_str(&args.join(" "));
-            }
-        }
         let started = jobs.iter().filter_map(|j| j.spec.state.started_at()).min();
         let end = if jobs.iter().any(|j| !j.spec.state.is_terminal()) {
             Some(labels.now)
@@ -273,8 +259,12 @@ impl HomeData<'_> {
                 .collect(),
             row: ListRow {
                 state: Some(tone),
-                badge: Some(format!("rev {}", r.revision).into()),
                 subtitle: Some(subtitle.into()),
+                args: self
+                    .runs
+                    .get(&(r.spec, r.number))
+                    .map(|run| arg_pairs(&run.args))
+                    .unwrap_or_default(),
                 meta,
                 ..ListRow::new(labels.run_label(r))
             },

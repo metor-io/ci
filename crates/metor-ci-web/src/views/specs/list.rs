@@ -170,7 +170,6 @@ impl SpecsPage {
                 route: Route::Spec(s.name.clone()),
                 lines: Vec::new(),
                 row: metor_gpui::ListRow {
-                    badge: Some(format!("rev {}", s.spec.revision).into()),
                     subtitle: s.spec.description.clone().map(Into::into),
                     meta: (!s.spec.inputs.is_empty())
                         .then(|| {

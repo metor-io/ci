@@ -16,7 +16,8 @@ use crate::session::{Session, session};
 use crate::store::{Scope, Store, Stores};
 use crate::tone::Tone;
 use crate::views::common::{
-    TimeStyle, button, error_message, field, message, primary_button, selector, tone_pill,
+    TimeStyle, arg_pills, button, error_message, field, message, primary_button, selector,
+    tone_pill,
 };
 use crate::views::items::{Item, Items, Line};
 use crate::views::job::family::{FamilyEvent, FamilyGraph};
@@ -223,18 +224,6 @@ impl RunPage {
             RunTrigger::Webhook { delivery_id, .. } => format!("webhook delivery {delivery_id}"),
             RunTrigger::Job { job_id } => format!("job #{job_id}"),
         };
-        let args = if run.args.is_empty() {
-            "none".to_string()
-        } else {
-            run.args
-                .iter()
-                .map(|(k, v)| match v {
-                    serde_json::Value::String(s) => format!("{k}={s}"),
-                    v => format!("{k}={v}"),
-                })
-                .collect::<Vec<_>>()
-                .join("  ")
-        };
         let state = self.state(cx);
         div()
             .flex()
@@ -297,7 +286,7 @@ impl RunPage {
                             cx,
                         )
                     }))
-                    .child(field("Args", div().child(args), cx)),
+                    .child(field("Args", arg_pills(&run.args, cx), cx)),
             )
     }
 }

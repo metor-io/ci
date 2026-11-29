@@ -87,6 +87,40 @@ fn button_frame(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
 /// A choice between a few named options, drawn as the panel's sliding switch.
 ///
 /// `pick` is called with the option clicked; the caller stores it and redraws with it chosen.
+/// A run's arguments as name and value, in the order the spec declares them: strings bare,
+/// lists of strings comma-joined, anything else as JSON.
+pub fn arg_pairs(
+    args: &serde_json::Map<String, serde_json::Value>,
+) -> Vec<(SharedString, SharedString)> {
+    use serde_json::Value;
+    args.iter()
+        .map(|(k, v)| {
+            let value = match v {
+                Value::String(s) => s.clone(),
+                Value::Array(items) if items.iter().all(Value::is_string) => items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                v => v.to_string(),
+            };
+            (k.clone().into(), value.into())
+        })
+        .collect()
+}
+
+/// A run's arguments as wrapping pills, or "none".
+pub fn arg_pills(args: &serde_json::Map<String, serde_json::Value>, cx: &App) -> Div {
+    let theme = theme(cx);
+    if args.is_empty() {
+        return div().text_color(muted(cx)).child("none");
+    }
+    arg_pairs(args).into_iter().fold(
+        div().flex().flex_row().flex_wrap().gap(px(4.0)),
+        |row, (k, v)| row.child(metor_gpui::arg_pill(k, v, &theme)),
+    )
+}
+
 /// The List/Table switch of a list page (D146), saved per page.
 pub fn view_selector(page: &'static str, cx: &App) -> Stateful<Div> {
     let chosen = crate::settings::settings(cx).view(page);

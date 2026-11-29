@@ -15,7 +15,8 @@ use crate::route::Route;
 use crate::session::{Session, session};
 use crate::store::{Scope, Status, Store, Stores};
 use crate::views::common::{
-    TimeStyle, button, card, error_message, heading, link, message, muted, primary_button,
+    TimeStyle, arg_pills, button, card, error_message, heading, link, message, muted,
+    primary_button,
 };
 
 /// The page's tabs.
@@ -166,7 +167,6 @@ impl SpecPage {
     }
 
     fn runs_tab(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let theme = theme(cx);
         let now = session(cx).now();
         let time = TimeStyle::from_settings(cx);
         let Some(runs) = &self.runs else {
@@ -218,9 +218,8 @@ impl SpecPage {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
-                            .text_color(theme.text_secondary)
-                            .child(serde_json::to_string(&r.args).unwrap_or_default()),
+                            .overflow_hidden()
+                            .child(arg_pills(&r.args, cx).flex_nowrap()),
                     )
                     .child(
                         div()
