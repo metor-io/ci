@@ -14,7 +14,7 @@ use metor_ci_client::Mutate;
 use metor_ci_server::testing::{TestServer, spawn_test_server};
 use metor_ci_types::api::{CreateJob, CreateTask, LogChunkIn};
 use metor_ci_types::{
-    Job, JobId, JobState, LogStream, Object, RunnerId, TaskFailure, TaskKey, TaskState,
+    Job, JobId, JobState, JobStateKind, LogStream, Object, RunnerId, TaskFailure, TaskKey, TaskState,
 };
 use sqlx::PgPool;
 use tokio::runtime::Handle;
@@ -182,6 +182,19 @@ impl Harness {
         .expect("append logs");
     }
 
+    /// Succeeds every task of job `id`.
+    pub fn succeed(&self, id: JobId) {
+        self.put(id, |job| {
+            for task in &mut job.spec.tasks {
+                task.state = TaskState::Succeeded {
+                    started_at: None,
+                    finished_at: DateTime::default(),
+                    artifacts: vec![],
+                };
+            }
+        });
+    }
+
     /// Fails every task of job `id` with `exit`.
     pub fn fail(&self, id: JobId, exit: i32) {
         self.put(id, |job| {
@@ -281,6 +294,40 @@ async fn the_jobs_table_updates_a_cancelled_job_in_place(pool: PgPool) {
         // A new job appears live, above the older one.
         let second = h.create_job("second");
         h.wait("the new job", |cx| job_ids(&root, cx) == [second, id]);
+    })
+    .await;
+}
+
+#[sqlx::test]
+async fn a_waiting_parent_stays_active_until_its_child_finishes(pool: PgPool) {
+    Harness::run(pool, None, |h| {
+        let parent = h.create_job("parent");
+        let child = h.create(spec("child", &[], Some(parent)));
+        let root = h.open();
+        let state = |root: &WindowHandle<Root>, cx: &mut TestAppContext| {
+            root.update(cx, |root, _, cx| {
+                let table = root.jobs_page()?.read(cx).table().clone();
+                let job = table.read(cx).delegate().job(parent)?;
+                Some(job.spec.state.kind())
+            })
+            .ok()
+            .flatten()
+        };
+        h.wait("the parent listed", |cx| job_ids(&root, cx) == [parent]);
+
+        h.start(parent);
+        h.succeed(parent);
+        h.wait("the parent waiting", |cx| {
+            state(&root, cx) == Some(JobStateKind::Waiting)
+        });
+        assert!(crate::views::jobs::ACTIVE.contains(&JobStateKind::Waiting));
+
+        h.start(child);
+        h.succeed(child);
+        h.wait("the parent settled", |cx| {
+            state(&root, cx) == Some(JobStateKind::Succeeded)
+        });
+        assert_eq!(job_ids(&root, &mut h.cx), [parent], "children stay nested");
     })
     .await;
 }

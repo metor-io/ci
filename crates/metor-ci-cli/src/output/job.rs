@@ -65,7 +65,11 @@ impl JobList {
             self.jobs.len(),
             if self.jobs.len() == 1 { "" } else { "s" }
         );
-        for k in [JobStateKind::Running, JobStateKind::Failed] {
+        for k in [
+            JobStateKind::Running,
+            JobStateKind::Waiting,
+            JobStateKind::Failed,
+        ] {
             if n(k) > 0 {
                 s.push_str(&format!(" · {} {k}", n(k)));
             }

@@ -283,7 +283,7 @@ impl TimeStyle {
 pub fn job_duration(job: &Job, now: DateTime<Utc>) -> Option<TimeDelta> {
     let started = job.state.started_at()?;
     let end = match &job.state {
-        JobState::Running { .. } | JobState::Cancelling { .. } => now,
+        JobState::Running { .. } | JobState::Cancelling { .. } | JobState::Waiting { .. } => now,
         state => state.finished_at()?,
     };
     Some(end - started)

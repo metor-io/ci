@@ -162,3 +162,58 @@ index) and call `wait_for_children` if there are any. A job that becomes termina
 | C4 | GUI |
 
 ## Implementation notes
+
+### C1–C4, as built
+
+- **Waiting children include queue entries.** A parent waits for a child that is still a queue
+  entry, not a job yet: `has_unfinished_children` also checks queues
+  (`QUEUES_WITH_CHILD_ENTRY`). Removing such an entry with a queue PUT settles the parent if it
+  was the last child. The cancel cascade drops the entries of every cancelled job's children.
+- **`allow_failure` children.** `Job::fails_parent`: a child that failed with `allow_failure`
+  doesn't fail its parent. A cancelled child always does, and a skipped one never does. The
+  server reads the candidates with `UNSUCCESSFUL_CHILDREN` and decides in Rust, so the rule has
+  one definition.
+- **Depending on an ancestor is refused.** Under D116, a child that `depends_on` its parent
+  (or any ancestor) can never run: the ancestor waits for it. `create` walks the parent chain,
+  up to 1000 levels, and refuses with new code **1030 `depends_on_ancestor`** (422). The old
+  model test that did this now uses an unrelated parent.
+- **One path after a job finishes.** `model/children.rs` `finished` works through a list of
+  jobs that became terminal:
+  - `deps::propagate`, which now returns the dependents it skipped, so they join the list;
+  - `release_slot`, moved here from `job.rs`;
+  - settling the parent.
+
+  `update`, `reap`, the cascade and queue entry removal all use it.
+- **Lock order.** A settled parent's dependents, and the jobs a cascade finishes, are locked
+  after higher ids. `propagate` takes a `late` flag that uses `lock_many_unordered`. A deadlock
+  is retried by `with_retry`, like `lock_late`. Without the flag, the debug lock-order check
+  fired in `db_parent_waits_for_its_child_then_succeeds`.
+- **Cancel cascade trigger.** `update` cascades when a PUT moves a job into `cancelled` or
+  `cancelling` from any other state. The cascaded jobs are written as the server, without
+  validation: the D51 forms are applied directly by `children::cancelled`.
+- **Job tokens.** A waiting job has no owner, so its token stops working (`auth.rs` requires
+  an owner). D31 is unchanged.
+- **Runner.** The workspace of a job that ends its run `waiting` with no failure is cleaned up
+  like a success.
+- **CLI.**
+  - `◑ waiting for child jobs` in blue.
+  - `--state active` includes `waiting`, and the list summary counts waiting jobs.
+  - `failed (a child job failed)`.
+  - Two new fixtures, #12 waiting and #13 `child_failed`, with snapshots.
+- **GUI.**
+  - `waiting` uses the active tone and is in `ACTIVE`, so it shows in the jobs list's active
+    section and on queue pages.
+  - The job header shows a note: "tasks done, waiting for child jobs" or "a child job failed".
+  - The cancel confirmation mentions child jobs.
+  - `job_duration` runs on while waiting.
+  - The runners page still filters to the owned states, so a waiting job leaves its runner's
+    list.
+- **Tests:**
+  - `server/tests/children.rs`, 6 tests: wait and settle, outcomes, grandchildren and skipped
+    children, the cascade, a 20-round concurrent-finish race, and the ancestor refusal.
+  - Runner e2e `db_e2e_waiting_parent_frees_its_slot`: one slot, and the child runs while the
+    parent waits.
+  - GUI `a_waiting_parent_stays_active_until_its_child_finishes`.
+  - Type-level transition and outcome tests.
+  - Updated `db_child_inherits_parent_slot`: the slot stays held while the parent waits.
+- Full suite: 565 tests, 561 pass. The 4 failures are the known environment ones.

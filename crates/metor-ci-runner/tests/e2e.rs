@@ -968,3 +968,49 @@ async fn db_e2e_child_job_via_cli(pool: PgPool) {
     );
     r.drain().await.unwrap();
 }
+
+/// A parent whose task finishes waits for its child without holding the runner's only slot, so
+/// the child runs on the same runner and the parent then succeeds (D116).
+#[sqlx::test(migrations = false)]
+async fn db_e2e_waiting_parent_frees_its_slot(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let mut cfg = env.cfg("one-slot");
+    cfg.max_concurrent_jobs = 1;
+    let r = env.runner(cfg, true);
+    let parent = env
+        .create(job(vec![t(
+            "spawn",
+            &["echo \"$METOR_CI_TOKEN\"", "sleep 1"],
+            &[],
+        )]))
+        .await;
+    env.task_running(parent.id, "spawn").await;
+    let deadline = Instant::now() + WAIT;
+    let token = loop {
+        let out = env.log_text(parent.id, "spawn", LogStream::Stdout).await;
+        if let Some(t) = out.lines().next() {
+            break t.to_string();
+        }
+        assert!(Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let scoped = Client::new(&env.server.url, token).unwrap();
+    let child = scoped
+        .jobs()
+        .create(&job(vec![t("work", &["sleep 0.5"], &[])]))
+        .await
+        .unwrap();
+    assert_eq!(child.spec.parent, Some(parent.id));
+
+    let waiting = env
+        .wait_for(parent.id, "waiting", |j| {
+            j.spec.state.kind() == metor_ci_types::JobStateKind::Waiting
+        })
+        .await;
+    assert_eq!(waiting.spec.state.owner(), None);
+    let child = env.terminal(child.id).await;
+    assert_eq!(child.spec.state.kind(), metor_ci_types::JobStateKind::Succeeded);
+    let parent = env.terminal(parent.id).await;
+    assert_eq!(parent.spec.state.kind(), metor_ci_types::JobStateKind::Succeeded);
+    r.drain().await.unwrap();
+}

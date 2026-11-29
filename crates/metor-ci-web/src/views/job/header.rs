@@ -3,6 +3,7 @@
 use gpui::{Context, IntoElement, Window, div, prelude::*, px};
 use metor_gpui::row::PILL_RADIUS;
 use metor_gpui::{Banner, SelectableText, StateTone, theme};
+use metor_ci_types::{JobFailure, JobState};
 
 use crate::actions;
 use crate::route::{JobRoute, JobsFilter, Route};
@@ -48,6 +49,7 @@ impl JobPage {
             .items_center()
             .gap(px(10.0))
             .child(pill(state.kind(), cx))
+            .children(state_note(state).map(|note| div().text_color(muted(cx)).child(note)))
             .child(
                 div()
                     .text_size(px(16.0))
@@ -243,5 +245,18 @@ impl JobPage {
                     .child(left)
                     .child(right),
             )
+    }
+}
+
+/// A note next to the state pill where the state alone doesn't say why (D116, D117).
+fn state_note(state: &JobState) -> Option<&'static str> {
+    match state {
+        JobState::Waiting { failure: None, .. } => Some("tasks done, waiting for child jobs"),
+        JobState::Waiting { .. } => Some("a task failed; waiting for child jobs"),
+        JobState::Failed {
+            reason: JobFailure::ChildFailed,
+            ..
+        } => Some("a child job failed"),
+        _ => None,
     }
 }

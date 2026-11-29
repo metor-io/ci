@@ -49,6 +49,7 @@ pub fn job_icon(k: JobStateKind) -> (&'static str, Style) {
         K::Claimed => ("◔", Style::new().cyan()),
         K::Running => ("●", Style::new().blue().bold()),
         K::Cancelling => ("⊘", Style::new().magenta()),
+        K::Waiting => ("◑", Style::new().blue()),
         K::Succeeded => ("✓", OK),
         K::Failed => ("✗", ERR),
         K::Cancelled => ("⊘", DIM),
@@ -84,6 +85,7 @@ pub fn job_state(color: bool, state: &JobState, allow_failure: bool) -> String {
             style,
             format!("{icon} failed ({})", job_reason(reason)),
         ),
+        JobState::Waiting { .. } => paint(color, style, format!("{icon} waiting for child jobs")),
         _ => paint(color, style, format!("{icon} {k}")),
     }
 }
@@ -112,6 +114,7 @@ pub fn job_reason(r: &JobFailure) -> &'static str {
         JobFailure::TaskFailed => "task failed",
         JobFailure::RunnerLost => "runner lost",
         JobFailure::RunnerError => "runner error",
+        JobFailure::ChildFailed => "a child job failed",
     }
 }
 

@@ -491,6 +491,7 @@ pub fn parse_state(s: &str) -> Result<StateArg, UnknownJobState> {
             K::Claimed,
             K::Running,
             K::Cancelling,
+            K::Waiting,
         ],
         "done" => K::TERMINAL.to_vec(),
         s => vec![s.parse()?],

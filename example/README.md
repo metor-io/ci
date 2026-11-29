@@ -162,10 +162,13 @@ in. **Sign out** in the GUI's Settings ends the session on the server too.
 
 ## Notes
 
-- **Don't wait on child jobs.** A parent finishes when its own tasks do, whatever its children
-  are doing (D8). A task that blocks on its own child (`metor-ci job run --wait` inside a job)
-  holds a runner slot while the child needs another, and with `max_concurrent_jobs = 1` that
-  deadlocks. Put work that must follow the children in a job that `depends_on` them.
+- **A parent waits for its children.** When a job's tasks finish while child jobs it created are
+  still running, it shows `waiting` and holds no runner slot. It ends once they do: `failed`
+  (a child job failed) if any child failed or was cancelled, unless the child has
+  `allow_failure`. Cancelling a job cancels its children too. There's no need to block a task on
+  its children; a task that does (`metor-ci job run --wait` inside a job) holds its slot while
+  the child needs another, which deadlocks with `max_concurrent_jobs = 1`. A child can't
+  `depends_on` its own parent, which waits for it.
 - **Tasks inherit the runner's environment**, minus every `METOR_CI_*` variable and anything in
   `env_strip`. The runner then injects `CI=true`, `METOR_CI_JOB_ID`, `METOR_CI_TASK_KEY`,
   `METOR_CI_WORKDIR`, `METOR_CI_API_URL` and a job-scoped `METOR_CI_TOKEN`. That token can create

@@ -117,9 +117,6 @@ it as a metor-ci job.
 - **ANSI colors in logs:** the viewer renders them, but tools turn color off when their output
   isn't a terminal. Jobs set `CARGO_TERM_COLOR=always` themselves today. Whether the runner
   should force color by default, or run tasks in a PTY, is undecided.
-- **Errors from child jobs:** a parent doesn't see its children fail (D8). The user doesn't want
-  this solved by tasks blocking on children (`job run --wait`) and doesn't want the runner
-  designed around that pattern; the mechanism is undecided.
 - **Nix:** the flake builds `metor-ci`, `metor-ci-web` and the two images with crane. The
   `checks` (clippy, non-DB tests) haven't been run since the source filter changed.
 - **Known test issues:**
