@@ -6,11 +6,15 @@ use serde::de::{self, DeserializeOwned, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::ApiError;
+use super::access::{
+    CreateIdentityProvider, CreateRoleBinding, IdentityProviderFilter, RoleBindingFilter,
+};
 use super::list::{JobFilter, QueueFilter, RunnerFilter};
 use super::webhook::{CreateWebhook, WebhookFilter};
 use super::write::{CreateJob, CreateQueue, CreateRunner};
 use crate::codes::Code;
-use crate::ids::{JobId, QueueId, RunnerId, WebhookId};
+use crate::identity::{IdentityProvider, RoleBinding};
+use crate::ids::{IdentityProviderId, JobId, QueueId, RoleBindingId, RunnerId, WebhookId};
 use crate::job::Job;
 use crate::object::Spec;
 use crate::queue::Queue;
@@ -75,6 +79,22 @@ impl Resource for Webhook {
 }
 
 impl NameAddressable for Webhook {}
+
+impl Resource for IdentityProvider {
+    const PATH: &'static str = "identity_providers";
+    type Create = CreateIdentityProvider;
+    type Filter = IdentityProviderFilter;
+}
+
+impl NameAddressable for IdentityProvider {}
+
+impl Resource for RoleBinding {
+    const PATH: &'static str = "role_bindings";
+    type Create = CreateRoleBinding;
+    type Filter = RoleBindingFilter;
+}
+
+impl NameAddressable for RoleBinding {}
 
 /// A path reference to one object: an id, or a name for [`NameAddressable`] types.
 ///
@@ -239,6 +259,42 @@ impl From<&str> for Ref<Webhook> {
 }
 
 impl From<String> for Ref<Webhook> {
+    fn from(s: String) -> Self {
+        Self::parse(&s)
+    }
+}
+
+impl From<IdentityProviderId> for Ref<IdentityProvider> {
+    fn from(id: IdentityProviderId) -> Self {
+        Self::Id(id)
+    }
+}
+
+impl From<&str> for Ref<IdentityProvider> {
+    fn from(s: &str) -> Self {
+        Self::parse(s)
+    }
+}
+
+impl From<String> for Ref<IdentityProvider> {
+    fn from(s: String) -> Self {
+        Self::parse(&s)
+    }
+}
+
+impl From<RoleBindingId> for Ref<RoleBinding> {
+    fn from(id: RoleBindingId) -> Self {
+        Self::Id(id)
+    }
+}
+
+impl From<&str> for Ref<RoleBinding> {
+    fn from(s: &str) -> Self {
+        Self::parse(s)
+    }
+}
+
+impl From<String> for Ref<RoleBinding> {
     fn from(s: String) -> Self {
         Self::parse(&s)
     }

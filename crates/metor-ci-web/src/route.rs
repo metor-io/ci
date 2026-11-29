@@ -28,10 +28,34 @@ pub enum Route {
     Webhooks,
     /// `/webhooks/{name}`.
     Webhook(String),
+    /// `/access`, `/access/bindings` and `/access/sessions` (plan 10 §7).
+    Access(AccessTab),
+    /// `/access/providers/{name}`.
+    Provider(String),
     /// `/settings`.
     Settings,
     /// Any other path, kept so the page can show it.
     NotFound(String),
+}
+
+/// The tabs of the Access page.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AccessTab {
+    #[default]
+    Providers,
+    Bindings,
+    Sessions,
+}
+
+impl AccessTab {
+    /// The path segment after `/access`, empty for the first tab.
+    pub fn segment(self) -> &'static str {
+        match self {
+            Self::Providers => "",
+            Self::Bindings => "bindings",
+            Self::Sessions => "sessions",
+        }
+    }
 }
 
 /// The filters of the jobs list, as the URL query `?state=…&name=…&runner=…&parent=…` carries
@@ -154,6 +178,10 @@ impl Route {
             Self::Runner(name) | Self::Queue(name) | Self::Webhook(name) => name.clone(),
             Self::Queues => "Queues".to_string(),
             Self::Webhooks => "Webhooks".to_string(),
+            Self::Access(AccessTab::Providers) => "Identity providers".to_string(),
+            Self::Access(AccessTab::Bindings) => "Role bindings".to_string(),
+            Self::Access(AccessTab::Sessions) => "Sessions".to_string(),
+            Self::Provider(name) => name.clone(),
             Self::Settings => "Settings".to_string(),
             Self::NotFound(_) => "Not found".to_string(),
         };
@@ -167,6 +195,7 @@ impl Route {
             Self::Runners | Self::Runner(_) => Section::Runners,
             Self::Queues | Self::Queue(_) => Section::Queues,
             Self::Webhooks | Self::Webhook(_) => Section::Webhooks,
+            Self::Access(_) | Self::Provider(_) => Section::Access,
             Self::Settings => Section::Settings,
         }
     }
@@ -179,6 +208,7 @@ pub enum Section {
     Runners,
     Webhooks,
     Queues,
+    Access,
     Settings,
 }
 
@@ -222,6 +252,10 @@ impl From<&str> for Route {
             ["queues", name] => Self::Queue((*name).to_string()),
             ["webhooks"] => Self::Webhooks,
             ["webhooks", name] => Self::Webhook((*name).to_string()),
+            ["access"] => Self::Access(AccessTab::Providers),
+            ["access", "bindings"] => Self::Access(AccessTab::Bindings),
+            ["access", "sessions"] => Self::Access(AccessTab::Sessions),
+            ["access", "providers", name] => Self::Provider((*name).to_string()),
             ["settings"] => Self::Settings,
             _ => not_found(),
         }
@@ -260,6 +294,9 @@ impl fmt::Display for Route {
             Self::Queue(name) => write!(f, "/queues/{name}"),
             Self::Webhooks => f.write_str("/webhooks"),
             Self::Webhook(name) => write!(f, "/webhooks/{name}"),
+            Self::Access(AccessTab::Providers) => f.write_str("/access"),
+            Self::Access(tab) => write!(f, "/access/{}", tab.segment()),
+            Self::Provider(name) => write!(f, "/access/providers/{name}"),
             Self::Settings => f.write_str("/settings"),
             Self::NotFound(path) => f.write_str(path),
         }
@@ -338,6 +375,10 @@ mod tests {
             "/queues/hil-bench",
             "/webhooks",
             "/webhooks/github-push",
+            "/access",
+            "/access/bindings",
+            "/access/sessions",
+            "/access/providers/corp",
             "/settings",
         ] {
             assert_eq!(Route::from(location).to_string(), location, "{location}");

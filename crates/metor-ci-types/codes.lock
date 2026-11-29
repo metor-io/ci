@@ -25,6 +25,9 @@
 1024 template_syntax
 1025 webhook_parent
 1026 bad_header_name
+1027 bad_right
+1028 bad_subject
+1029 bad_provider
 1100 immutable_field
 1101 illegal_transition
 1102 server_only_transition
@@ -46,6 +49,11 @@
 2008 key_exists
 2009 webhook_signature_invalid
 2010 webhook_secret_missing
+2011 delegation_invalid
+2012 grant_exceeds_delegation
+2013 session_revoked
+2014 login_failed
+2015 login_no_access
 3001 bad_request
 3002 if_match_mismatch
 3003 filter_not_watchable
@@ -63,8 +71,11 @@
 3015 precondition_required
 3016 queue_busy
 3017 webhook_render_failed
+3018 provider_in_use
+3019 provider_secret_missing
 3020 migration_failed
 3021 bind_failed
+3022 provider_unreachable
 3090 internal
 3091 unavailable
 3095 db_wrong_object_type
@@ -98,6 +109,7 @@
 5107 wait_timeout
 5108 interrupted
 5109 io
+5110 login_timeout
 5201 config_not_found
 5202 config_parse
 5203 config_block_missing

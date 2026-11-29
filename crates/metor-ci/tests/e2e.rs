@@ -859,6 +859,36 @@ async fn auth_keygen_mint_inspect_roundtrip() {
     assert_eq!(std::fs::read_to_string(&saved).unwrap().trim(), token);
     let raw = run(&["auth", "inspect"]).ok();
     assert!(raw.starts_with("runner\tgpu\t-\t"), "{raw}");
+
+    // The delegated session key (D104): keygen --session, then a root-signed certificate.
+    let session_pub = run(&["auth", "keygen", "--session"]).ok();
+    assert!(session_pub.starts_with("ed25519/"), "{session_pub}");
+    let spub = home.path().join("metor-ci/session.pub");
+    let cert = run(&[
+        "auth",
+        "delegate",
+        "--session-pub",
+        spub.to_str().unwrap(),
+        "--max-role",
+        "user",
+        "--ttl",
+        "30d",
+    ])
+    .ok();
+    let info = run(&[
+        "-o",
+        "json",
+        "auth",
+        "inspect",
+        cert.trim(),
+        "--public-key",
+        pubp.to_str().unwrap(),
+    ])
+    .json();
+    assert_eq!(info["delegation"][0], session_pub.trim());
+    assert_eq!(info["delegation"][1], "user");
+    assert_eq!(info["verified"], true);
+    assert!(info["role"].is_null());
 }
 
 #[tokio::test]
@@ -922,4 +952,144 @@ async fn config_lookup_and_precedence() {
     let mut c = Command::new(cargo_bin!("metor-ci"));
     c.args(["--token-file", "/nonexistent", "job", "list"]);
     Out(c.output().unwrap()).fails(5, "MCI-5204");
+}
+
+/// Plan 10: providers and bindings from files, `role-binding test`, and `auth login` through a
+/// mock provider with the test acting as the browser.
+#[sqlx::test]
+async fn sign_in_end_to_end(pool: PgPool) {
+    use std::io::{BufRead, BufReader};
+
+    use metor_ci_server::testing::MockIdp;
+
+    let env = Env::new(pool).await;
+    let idp = MockIdp::start().await;
+    let dir = env.home.path();
+    let file = |name: &str, body: Value| {
+        let p = dir.join(name);
+        std::fs::write(&p, body.to_string()).unwrap();
+        p.to_str().unwrap().to_string()
+    };
+    let provider = file(
+        "corp.json",
+        serde_json::json!({"name": "corp", "kind": "oidc", "issuer": idp.url,
+                           "display_name": "Corp", "client_id": "metor", "groups_claim": "groups"}),
+    );
+    let out = env
+        .admin(&["-o", "raw", "identity-provider", "create", "-f", &provider])
+        .await
+        .ok();
+    assert!(out.contains("/auth/corp/callback"), "{out}");
+    let mut c = env.cmd(
+        Some(&env.server.admin_token),
+        &["identity-provider", "secret", "set", "corp", "--stdin"],
+    );
+    c.stdin(Stdio::piped());
+    let mut child = c.stdout(Stdio::null()).spawn().unwrap();
+    {
+        use std::io::Write;
+        child.stdin.take().unwrap().write_all(b"s3cret\n").unwrap();
+    }
+    assert!(
+        tokio::task::spawn_blocking(move || child.wait().unwrap())
+            .await
+            .unwrap()
+            .success()
+    );
+    let binding = file(
+        "staff.json",
+        serde_json::json!({"name": "staff", "provider": "corp",
+                           "subject": {"kind": "group", "id": "staff"},
+                           "grant": {"role": "user"}}),
+    );
+    env.admin(&["role-binding", "create", "-f", &binding])
+        .await
+        .ok();
+
+    // `role-binding test` runs the server's resolution locally.
+    let ada = file(
+        "ada.json",
+        serde_json::json!({"subject": "u-1", "name": "Ada", "groups": ["staff"]}),
+    );
+    let out = env
+        .admin(&["-o", "raw", "role-binding", "test", "corp", "-f", &ada])
+        .await
+        .ok();
+    assert_eq!(out.trim(), "user");
+    let grace = file(
+        "grace.json",
+        serde_json::json!({"subject": "u-2", "name": "Grace"}),
+    );
+    let out = env
+        .admin(&["-o", "raw", "role-binding", "test", "corp", "-f", &grace])
+        .await;
+    assert_eq!((out.code(), out.stdout().trim()), (1, "nothing"));
+
+    // `auth login`: read the URL it prints, play the browser, post the fragment back.
+    idp.set_claims(serde_json::json!({"sub": "u-1", "name": "Ada", "groups": ["staff"]}));
+    let state = TempDir::new().unwrap();
+    let mut c = env.cmd(None, &["auth", "login", "corp", "--no-browser"]);
+    c.env("XDG_STATE_HOME", state.path()).stderr(Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let (url, stderr) = tokio::task::spawn_blocking(move || {
+        let mut lines = BufReader::new(stderr).lines();
+        let url = lines
+            .by_ref()
+            .map_while(Result::ok)
+            .find_map(|l| l.trim().starts_with("http").then(|| l.trim().to_string()))
+            .expect("login prints a URL");
+        (url, lines)
+    })
+    .await
+    .unwrap();
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let mut at = url;
+    for _ in 0..3 {
+        let r = http.get(&at).send().await.unwrap();
+        at = r.headers()["location"].to_str().unwrap().to_string();
+    }
+    let (done, fragment) = at.split_once('#').expect("the token comes in the fragment");
+    assert!(done.starts_with("http://127.0.0.1:"), "{done}");
+    let page = http.get(done).send().await.unwrap().text().await.unwrap();
+    assert!(page.contains("fetch(\"/result\""));
+    let origin = done.trim_end_matches("/done");
+    http.post(format!("{origin}/result"))
+        .body(fragment.to_string())
+        .send()
+        .await
+        .unwrap();
+    let status = tokio::task::spawn_blocking(move || {
+        drop(stderr);
+        child.wait().unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(status.success());
+    let session = state.path().join("metor-ci/session.token");
+    assert!(session.exists());
+
+    // The CLI now uses the session.
+    let mut c = env.cmd(None, &["-o", "json", "session", "list"]);
+    c.env("XDG_STATE_HOME", state.path());
+    let list = env.run_with(c).await.json();
+    assert_eq!(list[0]["name"], "Ada");
+    let mut c = env.cmd(None, &["-o", "json", "auth", "inspect"]);
+    c.env("XDG_STATE_HOME", state.path());
+    let info = env.run_with(c).await.json();
+    assert_eq!(info["session"][1], "corp");
+
+    // Logout revokes it and forgets the token.
+    let mut c = env.cmd(None, &["auth", "logout"]);
+    c.env("XDG_STATE_HOME", state.path());
+    env.run_with(c).await.ok();
+    assert!(!session.exists());
+    let sessions = env
+        .admin(&["-o", "json", "session", "list", "--all"])
+        .await
+        .json();
+    assert!(sessions[0]["revoked_at"].is_string());
 }

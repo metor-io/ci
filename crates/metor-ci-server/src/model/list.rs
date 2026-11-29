@@ -1,9 +1,12 @@
 //! Paged, filtered reads (plan 03 §6).
 
 use metor_ci_types::api::{
-    JobFilter, ListResponse, Order, PageParams, QueueFilter, RunnerFilter, WebhookFilter,
+    IdentityProviderFilter, JobFilter, ListResponse, Order, PageParams, QueueFilter,
+    RoleBindingFilter, RunnerFilter, WebhookFilter,
 };
-use metor_ci_types::{Job, Object, ObjectType, Queue, Runner, Spec, Webhook};
+use metor_ci_types::{
+    IdentityProvider, Job, Object, ObjectType, Queue, RoleBinding, Runner, Spec, Webhook,
+};
 use sea_orm::sea_query::{Condition, Expr};
 use sea_orm::{
     ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, QuerySelect, Select,
@@ -53,6 +56,26 @@ pub async fn webhooks(
     as_of: i64,
 ) -> Result<ListResponse<Object<Webhook>>> {
     run(db, webhook_query(f), page, as_of).await
+}
+
+/// `GET /identity_providers`: one page of providers matching `f`.
+pub async fn identity_providers(
+    db: &DatabaseConnection,
+    f: &IdentityProviderFilter,
+    page: &PageParams,
+    as_of: i64,
+) -> Result<ListResponse<Object<IdentityProvider>>> {
+    run(db, identity_provider_query(f), page, as_of).await
+}
+
+/// `GET /role_bindings`: one page of bindings matching `f`.
+pub async fn role_bindings(
+    db: &DatabaseConnection,
+    f: &RoleBindingFilter,
+    page: &PageParams,
+    as_of: i64,
+) -> Result<ListResponse<Object<RoleBinding>>> {
+    run(db, role_binding_query(f), page, as_of).await
 }
 
 /// The ids of every object `q` selects, unpaged.
@@ -110,6 +133,27 @@ pub fn webhook_query(f: &WebhookFilter) -> Select<objects::Entity> {
     let mut q = base(ObjectType::Webhook);
     if let Some(n) = &f.name {
         q = q.filter(objects::Column::Name.eq(n.as_str()));
+    }
+    q
+}
+
+/// The identity providers matching `f`.
+pub fn identity_provider_query(f: &IdentityProviderFilter) -> Select<objects::Entity> {
+    let mut q = base(ObjectType::IdentityProvider);
+    if let Some(n) = &f.name {
+        q = q.filter(objects::Column::Name.eq(n.as_str()));
+    }
+    q
+}
+
+/// The role bindings matching `f`.
+pub fn role_binding_query(f: &RoleBindingFilter) -> Select<objects::Entity> {
+    let mut q = base(ObjectType::RoleBinding);
+    if let Some(n) = &f.name {
+        q = q.filter(objects::Column::Name.eq(n.as_str()));
+    }
+    if let Some(p) = f.provider {
+        q = q.filter(Expr::cust_with_values(sql::FILTER_PROVIDER, [p.0]));
     }
     q
 }

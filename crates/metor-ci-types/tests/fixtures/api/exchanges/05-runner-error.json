@@ -141,6 +141,7 @@
         "queue_entry": null,
         "enqueued_at": null,
         "trigger": null,
+        "created_by": { "kind": "token", "role": "user" },
         "runner_selector": {
           "kind": "all",
           "selectors": []
@@ -254,6 +255,7 @@
         "queue_entry": null,
         "enqueued_at": null,
         "trigger": null,
+        "created_by": { "kind": "token", "role": "user" },
         "runner_selector": {
           "kind": "all",
           "selectors": []
@@ -366,6 +368,7 @@
         "queue_entry": null,
         "enqueued_at": null,
         "trigger": null,
+        "created_by": { "kind": "token", "role": "user" },
         "runner_selector": {
           "kind": "all",
           "selectors": []
@@ -498,6 +501,7 @@
         "queue_entry": null,
         "enqueued_at": null,
         "trigger": null,
+        "created_by": { "kind": "token", "role": "user" },
         "runner_selector": {
           "kind": "all",
           "selectors": []
@@ -593,6 +597,7 @@
         "queue_entry": null,
         "enqueued_at": null,
         "trigger": null,
+        "created_by": { "kind": "token", "role": "user" },
         "runner_selector": {
           "kind": "all",
           "selectors": []

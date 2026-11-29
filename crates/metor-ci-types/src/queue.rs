@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::api::CreateJob;
 use crate::ids::{JobId, QueueEntryId, QueueId};
 use crate::object::{DeriveCtx, ObjectType, Spec};
+use crate::principal::Principal;
 use crate::trigger::Trigger;
 
 /// The default and smallest `concurrency`.
@@ -43,6 +44,9 @@ pub struct QueueEntry {
     /// Carried to the job when it is popped.
     #[serde(default)]
     pub trigger: Option<Trigger>,
+    /// Who enqueued it; carried to the job when it is popped (D110).
+    #[serde(default)]
+    pub created_by: Option<Principal>,
     /// Server-stamped (D28).
     #[serde(default)]
     pub enqueued_at: DateTime<Utc>,

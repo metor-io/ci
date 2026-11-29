@@ -15,6 +15,8 @@ pub enum ObjectType {
     Runner,
     Webhook,
     Queue,
+    IdentityProvider,
+    RoleBinding,
 }
 
 impl ObjectType {
@@ -25,6 +27,8 @@ impl ObjectType {
             Self::Runner => "runners",
             Self::Webhook => "webhooks",
             Self::Queue => "queues",
+            Self::IdentityProvider => "identity_providers",
+            Self::RoleBinding => "role_bindings",
         }
     }
 
@@ -35,6 +39,8 @@ impl ObjectType {
             Self::Runner => "runner",
             Self::Webhook => "webhook",
             Self::Queue => "queue",
+            Self::IdentityProvider => "identity_provider",
+            Self::RoleBinding => "role_binding",
         }
     }
 }

@@ -28,6 +28,8 @@ use crate::store::related::Neighbourhood;
 /// A signed-in app and a client for driving the server.
 pub struct Harness {
     pub cx: TestAppContext,
+    /// The server, for minting tokens and starting sessions.
+    pub server: std::sync::Arc<TestServer>,
     pub client: Client,
     /// A registered runner, `fake-1`, for running jobs by hand.
     runner: Client,
@@ -42,7 +44,8 @@ impl Harness {
         token: Option<&str>,
         body: impl FnOnce(&mut Harness) + Send + 'static,
     ) {
-        let server: TestServer = spawn_test_server(pool).await;
+        let server = std::sync::Arc::new(spawn_test_server(pool).await);
+        let shared = server.clone();
         let url = server.url.clone();
         let admin = server.admin_token.clone();
         let token = token.map_or_else(|| admin.clone(), str::to_string);
@@ -64,6 +67,7 @@ impl Harness {
                 .expect("register runner");
             let mut harness = Harness {
                 cx,
+                server: shared,
                 client: Client::new(&url, admin).expect("client"),
                 runner,
                 runner_id: me.id,
@@ -524,6 +528,131 @@ async fn the_webhook_pages_show_deliveries(pool: PgPool) {
             ids(&root, cx).first() == Some(&third.delivery_id)
                 && body.as_deref() == Some(r#"{"ref": "main"}"#)
         });
+    })
+    .await;
+}
+
+#[sqlx::test]
+async fn signing_in_through_a_provider(pool: PgPool) {
+    use metor_ci_types::api::CreateIdentityProvider;
+    use metor_ci_types::{Grant, GrantRole, Identity};
+
+    Harness::run(pool, None, |h| {
+        let body: CreateIdentityProvider = serde_json::from_value(serde_json::json!({
+            "name": "github", "kind": "github", "display_name": "GitHub", "client_id": "c",
+        }))
+        .unwrap();
+        let provider = h
+            .block(h.client.identity_providers().create(&body))
+            .expect("create provider");
+        let grant = Grant {
+            role: Some(GrantRole::User),
+            rights: vec![],
+        };
+        let who = Identity {
+            subject: "583231".into(),
+            name: "Ada".into(),
+            ..Identity::default()
+        };
+        let token = h.block(h.server.sign_in(&provider, &who, &grant));
+
+        // Signed out, the login page offers the provider and leaves for its sign-in.
+        h.cx.update(|cx| {
+            use gpui::BorrowAppContext;
+            cx.update_global::<Session, _>(|s, _| s.sign_out());
+        });
+        let root = h.open();
+        h.wait("the GitHub button", |cx| {
+            root.update(cx, |root, _, cx| {
+                root.login_page()
+                    .map(|p| p.read(cx).provider_names())
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default()
+                == ["github"]
+        });
+        // The token form waits behind "Use a token or another server".
+        root.update(&mut h.cx, |root, _, cx| {
+            let page = root.login_page().unwrap().clone();
+            assert!(!page.read(cx).shows_token_form());
+            page.update(cx, |p, cx| p.set_advanced(true, cx));
+            assert!(page.read(cx).shows_token_form());
+            page.update(cx, |p, cx| p.sign_in_with("github", cx));
+        })
+        .unwrap();
+        let opened = crate::platform::opened();
+        assert!(
+            opened
+                .last()
+                .is_some_and(|u| u.ends_with("/auth/github/login?return_to=%2F")),
+            "{opened:?}"
+        );
+
+        // Coming back with the token in the fragment signs in and clears it from the URL.
+        crate::platform::replace(&format!("/jobs#token={token}"));
+        h.open();
+        h.wait("the session", |cx| {
+            cx.read(|cx| {
+                let s = cx.global::<Session>();
+                s.is_signed_in() && s.is_session()
+            })
+        });
+        assert_eq!(crate::platform::location(), "/jobs");
+    })
+    .await;
+}
+
+#[sqlx::test]
+async fn role_bindings_are_made_on_the_access_page(pool: PgPool) {
+    use metor_ci_types::api::CreateIdentityProvider;
+    use metor_ci_types::{Operation, ResourceKind, Right};
+
+    Harness::run(pool, None, |h| {
+        let body: CreateIdentityProvider = serde_json::from_value(serde_json::json!({
+            "name": "corp", "kind": "oidc", "issuer": "https://id.example.com",
+            "display_name": "Corp", "client_id": "c",
+        }))
+        .unwrap();
+        h.block(h.client.identity_providers().create(&body))
+            .expect("create provider");
+        let root = h.open();
+        go(&mut h.cx, "/access/bindings");
+        h.wait("the provider known", |cx| {
+            root.update(cx, |root, _, cx| {
+                root.access_page().map(|p| p.read(cx).provider_count(cx))
+            })
+            .ok()
+            .flatten()
+                == Some(1)
+        });
+        let right = Right {
+            op: Operation::Update,
+            resource: ResourceKind::Queue,
+            name: Some("bench-*".into()),
+        };
+        root.update(&mut h.cx, |root, _, cx| {
+            let page = root.access_page().unwrap().clone();
+            page.update(cx, |p, cx| p.new_binding(cx));
+            let form = page.read(cx).binding_form().expect("the form opens");
+            form.update(cx, |f, cx| {
+                f.fill("staff", "staff", right.clone(), cx);
+                f.save(cx);
+            });
+        })
+        .unwrap();
+        h.wait("the new binding listed", |cx| {
+            root.update(cx, |root, _, cx| {
+                root.access_page()
+                    .map(|p| p.read(cx).binding_names(cx))
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default()
+                == ["staff"]
+        });
+        let b = h
+            .block(h.client.role_bindings().get("staff"))
+            .expect("the binding exists");
+        assert_eq!(b.spec.grant.rights, [right]);
     })
     .await;
 }

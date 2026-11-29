@@ -36,6 +36,9 @@ pub enum CliError {
     EditAborted(String),
     #[error("timed out waiting for {0}")]
     WaitTimeout(String),
+    /// `auth login` heard nothing back from the browser in time.
+    #[error("timed out waiting for the browser to finish signing in")]
+    LoginTimeout,
     /// Ctrl-C while following or watching (exit 130).
     #[error("{0}")]
     Interrupted(String),
@@ -77,6 +80,7 @@ impl Coded for CliError {
             Self::BadKv(_) => Code::BadKv,
             Self::EditAborted(_) => Code::EditAborted,
             Self::WaitTimeout(_) => Code::WaitTimeout,
+            Self::LoginTimeout => Code::LoginTimeout,
             Self::Interrupted(_) => Code::Interrupted,
             Self::Io(_) => Code::Io,
             Self::JobNotTerminal { .. } => Code::JobNotTerminal,
@@ -106,6 +110,7 @@ impl CliError {
             Self::Render(_) => 7,
             Self::EditAborted(_) | Self::Io(_) => 1,
             Self::WaitTimeout(_) => 24,
+            Self::LoginTimeout => 5,
             Self::Interrupted(_) => 130,
             Self::JobNotTerminal { .. } | Self::Conflict { .. } => 4,
             Self::Deleted { .. } => 3,

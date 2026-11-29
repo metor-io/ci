@@ -47,6 +47,7 @@ fn job(tasks: Vec<Task>) -> Job {
         queue_entry: None,
         enqueued_at: None,
         trigger: None,
+        created_by: None,
         runner_selector: Default::default(),
         allow_failure: false,
     }
@@ -1273,6 +1274,7 @@ fn entry(id: i64, parent: Option<i64>) -> QueueEntry {
         }))
         .unwrap(),
         trigger: None,
+        created_by: None,
         enqueued_at: earlier(),
     }
 }

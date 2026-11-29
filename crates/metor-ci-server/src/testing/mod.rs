@@ -1,17 +1,23 @@
 //! An in-process server for integration tests (plans 04/05).
 
 use std::net::SocketAddr;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
-use metor_ci_auth::{KeyPair, MintSpec, Role};
+use metor_ci_auth::{Delegation, KeyPair, MintSpec, Role};
+use metor_ci_types::{Grant, GrantRole, Identity, IdentityProvider, Object};
 use sea_orm::SqlxPostgresConnector;
 use sea_orm_migration::MigratorTrait;
 use sqlx::PgPool;
 use tokio::net::TcpListener;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
+use crate::Trust;
 use crate::config::ServerConfig;
 use crate::db::Migrator;
+use crate::model::session::SessionSigner;
+
+mod mock_idp;
+pub use mock_idp::MockIdp;
 
 /// A running server on 127.0.0.1; stops when dropped.
 pub struct TestServer {
@@ -21,6 +27,9 @@ pub struct TestServer {
     pub admin_token: String,
     /// The root key pair the server trusts.
     pub root: KeyPair,
+    /// Signs session tokens. Its certificate allows admin sessions and lasts 30 days.
+    pub signer: std::sync::Arc<SessionSigner>,
+    pool: PgPool,
     _guard: DropGuard,
 }
 
@@ -34,6 +43,28 @@ impl TestServer {
         };
         spec.mint(&self.root, SystemTime::now())
             .expect("mint test token")
+    }
+
+    /// Starts a session for `identity` through `provider` with `grant`, as a sign-in would, and
+    /// returns its token.
+    pub async fn sign_in(
+        &self,
+        provider: &Object<IdentityProvider>,
+        identity: &Identity,
+        grant: &Grant,
+    ) -> String {
+        let (_, token) = self
+            .signer
+            .start(
+                &self.pool,
+                provider,
+                identity,
+                grant,
+                Duration::from_secs(3600),
+            )
+            .await
+            .expect("start a test session");
+        token
     }
 }
 
@@ -52,20 +83,37 @@ pub async fn spawn_test_server_with(
     let root = KeyPair::new();
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr: SocketAddr = listener.local_addr().expect("local addr");
+    let url = format!("http://{addr}");
     let mut cfg = ServerConfig::new(addr, "unused", "unused");
+    cfg.public_url = Some(url.clone());
     adjust(&mut cfg);
+    let session = KeyPair::new();
+    let delegation = Delegation::new(
+        session.public(),
+        GrantRole::Admin,
+        SystemTime::now(),
+        Duration::from_secs(30 * 24 * 3600),
+    )
+    .expect("delegate");
+    let signer = std::sync::Arc::new(SessionSigner::new(session, delegation).expect("signer"));
     let shutdown = CancellationToken::new();
-    let public = root.public();
+    let trust = Trust {
+        root: root.public(),
+        signer: Some(signer.clone()),
+    };
     let token = shutdown.clone();
+    let pool = db.get_postgres_connection_pool().clone();
     tokio::spawn(async move {
-        if let Err(e) = crate::serve_on(listener, cfg, public, db, token).await {
+        if let Err(e) = crate::serve_on(listener, cfg, trust, db, token).await {
             tracing::error!(error = %e, "test server failed");
         }
     });
     let mut server = TestServer {
-        url: format!("http://{addr}"),
+        url,
         admin_token: String::new(),
         root,
+        signer,
+        pool,
         _guard: shutdown.drop_guard(),
     };
     server.admin_token = server.mint(Role::Admin, None);

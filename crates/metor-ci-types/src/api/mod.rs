@@ -1,6 +1,7 @@
 //! The HTTP and WebSocket contract shared by the server and the client: request and response
 //! bodies, query parameters, routes and headers. Wasm-safe: no HTTP crates.
 
+pub mod access;
 pub mod error;
 #[cfg(feature = "fixtures")]
 pub mod fixtures;
@@ -14,6 +15,11 @@ pub mod watch;
 pub mod webhook;
 pub mod write;
 
+pub use access::{
+    AuthProviders, CreateIdentityProvider, CreateRoleBinding, IdentityProviderFilter, LoginAttempt,
+    LoginAttemptList, LoginOutcome, ProviderButton, RoleBindingFilter, Session, SessionFilter,
+    SessionList,
+};
 pub use error::ApiError;
 pub use info::{CallerInfo, ServerInfo};
 pub use list::{JobFilter, ListResponse, Order, PageParams, QueueFilter, RunnerFilter};

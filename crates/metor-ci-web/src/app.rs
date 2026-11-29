@@ -15,10 +15,11 @@ use metor_gpui::{
 };
 
 use crate::platform;
-use crate::route::Route;
+use crate::route::{AccessTab, Route};
 use crate::session::{Health, Session, session};
 use crate::settings::{SIDEBAR_WIDTH, Settings, settings};
 use crate::store::{Links, Stores};
+use crate::views::access::{AccessPage, ProviderPage};
 use crate::views::common::link;
 use crate::views::job::JobPage;
 use crate::views::jobs::JobsPage;
@@ -72,6 +73,8 @@ enum Page {
     Queue(Entity<QueuePage>),
     Webhooks(Entity<WebhooksPage>),
     Webhook(Entity<WebhookPage>),
+    Access(Entity<AccessPage>),
+    Provider(Entity<ProviderPage>),
     Settings(Entity<SettingsPage>),
     NotFound(String),
     /// Nothing, while the page is being replaced.
@@ -114,6 +117,10 @@ impl Root {
         ];
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        // A provider sign-in came back: drop any old token so the login page takes the new one.
+        if crate::views::login::Handoff::take(&platform::location()).is_some() {
+            cx.update_global::<Session, _>(|s, _| s.sign_out());
+        }
         let route = Route::from(&*platform::location());
         let collapsed = cx
             .try_global::<Settings>()
@@ -179,6 +186,22 @@ impl Root {
     pub fn queue_page(&self) -> Option<&Entity<QueuePage>> {
         match &self.page {
             Page::Queue(page) => Some(page),
+            _ => None,
+        }
+    }
+
+    /// The login page, if it is showing.
+    pub fn login_page(&self) -> Option<&Entity<LoginPage>> {
+        match &self.page {
+            Page::Login(page) => Some(page),
+            _ => None,
+        }
+    }
+
+    /// The Access page, if it is showing.
+    pub fn access_page(&self) -> Option<&Entity<AccessPage>> {
+        match &self.page {
+            Page::Access(page) => Some(page),
             _ => None,
         }
     }
@@ -251,6 +274,15 @@ impl Root {
                 Page::Webhook(page.clone())
             }
             (Route::Webhook(name), _) => Page::Webhook(cx.new(|cx| WebhookPage::new(name, cx))),
+            (Route::Access(tab), Page::Access(page)) => {
+                page.update(cx, |page, cx| page.set_tab(tab, cx));
+                Page::Access(page.clone())
+            }
+            (Route::Access(tab), _) => Page::Access(cx.new(|cx| AccessPage::new(tab, cx))),
+            (Route::Provider(name), Page::Provider(page)) if page.read(cx).name() == name => {
+                Page::Provider(page.clone())
+            }
+            (Route::Provider(name), _) => Page::Provider(cx.new(|cx| ProviderPage::new(name, cx))),
             (Route::Settings, Page::Settings(page)) => Page::Settings(page.clone()),
             (Route::Settings, _) => Page::Settings(cx.new(SettingsPage::new)),
             (Route::NotFound(path), _) => Page::NotFound(path),
@@ -319,6 +351,7 @@ impl Root {
                 "r" => Route::Runners,
                 "q" => Route::Queues,
                 "w" => Route::Webhooks,
+                "a" => Route::Access(AccessTab::Providers),
                 "s" => Route::Settings,
                 _ => return,
             };
@@ -331,6 +364,8 @@ impl Root {
             Page::Runner(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
             Page::Queue(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
             Page::Webhook(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
+            Page::Access(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
+            Page::Provider(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
             _ => false,
         };
         if handled {
@@ -354,6 +389,8 @@ impl Root {
             Page::Queue(page) => page.clone().into_any_element(),
             Page::Webhooks(page) => page.clone().into_any_element(),
             Page::Webhook(page) => page.clone().into_any_element(),
+            Page::Access(page) => page.clone().into_any_element(),
+            Page::Provider(page) => page.clone().into_any_element(),
             Page::Settings(page) => page.clone().into_any_element(),
             Page::Empty => div().into_any_element(),
             Page::NotFound(path) => div()

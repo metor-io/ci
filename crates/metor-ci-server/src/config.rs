@@ -46,6 +46,20 @@ pub struct ServerConfig {
     /// Whether `serve` migrates the database before listening.
     #[serde(default = "defaults::run_migrations")]
     pub run_migrations: bool,
+    /// The server's session key (D104). Set both this and `session_cert_path` to let people
+    /// sign in through identity providers.
+    #[serde(default)]
+    pub session_key_path: Option<PathBuf>,
+    /// The root-signed certificate for the session key, from `metor-ci auth delegate`.
+    #[serde(default)]
+    pub session_cert_path: Option<PathBuf>,
+    /// The URL people and providers reach the server at, such as `https://ci.example.com`.
+    /// Redirect URIs are `{public_url}/auth/{provider}/callback`. Required for sign-in.
+    #[serde(default)]
+    pub public_url: Option<String>,
+    /// How long a session lasts before signing in again (D113).
+    #[serde(default = "defaults::session_ttl_hours")]
+    pub session_ttl_hours: u64,
     /// Where the GUI's files come from. Not a config key: always the embedded bundle, except in
     /// tests.
     #[serde(skip)]
@@ -86,6 +100,9 @@ mod defaults {
     pub fn run_migrations() -> bool {
         true
     }
+    pub fn session_ttl_hours() -> u64 {
+        12
+    }
 }
 
 impl ServerConfig {
@@ -110,6 +127,10 @@ impl ServerConfig {
             max_log_chunk_bytes: defaults::max_log_chunk_bytes(),
             max_body_bytes: defaults::max_body_bytes(),
             run_migrations: defaults::run_migrations(),
+            session_key_path: None,
+            session_cert_path: None,
+            public_url: None,
+            session_ttl_hours: defaults::session_ttl_hours(),
             web: WebAssets::default(),
         }
     }
@@ -129,7 +150,54 @@ impl ServerConfig {
                 "watch_buffer must be > 0 and db_max_connections >= 4".into(),
             ));
         }
+        if self.session_key_path.is_some() != self.session_cert_path.is_some() {
+            return Err(ServerError::Config(
+                "set both session_key_path and session_cert_path, or neither".into(),
+            ));
+        }
+        if let Some(url) = &mut self.public_url {
+            if !(url.starts_with("https://") || url.starts_with("http://")) {
+                return Err(ServerError::Config(
+                    "public_url must start with https:// or http://".into(),
+                ));
+            }
+            while url.ends_with('/') {
+                url.pop();
+            }
+        }
+        if self.session_key_path.is_some() && self.public_url.is_none() {
+            return Err(ServerError::Config(
+                "sign-in needs public_url, which providers redirect back to".into(),
+            ));
+        }
+        if self.session_ttl_hours == 0 {
+            return Err(ServerError::Config("session_ttl_hours must be > 0".into()));
+        }
         Ok(self)
+    }
+
+    /// The session lifetime (D113).
+    pub fn session_ttl(&self) -> Duration {
+        Duration::from_secs(self.session_ttl_hours * 3600)
+    }
+
+    /// Loads the session key and checks its certificate against `root`, or `None` when sign-in
+    /// isn't configured. A bad or expired certificate is a startup error (D104).
+    pub fn load_signer(
+        &self,
+        root: &metor_ci_auth::PublicKey,
+    ) -> Result<Option<crate::model::session::SessionSigner>, ServerError> {
+        let (Some(key_path), Some(cert_path)) = (&self.session_key_path, &self.session_cert_path)
+        else {
+            return Ok(None);
+        };
+        let key = metor_ci_auth::KeyPair::from(&metor_ci_auth::load_private_key(key_path)?);
+        let cert = std::fs::read_to_string(cert_path).map_err(|e| {
+            ServerError::Config(format!("cannot read {}: {e}", cert_path.display()))
+        })?;
+        let delegation =
+            metor_ci_auth::Delegation::verify(&cert, root, std::time::SystemTime::now())?;
+        crate::model::session::SessionSigner::new(key, delegation).map(Some)
     }
 
     /// `runner_stale_after_secs` as a duration for `last_seen` arithmetic.

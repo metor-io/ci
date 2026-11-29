@@ -39,6 +39,7 @@ fn job(id: i64, name: &str, state: JobState, tasks: Vec<Task>) -> Object<Job> {
         queue_entry: None,
         enqueued_at: None,
         trigger: None,
+        created_by: None,
         runner_selector: RunnerSelector::default(),
         allow_failure: false,
     };
@@ -347,6 +348,7 @@ pub fn queues() -> Vec<Object<Queue>> {
         }))
         .unwrap(),
         trigger: None,
+        created_by: None,
         enqueued_at: ago(waited),
     };
     let q = |id: i64, name: &str, spec: Queue| Object {

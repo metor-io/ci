@@ -10,5 +10,6 @@
     "runner_id": 7,
     "job_scope": 42
   },
-  "token_expires_at": "2026-11-27T22:00:00Z"
+  "token_expires_at": "2026-11-27T22:00:00Z",
+  "public_url": "https://ci.example.com"
 }

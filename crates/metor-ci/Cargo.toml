@@ -39,3 +39,4 @@ sqlx = { workspace = true, features = ["migrate"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 chrono.workspace = true
 futures-util.workspace = true
+reqwest.workspace = true

@@ -4,7 +4,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use gpui::{App, BorrowAppContext, Global};
 use metor_ci_client::{Client, Error};
 use metor_ci_types::api::{CallerInfo, ServerInfo};
-use metor_ci_types::{DeriveCtx, JobId, RunnerId};
+use metor_ci_types::{DeriveCtx, GrantRole, JobId, RunnerId};
 
 use crate::platform;
 
@@ -26,6 +26,8 @@ pub struct Session {
     pub health: Option<Health>,
     /// The server clock minus the local clock, measured from `/info`.
     clock_skew: TimeDelta,
+    /// Why the last session ended, for the sign-in page.
+    pub notice: Option<String>,
 }
 
 impl Global for Session {}
@@ -51,6 +53,7 @@ impl Session {
             info: None,
             health: None,
             clock_skew: TimeDelta::zero(),
+            notice: None,
         };
         if let Some(token) = token {
             session.set_token(token);
@@ -67,6 +70,7 @@ impl Session {
             info: None,
             health: None,
             clock_skew: TimeDelta::zero(),
+            notice: None,
         };
         session.set_token(token.into());
         session
@@ -90,11 +94,20 @@ impl Session {
         self.client.is_some()
     }
 
-    /// Whether the token is an admin's, which may delete runners.
+    /// Whether the token is an admin's, minted or from a sign-in that granted the admin role.
     pub fn is_admin(&self) -> bool {
+        self.info.as_ref().is_some_and(|info| match &info.caller {
+            CallerInfo::Admin => true,
+            CallerInfo::Session { grant, .. } => grant.role == Some(GrantRole::Admin),
+            _ => false,
+        })
+    }
+
+    /// Whether the token came from signing in through an identity provider.
+    pub fn is_session(&self) -> bool {
         self.info
             .as_ref()
-            .is_some_and(|info| matches!(info.caller, CallerInfo::Admin))
+            .is_some_and(|info| matches!(info.caller, CallerInfo::Session { .. }))
     }
 
     /// Adopts a token that `/info` accepted, and saves it.
@@ -105,6 +118,7 @@ impl Session {
             platform::remove(API_URL_KEY);
         }
         platform::save(TOKEN_KEY, &token);
+        self.notice = None;
         self.api_url = api_url;
         self.set_token(token);
         self.set_info(info);
@@ -129,7 +143,12 @@ impl Session {
         if !is_unauthorized(error) {
             return false;
         }
-        cx.update_global::<Self, _>(|session, _| session.sign_out());
+        cx.update_global::<Self, _>(|session, _| {
+            if session.is_session() {
+                session.notice = Some("Your session ended. Sign in again.".into());
+            }
+            session.sign_out();
+        });
         true
     }
 

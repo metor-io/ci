@@ -32,6 +32,9 @@
 | MCI-1024 | `template_syntax` | 422 | a webhook template or `when` expression doesn't parse; see the path |
 | MCI-1025 | `webhook_parent` | 422 | webhook jobs are root jobs; remove `parent` from the template |
 | MCI-1026 | `bad_header_name` | 422 | verify headers are 1-64 characters of [A-Za-z0-9-] |
+| MCI-1027 | `bad_right` | 422 | rights take an operation, a resource and an optional name glob of [A-Za-z0-9._*?-]; jobs and access objects take no name |
+| MCI-1028 | `bad_subject` | 422 | subjects name a user id, a verified email or a group id of 1-256 characters |
+| MCI-1029 | `bad_provider` | 422 | check the provider's URLs (https, or http on localhost), tenant, client id and scopes |
 
 ## Update and transition validation (1100–1999)
 
@@ -63,6 +66,11 @@
 | MCI-2008 | `key_exists` | – | a key already exists there; pass --force to overwrite |
 | MCI-2009 | `webhook_signature_invalid` | 401 | the sender's signature or token doesn't match the webhook's secret |
 | MCI-2010 | `webhook_secret_missing` | 401 | the webhook verifies deliveries but has no secret; set one with `metor-ci webhook secret set` |
+| MCI-2011 | `delegation_invalid` | 401 | the session certificate is invalid, expired or for another key; run `metor-ci auth delegate` again |
+| MCI-2012 | `grant_exceeds_delegation` | 401 | the session grants more than the server's certificate allows; raise --max-role on `auth delegate` or narrow the binding |
+| MCI-2013 | `session_revoked` | 401 | your session was signed out or revoked; sign in again |
+| MCI-2014 | `login_failed` | 401 | sign-in didn't complete; start again from the sign-in page |
+| MCI-2015 | `login_no_access` | 403 | you signed in, but no role binding grants you anything; ask an admin to add one |
 
 ## API and server (3000–3089)
 
@@ -85,8 +93,11 @@
 | MCI-3015 | `precondition_required` | 428 | PUT requires the current version in the body |
 | MCI-3016 | `queue_busy` | 409 | remove the queue's entries and let its active jobs finish first |
 | MCI-3017 | `webhook_render_failed` | 422 | the delivery lacks a field the template uses; guard it with `when`, `default` or `is defined` |
+| MCI-3018 | `provider_in_use` | 409 | role bindings still reference this provider; delete them first |
+| MCI-3019 | `provider_secret_missing` | 409 | the provider has no client secret; set one with `metor-ci identity-provider secret set` |
 | MCI-3020 | `migration_failed` | – | check database connectivity and migration state |
 | MCI-3021 | `bind_failed` | – | the listen address is in use or not permitted |
+| MCI-3022 | `provider_unreachable` | 502 | the identity provider didn't answer as expected; check its URLs and try again |
 
 ## Internal and database (3090–3099)
 
@@ -140,6 +151,7 @@
 | MCI-5107 | `wait_timeout` | – | the job did not finish before --timeout |
 | MCI-5108 | `interrupted` | – | interrupted; the job keeps running |
 | MCI-5109 | `io` | – | an I/O error occurred |
+| MCI-5110 | `login_timeout` | – | the browser didn't finish signing in within five minutes; run `metor-ci auth login` again |
 
 ## Config (5200–5999)
 

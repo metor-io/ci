@@ -113,6 +113,51 @@ panel or a dialog.
 - *Changes to the GUI don't show up:* `index.html` is served `no-cache` and the wasm has a
   content-hashed name, so a reload is enough once `just build-web` has run.
 
+## 6. Signing in with GitHub, Entra ID or OIDC
+
+People can sign in through an identity provider instead of pasting a token. The server signs
+their sessions with its own key, which the root key vouches for, so it still never holds
+`root.key`.
+
+```sh
+# The server's session key, and a root-signed certificate for it, capped at the user role.
+metor-ci auth keygen --session --out-dir example/keys
+metor-ci auth delegate --private-key example/keys/root.key \
+    --session-pub example/keys/session.pub --max-role user > example/keys/session.cert
+```
+
+Uncomment `session_key_path`, `session_cert_path` and `public_url` in `example/config.toml` and
+restart the server. Then add a provider and say who gets what, from the CLI or on the GUI's
+**Access** page:
+
+```sh
+cat > /tmp/github.json <<'JSON'
+{"name": "github", "kind": "github", "display_name": "GitHub", "client_id": "<OAuth app client id>"}
+JSON
+metor-ci identity-provider create -f /tmp/github.json   # prints the callback URL to register
+metor-ci identity-provider secret set github            # the OAuth app's client secret
+
+cat > /tmp/core.json <<'JSON'
+{"name": "core", "provider": "github", "subject": {"kind": "group", "id": "metor-io/core"},
+ "grant": {"role": "user", "rights": [{"op": "update", "resource": "queue", "name": "bench-*"}]}}
+JSON
+metor-ci role-binding create -f /tmp/core.json
+```
+
+A GitHub user is bound with `{"kind": "user", "login": "sphw"}`: the server looks the login up
+and stores the numeric id, which is what matches, so a renamed login can't be taken over.
+`{"kind": "email", "email": "…"}` matches a verified primary email instead.
+
+For GitHub, create an OAuth app whose callback URL is
+`http://127.0.0.1:8420/auth/github/callback`. Entra ID takes `"kind": "entra"` with the tenant id,
+and other providers `"kind": "oidc"` with their issuer URL.
+
+The GUI's sign-in page now shows a **GitHub** button (the token field moves behind **Use a token
+or another server**), and `metor-ci auth login` signs the CLI in
+through the browser. `metor-ci role-binding test github --attempt <id>` shows which bindings a
+recorded sign-in matched, and `metor-ci session list` and `session revoke` manage who is signed
+in. **Sign out** in the GUI's Settings ends the session on the server too.
+
 ## Notes
 
 - **Child jobs need capacity.** A task that waits for its own child (`metor-ci job run --wait`

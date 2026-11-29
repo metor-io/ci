@@ -7,8 +7,14 @@
 
 use std::collections::BTreeMap;
 
-use metor_ci_types::api::{JobFilter, Order, QueueFilter, RunnerFilter, WebhookFilter};
-use metor_ci_types::{Event, Job, Object, Queue, Runner, Spec, Webhook};
+use metor_ci_types::api::Ref;
+use metor_ci_types::api::{
+    IdentityProviderFilter, JobFilter, Order, QueueFilter, RoleBindingFilter, RunnerFilter,
+    WebhookFilter,
+};
+use metor_ci_types::{
+    Event, IdentityProvider, Job, Object, Queue, RoleBinding, Runner, Spec, Webhook,
+};
 
 /// A query a store can check objects against on the client.
 pub trait Matches<R: Spec> {
@@ -49,6 +55,19 @@ impl Matches<Webhook> for WebhookFilter {
 impl Matches<Queue> for QueueFilter {
     fn matches(&self, queue: &Object<Queue>) -> bool {
         self.name.as_ref().is_none_or(|name| queue.name == *name)
+    }
+}
+
+impl Matches<IdentityProvider> for IdentityProviderFilter {
+    fn matches(&self, p: &Object<IdentityProvider>) -> bool {
+        self.name.as_ref().is_none_or(|name| p.name == *name)
+    }
+}
+
+impl Matches<RoleBinding> for RoleBindingFilter {
+    fn matches(&self, b: &Object<RoleBinding>) -> bool {
+        self.name.as_ref().is_none_or(|name| b.name == *name)
+            && self.provider.is_none_or(|p| b.spec.provider == Ref::Id(p))
     }
 }
 
@@ -220,6 +239,7 @@ mod tests {
                 queue_entry: None,
                 enqueued_at: None,
                 trigger: None,
+                created_by: None,
                 runner_selector: Default::default(),
                 allow_failure: false,
             },
