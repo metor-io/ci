@@ -495,15 +495,39 @@ pub enum RoleArg {
     User,
 }
 
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MaxRoleArg {
+    Admin,
+    User,
+}
+
 #[derive(Subcommand, Debug)]
 pub enum AuthCmd {
-    /// Generate the root key pair
+    /// Generate the root key pair, or with --session the server's session key pair
     Keygen {
         /// [default: $XDG_CONFIG_HOME/metor-ci]
         #[arg(long)]
         out_dir: Option<PathBuf>,
         #[arg(long)]
         force: bool,
+        /// Write session.key and session.pub, for `auth delegate`
+        #[arg(long)]
+        session: bool,
+    },
+    /// Sign a certificate letting the server's session key mint session tokens
+    Delegate {
+        /// The server's session public key (session.pub)
+        #[arg(long)]
+        session_pub: PathBuf,
+        /// The highest role a session may get
+        #[arg(long, value_enum)]
+        max_role: MaxRoleArg,
+        /// How long the certificate is valid
+        #[arg(long, value_parser = humantime::parse_duration, default_value = "365d")]
+        ttl: Duration,
+        /// [default: $XDG_CONFIG_HOME/metor-ci/root.key]
+        #[arg(long)]
+        private_key: Option<PathBuf>,
     },
     /// Mint a token signed by the root key
     Mint {

@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
-use metor_ci_auth::PublicKey;
+use metor_ci_auth::{PublicKey, TrustedKeys};
 use metor_ci_types::DeriveCtx;
 use sea_orm::{DatabaseConnection, SqlxPostgresConnector};
 use sea_orm_migration::MigratorTrait;
@@ -36,7 +36,8 @@ pub struct AppState {
     pub db: DatabaseConnection,
     /// The pool behind `db`, for raw sqlx queries.
     pub pool: PgPool,
-    pub root: Arc<PublicKey>,
+    /// The keys tokens are verified against (D104).
+    pub keys: Arc<TrustedKeys>,
     pub cfg: Arc<ServerConfig>,
     pub hub: hub::Hub,
     pub shutdown: CancellationToken,
@@ -125,7 +126,7 @@ pub async fn serve_on(
         pool: db.get_postgres_connection_pool().clone(),
         hub: hub::Hub::new(db.clone(), &cfg),
         db,
-        root: Arc::new(root),
+        keys: Arc::new(TrustedKeys::root(root)),
         cfg: Arc::new(cfg),
         shutdown: shutdown.clone(),
     };

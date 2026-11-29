@@ -1,7 +1,12 @@
 //! The datalog vocabulary shared by minting, the policy and the server's request facts.
+//! [`Operation`] and [`ResourceKind`] live in `metor-ci-types`, because role bindings grant them
+//! (D105).
 
 use std::str::FromStr;
 use std::time::Duration;
+
+use metor_ci_types::GrantRole;
+pub use metor_ci_types::{Operation, ResourceKind};
 
 /// A mintable token role (D30). There is no job role: job tokens are attenuated runner tokens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -30,6 +35,15 @@ impl Role {
     }
 }
 
+impl From<GrantRole> for Role {
+    fn from(r: GrantRole) -> Self {
+        match r {
+            GrantRole::User => Role::User,
+            GrantRole::Admin => Role::Admin,
+        }
+    }
+}
+
 /// Parses the datalog value, such as `"runner"`.
 impl FromStr for Role {
     type Err = UnknownRole;
@@ -38,65 +52,6 @@ impl FromStr for Role {
             .into_iter()
             .find(|r| r.as_str() == s)
             .ok_or_else(|| UnknownRole(s.to_owned()))
-    }
-}
-
-/// An operation named in the `operation(..)` fact.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Operation {
-    Create,
-    Read,
-    Update,
-    Delete,
-    Watch,
-    LogsAppend,
-    LogsRead,
-}
-
-impl Operation {
-    /// Every operation.
-    pub const ALL: [Operation; 7] = [
-        Operation::Create,
-        Operation::Read,
-        Operation::Update,
-        Operation::Delete,
-        Operation::Watch,
-        Operation::LogsAppend,
-        Operation::LogsRead,
-    ];
-
-    /// The datalog value, such as `"logs_append"`.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Operation::Create => "create",
-            Operation::Read => "read",
-            Operation::Update => "update",
-            Operation::Delete => "delete",
-            Operation::Watch => "watch",
-            Operation::LogsAppend => "logs_append",
-            Operation::LogsRead => "logs_read",
-        }
-    }
-}
-
-/// The kind of object a request acts on, named in the `resource(..)` fact.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ResourceKind {
-    Job,
-    Runner,
-    Queue,
-    Webhook,
-}
-
-impl ResourceKind {
-    /// The datalog value, such as `"job"`.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            ResourceKind::Job => "job",
-            ResourceKind::Runner => "runner",
-            ResourceKind::Queue => "queue",
-            ResourceKind::Webhook => "webhook",
-        }
     }
 }
 

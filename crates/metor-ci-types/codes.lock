@@ -25,6 +25,7 @@
 1024 template_syntax
 1025 webhook_parent
 1026 bad_header_name
+1027 bad_right
 1100 immutable_field
 1101 illegal_transition
 1102 server_only_transition
@@ -46,6 +47,8 @@
 2008 key_exists
 2009 webhook_signature_invalid
 2010 webhook_secret_missing
+2011 delegation_invalid
+2012 grant_exceeds_delegation
 3001 bad_request
 3002 if_match_mismatch
 3003 filter_not_watchable

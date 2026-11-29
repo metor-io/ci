@@ -1,4 +1,4 @@
-//! The auth error type (codes 2001–2008).
+//! The auth error type (codes 2001–2008, 2011–2012).
 
 use std::path::PathBuf;
 
@@ -33,6 +33,12 @@ pub enum AuthError {
     /// [`write_root`](crate::write_root) would overwrite an existing key.
     #[error("key file already exists: {}", .0.display())]
     KeyExists(PathBuf),
+    /// A delegation certificate failed to verify, expired, or names another key (D104).
+    #[error("invalid session certificate: {0}")]
+    DelegationInvalid(String),
+    /// A session token, or a grant about to be minted, exceeds the delegation's cap (D114).
+    #[error("the session exceeds its delegation: {0}")]
+    GrantExceedsDelegation(String),
 }
 
 impl AuthError {
@@ -54,4 +60,6 @@ coded_diagnostic!(AuthError, |e| match e {
     AuthError::KeyFileInvalid { .. } => Code::KeyFileInvalid,
     AuthError::MintInvalid(_) => Code::MintInvalid,
     AuthError::KeyExists(_) => Code::KeyExists,
+    AuthError::DelegationInvalid(_) => Code::DelegationInvalid,
+    AuthError::GrantExceedsDelegation(_) => Code::GrantExceedsDelegation,
 });

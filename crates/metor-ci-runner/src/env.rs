@@ -210,7 +210,7 @@ mod tests {
         assert_eq!(info.blocks, base.blocks + 1);
         assert_eq!(
             (info.role, info.runner_name.as_deref(), info.job_scope),
-            (Role::Runner, Some("r1"), Some(42))
+            (Some(Role::Runner), Some("r1"), Some(42))
         );
         assert!(info.expires_at.is_some());
         assert!(job_token("not a token", JobId(1)).is_err());

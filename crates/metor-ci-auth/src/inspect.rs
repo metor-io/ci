@@ -4,13 +4,20 @@ use std::time::SystemTime;
 
 use biscuit_auth::{PublicKey, UnverifiedBiscuit};
 
-use crate::{AuthError, Role};
+use crate::{AuthError, Role, SessionClaims};
 
-/// A summary of a token's contents.
+/// A summary of a token's contents. Also reads delegation certificates, which carry no role.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TokenInfo {
-    pub role: Role,
+    /// `None` for certificates and for session tokens that carry only rights.
+    pub role: Option<Role>,
     pub runner_name: Option<String>,
+    /// The identity of a session token.
+    pub session: Option<SessionClaims>,
+    /// A session token's rights as printed datalog: `resource op pattern`.
+    pub rights: Vec<String>,
+    /// A delegation certificate's session key and max role.
+    pub delegation: Option<(String, String)>,
     /// The job id of a `check if job_scope(N)` in an appended block, if any.
     pub job_scope: Option<i64>,
     /// The earliest expiry over all time checks in all blocks.
@@ -41,6 +48,8 @@ impl TokenInfo {
     /// this reads the printed datalog of each block instead.
     fn summarize(token: &UnverifiedBiscuit) -> Result<Self, AuthError> {
         let (mut role, mut runner_name, mut job_scope, mut expires_at) = (None, None, None, None);
+        let (mut session_id, mut identity, mut rights) = (None, None, Vec::new());
+        let (mut delegated, mut max_role) = (None, None);
         for i in 0..token.block_count() {
             let src = token.print_block_source(i).map_err(malformed)?;
             for stmt in src.split(";\n").map(str::trim) {
@@ -49,6 +58,16 @@ impl TokenInfo {
                         role = Some(r.parse::<Role>().map_err(malformed)?);
                     } else if let Some(n) = quoted_arg(stmt, "runner") {
                         runner_name = Some(n.to_owned());
+                    } else if let Some(k) = quoted_arg(stmt, "delegation") {
+                        delegated = Some(k.to_owned());
+                    } else if let Some(r) = quoted_arg(stmt, "max_role") {
+                        max_role = Some(r.to_owned());
+                    } else if let Some(id) = args(stmt, "session") {
+                        session_id = id.parse::<i64>().ok();
+                    } else if let Some(a) = args(stmt, "identity") {
+                        identity = a.split_once(", ").map(|(p, s)| (unquote(p), unquote(s)));
+                    } else if let Some(a) = args(stmt, "right") {
+                        rights.push(a.split(", ").map(unquote).collect::<Vec<_>>().join(" "));
                     }
                 } else if let Some(n) = stmt
                     .strip_prefix("check if job_scope(")
@@ -61,10 +80,24 @@ impl TokenInfo {
                 }
             }
         }
-        let role = role.ok_or_else(|| malformed("the token has no role"))?;
+        let session = match (session_id, identity) {
+            (Some(id), Some((provider, subject))) => Some(SessionClaims {
+                id,
+                provider,
+                subject,
+            }),
+            _ => None,
+        };
+        let delegation = delegated.zip(max_role);
+        if role.is_none() && session.is_none() && delegation.is_none() {
+            return Err(malformed("the token has no role"));
+        }
         Ok(Self {
             role,
             runner_name,
+            session,
+            rights,
+            delegation,
             job_scope,
             expires_at,
             blocks: token.block_count(),
@@ -94,6 +127,18 @@ fn time_check_expiry(stmt: &str) -> Option<SystemTime> {
 
 fn malformed(e: impl std::fmt::Display) -> AuthError {
     AuthError::TokenMalformed(e.to_string())
+}
+
+/// The arguments of `pred(...)`, unparsed.
+fn args<'a>(stmt: &'a str, pred: &str) -> Option<&'a str> {
+    stmt.strip_prefix(pred)?
+        .strip_prefix('(')?
+        .strip_suffix(')')
+}
+
+/// A printed string term without its quotes.
+fn unquote(s: &str) -> String {
+    s.trim().trim_matches('"').to_owned()
 }
 
 /// The argument of `pred("...")`.

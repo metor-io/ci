@@ -8,6 +8,7 @@ mod create;
 mod dag;
 mod delete;
 mod error;
+mod grant;
 mod names;
 mod update;
 #[cfg(feature = "template")]
@@ -20,6 +21,7 @@ pub use create::{
 pub use dag::{topo_order, validate_task_graph};
 pub use delete::validate_job_delete;
 pub use error::{ValidationError, Violation};
+pub use grant::validate_grant;
 pub use names::{RESERVED_NAMES, validate_addressable_name, validate_job_name};
 pub use update::{
     JobUpdate, QueueUpdate, RunnerUpdate, validate_job_update, validate_queue_update,
