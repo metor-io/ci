@@ -571,10 +571,13 @@ async fn signing_in_through_a_provider(pool: PgPool) {
             .unwrap_or_default()
                 == ["github"]
         });
+        // The token form waits behind "Use a token or another server".
         root.update(&mut h.cx, |root, _, cx| {
-            root.login_page()
-                .unwrap()
-                .update(cx, |p, cx| p.sign_in_with("github", cx));
+            let page = root.login_page().unwrap().clone();
+            assert!(!page.read(cx).shows_token_form());
+            page.update(cx, |p, cx| p.set_advanced(true, cx));
+            assert!(page.read(cx).shows_token_form());
+            page.update(cx, |p, cx| p.sign_in_with("github", cx));
         })
         .unwrap();
         let opened = crate::platform::opened();
