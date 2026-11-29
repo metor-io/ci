@@ -1,10 +1,10 @@
-//! The sidebar (D70): Jobs, Runners, Webhooks, Queues and Settings as metor-gpui side tabs. Collapsed, it is a rail of icons.
+//! The sidebar (D70): Jobs, Runners, Webhooks, Queues, Access and Settings as metor-gpui side tabs. Collapsed, it is a rail of icons.
 
 use gpui::{App, IntoElement, div, prelude::*, px};
 use metor_gpui::{CONTROL_HEIGHT, CONTROL_RADIUS, Icon, TooltipText, side_tab, side_tabs, theme};
 
 use crate::app::navigate;
-use crate::route::{Route, Section};
+use crate::route::{AccessTab, Route, Section};
 use crate::settings::Settings;
 
 /// The sidebar column with `active` highlighted, as an icon rail when `compact`.
@@ -78,6 +78,12 @@ pub fn sidebar(active: Section, compact: bool, cx: &App) -> impl IntoElement {
             Route::Webhooks,
         ))
         .child(page("Queues", Icon::Queue, Section::Queues, Route::Queues))
+        .child(page(
+            "Access",
+            Icon::Lock,
+            Section::Access,
+            Route::Access(AccessTab::Providers),
+        ))
         .child(div().flex_1())
         .child(page(
             "Settings",

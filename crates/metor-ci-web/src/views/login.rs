@@ -1,14 +1,21 @@
-//! The login page: paste a token, checked with `GET /info` (D67).
+//! The login page: sign in through an identity provider (plan 10 §7), or paste a token, checked
+//! with `GET /info` (D67).
+//!
+//! A provider sign-in leaves the app and comes back with the outcome in the URL fragment:
+//! `#token=…` signs in, `#error=MCI-…&message=…` shows why it didn't. The fragment is cleared at
+//! once, so the token never stays in the address bar or the history.
 
 use gpui::{
-    Context, Entity, Focusable, IntoElement, Render, SharedString, Subscription, Window, div,
+    App, Context, Entity, Focusable, IntoElement, Render, SharedString, Subscription, Window, div,
     prelude::*, px,
 };
 use metor_ci_client::Client;
+use metor_ci_types::api::ProviderButton;
 use metor_gpui::theme;
 
+use crate::platform;
 use crate::session::{Session, is_unauthorized, session};
-use crate::views::common::{card, error_message, heading, primary_button};
+use crate::views::common::{button, card, error_message, heading, muted, primary_button};
 use crate::views::input::{Input, InputEvent};
 
 /// The token form. Signing in updates the [`Session`], and the app then opens the page the
@@ -18,7 +25,50 @@ pub struct LoginPage {
     api_url: Entity<Input>,
     error: Option<SharedString>,
     checking: bool,
+    /// The server's sign-in buttons, once `/auth/providers` answers.
+    providers: Vec<ProviderButton>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// What a provider sign-in brought back in the URL fragment.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Handoff {
+    Token(String),
+    Error { code: String, message: String },
+}
+
+impl Handoff {
+    /// The outcome in `location`'s fragment, and the location without it.
+    pub fn take(location: &str) -> Option<(Self, String)> {
+        let (rest, fragment) = location.split_once('#')?;
+        let pairs: std::collections::HashMap<String, String> =
+            url::form_urlencoded::parse(fragment.as_bytes())
+                .into_owned()
+                .collect();
+        let handoff = match (pairs.get("token"), pairs.get("error")) {
+            (Some(t), _) => Self::Token(t.clone()),
+            (None, Some(code)) => Self::Error {
+                code: code.clone(),
+                message: pairs.get("message").cloned().unwrap_or_default(),
+            },
+            (None, None) => return None,
+        };
+        Some((handoff, rest.to_string()))
+    }
+}
+
+/// Why a provider sign-in was refused, in words for the person who tried.
+fn refusal(code: &str, message: &str) -> String {
+    match code {
+        "MCI-2015" => "You signed in, but no role binding gives you access yet. Ask an admin to \
+                       add one."
+            .into(),
+        "MCI-2012" => {
+            "Your role bindings grant more than this server may sign. Ask an admin.".into()
+        }
+        _ if message.is_empty() => format!("Sign-in failed ({code})."),
+        _ => format!("Sign-in failed: {message}"),
+    }
 }
 
 impl LoginPage {
@@ -34,13 +84,74 @@ impl LoginPage {
                 }
             };
         let subscriptions = vec![cx.subscribe(&token, submit), cx.subscribe(&api_url, submit)];
-        Self {
+        let mut page = Self {
             token,
             api_url,
-            error: None,
+            error: session(cx).notice.clone().map(Into::into),
             checking: false,
+            providers: Vec::new(),
             _subscriptions: subscriptions,
+        };
+        if let Some((handoff, rest)) = Handoff::take(&platform::location()) {
+            platform::replace(&rest);
+            match handoff {
+                Handoff::Token(token) => page.check(token, cx),
+                Handoff::Error { code, message } => {
+                    page.error = Some(refusal(&code, &message).into());
+                }
+            }
         }
+        page.load_providers(cx);
+        page
+    }
+
+    /// Asks the server which providers people can sign in through.
+    fn load_providers(&mut self, cx: &mut Context<Self>) {
+        let url = self.api_url(cx);
+        let Ok(client) = Client::builder(url.as_str()).build() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let offer = client.auth_providers().await;
+            this.update(cx, |this, cx| {
+                this.providers = match offer {
+                    Ok(o) if o.sign_in => o.providers,
+                    _ => Vec::new(),
+                };
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The sign-in buttons' provider names.
+    pub fn provider_names(&self) -> Vec<String> {
+        self.providers.iter().map(|p| p.name.clone()).collect()
+    }
+
+    /// Leaves for `provider`'s sign-in, coming back to this page's location.
+    pub fn sign_in_with(&mut self, provider: &str, cx: &mut Context<Self>) {
+        let Ok(client) = Client::builder(self.api_url(cx).as_str()).build() else {
+            return;
+        };
+        let here = platform::location();
+        let here = here.split('#').next().unwrap_or("/");
+        let return_to = if here.starts_with('/') && !here.starts_with("//") {
+            here
+        } else {
+            "/"
+        };
+        platform::open(&client.login_url(provider, return_to));
+    }
+
+    fn api_url(&self, cx: &App) -> String {
+        self.api_url
+            .read(cx)
+            .text()
+            .trim()
+            .trim_end_matches('/')
+            .to_string()
     }
 
     /// Focuses the token field.
@@ -51,16 +162,15 @@ impl LoginPage {
 
     fn submit(&mut self, cx: &mut Context<Self>) {
         let token = self.token.read(cx).text().trim().to_string();
-        let api_url = self
-            .api_url
-            .read(cx)
-            .text()
-            .trim()
-            .trim_end_matches('/')
-            .to_string();
         if token.is_empty() || self.checking {
             return;
         }
+        self.check(token, cx);
+    }
+
+    /// Signs in with `token` if `/info` accepts it.
+    fn check(&mut self, token: String, cx: &mut Context<Self>) {
+        let api_url = self.api_url(cx);
         let client = match Client::new(&api_url, &token) {
             Ok(client) => client,
             Err(e) => {
@@ -118,6 +228,27 @@ impl Render for LoginPage {
                             .text_color(theme.text_primary)
                             .child("metor-ci"),
                     )
+                    .when(!self.providers.is_empty(), |card| {
+                        card.child(heading("Sign in with", cx))
+                            .child(self.providers.iter().enumerate().fold(
+                                div().flex().flex_col().gap(px(6.0)),
+                                |list, (i, p)| {
+                                    let name = p.name.clone();
+                                    list.child(
+                                        button(("login-provider", i), p.display_name.clone(), cx)
+                                            .justify_center()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.sign_in_with(&name, cx)
+                                            })),
+                                    )
+                                },
+                            ))
+                            .child(
+                                div()
+                                    .text_color(muted(cx))
+                                    .child("Or paste a token minted with `metor-ci auth mint`."),
+                            )
+                    })
                     .child(heading("Token", cx))
                     .child(self.token.clone())
                     .child(heading("Server", cx))

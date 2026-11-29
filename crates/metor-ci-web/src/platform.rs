@@ -88,6 +88,10 @@ mod imp {
         }
     }
 
+    pub fn open(url: &str) {
+        let _ = window().location().assign(url);
+    }
+
     pub fn on_pop(tx: mpsc::UnboundedSender<String>) {
         let handler = Closure::<dyn FnMut(web_sys::PopStateEvent)>::new(move |_| {
             let _ = tx.unbounded_send(location());
@@ -136,6 +140,7 @@ mod imp {
     thread_local! {
         static STORAGE: RefCell<HashMap<String, String>> = RefCell::default();
         static HISTORY: RefCell<Vec<String>> = RefCell::new(vec!["/".to_string()]);
+        static OPENED: RefCell<Vec<String>> = RefCell::default();
     }
 
     pub fn offset_seconds() -> i32 {
@@ -171,6 +176,14 @@ mod imp {
             h.pop();
             h.push(location.to_string());
         });
+    }
+
+    pub fn open(url: &str) {
+        OPENED.with_borrow_mut(|o| o.push(url.to_string()));
+    }
+
+    pub fn opened() -> Vec<String> {
+        OPENED.with_borrow(Clone::clone)
     }
 
     pub fn on_pop(_tx: mpsc::UnboundedSender<String>) {}
@@ -214,6 +227,17 @@ pub fn push(location: &str) {
 /// Shows `location` in the URL bar in place of the current entry.
 pub fn replace(location: &str) {
     imp::replace(location);
+}
+
+/// Leaves the app for `url`, such as an identity provider's sign-in page.
+pub fn open(url: &str) {
+    imp::open(url);
+}
+
+/// The URLs [`open`] was asked for, in tests.
+#[cfg(not(target_family = "wasm"))]
+pub fn opened() -> Vec<String> {
+    imp::opened()
 }
 
 /// The locations the user moves to with back and forward.
