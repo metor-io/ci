@@ -16,7 +16,9 @@ metadata:
   name: metor-ci-runner
 spec:
   serviceName: metor-ci-runner
-  replicas: 2
+  # One runner on a single-node cluster: cold builds saturate the node's disk, and Postgres
+  # shares it. Add runners on clusters with more nodes or faster disks.
+  replicas: 1
   # Runners are independent; start and replace them in parallel.
   podManagementPolicy: Parallel
   selector:

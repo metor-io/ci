@@ -16,9 +16,10 @@ runner_stale_after_secs = 300
 api_url = "http://metor-ci-server.metor-ci.svc:8420"
 executor = "local"
 work_dir = "/work"
-# Jobs this runner works on at once. A task that waits on its own child job holds its slot
-# meanwhile, so avoid waiting: use `depends_on` for work that must follow children.
-max_concurrent_jobs = 2
+# Jobs this runner works on at once. One, because two Rust builds at once on a single node starve
+# Postgres of disk and stall the API (plan 12). A task that waits on its own child job holds its
+# slot meanwhile, so avoid waiting: use `depends_on` for work that must follow children.
+max_concurrent_jobs = 1
 
 [runner.env]
 RUST_BACKTRACE = "1"

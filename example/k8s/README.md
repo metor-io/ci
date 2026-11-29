@@ -1,6 +1,6 @@
 # metor-ci on Kubernetes
 
-Postgres, the API server (with the web GUI) and two runners, each in its own pod, configured with
+Postgres, the API server (with the web GUI) and a runner, each in its own pod, configured with
 [kustomize](base/kustomization.yaml). The images are built with Nix and crane (`nix/images.nix`) and
 imported straight into the node's containerd, so no registry is involved. This walkthrough uses
 the single-node k3s cluster on this machine; any cluster works if you get the images onto its

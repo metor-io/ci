@@ -353,3 +353,15 @@ fresh `target/` dirs) saturated the node's disk, which Postgres shares: I/O pres
 - **The example tolerates stalls:** `runner_stale_after_secs = 300`, and Postgres runs with
   `synchronous_commit = off` so commits don't wait on a busy disk. A dead runner now shows as
   online, and keeps its jobs, for up to 5 minutes.
+
+### The second run, and one build at a time
+
+The second push (and two others in the same minutes) ran up to four Rust builds at once: two
+runners with two job slots each. Linking the test binaries alone started 16 linkers; the node
+reached a load of 237 with I/O stalls 85% of the time, Postgres and the server failed their
+probes, and the kubelet was too slow to kill the runner pods. The stall fixes kept jobs from
+being reaped, but nothing bounded the work. Now:
+
+- The example runs **one runner** with **`max_concurrent_jobs = 1`**, so builds queue instead
+  of piling up. `build` and `web` run one after the other.
+- The pipeline sets **`CARGO_BUILD_JOBS=8`**, capping rustc and linker processes per build.

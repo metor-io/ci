@@ -10,7 +10,12 @@ from steps import nix_job, nix_task
 # The runner's work dir is <work_dir>/jobs/<id>; the target dir sits beside the jobs, so it
 # survives them and later builds on the same runner are incremental. Tools turn color off
 # when their output isn't a terminal, so ask for it.
-CARGO = 'export CARGO_TERM_COLOR=always CARGO_TARGET_DIR="$METOR_CI_WORKDIR/../../cache/target"'
+# CARGO_BUILD_JOBS caps rustc and linker processes: uncapped, linking the test binaries ran 16
+# linkers at once and starved the node (plan 12).
+CARGO = (
+    "export CARGO_TERM_COLOR=always CARGO_BUILD_JOBS=8"
+    ' CARGO_TARGET_DIR="$METOR_CI_WORKDIR/../../cache/target"'
+)
 
 
 def cargo(id, script, **kw):
