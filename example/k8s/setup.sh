@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Writes the files the kustomization turns into secrets, under example/k8s/secrets/:
+# Writes the files the kustomization turns into secrets, under example/k8s/base/secrets/:
 #
 #   root.key, root.pub    the root key; only root.pub goes into the cluster
 #   admin.token           for the CLI and GUI on this machine
@@ -14,7 +14,7 @@
 set -euo pipefail
 
 runners=${RUNNERS:-2}
-dir="$(cd "$(dirname "$0")" && pwd)/secrets"
+dir="$(cd "$(dirname "$0")" && pwd)/base/secrets"
 mkdir -p "$dir"
 chmod 700 "$dir"
 

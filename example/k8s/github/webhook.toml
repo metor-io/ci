@@ -1,0 +1,34 @@
+# The `github` webhook: a push to metor-io/ci creates a job that creates .ci/main.toml from the
+# pushed commit (plan 10 §3). Apply it, from the repository root with the cluster's CLI config:
+#   metor-ci webhook create -f example/k8s/github/webhook.toml    # or `update` once it exists
+#   metor-ci webhook secret set github --generate                 # paste into GitHub
+name = "github"
+# HMAC-SHA256 over the body in x-hub-signature-256 (D93).
+verify = { kind = "github" }
+body_format = "json"
+# Pushes to branches of this repository only. The GitHub hook subscribes to push events alone;
+# this also skips anything else (a pull_request event, a ping, another repository using the same
+# URL and secret), so code from forks never runs. See plan 10 §6.
+when = """
+headers['x-github-event'] == 'push'
+  and body.repository.full_name == 'metor-io/ci'
+  and not body.deleted
+  and body.ref is startingwith('refs/heads/')
+"""
+
+[job]
+# The reporter's status context is `metor-ci/<job name>`, so the name stays fixed.
+name = "github"
+runner_selector = { kind = "contains", key = "tags", value = "k8s" }
+
+[[job.tasks]]
+id = "main"
+# Payload values reach the task only as env_vars, which no shell parses; cmds stay literal.
+env_vars = { GITHUB_REPOSITORY = "{{ body.repository.full_name }}", GITHUB_SHA = "{{ body.after }}", GITHUB_REF = "{{ body.ref }}" }
+cmds = [
+  "git init -q src",
+  "git -C src fetch -q --depth 1 \"https://github.com/$GITHUB_REPOSITORY.git\" \"$GITHUB_SHA\"",
+  "git -C src checkout -q FETCH_HEAD",
+  "[ -f src/.ci/main.toml ] || { echo 'no .ci/main.toml at this commit'; exit 0; }",
+  "metor-ci job create -f src/.ci/main.toml --env GITHUB_REPOSITORY --env GITHUB_SHA --env GITHUB_REF",
+]

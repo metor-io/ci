@@ -1,0 +1,42 @@
+# Posts the state of every job that carries GITHUB_REPOSITORY and GITHUB_SHA to GitHub as a
+# commit status. It holds the GitHub token; runners never see it.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: github-reporter
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: github-reporter
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: github-reporter
+    spec:
+      containers:
+        - name: reporter
+          # The runner image has bash, curl, jq and metor-ci.
+          image: metor-ci-runner
+          imagePullPolicy: Never
+          command: ["bash", "/etc/github-reporter/reporter.sh"]
+          envFrom:
+            - secretRef:
+                name: github-reporter
+          env:
+            - name: METOR_CI_API_URL
+              value: http://metor-ci-server.metor-ci.svc:8420
+            # Each status links to the job's page in the GUI.
+            - name: GUI_URL
+              value: https://ci.metor.io
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+          volumeMounts:
+            - name: script
+              mountPath: /etc/github-reporter
+      volumes:
+        - name: script
+          configMap:
+            name: github-reporter

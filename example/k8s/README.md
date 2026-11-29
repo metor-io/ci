@@ -1,7 +1,7 @@
 # metor-ci on Kubernetes
 
 Postgres, the API server (with the web GUI) and two runners, each in its own pod, configured with
-[kustomize](kustomization.yaml). The images are built with Nix and crane (`nix/images.nix`) and
+[kustomize](base/kustomization.yaml). The images are built with Nix and crane (`nix/images.nix`) and
 imported straight into the node's containerd, so no registry is involved. This walkthrough uses
 the single-node k3s cluster on this machine; any cluster works if you get the images onto its
 nodes some other way.
@@ -36,17 +36,17 @@ curl, the usual GNU tools and a single-user Nix that owns `/nix`, so jobs can us
 example/k8s/setup.sh
 ```
 
-It writes `example/k8s/secrets/` (git-ignored): the root key pair, an admin token, a Postgres
+It writes `example/k8s/base/secrets/` (git-ignored): the root key pair, an admin token, a Postgres
 password, and one runner token per pod. Runner tokens are bound to a runner name (D30), and a
 StatefulSet pod's name is its hostname, which is the runner's default name. The secrets in the
 cluster get only the public key and the tokens, never `root.key`.
 
-`secrets/runner.env` is empty. Anything you put in it (`NAME=value` lines) becomes environment
+`base/secrets/runner.env` is empty. Anything you put in it (`NAME=value` lines) becomes environment
 for the runners, which their tasks inherit. `jobs/build-ci.toml` uses `GH_TOKEN` from there to
 clone a private fork:
 
 ```sh
-echo "GH_TOKEN=$(gh auth token)" >> example/k8s/secrets/runner.env
+echo "GH_TOKEN=$(gh auth token)" >> example/k8s/base/secrets/runner.env
 ```
 
 Every task on every runner sees these variables, so use a narrowly scoped token.
@@ -54,7 +54,7 @@ Every task on every runner sees these variables, so use a narrowly scoped token.
 ## 3. Deploy
 
 ```sh
-kubectl apply -k example/k8s
+kubectl apply -k example/k8s/base
 kubectl -n metor-ci get pods -w
 ```
 
@@ -75,25 +75,30 @@ metor-ci job create -f example/k8s/jobs/build-ci.toml --follow
 ```
 
 Open <http://127.0.0.1/> for the GUI and paste the token from
-`example/k8s/secrets/admin.token`. Without an ingress controller, use
+`example/k8s/base/secrets/admin.token`. Without an ingress controller, use
 `kubectl -n metor-ci port-forward svc/metor-ci-server 8420` and `http://127.0.0.1:8420` instead.
+
+## CI for this repository
+
+[`github/`](github/README.md) is an overlay that adds a Cloudflare Tunnel for the webhook
+endpoint and a reporter for GitHub commit statuses, so pushes to metor-io/ci build here.
 
 ## Scaling and changes
 
 - **More runners:** mint the tokens, re-apply, then scale.
   ```sh
   RUNNERS=4 example/k8s/setup.sh
-  kubectl apply -k example/k8s
+  kubectl apply -k example/k8s/base
   kubectl -n metor-ci scale sts/metor-ci-runner --replicas 4
   ```
-  Keep `replicas` in `runner.yaml` in step, or the next `apply` scales back down.
-- **Config:** `config.toml` is a generated ConfigMap. Kustomize renames it when its content
+  Keep `replicas` in `base/runner.yaml` in step, or the next `apply` scales back down.
+- **Config:** `base/config.toml` is a generated ConfigMap. Kustomize renames it when its content
   changes, so `kubectl apply -k` rolls the pods that use it.
 - **Draining:** on SIGTERM a runner finishes its running jobs and claims no more (D40). The
   grace period is an hour; jobs still running after that are abandoned and fail.
 - **Caches:** each runner's `/work` volume keeps failed jobs' work dirs and the build-ci job's
   cargo target dir across restarts. The Nix store is in the container, so a new pod downloads
   its dev shells again.
-- **Tear down:** `kubectl delete -k example/k8s` deletes the namespace, and with it the
+- **Tear down:** `kubectl delete -k example/k8s/base` deletes the namespace, and with it the
   database and work volumes. To keep the data, delete only the workloads:
   `kubectl -n metor-ci delete sts,deploy --all`.

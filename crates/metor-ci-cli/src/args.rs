@@ -535,6 +535,10 @@ pub struct JobCreateArgs {
     pub file: String,
     #[arg(long, value_enum)]
     pub format: Option<FileFormat>,
+    /// KEY=VALUE for every task, replacing the file's value; a bare KEY takes its value from
+    /// the environment
+    #[arg(short, long = "env")]
+    pub env: Vec<String>,
     /// Don't set parent from $METOR_CI_JOB_ID or a job token
     #[arg(long)]
     pub no_parent: bool,
@@ -553,7 +557,7 @@ pub struct JobRunArgs {
     /// Extra lines for the main task, run before CMD
     #[arg(short = 'c', long = "cmd")]
     pub cmds: Vec<String>,
-    /// KEY=VALUE for every task
+    /// KEY=VALUE for every task; a bare KEY takes its value from the environment
     #[arg(short, long = "env")]
     pub env: Vec<String>,
     /// Runner selector: key=value (exact) or key~value (contains)

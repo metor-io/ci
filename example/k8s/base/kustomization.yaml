@@ -1,8 +1,8 @@
 # metor-ci on Kubernetes: Postgres, the API server (with the web GUI) and a StatefulSet of
-# runners, in the `metor-ci` namespace. See README.md; run `./setup.sh` first, because the
-# secrets below are generated from files it writes to `secrets/`.
+# runners, in the `metor-ci` namespace. See README.md; run `example/k8s/setup.sh`
+# first, because the secrets below are generated from files it writes to `secrets/`.
 #
-#   kubectl apply -k example/k8s
+#   kubectl apply -k example/k8s/base
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 

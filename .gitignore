@@ -4,3 +4,4 @@
 *.swo
 /dist
 /result*
+__pycache__/

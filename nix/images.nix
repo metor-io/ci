@@ -56,6 +56,18 @@ in {
     };
   };
 
+  # The Cloudflare Tunnel connector, for exposing the webhook endpoint (example/k8s/github).
+  cloudflared = dockerTools.buildLayeredImage {
+    name = "cloudflared";
+    tag = "dev";
+    contents = [pkgs.cloudflared pkgs.cacert dockerTools.fakeNss];
+    config = {
+      Entrypoint = ["${pkgs.cloudflared}/bin/cloudflared"];
+      Env = sslEnv;
+      User = "65534:65534";
+    };
+  };
+
   # A runner. Tasks run inside it, so it carries a shell, the usual tools and a working
   # single-user Nix for jobs that build with `nix develop`.
   runner = dockerTools.buildLayeredImageWithNixDb {
@@ -84,6 +96,9 @@ in {
       git
       openssh
       curl
+      jq
+      # For CI pipelines written in Python (`.ci/pipeline.py`); standard library only.
+      python3Minimal
       cacert
       nix
       dockerTools.usrBinEnv

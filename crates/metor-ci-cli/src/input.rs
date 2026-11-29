@@ -110,6 +110,26 @@ pub fn parse_kv(s: &str) -> Result<(String, String)> {
     }
 }
 
+/// `KEY=VALUE`, or a bare `KEY` that takes its value from this process's environment.
+pub fn parse_env(s: &str) -> Result<(String, String)> {
+    if s.contains('=') {
+        return parse_kv(s);
+    }
+    match std::env::var(s) {
+        Ok(v) if !s.is_empty() => Ok((s.into(), v)),
+        _ => Err(CliError::Usage(format!("--env {s}: not set in the environment"))),
+    }
+}
+
+/// Adds `--env` values to every task's `env_vars`, replacing values from the job file.
+pub fn apply_env(spec: &mut CreateJob, env: &[String]) -> Result<()> {
+    let env = env.iter().map(|s| parse_env(s)).collect::<Result<Vec<_>>>()?;
+    for task in &mut spec.tasks {
+        task.env_vars.extend(env.iter().cloned());
+    }
+    Ok(())
+}
+
 /// `key=value` (exact) or `key~value` (contains). Values are JSON when they parse, else strings.
 pub fn parse_selector(s: &str) -> Result<RunnerSelector> {
     let i = s
@@ -136,7 +156,7 @@ impl TryFrom<&JobRunArgs> for CreateJob {
 
     fn try_from(a: &JobRunArgs) -> Result<Self> {
         let env: BTreeMap<String, String> =
-            a.env.iter().map(|s| parse_kv(s)).collect::<Result<_>>()?;
+            a.env.iter().map(|s| parse_env(s)).collect::<Result<_>>()?;
         let timeout_secs = a.timeout.map(|d| d.as_secs_f64().ceil().max(1.0) as u64);
         let key = |k: &str| TaskKey::new(k).map_err(|e| CliError::Usage(e.to_string()));
         let task = |id: TaskKey, cmds: Vec<String>| CreateTask {
@@ -222,6 +242,20 @@ timeout_secs = 1800
 "runner_selector":{"kind":"all","selectors":[{"kind":"exact","key":"os","value":"linux"},{"kind":"contains","key":"tags","value":"gpu"}]},
 "tasks":[{"id":"build","cmds":["cargo build --locked"],"env_vars":{"RUSTFLAGS":"-D warnings"}},
 {"id":"test","depends_on":["build"],"cmds":["cargo test"],"timeout_secs":1800}]}"#;
+
+    #[test]
+    fn env_flags_fill_every_task() {
+        let mut spec: CreateJob = parse_doc("j.toml", TOML.into(), None).unwrap();
+        let path = std::env::var("PATH").unwrap();
+        apply_env(&mut spec, &["RUSTFLAGS=".into(), "PATH".into()]).unwrap();
+        for task in &spec.tasks {
+            assert_eq!(task.env_vars["RUSTFLAGS"], "", "the flag replaces the file's value");
+            assert_eq!(task.env_vars["PATH"], path, "a bare key comes from the environment");
+        }
+        let unset = "PARSE_ENV_TEST_SURELY_UNSET_VARIABLE";
+        assert!(matches!(parse_env(unset), Err(CliError::Usage(_))));
+        assert!(matches!(parse_env("=x"), Err(CliError::BadKv(_))));
+    }
 
     #[test]
     fn json_and_toml_agree() {

@@ -48,7 +48,10 @@ just build-web      # just web, then cargo build -p metor-ci --features web
 
 `nix build .#metor-ci` builds the binary with the GUI embedded (`.#metor-ci-web` is the bundle
 alone), and `.#server-image` / `.#runner-image` are OCI images (`nix/images.nix`).
-`example/k8s/` deploys Postgres, the server and runners to Kubernetes with kustomize.
+`example/k8s/` deploys Postgres, the server and runners to Kubernetes with kustomize, and its
+`github/` overlay runs this repository's CI there (plan 10). The pipeline lives in `.ci/`:
+`main.toml` runs `pipeline.py`, which creates the jobs through `metor_ci.py` (standard-library
+Python). `python3 .ci/pipeline.py` outside a job prints them.
 
 `example/` has a full single-machine setup (config, keys, sample jobs) and a README that walks
 through it, including the GUI. `example/jobs/build-ci.toml` clones this repo and builds and tests
