@@ -151,6 +151,7 @@
 | MCI-5107 | `wait_timeout` | – | the job did not finish before --timeout |
 | MCI-5108 | `interrupted` | – | interrupted; the job keeps running |
 | MCI-5109 | `io` | – | an I/O error occurred |
+| MCI-5110 | `login_timeout` | – | the browser didn't finish signing in within five minutes; run `metor-ci auth login` again |
 
 ## Config (5200–5999)
 

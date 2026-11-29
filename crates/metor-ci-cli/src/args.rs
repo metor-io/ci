@@ -22,7 +22,16 @@ pub enum Command {
     /// Create webhooks, set their secrets, read and test deliveries
     #[command(subcommand)]
     Webhook(WebhookCmd),
-    /// Root keys and tokens (local only)
+    /// Identity providers people sign in through (admin only to change)
+    #[command(subcommand, name = "identity-provider")]
+    IdentityProvider(IdentityProviderCmd),
+    /// Rules granting a provider's users and groups a role and rights (admin only to change)
+    #[command(subcommand, name = "role-binding")]
+    RoleBinding(RoleBindingCmd),
+    /// Sign-in sessions: list and revoke
+    #[command(subcommand)]
+    Session(SessionCmd),
+    /// Keys, tokens and signing in
     #[command(subcommand)]
     Auth(AuthCmd),
     /// Show the CLI configuration
@@ -246,6 +255,138 @@ pub enum SecretCmd {
     },
     /// Remove the secret; a webhook that verifies then rejects every delivery
     Clear { webhook: String },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum IdentityProviderCmd {
+    /// List identity providers
+    List {
+        #[command(flatten)]
+        paging: Paging,
+    },
+    /// Show one provider and the callback URL to register with it
+    Get { provider: String },
+    /// Create a provider from a JSON or TOML file
+    Create {
+        /// Provider file, or - for stdin
+        #[arg(short = 'f', long = "file")]
+        file: String,
+        #[arg(long, value_enum)]
+        format: Option<FileFormat>,
+    },
+    /// Replace a provider's settings from a file; its name must match
+    Update {
+        provider: String,
+        #[arg(short = 'f', long = "file")]
+        file: String,
+        #[arg(long, value_enum)]
+        format: Option<FileFormat>,
+    },
+    /// Enable or disable sign-in through a provider
+    Enable {
+        provider: String,
+        /// Disable instead
+        #[arg(long)]
+        off: bool,
+    },
+    /// Delete providers; their sessions end
+    Delete {
+        #[arg(required = true)]
+        providers: Vec<String>,
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Set or clear the OAuth client secret
+    #[command(subcommand)]
+    Secret(ProviderSecretCmd),
+    /// Recent sign-in attempts, newest first
+    Attempts {
+        provider: String,
+        #[arg(long)]
+        limit: Option<u32>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ProviderSecretCmd {
+    /// Set the client secret; prompts for it unless --stdin
+    Set {
+        provider: String,
+        /// Read the secret from stdin
+        #[arg(long)]
+        stdin: bool,
+    },
+    /// Remove the client secret; sign-in through the provider stops
+    Clear { provider: String },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum RoleBindingCmd {
+    /// List role bindings
+    List {
+        /// Only this provider's bindings
+        #[arg(long)]
+        provider: Option<String>,
+        #[command(flatten)]
+        paging: Paging,
+    },
+    /// Show one binding
+    Get { binding: String },
+    /// Create a binding from a JSON or TOML file
+    Create {
+        #[arg(short = 'f', long = "file")]
+        file: String,
+        #[arg(long, value_enum)]
+        format: Option<FileFormat>,
+    },
+    /// Replace a binding's subject, `when` and grant from a file; its name must match
+    Update {
+        binding: String,
+        #[arg(short = 'f', long = "file")]
+        file: String,
+        #[arg(long, value_enum)]
+        format: Option<FileFormat>,
+    },
+    /// Delete bindings; live sessions keep their grant until they end
+    Delete {
+        #[arg(required = true)]
+        bindings: Vec<String>,
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Show which bindings would match an identity, and the grant it would get
+    Test {
+        provider: String,
+        /// An identity as JSON ({subject, email, name, groups, claims}), or - for stdin
+        #[arg(short = 'f', long = "file", conflicts_with = "attempt")]
+        file: Option<String>,
+        /// Use the identity of a recorded sign-in attempt
+        #[arg(long)]
+        attempt: Option<i64>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum SessionCmd {
+    /// List sessions: every one for admins, your own otherwise
+    List {
+        /// Only this provider's
+        #[arg(long)]
+        provider: Option<String>,
+        /// Only this subject's
+        #[arg(long)]
+        subject: Option<String>,
+        /// Include revoked and expired sessions
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        limit: Option<u32>,
+    },
+    /// Revoke sessions by id
+    Revoke {
+        #[arg(required = true)]
+        ids: Vec<i64>,
+    },
 }
 
 #[derive(Args, Debug)]
@@ -551,6 +692,16 @@ pub enum AuthCmd {
         #[arg(long)]
         public_key: Option<PathBuf>,
     },
+    /// Sign in through an identity provider in the browser
+    Login {
+        /// The provider's name; prompts when the server offers several
+        provider: Option<String>,
+        /// Print the URL instead of opening a browser
+        #[arg(long)]
+        no_browser: bool,
+    },
+    /// Sign out: revoke the session and forget its token
+    Logout,
     /// Save a token to token_path (mode 0600)
     SaveToken {
         /// A token, or - for stdin [default: -]

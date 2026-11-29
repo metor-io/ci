@@ -3,6 +3,7 @@
 //! Every result type implements [`Render`] once for all three formats; the submodules hold
 //! those impls. [`Printer`] owns the resolved format and color decisions and does the writing.
 
+mod access;
 mod auth;
 mod job;
 mod logs;
@@ -20,6 +21,10 @@ use comfy_table::{ContentArrangement, Table, presets};
 use indicatif::{ProgressBar, ProgressStyle};
 use serde::Serialize;
 
+pub use access::{
+    AttemptListOut, BindingList, BindingView, ProviderList, ProviderView, ResolutionOut,
+    SessionListOut,
+};
 pub use auth::{DelegateOut, KeygenOut, MintOut, TokenOut};
 pub use job::{JobCreated, JobList, JobView};
 pub use logs::LogPrinter;

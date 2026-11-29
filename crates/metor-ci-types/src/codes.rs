@@ -192,6 +192,7 @@ codes! {
     WaitTimeout = 5107, "wait_timeout", -, "the job did not finish before --timeout";
     Interrupted = 5108, "interrupted", -, "interrupted; the job keeps running";
     Io = 5109, "io", -, "an I/O error occurred";
+    LoginTimeout = 5110, "login_timeout", -, "the browser didn't finish signing in within five minutes; run `metor-ci auth login` again";
     // 5200–5299: config (plan 04; shared by server and runner)
     ConfigNotFound = 5201, "config_not_found", -, "pass --config, set METOR_CI_CONFIG, or create $XDG_CONFIG_HOME/metor-ci/config.toml";
     ConfigParse = 5202, "config_parse", -, "the config file is not valid TOML";

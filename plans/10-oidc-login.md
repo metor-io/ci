@@ -656,3 +656,51 @@ Choices made without a decision, for review:
   - open-redirect refusal, the missing secret, replay, and a provider declining
   - **Not covered end to end:** `exceeds_delegation`, because the test server's certificate is
     admin-capped. The cap itself is tested in `metor-ci-auth`.
+
+### O5 (client and CLI), as built
+
+- **Client:**
+  - `identity_providers()`, `role_bindings()`, `root_url()`.
+  - `login_url(provider, return_to)`.
+  - `auth_providers()` (no token), `sessions(filter, page)`, `revoke_session(id)`,
+    `sign_out()`.
+  - `Api<IdentityProvider>::{set_secret, clear_secret, attempts}`.
+  - `hook_url` now goes through `root_url`.
+- **`auth login [PROVIDER] [--no-browser]`:**
+  - It asks `/auth/providers` and picks the provider: the one named, the only one, a prompt on
+    a terminal, or a usage error that lists the names.
+  - It binds `127.0.0.1:0` and prints the URL to stderr in every output format (otherwise
+    piped use couldn't sign in), then opens the browser with `open`, `xdg-open` or `start`. A
+    browser that fails to open is a warning, not an error, so 5111 `browser_open_failed` is
+    never registered.
+  - The listener serves `/done`, a page whose script posts `location.hash` to `/result` and
+    clears it from the address bar, and takes the first result that carries `token` or
+    `error`. It gives up after 5 minutes (5110 `login_timeout`, exit 5).
+  - A refusal comes back as the server's own error (code and message from the fragment), so
+    exit codes match the API's.
+  - On success it saves the token to `$XDG_STATE_HOME/metor-ci/session.token` (0600), confirms
+    it through `/info`, and warns if another token takes precedence.
+- **Token lookup (refines §6):** `--token-file`, then `$METOR_CI_TOKEN`, then a *configured*
+  `token_path`, then the session file, then the default token path. A plain `auth login` takes
+  effect unless `token_path` is set explicitly. `Source::Session` reports "auth login".
+- **`auth logout`:** signs the session file's token out (a 401 counts as already done) and
+  deletes the file.
+- **`identity-provider`:**
+  - `list`, `get` (with the callback URL from `/info`'s `public_url`).
+  - `create`/`update -f` (validated locally; `update` keeps `secret_set_at`).
+  - `enable [--off]`, `delete`, `secret set [--stdin]|clear`, `attempts`.
+- **`role-binding`:**
+  - `list [--provider]`, `get`, `create`/`update -f` (`update` pins the provider and warns
+    that live sessions keep their grant), `delete`.
+  - `test PROVIDER (-f identity.json | --attempt ID)` resolves locally with
+    `GrantResolution::resolve` and exits 1 when the grant is empty. Attempts keep no claims,
+    so a `when` that reads `claims` fails when testing from an attempt.
+- **`session list [--provider --subject --all --limit]`, `session revoke IDS…`.**
+- **No `watch` (deviates from §6):** neither `identity-provider` nor `role-binding` gets
+  `watch`. Both change rarely and the GUI watches them.
+- **Test:** the e2e `sign_in_end_to_end`:
+  - providers and bindings from files, the secret over stdin, and `role-binding test` (match
+    and refusal)
+  - `auth login` against `MockIdp`, with the test as the browser (three redirects, then a POST
+    of the fragment to the listener)
+  - the session used by `session list` and `auth inspect`, then `auth logout` revoking it
