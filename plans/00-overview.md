@@ -20,6 +20,7 @@ Base design: [`../DESIGN.md`](../DESIGN.md).
 | 08 | [Web GUI](08-web-gui.md) | `metor-ci-web` (new), `metor-ci` | 06, 07 |
 | 09 | [Queues and webhooks](09-queues-and-webhooks.md) | all crates | 01–08 |
 | 10 | [Sign-in through identity providers](10-oidc-login.md) | all crates | 01–09 |
+| 11 | [Parents wait for their children](11-child-jobs.md) | all crates | 01–10 |
 
 Plans 03 and 04 run in parallel. Both code against the contract and client from plan 02.
 
@@ -38,7 +39,7 @@ plan 09 (D83–D102).
 | D5 | Failure semantics | **Skip cascade + `allow_failure`.** Dependents of a failed or cancelled node go to `Skipped`. Tasks and jobs both have `allow_failure: bool`. When it is true, a failure counts as success for dependents and for the job result. |
 | D6 | Logs | Runners POST **log chunks to Postgres** (`log_chunks` table, outside `objects`). Clients read them or tail them over a WebSocket. An S3 backend can be added later behind the same API. |
 | D7 | Runner liveness | Runners send a heartbeat by `PUT`ting their Runner object with a new `last_seen`. A **PUT that changes only `last_seen` is a "touch"**: the row and version are updated but **no event is written**. A reaper in the server marks jobs owned by stale runners `Failed { reason: runner_lost }`. Nothing is requeued automatically. |
-| D8 | Child jobs | `Job.parent: Option<JobId>`. The runner injects `METOR_CI_API_URL`, `METOR_CI_JOB_ID` and an attenuated `METOR_CI_TOKEN` into the task env, and `metor-ci job create` uses the parent automatically. **The parent's state does not depend on its children.** A job that needs to wait uses `depends_on`. |
+| D8 | Child jobs | `Job.parent: Option<JobId>`. The runner injects `METOR_CI_API_URL`, `METOR_CI_JOB_ID` and an attenuated `METOR_CI_TOKEN` into the task env, and `metor-ci job create` uses the parent automatically. ~~The parent's state does not depend on its children.~~ Replaced by D116: a parent waits for its children. |
 | D9 | Scheduling | **Runner-side pull.** Runners watch for `Pending` jobs, evaluate `runner_selector` locally, and claim with a `PUT` carrying `If-Match`. A runner that loses the race gets 409 and moves on. The server never assigns jobs. |
 | D10 | Selector | Runner `metadata: BTreeMap<String, serde_json::Value>`. `Exact`: JSON equality. `Contains`: array membership, or substring when the value is a string. `All([])` matches every runner and is the default selector. |
 | D11 | Execution (initial runner) | A task's `cmds` are joined into one script and run with `bash -eo pipefail`. Each job gets a fresh working directory, shared by all its tasks. Tasks whose dependencies are satisfied run concurrently. |
@@ -370,6 +371,15 @@ tasks running inside a job reach the API.
 | D113 | Session TTL | A fixed lifetime, **`session_ttl_hours`, default 12**, then sign in again. No refresh. |
 | D114 | Certificate cap | The delegation certificate pins a **maximum role and an expiry**. Session tokens beyond the cap are refused at verify time. |
 | D115 | Plan shape | **One plan (10), GUI included**, on the stacked branch `oidc`. Object names are `identity_provider` and `role_binding` (`/identity_providers`, `/role_bindings`). |
+
+### Parents wait for their children (plan 11)
+
+| # | Decision | Choice |
+|---|---|---|
+| D116 | Waiting parents (replaces D8) | When a job's own tasks finish while it has **non-terminal children**, it moves to a new non-terminal state **`waiting`** instead of a terminal one. No runner owns a waiting job: its runner's slot is free, and the reaper ignores it. It settles when its last child does. This recurses, so a job waits for its whole subtree. `depends_on` and queue slots (D89) see a waiting job as unfinished. |
+| D117 | Outcome | A parent settles to **the worse of its own tasks and its children**. Any child that ends `failed` or `cancelled` makes a parent whose tasks succeeded end **`failed {child_failed}`**, a new `JobFailure`. Skipped children don't count. |
+| D118 | Cancel cascade | Cancelling a job **cancels its whole non-terminal subtree**, whether the job is running or waiting, using the D51 form each child's state needs. A waiting job that is cancelled ends `cancelled` at once. |
+| D119 | Plan shape | **Plan 11, GUI included**, on the stacked branch `child-jobs` off `oidc`. |
 
 The type sketches and the transition table near the top of this file are superseded by D25–D60 wherever they conflict. That includes If-Match (now D33), the "job role" (now D30) and the cancel forms (now D51).
 
