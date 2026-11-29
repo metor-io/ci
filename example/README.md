@@ -146,6 +146,10 @@ JSON
 metor-ci role-binding create -f /tmp/core.json
 ```
 
+A GitHub user is bound with `{"kind": "user", "login": "sphw"}`: the server looks the login up
+and stores the numeric id, which is what matches, so a renamed login can't be taken over.
+`{"kind": "email", "email": "…"}` matches a verified primary email instead.
+
 For GitHub, create an OAuth app whose callback URL is
 `http://127.0.0.1:8420/auth/github/callback`. Entra ID takes `"kind": "entra"` with the tenant id,
 and other providers `"kind": "oidc"` with their issuer URL.
@@ -153,7 +157,7 @@ and other providers `"kind": "oidc"` with their issuer URL.
 The GUI's sign-in page now shows a **GitHub** button, and `metor-ci auth login` signs the CLI in
 through the browser. `metor-ci role-binding test github --attempt <id>` shows which bindings a
 recorded sign-in matched, and `metor-ci session list` and `session revoke` manage who is signed
-in.
+in. **Sign out** in the GUI's Settings ends the session on the server too.
 
 ## Notes
 

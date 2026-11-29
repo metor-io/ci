@@ -49,7 +49,11 @@ pub fn grant_summary(g: &Grant) -> String {
 
 fn subject_label(s: &Subject) -> String {
     match s {
-        Subject::User { id } => format!("user {id}"),
+        Subject::User {
+            id,
+            login: Some(login),
+        } => format!("user {login} ({id})"),
+        Subject::User { id, .. } => format!("user {id}"),
         Subject::Email { email } => format!("email {email}"),
         Subject::Group { id } => format!("group {id}"),
     }

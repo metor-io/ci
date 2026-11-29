@@ -354,6 +354,39 @@ impl Flows {
         })
     }
 
+    /// The numeric id and canonical login of the GitHub user `login`, or `None` if there is
+    /// none. Unauthenticated, so it counts against GitHub's per-IP rate limit; it runs only when
+    /// an admin saves a binding.
+    pub async fn github_user(
+        &self,
+        api_url: Option<&str>,
+        login: &str,
+    ) -> Result<Option<(String, String)>> {
+        let (_, api) = github_urls(api_url);
+        let resp = self
+            .http
+            .get(format!("{api}/users/{login}"))
+            .header("accept", "application/vnd.github+json")
+            .send()
+            .await
+            .map_err(unreachable)?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !resp.status().is_success() {
+            return Err(unreachable(format!(
+                "GitHub /users/{login}: {}",
+                resp.status()
+            )));
+        }
+        let user: Value = resp.json().await.map_err(unreachable)?;
+        let id = user["id"]
+            .as_i64()
+            .ok_or_else(|| unreachable(format!("GitHub /users/{login} has no id")))?;
+        let login = str_claim(&user, "login").unwrap_or_else(|| login.to_string());
+        Ok(Some((id.to_string(), login)))
+    }
+
     async fn github_get(&self, api: &str, path: &str, bearer: &str) -> Result<Value> {
         let resp = self
             .http
