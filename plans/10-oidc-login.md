@@ -417,3 +417,47 @@ Choices made without a decision, for review:
 - **Pending login state:** stored in a `login_attempts` table rather than a signed cookie, so it
   works across replicas and doubles as the sign-in history.
 - **Sidebar:** an **Access** entry. D70 reserved "Settings" for connection and appearance.
+
+### O1 (auth), as built
+
+- **`metor-ci-types/src/grant.rs`** holds `Operation`, `ResourceKind`, `GrantRole`, `Grant` and
+  `Right`, not a separate `auth_vocab.rs`. `metor-ci-auth` re-exports `Operation` and
+  `ResourceKind`, so existing imports are unchanged.
+  - `ResourceKind` gains `IdentityProvider` and `RoleBinding` now, with `is_named` and
+    `is_access`.
+  - `Right::pattern` escapes every non-alphanumeric character except `_`.
+- **Moved up from O2:** `Grant`, `Right` and `validate_grant` (1027 `bad_right`), because minting
+  needs them.
+- **`Delegation`:**
+  - `new(key, max_role, now, ttl)`, `issue(&root)`, `verify(cert, &root_pub, now)`,
+    `check_key(&session_kp)`.
+  - Verification runs an authorizer with `time(now)`, so an expired certificate fails there.
+  - The certificate has no `role`, so `VerifiedToken::verify` rejects it as a bearer token.
+- **`TrustedKeys { root, session: Option<Delegation> }`:** `VerifiedToken::verify` now takes it.
+  `TrustedKeys::root(pk)` covers the root-only case.
+- **Verifying session tokens** (key id `SESSION_KEY_ID` = 1):
+  - They need exactly one `session` and one `identity` fact, may carry at most one role, and
+    never `runner`.
+  - `role("admin")` under a `user` certificate is `grant_exceeds_delegation`, and so is any
+    `right` on an access resource.
+- **`VerifiedToken`:**
+  - `role` becomes `Option<Role>`: root-signed tokens still need exactly one, and a session
+    token may carry rights only.
+  - New field `session: Option<SessionClaims {id, provider, subject}>`.
+- **`SessionSpec::mint`:**
+  - It checks the key against the delegation, refuses empty or invalid grants (`mint_invalid`),
+    and applies the cap.
+  - The expiry is `min(now + ttl, delegation.expires_at)`.
+- **Two `POLICY` rules,** as in §2. Rights in appended blocks grant nothing; there's a test.
+- **`TokenInfo`:**
+  - `role` becomes optional.
+  - New fields: `session`, `rights` (printed as `resource op pattern`) and `delegation`
+    (`(key, max_role)`).
+  - `auth inspect` prints a certificate or a session token in its own layout.
+- **Interim server change:** `AppState.root` becomes `keys: Arc<TrustedKeys>`, with no session key
+  until O3. `Authed::role()` maps a role-less token to `User`, a placeholder until
+  `Actor::Session` arrives in O3.
+- **CLI:**
+  - `auth keygen --session` writes `session.key` and `session.pub` (`write_session`).
+  - `auth delegate --session-pub --max-role admin|user [--ttl 365d] [--private-key]` prints the
+    certificate to stdout.

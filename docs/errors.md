@@ -32,6 +32,7 @@
 | MCI-1024 | `template_syntax` | 422 | a webhook template or `when` expression doesn't parse; see the path |
 | MCI-1025 | `webhook_parent` | 422 | webhook jobs are root jobs; remove `parent` from the template |
 | MCI-1026 | `bad_header_name` | 422 | verify headers are 1-64 characters of [A-Za-z0-9-] |
+| MCI-1027 | `bad_right` | 422 | rights take an operation, a resource and an optional name glob of [A-Za-z0-9._*?-]; jobs and access objects take no name |
 
 ## Update and transition validation (1100–1999)
 
@@ -63,6 +64,8 @@
 | MCI-2008 | `key_exists` | – | a key already exists there; pass --force to overwrite |
 | MCI-2009 | `webhook_signature_invalid` | 401 | the sender's signature or token doesn't match the webhook's secret |
 | MCI-2010 | `webhook_secret_missing` | 401 | the webhook verifies deliveries but has no secret; set one with `metor-ci webhook secret set` |
+| MCI-2011 | `delegation_invalid` | 401 | the session certificate is invalid, expired or for another key; run `metor-ci auth delegate` again |
+| MCI-2012 | `grant_exceeds_delegation` | 401 | the session grants more than the server's certificate allows; raise --max-role on `auth delegate` or narrow the binding |
 
 ## API and server (3000–3089)
 

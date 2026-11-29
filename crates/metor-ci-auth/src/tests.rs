@@ -41,13 +41,13 @@ fn mint_verify_roundtrip_each_role() {
     for role in Role::ALL {
         let name = (role == Role::Runner).then_some("gpu-box-1");
         let tok = spec(role, name).mint(&root, now()).unwrap();
-        let v = VerifiedToken::verify(&tok, &root.public()).unwrap();
+        let v = VerifiedToken::verify(&tok, &TrustedKeys::root(root.public())).unwrap();
         assert_eq!(
             (v.role, v.runner_name.as_deref(), v.job_scope_hint),
-            (role, name, None)
+            (Some(role), name, None)
         );
         let info = TokenInfo::inspect(&tok).unwrap();
-        assert_eq!((info.role, info.runner_name.as_deref()), (role, name));
+        assert_eq!((info.role, info.runner_name.as_deref()), (Some(role), name));
         assert_eq!(
             (info.job_scope, info.expires_at, info.blocks),
             (None, None, 1)
@@ -78,7 +78,7 @@ fn mint_runner_requires_name() {
 fn ttl_enforced_absent_by_default() {
     let root = KeyPair::new();
     let read = |tok: &str, at: SystemTime| {
-        let v = VerifiedToken::verify(tok, &root.public()).unwrap();
+        let v = VerifiedToken::verify(tok, &TrustedKeys::root(root.public())).unwrap();
         v.authorize(&RequestFacts {
             now: at,
             ..req(Operation::Read, ResourceKind::Job)
@@ -99,12 +99,12 @@ fn ttl_enforced_absent_by_default() {
         Code::TokenExpired
     );
 
-    let verified = VerifiedToken::verify(&tok, &root.public()).unwrap();
+    let verified = VerifiedToken::verify(&tok, &TrustedKeys::root(root.public())).unwrap();
     assert_eq!(verified.expires_at, Some(now() + Duration::from_secs(3600)));
 
     let forever = spec(Role::User, None).mint(&root, now()).unwrap();
     read(&forever, now() + Duration::from_secs(100 * 365 * 86_400)).unwrap();
-    let verified = VerifiedToken::verify(&forever, &root.public()).unwrap();
+    let verified = VerifiedToken::verify(&forever, &TrustedKeys::root(root.public())).unwrap();
     assert_eq!(verified.expires_at, None);
 }
 
@@ -133,10 +133,10 @@ fn attenuate_needs_no_root_key() {
     let tok = spec(Role::Runner, Some("a")).mint(&root, now()).unwrap();
     // Only the token is passed; the root key is not involved.
     let job = attenuate_for_job(&tok, 42, now()).unwrap();
-    let v = VerifiedToken::verify(&job, &root.public()).unwrap();
+    let v = VerifiedToken::verify(&job, &TrustedKeys::root(root.public())).unwrap();
     assert_eq!(
         (v.role, v.runner_name.as_deref(), v.job_scope_hint),
-        (Role::Runner, Some("a"), Some(42))
+        (Some(Role::Runner), Some("a"), Some(42))
     );
     assert_eq!(
         code(attenuate_for_job("garbage", 42, now())),
@@ -153,7 +153,7 @@ fn attenuate_adds_24h_ttl_and_context() {
     assert_eq!((info.job_scope, info.blocks), (Some(42), 2));
     assert_eq!(info.expires_at, Some(now() + JOB_TOKEN_TTL));
 
-    let v = VerifiedToken::verify(&job, &root.public()).unwrap();
+    let v = VerifiedToken::verify(&job, &TrustedKeys::root(root.public())).unwrap();
     let read_at = |at| {
         v.authorize(&RequestFacts {
             job_scope: Some(42),
@@ -170,14 +170,17 @@ fn attenuate_adds_24h_ttl_and_context() {
     // Contexts naming two different jobs are rejected; the same job twice is fine.
     let twice = attenuate_for_job(&job, 42, now()).unwrap();
     assert_eq!(
-        VerifiedToken::verify(&twice, &root.public())
+        VerifiedToken::verify(&twice, &TrustedKeys::root(root.public()))
             .unwrap()
             .job_scope_hint,
         Some(42)
     );
     let other = attenuate_for_job(&job, 43, now()).unwrap();
     assert_eq!(
-        code(VerifiedToken::verify(&other, &root.public())),
+        code(VerifiedToken::verify(
+            &other,
+            &TrustedKeys::root(root.public())
+        )),
         Code::TokenScopeInvalid
     );
 }
@@ -187,7 +190,10 @@ fn verify_rejects_other_root() {
     let (root, other) = (KeyPair::new(), KeyPair::new());
     let tok = spec(Role::Admin, None).mint(&root, now()).unwrap();
     assert_eq!(
-        code(VerifiedToken::verify(&tok, &other.public())),
+        code(VerifiedToken::verify(
+            &tok,
+            &TrustedKeys::root(other.public())
+        )),
         Code::Unauthenticated
     );
     assert_eq!(
@@ -195,7 +201,10 @@ fn verify_rejects_other_root() {
         Code::Unauthenticated
     );
     assert_eq!(
-        code(VerifiedToken::verify("garbage", &root.public())),
+        code(VerifiedToken::verify(
+            "garbage",
+            &TrustedKeys::root(root.public())
+        )),
         Code::Unauthenticated
     );
     assert_eq!(code(TokenInfo::inspect("garbage")), Code::TokenMalformed);
@@ -269,7 +278,15 @@ fn error_codes_registered() {
         AuthError::MintInvalid(String::new()),
         AuthError::KeyExists("x".into()),
     ];
-    for (e, n) in errs.iter().zip(2001u16..) {
+    let session_errs = [
+        (AuthError::DelegationInvalid(String::new()), 2011),
+        (AuthError::GrantExceedsDelegation(String::new()), 2012),
+    ];
+    for (e, n) in errs
+        .iter()
+        .zip(2001u16..)
+        .chain(session_errs.iter().map(|(e, n)| (e, *n)))
+    {
         assert_eq!(e.code().number(), n);
         assert_ne!(e.code(), Code::Unknown);
         let d = miette::Diagnostic::code(e).unwrap().to_string();
@@ -289,7 +306,7 @@ fn policy_matrix() {
     use Operation::*;
     use ResourceKind::{Job, Queue, Runner, Webhook};
     let root = KeyPair::new();
-    let pk = root.public();
+    let pk = TrustedKeys::root(root.public());
     let tok = |role, name| {
         VerifiedToken::verify(&spec(role, name).mint(&root, now()).unwrap(), &pk).unwrap()
     };
@@ -458,8 +475,8 @@ fn appended_blocks_cannot_widen() {
         .unwrap()
         .to_base64()
         .unwrap();
-    let v = VerifiedToken::verify(&widened, &root.public()).unwrap();
-    assert_eq!((v.role, v.runner_name.as_deref()), (Role::User, None));
+    let v = VerifiedToken::verify(&widened, &TrustedKeys::root(root.public())).unwrap();
+    assert_eq!((v.role, v.runner_name.as_deref()), (Some(Role::User), None));
     assert_eq!(
         code(v.authorize(&req(Operation::Delete, ResourceKind::Job))),
         Code::Forbidden
@@ -474,4 +491,280 @@ fn role_parses_its_datalog_value() {
     let e = "job".parse::<Role>().unwrap_err();
     assert_eq!(e, UnknownRole("job".into()));
     assert_eq!(e.to_string(), "unknown role \"job\"");
+}
+
+mod sessions {
+    use biscuit_auth::Biscuit;
+    use metor_ci_types::{Grant, GrantRole, Right};
+
+    use super::*;
+
+    const DAY: Duration = Duration::from_secs(24 * 3600);
+
+    struct Setup {
+        root: KeyPair,
+        session: KeyPair,
+        delegation: Delegation,
+        keys: TrustedKeys,
+    }
+
+    fn setup(max_role: GrantRole) -> Setup {
+        let root = KeyPair::new();
+        let session = KeyPair::new();
+        let cert = Delegation::new(session.public(), max_role, now(), 365 * DAY)
+            .unwrap()
+            .issue(&root)
+            .unwrap();
+        let delegation = Delegation::verify(&cert, &root.public(), now()).unwrap();
+        let keys = TrustedKeys {
+            root: root.public(),
+            session: Some(delegation.clone()),
+        };
+        Setup {
+            root,
+            session,
+            delegation,
+            keys,
+        }
+    }
+
+    fn grant(role: Option<GrantRole>, rights: &[(Operation, ResourceKind, Option<&str>)]) -> Grant {
+        Grant {
+            role,
+            rights: rights
+                .iter()
+                .map(|(op, resource, name)| Right {
+                    op: *op,
+                    resource: *resource,
+                    name: name.map(str::to_owned),
+                })
+                .collect(),
+        }
+    }
+
+    fn session_spec(g: Grant) -> SessionSpec {
+        SessionSpec {
+            session_id: 7,
+            provider: "github".into(),
+            subject: "583231".into(),
+            grant: g,
+            ttl: Duration::from_secs(12 * 3600),
+        }
+    }
+
+    #[test]
+    fn delegation_round_trips_and_expires() {
+        let s = setup(GrantRole::User);
+        assert_eq!(s.delegation.session_key, s.session.public());
+        assert_eq!(s.delegation.max_role, GrantRole::User);
+        assert_eq!(s.delegation.expires_at, now() + 365 * DAY);
+        let cert = s.delegation.issue(&s.root).unwrap();
+        assert_eq!(
+            code(Delegation::verify(
+                &cert,
+                &s.root.public(),
+                now() + 366 * DAY
+            )),
+            Code::DelegationInvalid
+        );
+        assert_eq!(
+            code(Delegation::verify(&cert, &KeyPair::new().public(), now())),
+            Code::DelegationInvalid
+        );
+        assert_eq!(
+            code(s.delegation.check_key(&KeyPair::new())),
+            Code::DelegationInvalid
+        );
+        // A certificate is not a bearer token.
+        assert_eq!(
+            code(VerifiedToken::verify(&cert, &s.keys)),
+            Code::Unauthenticated
+        );
+        let info = TokenInfo::inspect(&cert).unwrap();
+        assert_eq!(
+            info.delegation,
+            Some((s.session.public().to_string(), "user".into()))
+        );
+    }
+
+    #[test]
+    fn session_tokens_verify_only_under_the_session_key() {
+        let s = setup(GrantRole::User);
+        let g = grant(Some(GrantRole::User), &[]);
+        let tok = session_spec(g)
+            .mint(&s.session, &s.delegation, now())
+            .unwrap();
+        let v = VerifiedToken::verify(&tok, &s.keys).unwrap();
+        assert_eq!(v.role, Some(Role::User));
+        assert_eq!(
+            v.session,
+            Some(SessionClaims {
+                id: 7,
+                provider: "github".into(),
+                subject: "583231".into(),
+            })
+        );
+        assert_eq!(v.expires_at, Some(now() + Duration::from_secs(12 * 3600)));
+        // Without a configured session key, the same token doesn't verify.
+        assert_eq!(
+            code(VerifiedToken::verify(
+                &tok,
+                &TrustedKeys::root(s.root.public())
+            )),
+            Code::Unauthenticated
+        );
+        // A root-signed token claiming the session key id fails its signature.
+        let forged = Biscuit::builder()
+            .root_key_id(SESSION_KEY_ID)
+            .fact(biscuit_auth::builder::fact(
+                "role",
+                &[biscuit_auth::builder::string("admin")],
+            ))
+            .unwrap()
+            .build(&s.root)
+            .unwrap()
+            .to_base64()
+            .unwrap();
+        assert_eq!(
+            code(VerifiedToken::verify(&forged, &s.keys)),
+            Code::Unauthenticated
+        );
+        let info = TokenInfo::inspect(&tok).unwrap();
+        assert_eq!(info.session.map(|c| c.id), Some(7));
+    }
+
+    #[test]
+    fn session_expiry_is_capped_by_the_delegation() {
+        let root = KeyPair::new();
+        let session = KeyPair::new();
+        let d = Delegation::new(
+            session.public(),
+            GrantRole::User,
+            now(),
+            Duration::from_secs(60),
+        )
+        .unwrap();
+        let tok = session_spec(grant(Some(GrantRole::User), &[]))
+            .mint(&session, &d, now())
+            .unwrap();
+        let keys = TrustedKeys {
+            root: root.public(),
+            session: Some(d),
+        };
+        let v = VerifiedToken::verify(&tok, &keys).unwrap();
+        assert_eq!(v.expires_at, Some(now() + Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn the_cap_is_enforced_at_mint_and_at_verify() {
+        let s = setup(GrantRole::User);
+        let admin = session_spec(grant(Some(GrantRole::Admin), &[]));
+        assert_eq!(
+            code(admin.mint(&s.session, &s.delegation, now())),
+            Code::GrantExceedsDelegation
+        );
+        // A leaked session key minting directly still can't pass verification as admin.
+        let forged = Biscuit::builder()
+            .root_key_id(SESSION_KEY_ID)
+            .code(r#"session(1); identity("x", "y"); role("admin");"#)
+            .unwrap()
+            .build(&s.session)
+            .unwrap()
+            .to_base64()
+            .unwrap();
+        assert_eq!(
+            code(VerifiedToken::verify(&forged, &s.keys)),
+            Code::GrantExceedsDelegation
+        );
+        let access = Biscuit::builder()
+            .root_key_id(SESSION_KEY_ID)
+            .code(r#"session(1); identity("x", "y"); right("role_binding", "update", ".*");"#)
+            .unwrap()
+            .build(&s.session)
+            .unwrap()
+            .to_base64()
+            .unwrap();
+        assert_eq!(
+            code(VerifiedToken::verify(&access, &s.keys)),
+            Code::GrantExceedsDelegation
+        );
+        // An admin certificate allows admin sessions.
+        let s = setup(GrantRole::Admin);
+        let tok = admin.mint(&s.session, &s.delegation, now()).unwrap();
+        assert_eq!(
+            VerifiedToken::verify(&tok, &s.keys).unwrap().role,
+            Some(Role::Admin)
+        );
+        // Empty and invalid grants don't mint.
+        assert_eq!(
+            code(session_spec(Grant::default()).mint(&s.session, &s.delegation, now())),
+            Code::MintInvalid
+        );
+        let bad = grant(
+            None,
+            &[(Operation::Update, ResourceKind::RoleBinding, None)],
+        );
+        assert_eq!(
+            code(session_spec(bad).mint(&s.session, &s.delegation, now())),
+            Code::MintInvalid
+        );
+    }
+
+    #[test]
+    fn rights_allow_matching_requests_only() {
+        use Operation::*;
+        use ResourceKind::{Job, Queue, Runner};
+        let s = setup(GrantRole::User);
+        let g = grant(
+            None,
+            &[
+                (Update, Queue, Some("bench-*")),
+                (Create, Job, None),
+                (Read, Runner, None),
+            ],
+        );
+        let tok = session_spec(g)
+            .mint(&s.session, &s.delegation, now())
+            .unwrap();
+        let v = VerifiedToken::verify(&tok, &s.keys).unwrap();
+        assert_eq!(v.role, None);
+        let named = |op, r, n: &str| RequestFacts {
+            object_name: Some(n.into()),
+            ..req(op, r)
+        };
+        let allowed = |f: RequestFacts| v.authorize(&f).is_ok();
+        assert!(allowed(named(Update, Queue, "bench-1")));
+        assert!(allowed(named(Update, Queue, "bench-")));
+        assert!(!allowed(named(Update, Queue, "prod")));
+        assert!(!allowed(named(Update, Queue, "xbench-1")));
+        // A glob right doesn't cover unnamed targets.
+        assert!(!allowed(req(Update, Queue)));
+        assert!(!allowed(named(Delete, Queue, "bench-1")));
+        assert!(allowed(req(Create, Job)));
+        assert!(allowed(named(Read, Runner, "anything")));
+        assert!(allowed(req(Read, Runner)));
+        assert!(!allowed(req(Read, Job)));
+        let info = TokenInfo::inspect(&tok).unwrap();
+        assert_eq!(info.rights.len(), 3);
+    }
+
+    #[test]
+    fn rights_in_appended_blocks_grant_nothing() {
+        let root = KeyPair::new();
+        let tok = spec(Role::User, None).mint(&root, now()).unwrap();
+        let block = biscuit_auth::BlockBuilder::new()
+            .code(r#"right("runner", "delete", ".*");"#)
+            .unwrap();
+        let widened = biscuit_auth::UnverifiedBiscuit::from_base64(&tok)
+            .unwrap()
+            .append(block)
+            .unwrap()
+            .to_base64()
+            .unwrap();
+        let v = VerifiedToken::verify(&widened, &TrustedKeys::root(root.public())).unwrap();
+        assert_eq!(
+            code(v.authorize(&req(Operation::Delete, ResourceKind::Runner))),
+            Code::Forbidden
+        );
+    }
 }

@@ -26,11 +26,25 @@ pub struct MintOut {
     pub expires_at: Option<DateTime<Utc>>,
 }
 
+/// The result of `auth delegate`.
+#[derive(Serialize)]
+pub struct DelegateOut {
+    pub certificate: String,
+    pub session_key: String,
+    pub max_role: &'static str,
+    pub expires_at: DateTime<Utc>,
+}
+
 /// The result of `auth inspect`.
 #[derive(Serialize)]
 pub struct TokenOut {
-    pub role: &'static str,
+    pub role: Option<&'static str>,
     pub runner_name: Option<String>,
+    /// A session token's `(session id, provider, subject)`.
+    pub session: Option<(i64, String, String)>,
+    pub rights: Vec<String>,
+    /// A certificate's `(session key, max role)`.
+    pub delegation: Option<(String, String)>,
     pub job_scope: Option<i64>,
     pub expires_at: Option<DateTime<Utc>>,
     pub blocks: usize,
@@ -65,6 +79,19 @@ impl Render for MintOut {
     }
 }
 
+impl Render for DelegateOut {
+    type Json = Self;
+    fn json(&self) -> &Self {
+        self
+    }
+    fn pretty(&self, _: &Printer, w: &mut dyn Write) -> io::Result<()> {
+        writeln!(w, "{}", self.certificate)
+    }
+    fn raw(&self, w: &mut dyn Write) -> io::Result<()> {
+        writeln!(w, "{}", self.certificate)
+    }
+}
+
 impl Render for TokenOut {
     type Json = Self;
     fn json(&self) -> &Self {
@@ -74,9 +101,23 @@ impl Render for TokenOut {
         let field = |w: &mut dyn Write, k: &str, v: String| {
             writeln!(w, "  {}  {v}", p.paint_out(MUTED, format!("{k:<10}")))
         };
-        writeln!(w, "{}", p.paint_out(ACCENT, "token"))?;
-        field(w, "role", self.role.into())?;
-        field(w, "runner", self.runner_name.clone().unwrap_or("—".into()))?;
+        if let Some((key, max_role)) = &self.delegation {
+            writeln!(w, "{}", p.paint_out(ACCENT, "session certificate"))?;
+            field(w, "key", key.clone())?;
+            field(w, "max role", max_role.clone())?;
+        } else if let Some((id, provider, subject)) = &self.session {
+            writeln!(w, "{}", p.paint_out(ACCENT, "session token"))?;
+            field(w, "session", id.to_string())?;
+            field(w, "identity", format!("{provider} · {subject}"))?;
+            field(w, "role", self.role.unwrap_or("—").into())?;
+            for r in &self.rights {
+                field(w, "right", r.clone())?;
+            }
+        } else {
+            writeln!(w, "{}", p.paint_out(ACCENT, "token"))?;
+            field(w, "role", self.role.unwrap_or("—").into())?;
+            field(w, "runner", self.runner_name.clone().unwrap_or("—".into()))?;
+        }
         if let Some(j) = self.job_scope {
             field(w, "scope", format!("job_scope({j}) · metor-ci:job:{j}"))?;
         }
@@ -100,7 +141,7 @@ impl Render for TokenOut {
         writeln!(
             w,
             "{}\t{}\t{}\t{}\t{}",
-            self.role,
+            dash(self.role),
             dash(self.runner_name.as_ref()),
             dash(self.job_scope),
             dash(self.expires_at.map(crate::style::ts)),

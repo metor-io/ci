@@ -20,7 +20,7 @@ use comfy_table::{ContentArrangement, Table, presets};
 use indicatif::{ProgressBar, ProgressStyle};
 use serde::Serialize;
 
-pub use auth::{KeygenOut, MintOut, TokenOut};
+pub use auth::{DelegateOut, KeygenOut, MintOut, TokenOut};
 pub use job::{JobCreated, JobList, JobView};
 pub use logs::LogPrinter;
 pub use queue::{JobEnqueued, QueueList, QueueView};

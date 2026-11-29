@@ -859,6 +859,36 @@ async fn auth_keygen_mint_inspect_roundtrip() {
     assert_eq!(std::fs::read_to_string(&saved).unwrap().trim(), token);
     let raw = run(&["auth", "inspect"]).ok();
     assert!(raw.starts_with("runner\tgpu\t-\t"), "{raw}");
+
+    // The delegated session key (D104): keygen --session, then a root-signed certificate.
+    let session_pub = run(&["auth", "keygen", "--session"]).ok();
+    assert!(session_pub.starts_with("ed25519/"), "{session_pub}");
+    let spub = home.path().join("metor-ci/session.pub");
+    let cert = run(&[
+        "auth",
+        "delegate",
+        "--session-pub",
+        spub.to_str().unwrap(),
+        "--max-role",
+        "user",
+        "--ttl",
+        "30d",
+    ])
+    .ok();
+    let info = run(&[
+        "-o",
+        "json",
+        "auth",
+        "inspect",
+        cert.trim(),
+        "--public-key",
+        pubp.to_str().unwrap(),
+    ])
+    .json();
+    assert_eq!(info["delegation"][0], session_pub.trim());
+    assert_eq!(info["delegation"][1], "user");
+    assert_eq!(info["verified"], true);
+    assert!(info["role"].is_null());
 }
 
 #[tokio::test]

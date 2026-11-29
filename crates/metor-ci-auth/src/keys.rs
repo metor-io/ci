@@ -17,7 +17,29 @@ use crate::AuthError;
 /// Writes `dir/root.key` (mode 0600) and `dir/root.pub`, creating `dir` if needed, and returns
 /// their paths. Fails with `key_exists` if either file exists, unless `force`.
 pub fn write_root(kp: &KeyPair, dir: &Path, force: bool) -> Result<(PathBuf, PathBuf), AuthError> {
-    let (key_path, pub_path) = (dir.join("root.key"), dir.join("root.pub"));
+    write_pair(kp, dir, "root", force)
+}
+
+/// Writes the server's session key pair, `dir/session.key` and `dir/session.pub`, like
+/// [`write_root`] (D104).
+pub fn write_session(
+    kp: &KeyPair,
+    dir: &Path,
+    force: bool,
+) -> Result<(PathBuf, PathBuf), AuthError> {
+    write_pair(kp, dir, "session", force)
+}
+
+fn write_pair(
+    kp: &KeyPair,
+    dir: &Path,
+    stem: &str,
+    force: bool,
+) -> Result<(PathBuf, PathBuf), AuthError> {
+    let (key_path, pub_path) = (
+        dir.join(format!("{stem}.key")),
+        dir.join(format!("{stem}.pub")),
+    );
     if !force && let Some(p) = [&key_path, &pub_path].into_iter().find(|p| p.exists()) {
         return Err(AuthError::KeyExists(p.clone()));
     }

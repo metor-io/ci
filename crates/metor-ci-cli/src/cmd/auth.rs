@@ -5,34 +5,75 @@ use std::path::Path;
 use std::time::SystemTime;
 
 use chrono::{DateTime, Utc};
-use metor_ci_auth::{KeyPair, MintSpec, Role, TokenInfo};
+use metor_ci_auth::{Delegation, KeyPair, MintSpec, Role, TokenInfo};
+use metor_ci_types::GrantRole;
 
-use crate::args::{AuthCmd, RoleArg};
+use crate::args::{AuthCmd, MaxRoleArg, RoleArg};
 use crate::config::config_dir;
 use crate::ctx::Ctx;
 use crate::error::{CliError, Result};
 use crate::input::read_source;
-use crate::output::{KeygenOut, MintOut, TokenOut};
+use crate::output::{DelegateOut, KeygenOut, MintOut, TokenOut};
 use crate::style::{DIM, OK};
 
 pub fn run(ctx: &Ctx, cmd: AuthCmd) -> Result<u8> {
     let p = &ctx.p;
     match cmd {
-        AuthCmd::Keygen { out_dir, force } => {
+        AuthCmd::Keygen {
+            out_dir,
+            force,
+            session,
+        } => {
             let dir = out_dir.unwrap_or_else(config_dir);
             let kp = KeyPair::new();
-            let (private_key_path, public_key_path) = metor_ci_auth::write_root(&kp, &dir, force)?;
-            p.print(&KeygenOut {
-                private_key_path,
-                public_key_path: public_key_path.clone(),
-                public_key: kp.public().to_string(),
-            })?;
-            p.status(p.paint_err(
-                DIM,
+            let write = if session {
+                metor_ci_auth::write_session
+            } else {
+                metor_ci_auth::write_root
+            };
+            let (private_key_path, public_key_path) = write(&kp, &dir, force)?;
+            let hint = if session {
+                format!(
+                    "next: metor-ci auth delegate --session-pub {:?} --max-role user > session.cert, \
+                     then set [server].session_key_path and session_cert_path",
+                    public_key_path.display().to_string()
+                )
+            } else {
                 format!(
                     "set [server].root_public_key_path = {:?}; the server needs only the public key",
                     public_key_path.display().to_string()
-                ),
+                )
+            };
+            p.print(&KeygenOut {
+                private_key_path,
+                public_key_path,
+                public_key: kp.public().to_string(),
+            })?;
+            p.status(p.paint_err(DIM, hint));
+        }
+        AuthCmd::Delegate {
+            session_pub,
+            max_role,
+            ttl,
+            private_key,
+        } => {
+            let key_path = private_key.unwrap_or_else(|| config_dir().join("root.key"));
+            let root = KeyPair::from(&metor_ci_auth::load_private_key(&key_path)?);
+            let session_key = metor_ci_auth::load_public_key(&session_pub)?;
+            let max_role = match max_role {
+                MaxRoleArg::Admin => GrantRole::Admin,
+                MaxRoleArg::User => GrantRole::User,
+            };
+            let delegation = Delegation::new(session_key, max_role, SystemTime::now(), ttl)?;
+            p.print(&DelegateOut {
+                certificate: delegation.issue(&root)?,
+                session_key: session_key.to_string(),
+                max_role: max_role.as_str(),
+                expires_at: DateTime::<Utc>::from(delegation.expires_at),
+            })?;
+            p.status(p.paint_err(
+                DIM,
+                "save it next to session.key and set [server].session_cert_path",
             ));
         }
         AuthCmd::Mint {
@@ -81,8 +122,11 @@ pub fn run(ctx: &Ctx, cmd: AuthCmd) -> Result<u8> {
                 None => (TokenInfo::inspect(&token)?, false),
             };
             p.print(&TokenOut {
-                role: info.role.as_str(),
+                role: info.role.map(Role::as_str),
                 runner_name: info.runner_name,
+                session: info.session.map(|s| (s.id, s.provider, s.subject)),
+                rights: info.rights,
+                delegation: info.delegation,
                 job_scope: info.job_scope,
                 expires_at: info.expires_at.map(DateTime::<Utc>::from),
                 blocks: info.blocks,

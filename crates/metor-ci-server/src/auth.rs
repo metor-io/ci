@@ -62,14 +62,16 @@ impl FromRequestParts<AppState> for Authed {
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ServerError> {
         let b64 = bearer_token(&parts.headers)?;
-        let token = VerifiedToken::verify(&b64, &state.root).map_err(|e| match e {
+        let token = VerifiedToken::verify(&b64, &state.keys).map_err(|e| match e {
             AuthError::TokenMalformed(m) => AuthError::Unauthenticated(m),
             e => e,
         })?;
         let runner_id = match (&token.role, &token.runner_name) {
-            (Role::Runner, Some(name)) => model::runner::find(&state.db, &Ref::Name(name.clone()))
-                .await?
-                .map(|r| r.id),
+            (Some(Role::Runner), Some(name)) => {
+                model::runner::find(&state.db, &Ref::Name(name.clone()))
+                    .await?
+                    .map(|r| r.id)
+            }
             _ => None,
         };
         let job_scope = match token.job_scope_hint {
@@ -142,9 +144,10 @@ fn bearer_token(headers: &HeaderMap) -> Result<String, AuthError> {
 }
 
 impl Authed {
-    /// The token's role.
+    /// The token's role. Session tokens may carry only rights; until sessions get their own
+    /// actor (plan 10 O3), those count as users and the policy alone decides.
     pub fn role(&self) -> Role {
-        self.token.role
+        self.token.role.unwrap_or(Role::User)
     }
 
     /// Rejects an expired token (D32, D31) on every route, including ones such as `/info` that

@@ -4,10 +4,14 @@ use std::time::{Duration, SystemTime};
 
 use biscuit_auth::builder::{date, fact, int, string};
 use biscuit_auth::error::{FailedCheck, Logic, Token};
-use biscuit_auth::{AuthorizerBuilder, AuthorizerLimits, Biscuit, PublicKey};
+use biscuit_auth::{AuthorizerBuilder, AuthorizerLimits, Biscuit};
+
+use metor_ci_types::{GrantRole, ResourceKind as Kind};
 
 use crate::inspect::earliest_expiry;
-use crate::{AuthError, JOB_CONTEXT_PREFIX, Operation, ResourceKind, Role};
+use crate::{
+    AuthError, JOB_CONTEXT_PREFIX, Operation, ResourceKind, Role, SESSION_KEY_ID, TrustedKeys,
+};
 
 /// The server's authorization policy. Policies only see authority and authorizer facts, so an
 /// appended block can restrict a token but never widen it.
@@ -29,29 +33,44 @@ allow if role("runner"), job_scope($j), resource("job"), operation("update"), ob
 allow if role("runner"), job_scope($j), resource("job"), operation("update"), object_parent($j);
 // validator: only entries whose parent is the token's job (D86)
 allow if role("runner"), job_scope($j), resource("queue"), operation("update");
+// session rights (D105): a name pattern matches named targets; ".*" also covers unnamed ones
+allow if right($r, $op, $re), resource($r), operation($op), object_name($n), $n.matches($re);
+allow if right($r, $op, ".*"), resource($r), operation($op);
 deny if true;
 "#;
 
 /// Datalog limits for every authorizer run. The default 1 ms time budget is too tight for loaded
 /// CI machines; the policy is tiny, so a larger budget costs nothing in practice.
-fn limits() -> AuthorizerLimits {
+pub(crate) fn limits() -> AuthorizerLimits {
     AuthorizerLimits {
         max_time: Duration::from_millis(50),
         ..AuthorizerLimits::default()
     }
 }
 
-/// A token whose signature chain checked out against the root key.
+/// A token whose signature chain checked out against a trusted key.
 #[derive(Clone, Debug)]
 pub struct VerifiedToken {
     biscuit: Biscuit,
-    pub role: Role,
+    /// Exactly one for root-signed tokens. A session token may carry rights and no role.
+    pub role: Option<Role>,
     pub runner_name: Option<String>,
     /// The job id named by job-token block contexts. Only a hint: the server checks that the
     /// runner owns that job and, if so, passes it back as [`RequestFacts::job_scope`].
     pub job_scope_hint: Option<i64>,
     /// The earliest expiry over all time checks, or `None` if the token never expires.
     pub expires_at: Option<SystemTime>,
+    /// Set for session tokens, which the delegated session key signed.
+    pub session: Option<SessionClaims>,
+}
+
+/// The identity facts of a session token (D109, D110).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionClaims {
+    /// The `sessions` row that must still be live.
+    pub id: i64,
+    pub provider: String,
+    pub subject: String,
 }
 
 /// Facts describing one request, added to the authorizer next to [`POLICY`].
@@ -74,13 +93,15 @@ fn unauth(e: impl std::fmt::Display) -> AuthError {
 }
 
 impl VerifiedToken {
-    /// Verifies the signature chain against `root` and reads the authority facts (`role`,
-    /// `runner`) and the job-scope hint from block contexts.
+    /// Verifies the signature chain against the trusted key the token names (D104), then reads
+    /// the authority facts (`role`, `runner`, and for session tokens `session` and `identity`)
+    /// and the job-scope hint from block contexts.
     ///
     /// Any parse or signature failure is `unauthenticated`; contexts naming two different jobs
-    /// are `token_scope_invalid`.
-    pub fn verify(token_b64: &str, root: &PublicKey) -> Result<Self, AuthError> {
-        let biscuit = Biscuit::from_base64(token_b64, root).map_err(unauth)?;
+    /// are `token_scope_invalid`; a session token above its delegation's cap is
+    /// `grant_exceeds_delegation`.
+    pub fn verify(token_b64: &str, keys: &TrustedKeys) -> Result<Self, AuthError> {
+        let biscuit = Biscuit::from_base64(token_b64, |id| keys.key_for(id)).map_err(unauth)?;
         let mut authorizer = AuthorizerBuilder::new()
             .set_limits(limits())
             .build(&biscuit)
@@ -88,13 +109,34 @@ impl VerifiedToken {
         // Queries see only authority and authorizer facts, never appended blocks.
         let roles: Vec<(String,)> = authorizer.query("data($r) <- role($r)").map_err(unauth)?;
         let runners: Vec<(String,)> = authorizer.query("data($n) <- runner($n)").map_err(unauth)?;
-        let role = match roles.as_slice() {
-            [(r,)] => r.parse::<Role>().map_err(unauth)?,
-            _ => return Err(unauth("the token must carry exactly one role")),
+        let (role, session) = match (biscuit.root_key_id(), &keys.session) {
+            (Some(SESSION_KEY_ID), Some(delegation)) => {
+                let claims = session_claims(&mut authorizer)?;
+                let role = match roles.as_slice() {
+                    [] => None,
+                    [(r,)] => Some(r.parse::<Role>().map_err(unauth)?),
+                    _ => return Err(unauth("the token must carry at most one role")),
+                };
+                if role == Some(Role::Runner) || !runners.is_empty() {
+                    return Err(unauth("session tokens can't act as runners"));
+                }
+                if role == Some(Role::Admin) && delegation.max_role < GrantRole::Admin {
+                    return Err(AuthError::GrantExceedsDelegation(
+                        "role admin is above the certificate's max_role user".into(),
+                    ));
+                }
+                (role, Some(claims))
+            }
+            _ => match roles.as_slice() {
+                [(r,)] => (Some(r.parse::<Role>().map_err(unauth)?), None),
+                _ => return Err(unauth("the token must carry exactly one role")),
+            },
         };
         let runner_name = match (role, runners.as_slice()) {
-            (Role::Runner, [(n,)]) => Some(n.clone()),
-            (Role::Runner, _) => return Err(unauth("runner tokens must name exactly one runner")),
+            (Some(Role::Runner), [(n,)]) => Some(n.clone()),
+            (Some(Role::Runner), _) => {
+                return Err(unauth("runner tokens must name exactly one runner"));
+            }
             (_, []) => None,
             (_, _) => return Err(unauth("only runner tokens may name a runner")),
         };
@@ -122,6 +164,7 @@ impl VerifiedToken {
             runner_name,
             job_scope_hint,
             expires_at,
+            session,
         })
     }
 
@@ -173,6 +216,35 @@ impl VerifiedToken {
             Err(e) => Err(forbidden(e)),
         }
     }
+}
+
+/// Reads `session` and `identity` from a session token's authority block, and refuses rights on
+/// access objects, which no grant may hold (D105).
+fn session_claims(authorizer: &mut biscuit_auth::Authorizer) -> Result<SessionClaims, AuthError> {
+    let ids: Vec<(i64,)> = authorizer
+        .query("data($i) <- session($i)")
+        .map_err(unauth)?;
+    let identities: Vec<(String, String)> = authorizer
+        .query("data($p, $s) <- identity($p, $s)")
+        .map_err(unauth)?;
+    let ([(id,)], [(provider, subject)]) = (ids.as_slice(), identities.as_slice()) else {
+        return Err(unauth("session tokens carry one session and one identity"));
+    };
+    let resources: Vec<(String,)> = authorizer
+        .query("data($r) <- right($r, $o, $p)")
+        .map_err(unauth)?;
+    for (r,) in &resources {
+        if r.parse::<Kind>().is_ok_and(Kind::is_access) {
+            return Err(AuthError::GrantExceedsDelegation(format!(
+                "no session may hold rights on {r}"
+            )));
+        }
+    }
+    Ok(SessionClaims {
+        id: *id,
+        provider: provider.clone(),
+        subject: subject.clone(),
+    })
 }
 
 fn failed(checks: &[FailedCheck], prefix: &str) -> bool {
