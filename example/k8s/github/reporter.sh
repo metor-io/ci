@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Posts metor-ci job states to GitHub as commit statuses (plan 10 §5).
+# Posts metor-ci job states to GitHub as commit statuses (plan 12 §5).
 #
 # Watches every job. A job is reported if its first task has GITHUB_REPOSITORY and GITHUB_SHA
 # in its env_vars, which .ci/metor_ci.py adds to every job it creates. The status context is

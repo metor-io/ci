@@ -1,4 +1,4 @@
-# Plan 10: Dog-fooding metor-ci on GitHub
+# Plan 12: Dog-fooding metor-ci on GitHub
 
 **Status: in progress.** Decided: the server is public at `ci.metor.io` (GUI, API and
 `/hooks/`), guarded by metor-ci tokens alone; statuses come

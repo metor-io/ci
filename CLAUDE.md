@@ -29,7 +29,7 @@ for the idea and `plans/` for how it is built.
 | `metor-ci` | The single binary: `serve`, `runner start`, and the CLI. |
 | `metor-ci-web` | The web GUI: a gpui app built for the browser with gpui_web. |
 
-`plans/01`–`11` describe each piece. Each ends with implementation notes on what was built and
+`plans/01`–`12` describe each piece. Each ends with implementation notes on what was built and
 where it deviated from the plan.
 
 ## Commands
@@ -49,7 +49,7 @@ just build-web      # just web, then cargo build -p metor-ci --features web
 `nix build .#metor-ci` builds the binary with the GUI embedded (`.#metor-ci-web` is the bundle
 alone), and `.#server-image` / `.#runner-image` are OCI images (`nix/images.nix`).
 `example/k8s/` deploys Postgres, the server and runners to Kubernetes with kustomize, and its
-`github/` overlay runs this repository's CI there (plan 10). The pipeline lives in `.ci/`:
+`github/` overlay runs this repository's CI there (plan 12). The pipeline lives in `.ci/`:
 `main.toml` runs `pipeline.py`, which creates the jobs through `metor_ci.py` (standard-library
 Python). `python3 .ci/pipeline.py` outside a job prints them.
 

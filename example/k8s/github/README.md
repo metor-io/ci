@@ -1,7 +1,7 @@
 # CI for metor-io/ci on the k8s example
 
 An overlay on [`example/k8s/base`](../README.md) that runs this repository's CI on the local cluster
-(plan 10):
+(plan 12):
 
 - A **Cloudflare Tunnel** (`cloudflared`) serves the server at `https://ci.metor.io`: the GUI,
   the API it calls, and `/hooks/`. Every API call needs a metor-ci token, so the GUI asks for
@@ -13,7 +13,7 @@ An overlay on [`example/k8s/base`](../README.md) that runs this repository's CI 
   status, `metor-ci/<job name>`, whose Details link opens the job in the GUI. It holds the GitHub token; the runners never see it.
 
 Only pushes run. The GitHub hook sends push events alone, and the webhook's `when` skips
-anything else, so code from forks never runs here (plan 10 §6).
+anything else, so code from forks never runs here (plan 12 §6).
 
 Run every command from the **repository root**, after the base example's steps 1–3.
 
@@ -108,7 +108,7 @@ python3 .ci/pipeline.py      # outside a job: prints the jobs it would create
   so a job is fast on a runner that has built recently and slow on one that hasn't.
 - **Cold builds load the disk.** The first build on a fresh runner fetches the Nix closure and
   compiles everything, on the disk Postgres uses. The base example's longer runner timeout and
-  `synchronous_commit = off` keep that from failing jobs as runner lost (plan 10).
+  `synchronous_commit = off` keep that from failing jobs as runner lost (plan 12).
 - **Concurrent test runs on one runner collide.** The test task starts Postgres on port 54329
   in its checkout; two `build` jobs testing at once on the same runner pod contend for it.
 - **The API is public too.** The GUI calls the API from the same origin, so the tunnel

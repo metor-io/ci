@@ -21,6 +21,7 @@ Base design: [`../DESIGN.md`](../DESIGN.md).
 | 09 | [Queues and webhooks](09-queues-and-webhooks.md) | all crates | 01–08 |
 | 10 | [Sign-in through identity providers](10-oidc-login.md) | all crates | 01–09 |
 | 11 | [Parents wait for their children](11-child-jobs.md) | all crates | 01–10 |
+| 12 | [Dog-fooding on GitHub](12-github-dogfooding.md) | `metor-ci-cli`, `metor-ci-runner`, `example/k8s`, `.ci` | 09 |
 
 Plans 03 and 04 run in parallel. Both code against the contract and client from plan 02.
 
