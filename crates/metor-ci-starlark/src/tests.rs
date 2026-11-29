@@ -1,0 +1,197 @@
+use metor_ci_types::spec::InputKind;
+use serde_json::json;
+
+use super::*;
+
+fn obj(v: Json) -> Map<String, Json> {
+    v.as_object().cloned().unwrap()
+}
+
+const RELEASE: &str = r#"
+def build(platform):
+    return job(
+        "build-" + platform,
+        [task("compile", "make " + platform), task("test", ["make test"], depends_on = ["compile"])],
+        runner = runner.contains("tags", platform),
+    )
+
+def main(
+    env = choice(["staging", "prod"], default = "staging", description = "Where to deploy"),
+    platforms = choices(["linux", "macos", "windows"], default = ["linux"]),
+    shards = integer(2, min = 1, max = 8),
+    dry_run = boolean(),
+    ref = string(None, pattern = "[a-z0-9/._-]+"),
+    ctx = None,
+):
+    print("building", ref, "for", platforms)
+    builds = [build(p) for p in platforms]
+    shard_jobs = [job("shard-%d" % i, [task("run", "echo %d" % i)]) for i in range(shards)]
+    test = job("test", [task("spawn", "true")], depends_on = builds, children = shard_jobs)
+    deploy = job(
+        "deploy-" + env,
+        [task("deploy", "deploy %s %s" % (env, ctx.run.number))],
+        depends_on = [test],
+        queue = "deploys",
+    )
+    return builds + [test] if dry_run else builds + [test, deploy]
+"#;
+
+#[test]
+fn inputs_come_from_mains_defaults() {
+    let inputs = inputs(RELEASE).unwrap();
+    let names: Vec<&str> = inputs.iter().map(|i| i.name.as_str()).collect();
+    assert_eq!(names, ["env", "platforms", "shards", "dry_run", "ref"]);
+    assert_eq!(
+        inputs[0].kind,
+        InputKind::Choice {
+            options: vec!["staging".into(), "prod".into()]
+        }
+    );
+    assert_eq!(inputs[0].default, Some(json!("staging")));
+    assert_eq!(inputs[0].description.as_deref(), Some("Where to deploy"));
+    assert_eq!(inputs[2].kind, InputKind::Integer { min: Some(1), max: Some(8) });
+    assert!(inputs[4].required() && !inputs[3].required());
+}
+
+#[test]
+fn specs_need_main_and_input_defaults() {
+    let invalid = |src: &str| match inputs(src) {
+        Err(Error::Invalid(m)) => m,
+        other => panic!("{other:?}"),
+    };
+    assert!(invalid("x = 1").contains("no main"));
+    assert!(invalid("def main(ref = 'main'):\n    return []").contains("`ref`"));
+    assert!(invalid("def main(*args):\n    return []").contains("*args"));
+    // A default that breaks its own rules is caught when the spec is saved.
+    match inputs("def main(n = integer(20, max = 10)):\n    return []") {
+        Err(Error::Failed(m)) => assert!(m.contains("at most 10"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(inputs("def main(:"), Err(Error::Syntax(_))));
+    assert!(
+        matches!(inputs("load('x.star', 'y')\ndef main():\n    return []"), Err(Error::Syntax(_))),
+        "no load() (D134)"
+    );
+}
+
+#[test]
+fn runs_build_a_tree_of_jobs() {
+    let args = obj(json!({"ref": "main", "platforms": "macos,linux", "shards": "3"}));
+    let ctx = json!({"run": {"number": 42}, "spec": {"name": "release", "revision": 1}});
+    let run = run(RELEASE, &args, &ctx).unwrap();
+    assert_eq!(
+        Json::Object(run.args.clone()),
+        json!({"env": "staging", "platforms": ["linux", "macos"], "shards": 3,
+               "dry_run": false, "ref": "main"})
+    );
+    assert_eq!(run.printed, ["building main for [\"linux\", \"macos\"]"]);
+    let o = &run.output;
+    let names: Vec<&str> = o.jobs.iter().map(|j| j.job.name.as_deref().unwrap()).collect();
+    assert_eq!(names, ["build-linux", "build-macos", "test", "deploy-staging"]);
+    // Keys follow tree order: the test job's three shards come right after it.
+    let keys: Vec<u32> = o.walk().iter().map(|j| j.key).collect();
+    assert_eq!(keys, (0..7).collect::<Vec<_>>());
+    let test = &o.jobs[2];
+    assert_eq!(test.after, [0, 1]);
+    assert_eq!(test.children.len(), 3);
+    assert_eq!(o.jobs[3].after, [2]);
+    assert_eq!(o.jobs[3].job.tasks[0].cmds, ["deploy staging 42"]);
+    assert_eq!(
+        serde_json::to_value(&o.jobs[0].job.runner_selector).unwrap(),
+        json!({"kind": "contains", "key": "tags", "value": "linux"})
+    );
+    assert_eq!(o.jobs[0].job.tasks[1].depends_on[0].as_str(), "compile");
+    // Running again gives the same output (D139).
+    assert_eq!(super::run(RELEASE, &args, &ctx).unwrap().output, *o);
+}
+
+#[test]
+fn bad_args_and_outputs_are_reported() {
+    match run(RELEASE, &obj(json!({"shards": 99, "bogus": 1})), &Json::Null) {
+        Err(Error::Args(p)) => {
+            let names: Vec<&str> = p.iter().map(|p| p.input.as_str()).collect();
+            assert_eq!(names, ["shards", "ref", "bogus"]);
+        }
+        other => panic!("{other:?}"),
+    }
+    let output = |src: &str| match run(src, &Map::new(), &Json::Null) {
+        Err(Error::Output(m)) => m,
+        other => panic!("{other:?}"),
+    };
+    assert!(output("def main():\n    return 3").contains("must return a job()"));
+    assert!(output(
+        "def main():\n    a = job('a', [task('t', 'true')])\n    return [a, a]"
+    )
+    .contains("twice"));
+    assert!(output(
+        "def main():\n    a = job('a', [task('t', 'true')])\n    \
+         return [job('b', [task('t', 'true')], depends_on = [a])]"
+    )
+    .contains("doesn't return"));
+    match run("def main():\n    fail('nope')", &Map::new(), &Json::Null) {
+        Err(Error::Failed(m)) => assert!(m.contains("nope"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+    match run(
+        "def main():\n    return job('x', [task('a b', 'true')])",
+        &Map::new(),
+        &Json::Null,
+    ) {
+        Err(Error::Failed(m)) => assert!(m.contains("task id"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn jobs_may_depend_on_jobs_elsewhere_in_the_tree() {
+    // A child may depend on a job outside its own subtree, and on a sibling. It can't name its
+    // own ancestor: a job's value only exists after its children are built.
+    let src = "def main():\n    \
+               p = job('p', [task('t', 'true')])\n    \
+               q = job('q', [task('t', 'true')], children = [job('c', [task('t', 'true')], depends_on = [p])])\n    \
+               s = job('s', [task('t', 'true')])\n    \
+               return [p, q, job('top', [task('t', 'true')], children = [s, \
+               job('d', [task('t', 'true')], depends_on = [s])])]";
+    let out = run(src, &Map::new(), &Json::Null).unwrap().output;
+    let c = &out.jobs[1].children[0];
+    assert_eq!(c.after, [out.jobs[0].key]);
+    let top = &out.jobs[2];
+    assert_eq!(top.children[1].after, [top.children[0].key]);
+}
+
+#[test]
+fn runaway_programs_hit_the_step_limit() {
+    let src = "def main():\n    n = 0\n    for i in range(1000000000):\n        n += i\n    return []";
+    match run(src, &Map::new(), &Json::Null) {
+        Err(Error::Limit(_)) => {}
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn expressions_read_payloads_by_field_or_key() {
+    let vars = obj(json!({
+        "body": {"ref": "refs/heads/main", "after": "abc123", "commits": [{"id": "1"}],
+                 "repository": {"full_name": "metor-io/ci"}},
+        "headers": {"x-github-event": "push"},
+    }));
+    let when = "headers['x-github-event'] == 'push' and body.ref == 'refs/heads/main'";
+    assert_eq!(eval_when(when, &vars), Ok(true));
+    assert_eq!(eval_when("'deleted' in body and body.deleted", &vars), Ok(false));
+    assert_eq!(
+        eval("{'ref': body.ref.removeprefix('refs/heads/'), 'sha': body.after, \
+              'repo': body.repository['full_name'], 'n': len(body.commits)}", &vars),
+        Ok(json!({"ref": "main", "sha": "abc123", "repo": "metor-io/ci", "n": 1}))
+    );
+    assert_eq!(
+        eval("getattr(body, 'pusher', None)", &vars),
+        Ok(Json::Null),
+        "optional fields"
+    );
+    match eval_when("body.nope == 1", &vars) {
+        Err(Error::Failed(_)) => {}
+        other => panic!("{other:?}"),
+    }
+    assert!(check_expr("body.ref ==").is_err());
+    assert!(check_expr("claims.tid == '9188040d'").is_ok());
+}

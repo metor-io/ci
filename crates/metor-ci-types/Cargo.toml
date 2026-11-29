@@ -14,6 +14,7 @@ serde_json.workspace = true
 chrono.workspace = true
 thiserror.workspace = true
 miette.workspace = true
+regex.workspace = true
 minijinja = { workspace = true, optional = true }
 form_urlencoded = { workspace = true, optional = true }
 

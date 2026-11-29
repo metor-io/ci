@@ -23,6 +23,7 @@ pub mod principal;
 pub mod queue;
 pub mod runner;
 pub mod selector;
+pub mod spec;
 pub mod stamp;
 pub mod task;
 #[cfg(feature = "template")]
