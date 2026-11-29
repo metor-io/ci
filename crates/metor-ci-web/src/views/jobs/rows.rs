@@ -10,7 +10,7 @@ use gpui::{
 };
 use metor_ci_types::spec::{JobSpec, SpecRunRef};
 use metor_ci_types::{Job, JobSpecId, Object, RunnerId, TaskCounts};
-use metor_gpui::{CONTROL_RADIUS, List, ListDelegate, ListRow, state_glyph, theme};
+use metor_gpui::{CONTROL_RADIUS, List, ListDelegate, ListRow, state_badge, theme};
 
 use crate::app::navigate;
 use crate::route::{JobRoute, Route};
@@ -135,11 +135,7 @@ pub fn task_strip(job: &Object<Job>, now: DateTime<Utc>, cx: &App) -> Div {
                     .bg(theme.bg_primary)
                     .cursor_pointer()
                     .hover(|s| s.bg(theme.selection_bg))
-                    .child(
-                        div()
-                            .text_color(theme.state_color(tone))
-                            .child(state_glyph(tone)),
-                    )
+                    .child(state_badge(tone, 16.0, &theme))
                     .child(
                         div()
                             .text_color(theme.text_primary)

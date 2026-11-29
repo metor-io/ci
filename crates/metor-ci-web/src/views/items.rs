@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use gpui::{AnyElement, App, Context, IntoElement, SharedString, Window, div, prelude::*, px};
-use metor_gpui::{CONTROL_RADIUS, List, ListDelegate, ListRow, StateTone, state_glyph, theme};
+use metor_gpui::{CONTROL_RADIUS, List, ListDelegate, ListRow, StateTone, state_badge, theme};
 
 use crate::app::navigate;
 use crate::route::Route;
@@ -148,12 +148,7 @@ impl ListDelegate for Items {
                 .when(route.is_some(), |d| {
                     d.cursor_pointer().hover(|s| s.bg(theme.selection_bg))
                 })
-                .children(line.tone.map(|t| {
-                    div()
-                        .w(px(14.0))
-                        .text_color(theme.state_color(t))
-                        .child(state_glyph(t))
-                }))
+                .children(line.tone.map(|t| state_badge(t, 16.0, &theme)))
                 .child(
                     div()
                         .min_w_0()
