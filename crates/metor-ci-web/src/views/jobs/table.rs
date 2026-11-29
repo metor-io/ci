@@ -8,7 +8,7 @@ use gpui::{
     AnyElement, App, Context, Div, IntoElement, MouseButton, MouseDownEvent, Pixels, SharedString,
     Stateful, WeakEntity, Window, div, prelude::*, px, relative,
 };
-use metor_ci_types::{Job, JobId, JobStateKind, Object, RunnerId, TaskCounts};
+use metor_ci_types::{Job, JobId, JobStateKind, Object, RunnerId, Task, TaskCounts};
 use metor_gpui::motion::SECTION_SLIDE;
 use metor_gpui::row::PILL_RADIUS;
 use metor_gpui::{
@@ -21,6 +21,7 @@ use crate::session::session;
 use crate::store::Status;
 use crate::views::common::{TimeStyle, format_duration, job_duration, link, muted, pill};
 use crate::views::jobs::JobsPage;
+use crate::views::job::graph::{task_duration, task_order};
 use crate::views::jobs::filters::Suggestion;
 
 /// The jobs the table lists: active and finished root jobs together, newest first.
@@ -55,6 +56,12 @@ enum Row {
         depth: usize,
         /// `None` when the row has no arrow.
         expanded: Option<bool>,
+    },
+    /// A task of an expanded job, listed before its child jobs (D125).
+    Task {
+        job: JobId,
+        task: Box<Task>,
+        depth: usize,
     },
     Note {
         text: SharedString,
@@ -158,6 +165,18 @@ impl JobRows {
     }
 
     /// The jobs as `(id, depth)`, children after their parent.
+    /// The rendered job and task rows, as `#id` or a task key, with their depth.
+    pub fn rows(&self) -> Vec<(String, usize)> {
+        self.rows
+            .iter()
+            .filter_map(|row| match row {
+                Row::Job { job, depth, .. } => Some((format!("#{}", job.id), *depth)),
+                Row::Task { task, depth, .. } => Some((task.id.as_str().to_string(), *depth)),
+                Row::Note { .. } | Row::More { .. } => None,
+            })
+            .collect()
+    }
+
     pub fn tree(&self) -> Vec<(JobId, usize)> {
         fn walk(nodes: &[JobNode], depth: usize, out: &mut Vec<(JobId, usize)>) {
             for node in nodes {
@@ -282,13 +301,17 @@ fn push_nodes(
             depth,
             expanded,
         });
+        if matches!(node.children, Children::Loading | Children::Expanded(_)) {
+            let spec = &node.job.spec;
+            rows.extend(task_order(spec).into_iter().map(|i| Row::Task {
+                job: node.job.id,
+                task: Box::new(spec.tasks[i].clone()),
+                depth: depth + 1,
+            }));
+        }
         match &node.children {
             Children::Loading => rows.push(Row::Note {
                 text: "Loading children…".into(),
-                depth: depth + 1,
-            }),
-            Children::Expanded(children) if children.is_empty() => rows.push(Row::Note {
-                text: "No child jobs".into(),
                 depth: depth + 1,
             }),
             Children::Expanded(children) => push_nodes(rows, children, depth + 1, sort, runners),
@@ -440,6 +463,9 @@ impl TableDelegate for JobRows {
                     })
                     .into_any_element()
             }
+            Row::Task { job, task, depth } => {
+                self.render_task_cell(*job, task, *depth, row_ix, col_ix, cx)
+            }
             Row::Job {
                 job,
                 depth,
@@ -467,6 +493,52 @@ impl TableDelegate for JobRows {
 }
 
 impl JobRows {
+    /// A task row: its state, key, start and duration. Every cell opens its log.
+    fn render_task_cell(
+        &self,
+        job: JobId,
+        task: &Task,
+        depth: usize,
+        row_ix: usize,
+        col_ix: usize,
+        cx: &mut Context<Table<Self>>,
+    ) -> AnyElement {
+        let route = JobRoute::new(job).with_task(Some(task.id.clone()));
+        let clickable = |content: Div| -> AnyElement {
+            let route = route.clone();
+            content
+                .id(("task-cell", row_ix * 16 + col_ix))
+                .cursor_pointer()
+                .on_click(move |_, _, cx| navigate(Route::Job(route.clone()), cx))
+                .into_any_element()
+        };
+        let time = self.time.unwrap_or(TimeStyle {
+            relative: true,
+            offset: None,
+        });
+        match col_ix {
+            STATE => clickable(cell().child(pill(task.state.kind(), cx))),
+            NAME => clickable(
+                cell()
+                    .pl(px(10.0 + 16.0 * depth as f32))
+                    .text_color(theme(cx).text_secondary)
+                    .child(div().truncate().child(task.id.as_str().to_string())),
+            ),
+            STARTED => {
+                let text = task
+                    .state
+                    .started_at()
+                    .map_or("—".to_string(), |at| time.format(at, self.now));
+                clickable(cell().text_color(muted(cx)).child(text))
+            }
+            DURATION => {
+                let text = task_duration(task, self.now).map_or("—".to_string(), format_duration);
+                clickable(cell().child(text))
+            }
+            _ => cell().into_any_element(),
+        }
+    }
+
     fn render_job_cell(
         &self,
         job: &Object<Job>,

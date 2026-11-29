@@ -382,6 +382,24 @@ async fn filters_come_from_the_url_and_children_expand(pool: PgPool) {
         h.wait("the child under its parent", |cx| {
             tree(&root, cx) == [(parent, 0), (child, 1)]
         });
+        // The expanded parent lists its task before its child (D125).
+        let rows = |root: &WindowHandle<Root>, cx: &mut TestAppContext| {
+            root.update(cx, |root, _, cx| {
+                let table = root.jobs_page()?.read(cx).table().clone();
+                Some(table.read(cx).delegate().rows())
+            })
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+        };
+        h.wait("the parent's task row", |cx| {
+            rows(&root, cx)
+                == [
+                    (format!("#{parent}"), 0),
+                    ("main".to_string(), 1),
+                    (format!("#{child}"), 1),
+                ]
+        });
 
         // Back to the unfiltered list.
         go(&mut h.cx, "/jobs");

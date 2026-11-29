@@ -147,3 +147,76 @@ Before merging, the user pushes the metor-gpui commits, and the root `Cargo.toml
 git dependency at the new rev.
 
 ## Implementation notes
+
+### G1–G4, as built
+
+- **metor-gpui** (`metor-gpui` branch, local commit `a73cb2469`, not pushed):
+  - **API:** `GraphGroup` and `GraphModel.groups`, plus the events `GroupClicked` and
+    `GroupToggled`.
+  - **Layout:** each expanded group's sub-graph is laid out with `Layout::compute`. The box is
+    the sub-graph plus a 32 px header and 10 px padding, at least 220 px wide; a collapsed box
+    is the header alone. Boxes are then nodes of the outer layout. `GraphView::layout()` still
+    returns the top level, and `group_layout(id)` returns a group's sub-graph.
+  - **Hit testing:**
+    - A member node wins over its box.
+    - The left 28 px of the header is the toggle; the rest of the header is a group click.
+    - Empty room inside a box is background, so a drag there pans.
+  - **Painting:**
+    - Box fills are painted in the edge canvas, under the edges, so edges inside a box show.
+      The fill is the state colour at 6 %.
+    - The border uses the state colour, unless the box is highlighted or selected.
+  - **Keyboard:** arrow keys move within the layout that holds the selection; `enter` on a
+    box emits `GroupClicked`.
+  - **Gallery and tests:** the web gallery shows a job box with tasks and two collapsed jobs.
+    Three tests: box geometry, innermost hits, and collapse relayout.
+  - **Building:** run metor-gpui's own tests from the worktree with the normal toolchain. Inside
+    metor-ci's `nix develop`, `DEVELOPER_DIR` points at the Nix Apple SDK, which has no Metal
+    toolchain.
+- **Family query:** `sql::JOB_FAMILY` is one statement.
+  - `anc` walks parents up; the root is the ancestor whose parent is absent or deleted.
+  - `down` and `up` are recursive CTEs through `CROSS JOIN LATERAL`, so each step can follow
+    both `parent` and `depends_on`.
+  - The `LIMIT`s stop both recursions after 1001 rows; past 1000, `truncated` is set.
+  - Rows are `(id, down, root)`. Jobs load through the new `ids` filter, which drops deleted
+    ids the up walk named.
+  - From a member of a separate tree (a root job that depends on a member), the family is that
+    tree plus the members it depends on. The root is always per job, so two jobs in the same
+    graph can have different families.
+- **`ids` and `linked_to`:**
+  - List SQL: `ids` uses `id IN`. `linked_to` writes the integer ids into `IN (…)` for the
+    parent and for `jsonb_array_elements_text(depends_on)`; that part isn't index-backed, but
+    the lists are capped at 1000.
+  - Watches match `ids` against the event payload's `id`.
+  - Lists and watches over 1000 ids are refused with 400 `bad_request`. No new code.
+  - Fixture `list/job_family.json`.
+- **Family view** (`views/job/family.rs`, `store/family.rs`; the old Related view and
+  neighbourhood store are deleted):
+  - Graph ids: a task is `job << 10 | index`, and a box is `job << 10 | 1023` (D59 caps tasks
+    at 500).
+  - Live updates come from two shared stores, `Scope::All(ids)` and `Scope::All(linked_to)`.
+    A new job linked to a Down member joins Down, and both stores reopen with the new lists.
+  - The toolbar has a job count (with the truncation note), Fit and Refresh.
+- **Job page:**
+  - The Graph tab is the family. The side panel remembers `(JobId, TaskKey)`, so it shows any
+    member's task, and a member's liveness is read from the family.
+  - Auto-opening the failed task still happens only on the Tasks tab.
+  - The job-level Gantt from Related was dropped (D123).
+- **Routes:**
+  - `/jobs/{id}` is Graph and `/jobs/{id}/tasks` is the task list. `/jobs/{id}/graph` and
+    `/related` parse to Graph.
+  - Fixed: `/jobs/{id}/tasks/{key}` used to leave the tab at the default. It now sets Tasks.
+- **Jobs list:**
+  - An expanded row shows `Row::Task` rows, in dependency order, then its child jobs. The "No
+    child jobs" note is gone.
+  - Task rows show state, key, start and duration; any cell opens the task's log.
+  - Depth limits are unchanged, so rows at the deepest level still have no arrow.
+- **Tests:**
+  - server: `tests/family.rs` (the walk; the endpoint and both filters) and the hub matching
+    cases.
+  - web: `the_graph_tab_shows_the_whole_family_live`, task rows in
+    `filters_come_from_the_url_and_children_expand`, the store merge test, and id encoding.
+  - Full suite: 566 tests, 562 pass. The 4 failures are the known environment ones.
+- **Not done:**
+  - Checking it in a browser.
+  - Pushing metor-gpui and bumping the rev; the root `Cargo.toml` still has the path
+    dependency.
