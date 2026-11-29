@@ -64,6 +64,37 @@ pub const NONTERMINAL_DESCENDANTS: &str = "WITH RECURSIVE d(id) AS (\
      WHERE o.payload->'state'->>'state' NOT IN ('succeeded', 'failed', 'cancelled', 'skipped') \
      ORDER BY o.id LIMIT $2";
 
+/// The family of job `$1` (D120, plan 12 §1), at most `$2` rows of `(id, down, root)`.
+///
+/// `anc` walks `parent` up to the root: the ancestor whose parent is gone or absent. `down`
+/// walks children and dependents from the root, and `up` walks parents and dependencies from
+/// every Down member without walking down again. `LIMIT` stops each recursion early.
+pub const JOB_FAMILY: &str = "WITH RECURSIVE \
+     anc(id, parent) AS (\
+       SELECT id, (payload->>'parent')::bigint FROM objects WHERE type = 'job' AND id = $1 \
+       UNION SELECT o.id, (o.payload->>'parent')::bigint FROM objects o \
+       JOIN anc a ON o.id = a.parent WHERE o.type = 'job'), \
+     root AS (SELECT a.id FROM anc a \
+       WHERE NOT EXISTS (SELECT 1 FROM anc b WHERE b.id = a.parent) LIMIT 1), \
+     down(id) AS (\
+       SELECT id FROM root \
+       UNION SELECT n.id FROM down d CROSS JOIN LATERAL (\
+         SELECT o.id FROM objects o WHERE o.type = 'job' \
+           AND (o.payload->>'parent')::bigint = d.id \
+         UNION ALL SELECT o.id FROM objects o WHERE o.type = 'job' \
+           AND o.payload->'depends_on' @> jsonb_build_array(d.id)) n), \
+     down_capped AS (SELECT id FROM down LIMIT $2), \
+     up(id) AS (\
+       SELECT id FROM down_capped \
+       UNION SELECT n.id FROM up u CROSS JOIN LATERAL (\
+         SELECT (o.payload->>'parent')::bigint AS id FROM objects o \
+           WHERE o.id = u.id AND o.payload->>'parent' IS NOT NULL \
+         UNION ALL SELECT d::bigint FROM objects o, \
+           jsonb_array_elements_text(o.payload->'depends_on') d WHERE o.id = u.id) n) \
+     SELECT f.id, EXISTS (SELECT 1 FROM down_capped c WHERE c.id = f.id), \
+       f.id = (SELECT id FROM root) \
+     FROM (SELECT id FROM up LIMIT $2) f";
+
 /// List filter: jobs depending directly on `$1`, in any state (D79). Uses the full
 /// `objects_job_depends_on_all` index, not the D54 one, which covers only non-terminal jobs.
 pub const FILTER_DEPENDS_ON: &str = "payload->'depends_on' @> jsonb_build_array($1::bigint)";

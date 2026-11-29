@@ -95,6 +95,7 @@ async fn list(ctx: &Ctx, a: JobListArgs) -> Result<u8> {
             }),
             None => None,
         },
+        ..JobFilter::default()
     };
     let sp = ctx.p.spinner("listing jobs");
     let jobs = list_page(&client.jobs(), filter, &a.paging).await?;

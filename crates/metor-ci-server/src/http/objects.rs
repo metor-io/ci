@@ -10,7 +10,8 @@ use metor_ci_types::api::headers::{X_METOR_SEQ, etag, parse_if_match};
 use metor_ci_types::api::routes::{PREFIX, item_path};
 use metor_ci_types::api::{
     ApiError, CreateJob, CreateQueue, CreateRunner, CreateWebhook, Delivery, DeliveryList,
-    JobFilter, ListResponse, PageParams, Put, QueueFilter, Ref, Resource, RunnerFilter, SetSecret,
+    JobFamily, JobFilter, ListResponse, PageParams, Put, QueueFilter, Ref, Resource, RunnerFilter,
+    SetSecret,
     WebhookFilter,
 };
 use metor_ci_types::codes::Code;
@@ -121,6 +122,7 @@ pub async fn list_jobs(
     ApiQuery(filter): ApiQuery<JobFilter>,
 ) -> Result<Response> {
     authed.authorize(Operation::Read, ResourceKind::Job, Target::default())?;
+    filter.check()?;
     let as_of = s.hub.head();
     let list = model::list::jobs(&s.db, &filter, &page, as_of).await?;
     Ok(list_response(&s, list))
@@ -164,6 +166,18 @@ pub async fn get_job(
     authed.authorize(Operation::Read, ResourceKind::Job, Target::object(id.0))?;
     let job = s.db.get::<Job>(id).await?;
     Ok(object_response(&s, StatusCode::OK, job))
+}
+
+/// `GET /jobs/{id}/family` (D122).
+pub async fn job_family(
+    State(s): State<AppState>,
+    authed: Authed,
+    Path(id): Path<String>,
+) -> Result<Json<JobFamily>> {
+    let id = job_id(&id)?;
+    authed.authorize(Operation::Read, ResourceKind::Job, Target::object(id.0))?;
+    let as_of = s.hub.head();
+    Ok(Json(model::family::family(&s.db, id, as_of).await?))
 }
 
 pub async fn put_job(

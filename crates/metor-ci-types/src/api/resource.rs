@@ -43,6 +43,10 @@ impl Resource for Job {
     const PATH: &'static str = "jobs";
     type Create = CreateJob;
     type Filter = JobFilter;
+
+    fn check_watch_filter(f: &JobFilter) -> Result<(), ApiError> {
+        f.check()
+    }
 }
 
 impl Resource for Runner {

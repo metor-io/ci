@@ -142,6 +142,7 @@ fn check_typed(rel: &str, v: &Value) {
         ("write", s) if s.starts_with("put_job_") => roundtrip::<Put<Job>>(rel, v),
         ("errors", _) => roundtrip::<ApiError>(rel, v),
         ("list", "jobs_page") => roundtrip::<ListResponse<Object<Job>>>(rel, v),
+        ("list", "job_family") => roundtrip::<JobFamily>(rel, v),
         ("watch", s) if s.ends_with("_runner") => roundtrip::<WatchFrame<Runner>>(rel, v),
         ("watch", _) => roundtrip::<WatchFrame<Job>>(rel, v),
         ("info", "server_info") => roundtrip::<ServerInfo>(rel, v),

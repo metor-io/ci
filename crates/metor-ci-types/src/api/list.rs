@@ -3,8 +3,11 @@
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use super::ApiError;
+use crate::codes::Code;
 use crate::ids::{JobId, QueueId, RunnerId, WebhookId};
-use crate::job::JobStateKind;
+use crate::job::{Job, JobStateKind};
+use crate::object::Object;
 
 pub const DEFAULT_LIMIT: u32 = 100;
 pub const MAX_LIMIT: u32 = 1000;
@@ -91,6 +94,60 @@ pub struct JobFilter {
     /// Jobs created by this webhook's deliveries (D97).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub webhook: Option<WebhookId>,
+    /// `?ids=4,7,9`: these jobs, at most [`MAX_FILTER_IDS`] (D122).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "comma_list::option"
+    )]
+    pub ids: Option<Vec<JobId>>,
+    /// `?linked_to=4,7`: jobs whose `parent`, or one of whose `depends_on`, is in the list, at
+    /// most [`MAX_FILTER_IDS`]. A watch on it hears of new children and dependents (D122).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "comma_list::option"
+    )]
+    pub linked_to: Option<Vec<JobId>>,
+}
+
+/// The most ids one `ids` or `linked_to` filter takes.
+pub const MAX_FILTER_IDS: usize = 1000;
+
+impl JobFilter {
+    /// Rejects id lists longer than [`MAX_FILTER_IDS`], on lists and watches alike.
+    pub fn check(&self) -> Result<(), ApiError> {
+        for (field, ids) in [("ids", &self.ids), ("linked_to", &self.linked_to)] {
+            if ids.as_ref().is_some_and(|ids| ids.len() > MAX_FILTER_IDS) {
+                return Err(ApiError::new(
+                    Code::BadRequest,
+                    format!("{field} takes at most {MAX_FILTER_IDS} ids"),
+                )
+                .with_details(serde_json::json!({ "field": field })));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The most jobs one family holds (D122).
+pub const MAX_FAMILY: usize = 1000;
+
+/// `GET /jobs/{id}/family`: a job's whole family (D120, plan 12 §1). Its root's descendants and
+/// dependents, all the way down, then everything they depend on or descend from, all the way
+/// up.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct JobFamily {
+    /// The topmost ancestor of the job asked about, by `parent`.
+    pub root: JobId,
+    /// The members reached walking down from `root`. The rest of `jobs` is upstream of them.
+    pub down: Vec<JobId>,
+    /// Every member, by id ascending.
+    pub jobs: Vec<Object<Job>>,
+    /// Whether the family has more than [`MAX_FAMILY`] jobs, and `jobs` stops there.
+    pub truncated: bool,
+    /// The event high-water mark at read time, the `since` for a gap-free watch.
+    pub as_of: i64,
 }
 
 /// `GET /queues` filters.

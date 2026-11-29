@@ -34,6 +34,7 @@ pub fn router(state: AppState) -> Router {
         .route("/jobs", get(objects::list_jobs).post(objects::create_job))
         .route("/jobs/watch", get(watch::watch_jobs))
         .route("/jobs/{id}/watch", get(watch::watch_job))
+        .route("/jobs/{id}/family", get(objects::job_family))
         .route("/runners/watch", get(watch::watch_runners))
         .route("/runners/{id}/watch", get(watch::watch_runner))
         .route(

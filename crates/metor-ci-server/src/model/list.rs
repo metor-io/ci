@@ -125,7 +125,34 @@ pub fn job_query(f: &JobFilter) -> Select<objects::Entity> {
     if let Some(hook) = f.webhook {
         q = q.filter(Expr::cust_with_values(sql::FILTER_WEBHOOK, [hook.0]));
     }
+    if let Some(ids) = &f.ids {
+        q = q.filter(objects::Column::Id.is_in(ids.iter().map(|i| i.0)));
+    }
+    if let Some(ids) = &f.linked_to {
+        q = q.filter(linked_to(ids));
+    }
     q
+}
+
+/// Jobs whose parent, or one of whose dependencies, is in `ids` (D122). The ids are integers,
+/// so writing them into the SQL is safe.
+fn linked_to(ids: &[metor_ci_types::JobId]) -> Condition {
+    if ids.is_empty() {
+        return Condition::all().add(Expr::cust("false"));
+    }
+    let list = ids
+        .iter()
+        .map(|i| i.0.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    Condition::any()
+        .add(Expr::cust(format!(
+            "(payload->>'parent')::bigint IN ({list})"
+        )))
+        .add(Expr::cust(format!(
+            "EXISTS (SELECT 1 FROM jsonb_array_elements_text(payload->'depends_on') d \
+             WHERE d::bigint IN ({list}))"
+        )))
 }
 
 /// The webhooks matching `f`.

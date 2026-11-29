@@ -32,6 +32,7 @@ pub fn task_duration(task: &Task, now: DateTime<Utc>) -> Option<chrono::TimeDelt
 pub fn graph_model(job: &Job, now: DateTime<Utc>) -> GraphModel {
     let index = |key: &metor_ci_types::TaskKey| job.tasks.iter().position(|t| t.id == *key);
     GraphModel {
+        groups: Vec::new(),
         nodes: job
             .tasks
             .iter()

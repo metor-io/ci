@@ -87,6 +87,7 @@ fixtures! { ALL;
         DELIVERY = "delivery",
         SESSIONS_PAGE = "sessions_page",
         LOGIN_ATTEMPTS_PAGE = "login_attempts_page",
+        JOB_FAMILY = "job_family",
     }
     watch {
         CAUGHT_UP = "caught_up",

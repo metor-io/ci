@@ -6,6 +6,7 @@
 
 pub mod children;
 pub mod deps;
+pub mod family;
 pub mod identity;
 pub mod job;
 pub mod list;

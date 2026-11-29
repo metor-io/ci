@@ -28,6 +28,7 @@ use crate::views::job::graph::micros;
 /// The neighbourhood as a graph: solid dependency edges, dashed parent edges.
 pub fn graph_model(n: &Neighbourhood) -> GraphModel {
     GraphModel {
+        groups: Vec::new(),
         nodes: n
             .jobs
             .values()

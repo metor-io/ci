@@ -119,6 +119,8 @@ impl WatchFilter {
                     || f.name.is_some()
                     || f.queue.is_some()
                     || f.webhook.is_some()
+                    || f.ids.is_some()
+                    || f.linked_to.is_some()
             }
             ObjectType::Runner => self.runners.name.is_some(),
             ObjectType::Queue => self.queues.name.is_some(),
@@ -186,6 +188,15 @@ impl WatchFilter {
                             .and_then(|t| t.get("webhook_id"))
                             .and_then(Value::as_i64)
                             == Some(w.0)
+                    })
+                    && f.ids.as_ref().is_none_or(|ids| {
+                        let id = object.get("id").and_then(Value::as_i64);
+                        ids.iter().any(|i| Some(i.0) == id)
+                    })
+                    && f.linked_to.as_ref().is_none_or(|ids| {
+                        let named = |v: Option<i64>| ids.iter().any(|i| Some(i.0) == v);
+                        named(parent)
+                            || deps.is_some_and(|ds| ds.iter().any(|d| named(d.as_i64())))
                     })
             }
             ObjectType::Runner => self
@@ -317,8 +328,10 @@ mod tests {
 
     #[test]
     fn fixed_criteria() {
-        let child = json!({"name": "a", "parent": 3, "depends_on": [4, 5], "state": running(1)});
-        let root = json!({"name": "b", "parent": null, "depends_on": [], "state": running(1)});
+        let child = json!({"id": 10, "name": "a", "parent": 3, "depends_on": [4, 5],
+                           "state": running(1)});
+        let root = json!({"id": 11, "name": "b", "parent": null, "depends_on": [],
+                          "state": running(1)});
         let f = |f: JobFilter| jobs(f);
         let cases = [
             (
@@ -349,6 +362,31 @@ mod tests {
                 f(JobFilter {
                     parent: Some(JobId(3)),
                     name: Some("a".into()),
+                    ..Default::default()
+                }),
+                true,
+                false,
+            ),
+            // D122: by id, and by a parent or dependency in the list.
+            (
+                f(JobFilter {
+                    ids: Some(vec![JobId(11), JobId(12)]),
+                    ..Default::default()
+                }),
+                false,
+                true,
+            ),
+            (
+                f(JobFilter {
+                    linked_to: Some(vec![JobId(5)]),
+                    ..Default::default()
+                }),
+                true,
+                false,
+            ),
+            (
+                f(JobFilter {
+                    linked_to: Some(vec![JobId(3), JobId(99)]),
                     ..Default::default()
                 }),
                 true,

@@ -7,7 +7,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use futures_util::{Stream, StreamExt, TryStreamExt, pin_mut};
 use metor_ci_types::api::{
-    CreateJob, CreateRunner, Delivery, DeliveryList, Enqueued, HookResponse, JobFilter,
+    CreateJob, CreateRunner, Delivery, DeliveryList, Enqueued, HookResponse, JobFamily, JobFilter,
     ListResponse, LoginAttemptList, Order, PageParams, Put, Ref, Resource, SetSecret, headers,
     list, routes,
 };
@@ -234,6 +234,15 @@ pub enum EntryOutcome {
 }
 
 impl Api<Job> {
+    /// `GET /jobs/{id}/family`: the job's whole family (D122), with the `as_of` to watch it
+    /// from.
+    pub async fn family(&self, id: JobId) -> Result<JobFamily> {
+        let path = format!("{}/family", routes::item_path(&Ref::<Job>::Id(id)));
+        self.client
+            .send(self.client.request(Method::GET, &path))
+            .await
+    }
+
     /// `POST /jobs`, accepting both answers: the created job, or the queue entry it became.
     ///
     /// [`Api::create`] decodes only a created object, so it fails on a 202; use this for any job
