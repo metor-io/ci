@@ -451,10 +451,19 @@ impl Render for WebhookPage {
         let body = match self.tab {
             Tab::Deliveries => self.deliveries_tab(cx),
             Tab::Template => {
-                let job = serde_json::to_string_pretty(&h.spec.job).unwrap_or_default();
+                let args = h
+                    .spec
+                    .args
+                    .clone()
+                    .unwrap_or_else(|| "(none: the spec's defaults)".into());
                 card(cx)
-                    .child(heading("Job template", cx))
-                    .child(SelectableText::new("webhook-template", job))
+                    .child(heading("Runs spec", cx))
+                    .child(SelectableText::new(
+                        "webhook-spec",
+                        h.spec.spec.to_string(),
+                    ))
+                    .child(heading("Args", cx))
+                    .child(SelectableText::new("webhook-args", args))
             }
             Tab::Jobs => match &self.jobs {
                 Some(jobs) => {

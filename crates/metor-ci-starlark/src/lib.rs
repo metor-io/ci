@@ -369,5 +369,29 @@ pub fn eval_when(expr: &str, vars: &Map<String, Json>) -> Result<bool, Error> {
     })
 }
 
+/// Evaluates a webhook's `args` expression: it must give a dict, the spec's arguments.
+pub fn eval_args(expr: &str, vars: &Map<String, Json>) -> Result<Map<String, Json>, Error> {
+    match eval(expr, vars)? {
+        Json::Object(args) => Ok(args),
+        other => Err(Error::Output(format!(
+            "args must give a dict of the spec's inputs, not {other}"
+        ))),
+    }
+}
+
+/// Evaluates a role binding's `when` (D107) over a sign-in: `claims`, `email`, `groups`,
+/// `subject` and `name`. Errors are text, as [`GrantResolution`] records them.
+///
+/// [`GrantResolution`]: metor_ci_types::GrantResolution
+pub fn eval_identity_when(expr: &str, who: &metor_ci_types::Identity) -> Result<bool, String> {
+    let mut vars = Map::new();
+    vars.insert("claims".into(), who.claims.clone());
+    vars.insert("email".into(), who.email.clone().map_or(Json::Null, Json::String));
+    vars.insert("groups".into(), who.groups.clone().into());
+    vars.insert("subject".into(), who.subject.clone().into());
+    vars.insert("name".into(), who.name.clone().into());
+    eval_when(expr, &vars).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests;

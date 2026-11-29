@@ -39,6 +39,7 @@
 | MCI-1031 | `spec_invalid` | 422 | the program must parse, define main(), and give every parameter of main an input default such as string("main") |
 | MCI-1032 | `bad_args` | 422 | the arguments don't pass the spec's inputs; see details for each one |
 | MCI-1033 | `bad_spec_output` | 422 | main must return job() values: each once, depending only on jobs it also returns or that already exist |
+| MCI-1034 | `unknown_spec` | 422 | no spec by that name or id; create it with `metor-ci spec apply` |
 
 ## Update and transition validation (1100–1999)
 
@@ -96,7 +97,7 @@
 | MCI-3014 | `payload_too_large` | 413 | the request body is too large |
 | MCI-3015 | `precondition_required` | 428 | PUT requires the current version in the body |
 | MCI-3016 | `queue_busy` | 409 | remove the queue's entries and let its active jobs finish first |
-| MCI-3017 | `webhook_render_failed` | 422 | the delivery lacks a field the template uses; guard it with `when`, `default` or `is defined` |
+| MCI-3017 | `webhook_render_failed` | 422 | `when`, `args` or the spec's program failed for this delivery; guard optional fields with `getattr` or `in` |
 | MCI-3018 | `provider_in_use` | 409 | role bindings still reference this provider; delete them first |
 | MCI-3019 | `provider_secret_missing` | 409 | the provider has no client secret; set one with `metor-ci identity-provider secret set` |
 | MCI-3020 | `migration_failed` | – | check database connectivity and migration state |
@@ -104,6 +105,7 @@
 | MCI-3022 | `provider_unreachable` | 502 | the identity provider didn't answer as expected; check its URLs and try again |
 | MCI-3023 | `spec_failed` | 422 | the spec's program raised an error; see the message for where |
 | MCI-3024 | `spec_limit` | 422 | the spec's program ran out of steps, memory or time |
+| MCI-3025 | `spec_in_use` | 409 | webhooks still run this spec; point them elsewhere or delete them first |
 
 ## Internal and database (3090–3099)
 

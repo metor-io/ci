@@ -13,12 +13,14 @@ use metor_ci_types::api::{
     PageParams, Put, Ref,
 };
 use metor_ci_types::codes::Code;
-use metor_ci_types::template::{DeliveryInfo, HookContext, HookInfo, WebhookTemplate};
-use metor_ci_types::validate::{WebhookUpdate, validate_webhook_create, validate_webhook_update};
-use metor_ci_types::webhook::Scheme;
-use metor_ci_types::{
-    Actor, DeliveryId, JobId, Object, Principal, QueueEntryId, Trigger, Webhook, WebhookId,
+use metor_ci_starlark as starlark;
+use metor_ci_types::spec::RunTrigger;
+use metor_ci_types::template::{DeliveryInfo, HookContext, HookInfo};
+use metor_ci_types::validate::{
+    ValidationError, Violation, WebhookUpdate, validate_webhook_create, validate_webhook_update,
 };
+use metor_ci_types::webhook::Scheme;
+use metor_ci_types::{Actor, DeliveryId, JobId, Object, Principal, QueueEntryId, Webhook, WebhookId};
 use sea_orm::ConnectionTrait;
 use sea_orm::sea_query::LockType;
 use serde_json::{Value, json};
@@ -26,7 +28,7 @@ use sha2::Sha256;
 use sqlx::PgPool;
 use subtle::ConstantTimeEq;
 
-use super::job::{self, Created, Origin};
+use super::spec::RunOrigin;
 use crate::AppState;
 use crate::db::{ObjectQueries, Tx, sql, stmt, with_retry};
 use crate::error::{Result, ServerError};
@@ -36,10 +38,30 @@ const PRIVATE_HEADERS: &[&str] = &["authorization", "cookie"];
 /// The largest secret accepted.
 const MAX_SECRET: usize = 1024;
 
+/// Resolves the webhook's spec to an id and checks that `when` and `args` parse (D132).
+async fn prepare(tx: &mut Tx, hook: &mut Webhook) -> Result<()> {
+    let mut v = Vec::new();
+    for (path, expr) in [("/when", &hook.when), ("/args", &hook.args)] {
+        if let Some(Err(e)) = expr.as_deref().map(starlark::check_expr) {
+            v.push(Violation::new(path, Code::TemplateSyntax, e.to_string()));
+        }
+    }
+    match tx.conn().find_ref(&hook.spec).await? {
+        Some(spec) => hook.spec = Ref::Id(spec.id),
+        None => v.push(Violation::new(
+            "/spec",
+            Code::UnknownSpec,
+            format!("no spec {}", hook.spec),
+        )),
+    }
+    ValidationError::check(v).map_err(Into::into)
+}
+
 /// `POST /webhooks`: 409 `already_exists` if the name is taken.
 pub async fn create(mut tx: Tx, req: CreateWebhook) -> Result<Object<Webhook>> {
-    let (name, hook) = req.into_parts();
+    let (name, mut hook) = req.into_parts();
     validate_webhook_create(&name, &hook)?;
+    prepare(&mut tx, &mut hook).await?;
     if let Some(existing) = tx
         .conn()
         .find_ref(&Ref::<Webhook>::Name(name.clone()))
@@ -82,10 +104,12 @@ pub async fn update(
         .lock::<Webhook>(id, LockType::NoKeyUpdate, Some(expected))
         .await?;
     let name = put.name.unwrap_or_else(|| old.name.clone());
-    if validate_webhook_update(&old, &name, &put.spec, actor)? == WebhookUpdate::NoOp {
+    let mut spec = put.spec;
+    prepare(&mut tx, &mut spec).await?;
+    if validate_webhook_update(&old, &name, &spec, actor)? == WebhookUpdate::NoOp {
         return Ok(old);
     }
-    let new = tx.update(&old, name, &put.spec).await?;
+    let new = tx.update(&old, name, &spec).await?;
     tx.commit().await?;
     Ok(new)
 }
@@ -208,88 +232,98 @@ pub async fn deliver(s: &AppState, inc: Incoming) -> Result<HookResponse> {
         },
         delivery: DeliveryInfo { id, received_at },
     };
-    let rendered = WebhookTemplate::new(&hook.spec)
-        .map_err(|e| e.to_string())
-        .and_then(|t| t.render(&ctx).map_err(|e| e.to_string()));
-    let mut req = match rendered {
-        Ok(Some(req)) => req,
+    let vars = match serde_json::to_value(&ctx) {
+        Ok(Value::Object(vars)) => vars,
+        _ => serde_json::Map::new(),
+    };
+    let (when, args) = (hook.spec.when.clone(), hook.spec.args.clone());
+    let evaluated = tokio::task::spawn_blocking(move || {
+        if let Some(w) = when
+            && !starlark::eval_when(&w, &vars).map_err(|e| format!("when: {e}"))?
+        {
+            return Ok(None);
+        }
+        match args {
+            Some(a) => starlark::eval_args(&a, &vars)
+                .map(Some)
+                .map_err(|e| format!("args: {e}")),
+            None => Ok(Some(serde_json::Map::new())),
+        }
+    })
+    .await
+    .unwrap_or_else(|e| Err(format!("evaluation panicked: {e}")));
+    let args = match evaluated {
+        Ok(Some(args)) => args,
         Ok(None) => {
-            rec.save(
-                &s.pool,
-                Some(&inc.body),
-                DeliveryOutcome::Skipped,
-                None,
-                None,
-            )
-            .await?;
+            rec.save(&s.pool, Some(&inc.body), DeliveryOutcome::Skipped, None, None, None)
+                .await?;
             return Ok(HookResponse {
                 delivery_id: id,
+                run: None,
                 job_id: None,
                 entry_id: None,
                 skipped: true,
             });
         }
-        Err(message) => {
-            let outcome = DeliveryOutcome::RenderFailed {
-                message: message.clone(),
-            };
-            rec.save(&s.pool, Some(&inc.body), outcome, None, None)
-                .await?;
-            return Err(ServerError::api(Code::WebhookRenderFailed, message));
-        }
+        Err(message) => return Err(rec.failed(&s.pool, &inc.body, message).await),
     };
-    if req.name.is_none() {
-        req.name = Some(hook.name.clone());
-    }
-    let trigger = Trigger::Webhook {
-        webhook_id: hook.id,
-        delivery_id: id,
+    let Ref::Id(spec_id) = hook.spec.spec else {
+        let message = format!("webhook {} names spec {} by name", hook.name, hook.spec.spec);
+        return Err(rec.failed(&s.pool, &inc.body, message).await);
     };
-    let actor = Actor::Webhook(hook.id);
-    let created = with_retry(&s.db, |mut tx| {
-        let (req, rec, body) = (req.clone(), rec.clone(), inc.body.clone());
-        async move {
-            let origin = Origin {
-                trigger: Some(trigger),
-                created_by: Some(Principal::Webhook { id: hook.id }),
-                spec_run: None,
-            };
-            let created = job::create_in(&mut tx, &actor, req, origin).await?;
-            let (outcome, job_id, entry_id) = match &created {
-                Created::Job(j) => (DeliveryOutcome::Created, Some(j.id), None),
-                Created::Enqueued(e) => (DeliveryOutcome::Enqueued, None, Some(e.entry_id)),
-            };
-            tx.conn()
-                .execute_raw(rec.insert(Some(&body), &outcome, job_id, entry_id))
-                .await?;
-            tx.commit().await?;
-            Ok(created)
-        }
+    let origin = RunOrigin {
+        trigger: RunTrigger::Webhook {
+            webhook_id: hook.id,
+            delivery_id: id,
+        },
+        created_by: Some(Principal::Webhook { id: hook.id }),
+    };
+    let ran = with_retry(&s.db, |tx| {
+        let (args, origin) = (args.clone(), origin.clone());
+        async move { super::spec::run(tx, spec_id, args, origin).await }
     })
     .await;
-    match created {
-        Ok(Created::Job(j)) => Ok(HookResponse {
-            delivery_id: id,
-            job_id: Some(j.id),
-            entry_id: None,
-            skipped: false,
-        }),
-        Ok(Created::Enqueued(e)) => Ok(HookResponse {
-            delivery_id: id,
-            job_id: None,
-            entry_id: Some(e.entry_id),
-            skipped: false,
-        }),
+    match ran {
+        Ok(created) => {
+            let first = created.first_job();
+            let number = created.run.number;
+            rec.save(
+                &s.pool,
+                Some(&inc.body),
+                DeliveryOutcome::Created,
+                first,
+                None,
+                Some(number),
+            )
+            .await?;
+            Ok(HookResponse {
+                delivery_id: id,
+                run: Some(number),
+                job_id: first,
+                entry_id: None,
+                skipped: false,
+            })
+        }
         Err(ServerError::Validation(v)) => {
             let outcome = DeliveryOutcome::Invalid {
                 violations: v.violations.clone(),
             };
-            rec.save(&s.pool, Some(&inc.body), outcome, None, None)
+            rec.save(&s.pool, Some(&inc.body), outcome, None, None, None)
                 .await?;
             Err(ServerError::Validation(v))
         }
+        Err(e) if is_program_error(&e) => Err(rec.failed(&s.pool, &inc.body, e.to_string()).await),
         Err(e) => Err(rec.reject(&s.pool, Some(&inc.body), e).await),
     }
+}
+
+/// Whether running the spec failed because of its program or its spec, rather than the server:
+/// recorded as `render_failed`.
+fn is_program_error(e: &ServerError) -> bool {
+    matches!(
+        e.code(),
+        Code::SpecFailed | Code::SpecLimit | Code::BadSpecOutput | Code::NotFound
+    )
 }
 
 /// Whether `presented`, the verify header's value, proves the sender knows `secret`. Both
@@ -326,26 +360,6 @@ struct Record {
 }
 
 impl Record {
-    fn insert(
-        &self,
-        body: Option<&[u8]>,
-        outcome: &DeliveryOutcome,
-        job_id: Option<JobId>,
-        entry_id: Option<QueueEntryId>,
-    ) -> sea_orm::Statement {
-        let values = vec![
-            self.id.0.into(),
-            self.webhook_id.0.into(),
-            self.received_at.into(),
-            json!(self.headers).into(),
-            body.map(<[u8]>::to_vec).into(),
-            serde_json::to_value(outcome).unwrap_or(Value::Null).into(),
-            job_id.map(|j| j.0).into(),
-            entry_id.map(|e| e.0).into(),
-        ];
-        stmt(sql::DELIVERY_INSERT, values)
-    }
-
     /// Stores the delivery on its own, outside any job transaction.
     async fn save(
         &self,
@@ -354,6 +368,7 @@ impl Record {
         outcome: DeliveryOutcome,
         job_id: Option<JobId>,
         entry_id: Option<QueueEntryId>,
+        run: Option<u64>,
     ) -> Result<()> {
         sqlx::query(sql::DELIVERY_INSERT)
             .bind(self.id.0)
@@ -364,9 +379,22 @@ impl Record {
             .bind(serde_json::to_value(&outcome).unwrap_or(Value::Null))
             .bind(job_id.map(|j| j.0))
             .bind(entry_id.map(|e| e.0))
+            .bind(run.and_then(|n| i64::try_from(n).ok()))
             .execute(pool)
             .await?;
         Ok(())
+    }
+
+    /// Records a delivery whose `when`, `args` or spec program failed, and returns the error
+    /// the sender sees (D132).
+    async fn failed(&self, pool: &PgPool, body: &[u8], message: String) -> ServerError {
+        let outcome = DeliveryOutcome::RenderFailed {
+            message: message.clone(),
+        };
+        if let Err(e) = self.save(pool, Some(body), outcome, None, None, None).await {
+            tracing::warn!(delivery = %self.id, error = %e, "cannot record a failed delivery");
+        }
+        ServerError::api(Code::WebhookRenderFailed, message)
     }
 
     /// Records `error` as a rejected delivery and returns it. A failure to record is logged, so
@@ -375,7 +403,7 @@ impl Record {
         let outcome = DeliveryOutcome::Rejected {
             code: error.code().as_str().to_string(),
         };
-        if let Err(e) = self.save(pool, body, outcome, None, None).await {
+        if let Err(e) = self.save(pool, body, outcome, None, None, None).await {
             tracing::warn!(delivery = %self.id, error = %e, "cannot record a rejected delivery");
         }
         error
@@ -422,6 +450,7 @@ struct DeliveryRow {
     outcome: Value,
     job_id: Option<i64>,
     entry_id: Option<i64>,
+    run_number: Option<i64>,
 }
 
 impl DeliveryRow {
@@ -444,6 +473,7 @@ impl DeliveryRow {
             body,
             body_encoding,
             outcome: serde_json::from_value(self.outcome).map_err(corrupt)?,
+            run: self.run_number.and_then(|n| u64::try_from(n).ok()),
             job_id: self.job_id.map(JobId),
             entry_id: self.entry_id.map(QueueEntryId),
         })

@@ -10,6 +10,7 @@ mod m20261128_000005_access_types;
 mod m20261128_000006_sign_in;
 mod m20261129_000007_spec_type;
 mod m20261129_000008_job_specs;
+mod m20261129_000009_webhook_triggers;
 
 pub struct Migrator;
 
@@ -25,6 +26,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261128_000006_sign_in::Migration),
             Box::new(m20261129_000007_spec_type::Migration),
             Box::new(m20261129_000008_job_specs::Migration),
+            Box::new(m20261129_000009_webhook_triggers::Migration),
         ]
     }
 }

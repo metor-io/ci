@@ -156,6 +156,15 @@ pub async fn update(
 /// stay, still naming it.
 pub async fn delete(mut tx: Tx, id: JobSpecId, expected: Option<i64>) -> Result<()> {
     let old = tx.lock::<JobSpec>(id, LockType::Update, expected).await?;
+    let hooks = tx.conn().ids(sql::SPEC_WEBHOOKS, vec![id.0.into()]).await?;
+    if !hooks.is_empty() {
+        return Err(metor_ci_types::api::ApiError::new(
+            Code::SpecInUse,
+            format!("webhooks still run spec {}", old.name),
+        )
+        .with_details(json!({ "webhooks": hooks }))
+        .into());
+    }
     tx.delete(&old).await?;
     tx.commit().await
 }

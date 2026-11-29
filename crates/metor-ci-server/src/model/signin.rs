@@ -228,7 +228,12 @@ async fn signed_in(
         provider: Some(provider.id),
     };
     let bindings = list::role_bindings(&s.db, &filter, &page, s.hub.head()).await?;
-    let resolution = GrantResolution::resolve(&provider, &bindings.items, &identity);
+    let resolution = GrantResolution::resolve(
+        &provider,
+        &bindings.items,
+        &identity,
+        metor_ci_starlark::eval_identity_when,
+    );
     if resolution.grant.is_empty() {
         let e = ServerError::api(
             Code::LoginNoAccess,

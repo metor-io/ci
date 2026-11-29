@@ -31,7 +31,9 @@ pub use logs::LogPrinter;
 pub use queue::{JobEnqueued, QueueList, QueueView};
 pub use runner::{RunnerList, RunnerView};
 pub use version::VersionOut;
-pub use webhook::{DeliveryListOut, DeliveryView, HookPreview, HookSent, WebhookList, WebhookView};
+pub use webhook::{
+    DeliveryListOut, DeliveryView, HookPreview, HookRun, HookSent, WebhookList, WebhookView,
+};
 
 use crate::style;
 use crate::{ColorChoice, OutputFormat};
@@ -329,7 +331,8 @@ mod snapshots {
             "id": 15, "name": "github-push", "version": 120,
             "created_at": "2026-11-17T11:06:40Z", "updated_at": "2026-11-18T11:00:00Z",
             "derived": {"secret_set": true},
-            "job": {"name": "build {{ body.ref }}", "tasks": [{"id": "build", "cmds": ["make {{ body.after | sh }}"]}]},
+            "spec": 4,
+            "args": "{'ref': body.ref, 'sha': body.after}",
             "when": "headers['x-github-event'] == 'push'",
             "verify": {"kind": "github"},
             "body_format": "auto",
@@ -359,7 +362,7 @@ mod snapshots {
             {"id": 2, "webhook_id": 15, "received_at": "2026-11-18T11:05:00Z", "headers": {},
              "outcome": {"kind": "skipped"}, "job_id": null, "entry_id": null},
             {"id": 1, "webhook_id": 15, "received_at": "2026-11-18T11:00:00Z", "headers": {},
-             "outcome": {"kind": "created"}, "job_id": 43, "entry_id": null}
+             "outcome": {"kind": "created"}, "run": 142, "job_id": 43, "entry_id": null}
         ]))
         .unwrap();
         insta::assert_snapshot!(

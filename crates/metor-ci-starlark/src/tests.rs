@@ -195,3 +195,63 @@ fn expressions_read_payloads_by_field_or_key() {
     assert!(check_expr("body.ref ==").is_err());
     assert!(check_expr("claims.tid == '9188040d'").is_ok());
 }
+
+#[test]
+fn identity_when_and_args_helpers() {
+    let who = metor_ci_types::Identity {
+        subject: "583231".into(),
+        email: Some("ada@example.com".into()),
+        name: "ada".into(),
+        groups: vec!["metor-io".into(), "metor-io/core".into()],
+        claims: json!({"tid": "t-1", "login": "ada"}),
+    };
+    assert_eq!(eval_identity_when("claims.tid == 't-1' and 'metor-io/core' in groups", &who), Ok(true));
+    assert_eq!(eval_identity_when("name != 'ada'", &who), Ok(false));
+    assert!(eval_identity_when("claims.nope.deeper", &who).is_err());
+    let vars = obj(json!({"body": {"ref": "refs/heads/x y"}}));
+    assert_eq!(
+        eval_args("{'cmd': 'echo ' + shell_quote(body.ref)}", &vars),
+        Ok(obj(json!({"cmd": "echo 'refs/heads/x y'"})))
+    );
+    assert!(matches!(eval_args("[1]", &vars), Err(Error::Output(_))));
+    // GitHub's form-encoded `payload=` is JSON inside a field.
+    let form = obj(json!({"body": {"payload": "{\"ref\": \"main\"}"}}));
+    assert_eq!(eval("json.decode(body.payload)['ref']", &form), Ok(json!("main")));
+}
+
+/// The k8s GitHub example's spec and webhook (example/k8s/github), run against a push.
+#[test]
+fn the_github_example_runs_for_a_push_only() {
+    let program = include_str!("../../../example/k8s/github/github.star");
+    let hook: toml::Table =
+        toml::from_str(include_str!("../../../example/k8s/github/webhook.toml")).unwrap();
+    let (when, args) = (
+        hook["when"].as_str().unwrap(),
+        hook["args"].as_str().unwrap(),
+    );
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    let push = |event: &str, repo: &str, r#ref: &str| {
+        obj(json!({
+            "headers": {"x-github-event": event},
+            "body": {"ref": r#ref, "after": sha, "deleted": false,
+                     "repository": {"full_name": repo}},
+        }))
+    };
+    let vars = push("push", "metor-io/ci", "refs/heads/main");
+    assert_eq!(eval_when(when, &vars), Ok(true));
+    for skipped in [
+        push("ping", "metor-io/ci", "refs/heads/main"),
+        push("push", "someone/fork", "refs/heads/main"),
+        push("push", "metor-io/ci", "refs/tags/v1"),
+    ] {
+        assert_eq!(eval_when(when, &skipped), Ok(false));
+    }
+    let args = eval_args(args, &vars).unwrap();
+    let inputs = inputs(program).unwrap();
+    assert_eq!(inputs.len(), 3);
+    let out = run(program, &args, &Json::Null).unwrap().output;
+    let job = &out.jobs[0].job;
+    assert_eq!(job.name.as_deref(), Some("github"));
+    assert_eq!(job.tasks[0].env_vars["GITHUB_SHA"], sha);
+    assert!(job.tasks[0].cmds.iter().all(|c| !c.contains(sha)), "cmds stay literal");
+}

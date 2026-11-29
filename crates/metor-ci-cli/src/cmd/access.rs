@@ -353,7 +353,12 @@ async fn test(ctx: &Ctx, provider: &str, file: Option<&str>, attempt: Option<i64
         .list_all(filter, Order::Asc)
         .try_collect()
         .await?;
-    let resolution = GrantResolution::resolve(&p, &bindings, &identity);
+    let resolution = GrantResolution::resolve(
+        &p,
+        &bindings,
+        &identity,
+        metor_ci_starlark::eval_identity_when,
+    );
     let empty = resolution.grant.is_empty();
     ctx.p.print(&ResolutionOut(resolution))?;
     Ok(if empty { 1 } else { 0 })

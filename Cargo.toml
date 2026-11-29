@@ -47,7 +47,6 @@ url = "2.5.8"
 openidconnect = { version = "4.1", default-features = false }
 oauth2 = { version = "5", default-features = false }
 # Webhook templates (D91, D101): wasm-safe, so the server, CLI and GUI share one renderer.
-minijinja = { version = "3.1", features = ["serde", "json"] }
 # Spec programs, webhook args and `when` expressions (D127, D139). Server and CLI only.
 starlark = "0.14.3"
 anyhow = "1"

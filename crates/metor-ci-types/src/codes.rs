@@ -107,6 +107,7 @@ codes! {
     SpecInvalid = 1031, "spec_invalid", 422, "the program must parse, define main(), and give every parameter of main an input default such as string(\"main\")";
     BadArgs = 1032, "bad_args", 422, "the arguments don't pass the spec's inputs; see details for each one";
     BadSpecOutput = 1033, "bad_spec_output", 422, "main must return job() values: each once, depending only on jobs it also returns or that already exist";
+    UnknownSpec = 1034, "unknown_spec", 422, "no spec by that name or id; create it with `metor-ci spec apply`";
     // 1100–1199: update / transition validation (plan 01)
     ImmutableField = 1100, "immutable_field", 422, "only state and task states may change after creation";
     IllegalTransition = 1101, "illegal_transition", 422, "this state change is not allowed; see the transition table";
@@ -152,7 +153,7 @@ codes! {
     PayloadTooLarge = 3014, "payload_too_large", 413, "the request body is too large";
     PreconditionRequired = 3015, "precondition_required", 428, "PUT requires the current version in the body";
     QueueBusy = 3016, "queue_busy", 409, "remove the queue's entries and let its active jobs finish first";
-    WebhookRenderFailed = 3017, "webhook_render_failed", 422, "the delivery lacks a field the template uses; guard it with `when`, `default` or `is defined`";
+    WebhookRenderFailed = 3017, "webhook_render_failed", 422, "`when`, `args` or the spec's program failed for this delivery; guard optional fields with `getattr` or `in`";
     ProviderInUse = 3018, "provider_in_use", 409, "role bindings still reference this provider; delete them first";
     ProviderSecretMissing = 3019, "provider_secret_missing", 409, "the provider has no client secret; set one with `metor-ci identity-provider secret set`";
     // 3020–3089: server (plan 03)
@@ -161,6 +162,7 @@ codes! {
     ProviderUnreachable = 3022, "provider_unreachable", 502, "the identity provider didn't answer as expected; check its URLs and try again";
     SpecFailed = 3023, "spec_failed", 422, "the spec's program raised an error; see the message for where";
     SpecLimit = 3024, "spec_limit", 422, "the spec's program ran out of steps, memory or time";
+    SpecInUse = 3025, "spec_in_use", 409, "webhooks still run this spec; point them elsewhere or delete them first";
     Internal = 3090, "internal", 500, "an internal server error occurred; see the server logs";
     Unavailable = 3091, "unavailable", 503, "the server is temporarily unavailable; retry";
     // 3095–3099: database (plan 01)

@@ -1,11 +1,11 @@
-//! Webhook create and update validation (D91, D93, D99).
+//! Webhook create and update validation (D93, D99, D132). Whether `when` and `args` parse is
+//! checked by the server with the Starlark evaluator, and the spec by resolving it.
 
 use super::names::validate_addressable_name;
-use super::{ValidationError, Violation, validate_job_spec};
+use super::{ValidationError, Violation};
 use crate::actor::Actor;
 use crate::codes::Code;
 use crate::object::Object;
-use crate::template::WebhookTemplate;
 use crate::webhook::{Verify, Webhook};
 
 const MAX_HEADER: usize = 64;
@@ -18,8 +18,7 @@ pub enum WebhookUpdate {
     NoOp,
 }
 
-/// Checks a new webhook: its name, verify header, template syntax and template shape, and that
-/// no secret is claimed.
+/// Checks a new webhook: its name and verify header, and that no secret is claimed.
 pub fn validate_webhook_create(name: &str, hook: &Webhook) -> Result<(), ValidationError> {
     let mut v = Vec::new();
     v.extend(validate_addressable_name(name));
@@ -75,25 +74,6 @@ fn spec_violations(hook: &Webhook) -> Vec<Violation> {
             Code::BadHeaderName,
             format!("invalid header name {header:?}"),
         ));
-    }
-    if hook.job.parent.is_some() {
-        v.push(Violation::new(
-            "/job/parent",
-            Code::WebhookParent,
-            "webhook jobs are root jobs",
-        ));
-    }
-    if let Err(e) = WebhookTemplate::new(hook) {
-        v.extend(e.violations);
-    }
-    // The template's strings are checked as they are; rendering may change them, so the
-    // rendered job is validated again for every delivery.
-    let (name, job) = hook.job.clone().into_parts();
-    if let Err(e) = validate_job_spec(&name, &job) {
-        v.extend(e.violations.into_iter().map(|mut x| {
-            x.path = format!("/job{}", x.path);
-            x
-        }));
     }
     v
 }

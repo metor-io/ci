@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 metor-ci-types = { workspace = true, features = ["template"] }
+metor-ci-starlark.workspace = true
 metor-ci-client.workspace = true
 metor-ci-auth.workspace = true
 serde.workspace = true

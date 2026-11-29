@@ -3,20 +3,24 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::api::CreateJob;
+use crate::api::Ref;
+use crate::spec::JobSpec;
 use crate::ids::WebhookId;
 use crate::object::{DeriveCtx, ObjectType, Spec};
 
-/// A job template and how to accept deliveries for it.
+/// A trigger for a spec, and how to accept deliveries for it (D132).
 ///
-/// Senders POST to `/hooks/{name}`. The server verifies the request, evaluates `when`, renders
-/// the template's string leaves with the delivery as context, and creates the job (D96).
+/// Senders POST to `/hooks/{name}`. The server verifies the request, evaluates `when`, then
+/// `args`, and runs the spec with them (D96).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Webhook {
-    /// The job to create. Every string leaf is a minijinja template except task ids, task
-    /// `depends_on` and env var names, which stay literal (D91).
-    pub job: CreateJob,
-    /// A minijinja expression; a delivery for which it is false creates no job (D92).
+    /// The spec a delivery runs; stored by id.
+    pub spec: Ref<JobSpec>,
+    /// A Starlark expression over the delivery giving the spec's arguments as a dict, such as
+    /// `{"ref": body.ref, "sha": body.after}`. Without one, the spec runs with its defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args: Option<String>,
+    /// A Starlark expression; a delivery for which it is false runs nothing (D92).
     #[serde(default)]
     pub when: Option<String>,
     /// How the sender proves itself (D93).

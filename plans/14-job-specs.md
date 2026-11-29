@@ -218,3 +218,117 @@ its binding never match, which is safe because `when` only narrows. `/healthz` a
 | S5 | GUI: Specs section, Run form, run labels |
 
 ## Implementation notes
+
+### S1 (Starlark), as built
+
+- **Crate:** `metor-ci-starlark`, on starlark-rust 0.14.3. Only the server and the CLI depend on
+  it; the input types and `check_args` live in `metor-ci-types::spec`, so the GUI can use them.
+- **Dialect:** Standard Starlark, plus:
+  - type annotations checked at run time;
+  - keyword-only arguments;
+  - f-strings;
+  - `load()` off.
+
+  Library extensions: `struct`, `json` (`encode` and `decode`), `map`, `filter`, `partial`,
+  `typing` and `print`. `print` output is collected and returned with a run.
+- **Limits** (`Limits::SPEC` and `Limits::EXPR`):
+
+  | | Ticks | Heap | Wall clock |
+  |---|---|---|---|
+  | Spec programs | 10 M | 64 MiB | 2 s |
+  | `when` and `args` | 100 k | 8 MiB | 250 ms |
+
+  The wall-clock limit is a `set_check_cancelled` deadline. In debug builds the runaway test hits
+  the deadline before the tick limit; either way the error is `spec_limit`.
+- **Values:** `job()`, `task()`, selectors and input descriptors are immutable Rust values.
+  - A job holds its tasks and children by value. Its `depends_on` on another `job()` is a key
+    from a process-wide counter.
+  - The output renumbers the keys 0… in tree order, so the stored output doesn't depend on what
+    ran before.
+  - Returning the same job twice is `bad_spec_output`.
+  - A job can't name its own ancestor in `depends_on`: values are immutable, and a parent is
+    built after its children. The ancestor check in `renumber` stays as a guard.
+- **Reading inputs** (D141): `main`'s documentation gives each default's repr. An input
+  descriptor's repr is `input(<json>)`, which is parsed back. The only parameter allowed
+  without an input default is `ctx`.
+- **Payloads:** a JSON object comes in as a `Data` value, which supports:
+  - `x.f` and `x["f"]`, with a missing field an error;
+  - `"f" in x`, `len` and `getattr(x, "f", default)`.
+
+  Arrays become lists.
+- **Builtins added for S3:** `shell_quote(s)`, replacing the old jinja `sh` filter, plus
+  `eval_args` and `eval_identity_when`. GitHub's form-encoded `payload=` is read with
+  `json.decode(body.payload)`.
+
+### S2 (server), as built
+
+- **Spec objects:** `job_spec` is a new object type and DB enum value, added by migration
+  000007. The server owns `inputs` and `revision`. A PUT that changes the program bumps the
+  revision and saves the new program in `job_spec_revisions`. Unchanged program and description
+  is a no-op.
+- **Run numbers:** runs live in `job_spec_runs` with their arguments, output, trigger,
+  `created_by`, job ids and `rerun_of`. There is no counter table: a run takes
+  `pg_advisory_xact_lock(spec id)`, then `max(number) + 1`, within its own transaction.
+  - An advisory lock, because a row lock on the spec would break the ascending lock order
+    against the token's job.
+  - A failed run takes no number.
+  - `main` runs on the blocking pool inside that transaction, so `ctx.run.number` is the
+    run's number.
+- **Creating the jobs:** `create_tree` uses Kahn's algorithm over parent and `after` edges, in
+  tree order. Each job goes through `job::create_in` as `Actor::Server`, with `parent` and
+  `depends_on` filled from the ids created so far, and `Origin` gains `spec_run`.
+  - `Tx::restart_lock_order` lets a run lock rows it just inserted. Those are invisible to
+    other transactions, so the debug lock-order check is reset before each create.
+  - **A job with a queue may not have children or dependents in its run.** It may wait as a
+    queue entry, which has no id yet. Queue entries carry `spec_run`, so the job they pop into
+    keeps it. The plan's "the rest of the tree is created when the root is popped" is not
+    built.
+- **Rights:** the Datalog policy lets users and job-scoped runners `run` a `job_spec`. A job
+  token's block also allows `run` on `job_spec`; tokens minted before this change don't.
+  `run` can only be granted on `job_spec`.
+- **Endpoints:** `GET /job_specs/{ref}/runs[?before&limit]`, `…/runs/{n}`,
+  `…/revisions`, and `POST /job_specs/check`, which evaluates with `run.number = 0` and
+  creates nothing.
+- **Jobs:** `Job.spec_run` (skipped when absent, so existing fixtures are unchanged). The new
+  `JobFilter.spec` and `spec_run` use the index `objects_job_spec_run`, from migration 000008.
+- **Codes:** 1031–1033 and 3023–3024, as planned, plus 1034 `unknown_spec` and 3025
+  `spec_in_use`, both from S3.
+
+### S3 (webhooks and expressions), as built
+
+- **Webhooks** (D132): `{spec, args, when, verify, body_format}`.
+  - The spec is resolved to an id on create and update; an unknown one is 1034. `when` and
+    `args` are checked to parse (1024).
+  - A delivery evaluates `when`, then `args`, on the blocking pool with `Limits::EXPR`, then
+    runs the spec through the same code as `POST …/runs`, with trigger
+    `webhook {webhook_id, delivery_id}`.
+  - The run's jobs get `Trigger::Webhook`, so `?webhook=` still finds them.
+  - The delivery is recorded after the run commits, with `run_number` and the first job; it
+    used to be recorded inside the job's transaction.
+- **Delivery outcomes:**
+
+  | What happened | Outcome |
+  |---|---|
+  | `when`, `args` or the program failed | `render_failed` (3017) |
+  | Bad arguments or invalid jobs | `invalid` |
+  | The spec ran | `created`, with `run` |
+
+  `HookResponse` and `Delivery` gain `run`.
+- **Deleting a spec:** refused with 3025 while webhooks run it.
+- **Migration 000009** logs each jinja webhook (`payload ? 'job'`) at WARN, deletes it, and
+  adds `webhook_deliveries.run_number` (D128).
+- **minijinja is gone:**
+  - `metor-ci-types::template` keeps the delivery context, body parsing and
+    `GrantResolution::resolve`. That function now takes the `when` evaluator as an argument;
+    the server and CLI pass `metor_ci_starlark::eval_identity_when`.
+  - A role binding's `when` is checked to parse on save, and its error joins the validation
+    errors in one 422.
+  - Webhook validation no longer needs the `template` feature.
+  - 1025 `webhook_parent` is unused now but stays registered.
+- **CLI:**
+  - `webhook test` evaluates `when` and `args` locally, then runs the webhook's spec locally
+    and prints the arguments and the job tree.
+  - The unquoted-interpolation warning is gone; `shell_quote` is explicit now.
+  - `CliError::Starlark` maps each kind of evaluation error to its code, with exit code 7.
+- **Example:** `example/k8s/github` gains `github.star`, and `webhook.toml` is now a trigger.
+  A starlark-crate test runs both against push, ping, fork and tag payloads.

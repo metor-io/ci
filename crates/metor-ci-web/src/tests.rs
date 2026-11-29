@@ -567,10 +567,20 @@ async fn the_webhook_pages_show_deliveries(pool: PgPool) {
     use metor_ci_types::api::CreateWebhook;
 
     Harness::run(pool, None, |h| {
+        let spec = metor_ci_types::api::CreateJobSpec {
+            name: "echo".into(),
+            description: None,
+            program: "def main(ref = string(None)):\n    \
+                      return job('echo', [task('a', 'echo ' + shell_quote(ref))])"
+                .into(),
+        };
+        h.block(h.client.api::<metor_ci_types::spec::JobSpec>().create(&spec))
+            .expect("create spec");
         let body: CreateWebhook = serde_json::from_value(serde_json::json!({
             "name": "gh",
-            "job": {"tasks": [{"id": "a", "cmds": ["echo {{ body.ref | sh }}"]}]},
-            "when": "body.ref is defined",
+            "spec": "echo",
+            "args": "{'ref': body.ref}",
+            "when": "'ref' in body",
         }))
         .unwrap();
         h.block(h.client.webhooks().create(&body))

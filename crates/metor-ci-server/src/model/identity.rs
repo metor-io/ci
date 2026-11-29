@@ -238,6 +238,26 @@ impl AttemptRow {
 
 // ---------- role bindings ----------
 
+/// Adds a binding's `when` syntax error, if any, to `checked`, so one 422 lists every problem
+/// (D127: the types crate can't parse Starlark).
+fn with_when<T>(
+    checked: std::result::Result<T, ValidationError>,
+    binding: &RoleBinding,
+) -> Result<T> {
+    let when = match binding.when.as_deref().map(metor_ci_starlark::check_expr) {
+        Some(Err(e)) => Some(Violation::new("/when", Code::TemplateSyntax, e.to_string())),
+        _ => None,
+    };
+    match (checked, when) {
+        (Ok(v), None) => Ok(v),
+        (Ok(_), Some(w)) => Err(ValidationError::from(w).into()),
+        (Err(mut e), w) => {
+            e.violations.extend(w);
+            Err(e.into())
+        }
+    }
+}
+
 /// Resolves a binding's provider to an existing id: 422 `bad_provider` if there is none.
 async fn resolve_provider(tx: &mut Tx, binding: &mut RoleBinding) -> Result<()> {
     let Some(p) = tx.conn().find_ref(&binding.provider).await? else {
@@ -255,7 +275,7 @@ async fn resolve_provider(tx: &mut Tx, binding: &mut RoleBinding) -> Result<()> 
 /// `POST /role_bindings`.
 pub async fn create_binding(mut tx: Tx, req: CreateRoleBinding) -> Result<Object<RoleBinding>> {
     let (name, mut binding) = req.into_parts();
-    validate_role_binding_create(&name, &binding)?;
+    with_when(validate_role_binding_create(&name, &binding), &binding)?;
     resolve_provider(&mut tx, &mut binding).await?;
     insert_named(tx, "role binding", name, &binding).await
 }
@@ -273,7 +293,9 @@ pub async fn update_binding(
         .lock::<RoleBinding>(id, LockType::NoKeyUpdate, Some(expected))
         .await?;
     let name = put.name.unwrap_or_else(|| old.name.clone());
-    if validate_role_binding_update(&old, &name, &put.spec, actor)? == AccessUpdate::NoOp {
+    if with_when(validate_role_binding_update(&old, &name, &put.spec, actor), &put.spec)?
+        == AccessUpdate::NoOp
+    {
         return Ok(old);
     }
     let new = tx.update(&old, name, &put.spec).await?;

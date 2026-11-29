@@ -116,7 +116,7 @@ pub struct RoleBinding {
     /// Stored as the id.
     pub provider: Ref<IdentityProvider>,
     pub subject: Subject,
-    /// A minijinja expression over the [`Identity`]; it can only narrow the subject match.
+    /// A Starlark expression over the [`Identity`] (D127); it can only narrow the subject match.
     #[serde(default)]
     pub when: Option<String>,
     pub grant: Grant,

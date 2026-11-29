@@ -183,15 +183,18 @@ pub const SECRET_SET: &str = "INSERT INTO webhook_secrets (webhook_id, secret, s
 pub const SECRET_DELETE: &str = "DELETE FROM webhook_secrets WHERE webhook_id = $1";
 pub const DELIVERY_NEXT_ID: &str = "SELECT nextval('webhook_delivery_seq')";
 pub const DELIVERY_INSERT: &str = "INSERT INTO webhook_deliveries \
-     (id, webhook_id, received_at, headers, body, outcome, job_id, entry_id) \
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)";
+     (id, webhook_id, received_at, headers, body, outcome, job_id, entry_id, run_number) \
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)";
 /// One page of a webhook's deliveries, newest first, without bodies: `$2` is the exclusive id
 /// cursor (or NULL), `$3` the limit.
 pub const DELIVERY_LIST: &str = "SELECT id, webhook_id, received_at, headers, NULL::bytea AS body, \
-     outcome, job_id, entry_id FROM webhook_deliveries \
+     outcome, job_id, entry_id, run_number FROM webhook_deliveries \
      WHERE webhook_id = $1 AND ($2::bigint IS NULL OR id < $2) ORDER BY id DESC LIMIT $3";
 pub const DELIVERY_GET: &str = "SELECT id, webhook_id, received_at, headers, body, outcome, job_id, \
-     entry_id FROM webhook_deliveries WHERE webhook_id = $1 AND id = $2";
+     entry_id, run_number FROM webhook_deliveries WHERE webhook_id = $1 AND id = $2";
+/// Webhooks that run spec `$1`, which keep it from being deleted.
+pub const SPEC_WEBHOOKS: &str = "SELECT id FROM objects WHERE type = 'webhook' \
+     AND (payload->>'spec')::bigint = $1 ORDER BY id LIMIT 20";
 /// One prune batch: deletes up to 10000 deliveries older than `$1` seconds and returns how many.
 pub const DELIVERY_PRUNE: &str = "WITH d AS (DELETE FROM webhook_deliveries WHERE id IN \
      (SELECT id FROM webhook_deliveries WHERE received_at < now() - make_interval(secs => $1::double precision) \

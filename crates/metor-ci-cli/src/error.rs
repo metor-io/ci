@@ -60,9 +60,10 @@ pub enum CliError {
     Auth(#[from] AuthError),
     #[error(transparent)]
     Validation(#[from] ValidationError),
-    /// `webhook test` couldn't render the template for the payload.
+    /// A Starlark program or expression failed: a webhook's `when` or `args` in `webhook
+    /// test`, or a spec in `spec check`.
     #[error(transparent)]
-    Render(#[from] metor_ci_types::template::RenderError),
+    Starlark(#[from] metor_ci_starlark::Error),
     /// `webhook test`'s payload doesn't parse as the webhook's body format.
     #[error(transparent)]
     Body(#[from] metor_ci_types::template::BodyError),
@@ -90,7 +91,15 @@ impl Coded for CliError {
             Self::Client(e) => Coded::code(e),
             Self::Auth(e) => Coded::code(e),
             Self::Validation(e) => e.code(),
-            Self::Render(_) => Code::WebhookRenderFailed,
+            Self::Starlark(e) => match e {
+                metor_ci_starlark::Error::Syntax(_) | metor_ci_starlark::Error::Invalid(_) => {
+                    Code::SpecInvalid
+                }
+                metor_ci_starlark::Error::Failed(_) => Code::SpecFailed,
+                metor_ci_starlark::Error::Limit(_) => Code::SpecLimit,
+                metor_ci_starlark::Error::Output(_) => Code::BadSpecOutput,
+                metor_ci_starlark::Error::Args(_) => Code::BadArgs,
+            },
             Self::Body(_) => Code::BadRequest,
         }
     }
@@ -107,7 +116,7 @@ impl CliError {
             | Self::BadKv(_)
             | Self::Validation(_)
             | Self::Body(_) => 2,
-            Self::Render(_) => 7,
+            Self::Starlark(_) => 7,
             Self::EditAborted(_) | Self::Io(_) => 1,
             Self::WaitTimeout(_) => 24,
             Self::LoginTimeout => 5,

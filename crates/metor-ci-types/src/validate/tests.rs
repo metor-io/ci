@@ -1439,14 +1439,15 @@ fn would_finish_matches_reconcile() {
 
 // ---------- webhooks ----------
 
-#[cfg(feature = "template")]
 mod webhooks {
     use super::*;
+    use crate::api::Ref;
     use crate::webhook::{BodyFormat, Verify, Webhook};
 
-    fn hook(job: serde_json::Value) -> Webhook {
+    fn hook(spec: &str) -> Webhook {
         Webhook {
-            job: serde_json::from_value(job).unwrap(),
+            spec: Ref::Name(spec.into()),
+            args: Some("{'ref': body.ref}".into()),
             when: None,
             verify: Verify::Github,
             body_format: BodyFormat::Auto,
@@ -1454,8 +1455,8 @@ mod webhooks {
         }
     }
 
-    fn ok_job() -> serde_json::Value {
-        serde_json::json!({"tasks": [{"id": "a", "cmds": ["echo {{ body.x }}"]}]})
+    fn ok_job() -> &'static str {
+        "build"
     }
 
     fn codes(r: Result<(), ValidationError>) -> Vec<Code> {
@@ -1471,20 +1472,6 @@ mod webhooks {
             codes(validate_webhook_create("GH", &hook(ok_job()))),
             [Code::BadName]
         );
-        let mut parent = ok_job();
-        parent["parent"] = 3.into();
-        assert_eq!(
-            codes(validate_webhook_create("gh", &hook(parent))),
-            [Code::WebhookParent]
-        );
-        let broken = serde_json::json!({"tasks": [{"id": "a", "cmds": ["{% if %}"]}]});
-        assert_eq!(
-            codes(validate_webhook_create("gh", &hook(broken))),
-            [Code::TemplateSyntax]
-        );
-        let empty = serde_json::json!({"tasks": [{"id": "a", "cmds": []}]});
-        let err = validate_webhook_create("gh", &hook(empty)).unwrap_err();
-        assert_eq!(err.violations[0].path, "/job/tasks/0/cmds");
         let mut bad_header = hook(ok_job());
         bad_header.verify = Verify::Token {
             header: "X Token".into(),
@@ -1513,7 +1500,7 @@ mod webhooks {
             spec: hook(ok_job()),
         };
         let mut when = old.spec.clone();
-        when.when = Some("body.x is defined".into());
+        when.when = Some("'x' in body".into());
         assert_eq!(
             validate_webhook_update(&old, "gh", &old.spec, &Actor::Admin),
             Ok(WebhookUpdate::NoOp)

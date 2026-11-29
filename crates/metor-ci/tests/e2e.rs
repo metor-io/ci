@@ -656,31 +656,34 @@ async fn db_queue_commands(pool: PgPool) {
 async fn db_webhook_commands(pool: PgPool) {
     let env = Env::new(pool).await;
     let dir = env.home.path();
+    let spec = metor_ci_types::api::CreateJobSpec {
+        name: "build".into(),
+        description: None,
+        program: "def main(ref = string(None), sha = string(None)):\n    \
+                  return job('build ' + ref, [task('build', ['git checkout ' + shell_quote(sha), \
+                  'echo ' + shell_quote(ref)])])"
+            .into(),
+    };
+    env.client()
+        .api::<metor_ci_types::spec::JobSpec>()
+        .create(&spec)
+        .await
+        .unwrap();
     let hook = dir.join("gh.toml");
     std::fs::write(
         &hook,
         r#"
 name = "gh"
+spec = "build"
+args = "{'ref': body.ref, 'sha': body.after}"
 when = "headers['x-github-event'] == 'push'"
 verify = { kind = "github" }
-
-[job]
-name = "build {{ body.ref }}"
-
-[[job.tasks]]
-id = "build"
-cmds = ["git checkout {{ body.after | sh }}", "echo {{ body.ref }}"]
 "#,
     )
     .unwrap();
     let hook = hook.to_str().unwrap();
     let created = env.admin(&["webhook", "create", "-f", hook]).await;
     assert_eq!(created.code(), 0, "{}", created.stderr());
-    assert!(
-        created.stderr().contains("interpolates without `| sh`"),
-        "{}",
-        created.stderr()
-    );
 
     // A generated secret prints once, raw, on stdout.
     let secret = env
@@ -707,8 +710,10 @@ cmds = ["git checkout {{ body.after | sh }}", "echo {{ body.ref }}"]
         ])
         .await
         .json();
-    assert_eq!(preview["name"], "build main");
-    assert_eq!(preview["tasks"][0]["cmds"][0], "git checkout 'abc'");
+    assert_eq!(preview["spec"], "build");
+    let job = &preview["output"]["jobs"][0]["job"];
+    assert_eq!(job["name"], "build main");
+    assert_eq!(job["tasks"][0]["cmds"][0], "git checkout 'abc'");
     let skipped = env
         .admin(&[
             "-o",

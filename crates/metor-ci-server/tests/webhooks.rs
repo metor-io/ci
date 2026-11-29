@@ -1,4 +1,5 @@
-//! Plan 09 §2: webhook CRUD, secrets, deliveries through `/hooks/{name}`, and their history.
+//! Plan 09 §2 and plan 14 §4: webhook CRUD, secrets, deliveries through `/hooks/{name}` that
+//! run a spec (D132), and their history.
 
 mod common;
 
@@ -44,16 +45,36 @@ async fn hook(server: &TestServer, name: &str, body: &Value, headers: &[(&str, &
     }
 }
 
-/// A GitHub push webhook gated on pushes to main.
+/// Creates spec `name` from `program`.
+async fn spec(server: &TestServer, name: &str, program: &str) {
+    let r = call(
+        &server.url,
+        Method::POST,
+        "/api/v1/job_specs",
+        Some(&server.admin_token),
+        Some(json!({"name": name, "program": program})),
+    )
+    .await;
+    assert_eq!(r.status, 201, "{:?}", r.body);
+}
+
+/// Builds a commit; `name` overrides the job's name.
+const BUILD: &str = r#"
+def main(ref = string(None), sha = string(None), name = string("")):
+    return job(
+        name or "build " + ref.removeprefix("refs/heads/"),
+        [task("build", "git checkout " + shell_quote(sha), env = {"REF": ref})],
+    )
+"#;
+
+/// A GitHub push webhook gated on pushes to main, running the `build` spec.
 async fn github_hook(server: &TestServer, with_secret: bool) {
     let admin = &server.admin_token;
+    spec(server, "build", BUILD).await;
     let body = json!({
         "name": "gh",
-        "job": {
-            "name": "build {{ body.ref | replace('refs/heads/', '') }}",
-            "tasks": [{"id": "build", "cmds": ["git checkout {{ body.after | sh }}"],
-                       "env_vars": {"REF": "{{ body.ref }}"}}]
-        },
+        "spec": "build",
+        "args": "{'ref': body.ref, 'sha': body.after}",
         "when": "headers['x-github-event'] == 'push' and body.ref == 'refs/heads/main'",
         "verify": {"kind": "github"},
     });
@@ -113,6 +134,7 @@ async fn db_github_push_creates_a_job(pool: PgPool) {
     )
     .await;
     assert_eq!(r.status, 201, "{:?}", r.body);
+    assert_eq!(r.body["run"], 1);
     let job_id = r.body["job_id"].as_i64().unwrap();
     let delivery = r.body["delivery_id"].as_i64().unwrap();
 
@@ -149,6 +171,7 @@ async fn db_github_push_creates_a_job(pool: PgPool) {
     assert_eq!(ds.len(), 1);
     assert_eq!(ds[0]["outcome"], json!({"kind": "created"}));
     assert_eq!(ds[0]["job_id"], job_id);
+    assert_eq!(ds[0]["run"], 1);
     assert!(ds[0].get("body").is_none(), "lists leave bodies out");
     assert!(
         ds[0]["headers"].get("x-hub-signature-256").is_none(),
@@ -246,22 +269,18 @@ async fn db_when_render_and_validation_outcomes(pool: PgPool) {
     assert_eq!(r.body["skipped"], true);
     assert!(r.body.get("job_id").is_none());
 
-    // `when` passes but `body.after` is missing: strict undefined fails the render.
+    // `when` passes but `body.after` is missing: a missing field fails `args`.
     let r = send(json!({"ref": "refs/heads/main"}), "push").await;
     assert_eq!((r.status, r.code()), (422, "MCI-3017"), "{:?}", r.body);
 
-    // A rendered job that fails validation: a name past 256 characters.
+    // A job that fails validation: a name past 256 characters, once `args` passes it on.
     let long = "x".repeat(300);
     let r = send(
         json!({"ref": "refs/heads/main", "after": "a", "name": long}),
         "push",
     )
     .await;
-    assert_eq!(
-        r.status, 201,
-        "the template doesn't use `name`: {:?}",
-        r.body
-    );
+    assert_eq!(r.status, 201, "`args` doesn't pass `name`: {:?}", r.body);
 
     let admin = &server.admin_token;
     let put = call(
@@ -274,7 +293,7 @@ async fn db_when_render_and_validation_outcomes(pool: PgPool) {
     .await
     .body;
     let mut put = put;
-    put["job"]["name"] = json!("{{ body.name }}");
+    put["args"] = json!("{'ref': body.ref, 'sha': body.after, 'name': body.name}");
     let r = call(
         &server.url,
         Method::PUT,
@@ -311,9 +330,17 @@ async fn db_gitlab_token_into_a_queue(pool: PgPool) {
         Some(json!({"name": "deploy"})),
     )
     .await;
+    spec(
+        &server,
+        "deploy",
+        "def main(ref = string(None)):\n    \
+         return job('deploy', [task('a', './deploy.sh ' + shell_quote(ref))], queue = 'deploy')",
+    )
+    .await;
     let body = json!({
         "name": "gl",
-        "job": {"tasks": [{"id": "a", "cmds": ["./deploy.sh {{ body.ref | sh }}"]}], "queue": "deploy"},
+        "spec": "deploy",
+        "args": "{'ref': body.ref}",
         "verify": {"kind": "token", "header": "X-Gitlab-Token"},
         "body_format": "json",
     });
@@ -341,11 +368,10 @@ async fn db_gitlab_token_into_a_queue(pool: PgPool) {
     assert!(first.body["job_id"].is_i64());
     let second = hook(&server, "gl", &json!({"ref": "v2"}), &ok).await;
     assert_eq!(second.status, 201, "{:?}", second.body);
-    let entry = second.body["entry_id"]
-        .as_i64()
-        .expect("enqueued behind the first");
+    assert_eq!(second.body["run"], 2);
+    assert!(second.body.get("job_id").is_none(), "its job waits in the queue");
 
-    // The entry carries the trigger, so the job it pops into will too.
+    // The entry carries the trigger and the run, so the job it pops into will too.
     let q = call(
         &server.url,
         Method::GET,
@@ -355,8 +381,8 @@ async fn db_gitlab_token_into_a_queue(pool: PgPool) {
     )
     .await
     .body;
-    assert_eq!(q["entries"][0]["id"], entry);
     assert_eq!(q["entries"][0]["trigger"]["kind"], "webhook");
+    assert_eq!(q["entries"][0]["spec_run"]["number"], 2);
 
     let wrong = hook(
         &server,
@@ -371,8 +397,8 @@ async fn db_gitlab_token_into_a_queue(pool: PgPool) {
         ds.iter()
             .all(|d| d["headers"].get("x-gitlab-token").is_none())
     );
-    assert_eq!(ds[1]["outcome"], json!({"kind": "enqueued"}));
-    assert_eq!(ds[1]["entry_id"], entry);
+    assert_eq!(ds[1]["outcome"], json!({"kind": "created"}));
+    assert_eq!(ds[1]["run"], 2);
 }
 
 #[sqlx::test(migrations = false)]
@@ -410,7 +436,7 @@ async fn db_secrets_stay_secret_and_admin_only(pool: PgPool) {
         (
             Method::POST,
             "/api/v1/webhooks",
-            Some(json!({"name": "x", "job": {"tasks": [{"id": "a", "cmds": ["true"]}]}})),
+            Some(json!({"name": "x", "spec": "build"})),
         ),
     ] {
         let r = call(&server.url, method, path, Some(&user), body).await;
@@ -442,7 +468,13 @@ async fn db_secrets_stay_secret_and_admin_only(pool: PgPool) {
 async fn db_bad_templates_and_cleanup(pool: PgPool) {
     let server = spawn_test_server(pool.clone()).await;
     let admin = &server.admin_token;
-    let bad = json!({"name": "bad", "job": {"tasks": [{"id": "a", "cmds": ["{{ oops"]}]}});
+    spec(
+        &server,
+        "echo",
+        "def main(msg = string('')):\n    return job('echo', [task('a', 'echo ' + shell_quote(msg))])",
+    )
+    .await;
+    let bad = json!({"name": "bad", "spec": "echo", "when": "body.ref =="});
     let r = call(
         &server.url,
         Method::POST,
@@ -452,20 +484,18 @@ async fn db_bad_templates_and_cleanup(pool: PgPool) {
     )
     .await;
     assert_eq!((r.status, r.code()), (422, "MCI-1024"), "{:?}", r.body);
-    let parent =
-        json!({"name": "bad", "job": {"tasks": [{"id": "a", "cmds": ["true"]}], "parent": 1}});
+    let missing = json!({"name": "bad", "spec": "nope"});
     let r = call(
         &server.url,
         Method::POST,
         "/api/v1/webhooks",
         Some(admin),
-        Some(parent),
+        Some(missing),
     )
     .await;
-    assert_eq!((r.status, r.code()), (422, "MCI-1025"), "{:?}", r.body);
+    assert_eq!((r.status, r.code()), (422, "MCI-1034"), "{:?}", r.body);
 
-    let open =
-        json!({"name": "open", "job": {"tasks": [{"id": "a", "cmds": ["echo {{ body }}"]}]}});
+    let open = json!({"name": "open", "spec": "echo", "args": "{'msg': str(body)}"});
     let r = call(
         &server.url,
         Method::POST,
@@ -493,6 +523,8 @@ async fn db_bad_templates_and_cleanup(pool: PgPool) {
         1
     );
     hook(&server, "open", &json!("again"), &[]).await;
+    let r = call(&server.url, Method::DELETE, "/api/v1/job_specs/echo", Some(admin), None).await;
+    assert_eq!((r.status, r.code()), (409, "MCI-3025"), "{:?}", r.body);
     let r = call(
         &server.url,
         Method::DELETE,
@@ -502,6 +534,9 @@ async fn db_bad_templates_and_cleanup(pool: PgPool) {
     )
     .await;
     assert_eq!(r.status, 204);
+    // With no webhook running it any more, the spec can go.
+    let r = call(&server.url, Method::DELETE, "/api/v1/job_specs/echo", Some(admin), None).await;
+    assert_eq!(r.status, 204, "{:?}", r.body);
     let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM webhook_deliveries")
         .fetch_one(&pool)
         .await

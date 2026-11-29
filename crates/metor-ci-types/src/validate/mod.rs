@@ -13,7 +13,6 @@ mod grant;
 mod names;
 mod spec;
 mod update;
-#[cfg(feature = "template")]
 mod webhook;
 
 pub use access::{
@@ -33,7 +32,6 @@ pub use update::{
     JobUpdate, QueueUpdate, RunnerUpdate, validate_job_update, validate_queue_update,
     validate_runner_update,
 };
-#[cfg(feature = "template")]
 pub use spec::{MAX_PROGRAM, SpecUpdate, validate_job_spec_create, validate_job_spec_update};
 pub use webhook::{WebhookUpdate, validate_webhook_create, validate_webhook_update};
 

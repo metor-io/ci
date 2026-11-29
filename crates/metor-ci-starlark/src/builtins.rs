@@ -77,6 +77,12 @@ fn input(kind: InputKind, default: Option<Json>, description: Option<&str>) -> a
 
 #[starlark_module]
 pub fn builtins(builder: &mut GlobalsBuilder) {
+    /// Quotes `s` as one POSIX shell word, so a value from a payload can go into `cmds` safely:
+    /// `it's` becomes `'it'\''s'`.
+    fn shell_quote(s: &str) -> anyhow::Result<String> {
+        Ok(format!("'{}'", s.replace('\'', r"'\''")))
+    }
+
     /// A task: `cmds` (a string or a list of strings) run as one bash script in the job's work
     /// directory. `depends_on` names other tasks of the same job by id.
     fn task<'v>(

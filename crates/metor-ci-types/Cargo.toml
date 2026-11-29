@@ -15,7 +15,6 @@ chrono.workspace = true
 thiserror.workspace = true
 miette.workspace = true
 regex.workspace = true
-minijinja = { workspace = true, optional = true }
 form_urlencoded = { workspace = true, optional = true }
 
 [dev-dependencies]
@@ -24,8 +23,9 @@ proptest.workspace = true
 [features]
 # Golden wire fixtures and the exchange-scenario matcher, for server and client tests.
 fixtures = []
-# The webhook template renderer and body parsing (D101).
-template = ["dep:minijinja", "dep:form_urlencoded"]
+# Webhook body parsing and grant resolution (D101, D107). The expressions themselves are
+# Starlark, in metor-ci-starlark (D127).
+template = ["dep:form_urlencoded"]
 
 [[test]]
 name = "exchanges"

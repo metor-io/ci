@@ -302,12 +302,6 @@ fn binding_violations(b: &RoleBinding) -> Vec<Violation> {
             format!("descriptions are at most {MAX_TEXT} characters"),
         ));
     }
-    #[cfg(feature = "template")]
-    if let Some(when) = &b.when
-        && let Err(e) = crate::template::WhenExpr::new(when)
-    {
-        v.push(Violation::new("/when", Code::TemplateSyntax, e));
-    }
     v
 }
 
