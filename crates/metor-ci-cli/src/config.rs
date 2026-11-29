@@ -102,6 +102,21 @@ pub fn config_dir() -> PathBuf {
     base.join("metor-ci")
 }
 
+/// `$XDG_STATE_HOME/metor-ci`, falling back to `~/.local/state/metor-ci`. Holds the session
+/// token from `auth login`.
+pub fn state_dir() -> PathBuf {
+    let base = std::env::var_os("XDG_STATE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".local/state"));
+    base.join("metor-ci")
+}
+
+/// Where `auth login` keeps the session token (D112).
+pub fn session_token_path() -> PathBuf {
+    state_dir().join("session.token")
+}
+
 fn home() -> PathBuf {
     std::env::var_os("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from)
 }

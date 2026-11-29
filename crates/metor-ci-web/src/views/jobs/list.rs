@@ -26,12 +26,13 @@ use crate::views::jobs::filters::{FilterBar, FilterChanged, Suggestion, active_f
 use crate::views::jobs::table::{Children, JobList, JobNode, JobRows};
 
 /// The states of the active section, in lifecycle order.
-pub const ACTIVE: [JobStateKind; 5] = [
+pub const ACTIVE: [JobStateKind; 6] = [
     JobStateKind::Blocked,
     JobStateKind::Pending,
     JobStateKind::Claimed,
     JobStateKind::Running,
     JobStateKind::Cancelling,
+    JobStateKind::Waiting,
 ];
 
 /// How deep children nest before rows link to the job instead (plan 08 §5.1).

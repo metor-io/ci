@@ -1,5 +1,6 @@
 //! The pages and the pieces they share.
 
+pub mod access;
 pub mod common;
 pub mod input;
 pub mod job;

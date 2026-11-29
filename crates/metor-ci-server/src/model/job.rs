@@ -10,13 +10,14 @@ use metor_ci_types::validate::{
     JobUpdate, validate_job_create, validate_job_delete, validate_job_update,
 };
 use metor_ci_types::{
-    Actor, Job, JobId, Object, Queue, QueueEntry, QueueEntryId, Runner, Trigger, ValidationError,
-    Violation,
+    Actor, Job, JobId, JobState, Object, Principal, Queue, QueueEntry, QueueEntryId, Runner,
+    Trigger,
+    ValidationError, Violation,
 };
 use sea_orm::sea_query::LockType;
 use serde_json::json;
 
-use super::{deps, queue};
+use super::{children, queue};
 use crate::db::{ObjectQueries, Tx, sql};
 use crate::error::{Result, ServerError};
 
@@ -39,21 +40,39 @@ impl Created {
     }
 }
 
+/// Where a job came from, recorded on it or on its queue entry. Server-set.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Origin {
+    /// The controller that created it (D97).
+    pub trigger: Option<Trigger>,
+    /// The caller that created it (D110).
+    pub created_by: Option<Principal>,
+}
+
 /// `POST /jobs`: validates, then inserts the job with its initial state from dependencies, or,
 /// for a job with a queue, admits it to a free slot or enqueues it (D85, D88).
-pub async fn create(mut tx: Tx, actor: &Actor, req: CreateJob) -> Result<Created> {
-    let created = create_in(&mut tx, actor, req, None).await?;
+pub async fn create(tx: Tx, actor: &Actor, req: CreateJob) -> Result<Created> {
+    create_with(tx, actor, req, Origin::default()).await
+}
+
+/// [`create`], recording `origin`.
+pub async fn create_with(
+    mut tx: Tx,
+    actor: &Actor,
+    req: CreateJob,
+    origin: Origin,
+) -> Result<Created> {
+    let created = create_in(&mut tx, actor, req, origin).await?;
     tx.commit().await?;
     Ok(created)
 }
 
-/// [`create`] inside the caller's transaction, which commits. `trigger` is recorded on the job,
-/// or on its queue entry, for jobs a controller creates (D97).
+/// [`create_with`] inside the caller's transaction, which commits.
 pub async fn create_in(
     tx: &mut Tx,
     actor: &Actor,
     mut req: CreateJob,
-    trigger: Option<Trigger>,
+    origin: Origin,
 ) -> Result<Created> {
     // A job token's parent defaults to its own job, before validation (D59).
     if let (Actor::Job(n), None) = (actor, req.parent) {
@@ -71,7 +90,8 @@ pub async fn create_in(
         req.queue = Some(Ref::Id(id));
     }
     let (name, mut job) = req.clone().into_parts();
-    job.trigger = trigger;
+    job.trigger = origin.trigger;
+    job.created_by = origin.created_by.clone();
     validate_job_create(&name, &job, actor)?;
 
     // Referenced jobs are locked FOR SHARE and the queue FOR NO KEY UPDATE, all in ascending
@@ -113,6 +133,7 @@ pub async fn create_in(
         ));
     }
     ValidationError::check(missing)?;
+    check_no_ancestor_dependency(tx, &job).await?;
 
     let Some(q) = locked_queue else {
         let deps = job
@@ -147,7 +168,8 @@ pub async fn create_in(
             spec.entries.push(QueueEntry {
                 id: QueueEntryId(seq),
                 job: req,
-                trigger,
+                trigger: origin.trigger,
+                created_by: origin.created_by,
                 enqueued_at: now,
             });
             spec
@@ -188,11 +210,24 @@ pub async fn update(mut tx: Tx, actor: &Actor, id: JobId, put: Put<Job>) -> Resu
     if validate_job_update(&old, &name, &spec, actor)? == JobUpdate::NoOp {
         return Ok(old);
     }
-    let reconciled = spec.reconcile(tx.now);
+    let cancelled_now = !matches!(
+        old.spec.state,
+        JobState::Cancelled { .. } | JobState::Cancelling { .. }
+    ) && matches!(
+        spec.state,
+        JobState::Cancelled { .. } | JobState::Cancelling { .. }
+    );
+    if spec.reconcile(tx.now).became_terminal
+        && children::has_unfinished_children(&mut tx, id).await?
+    {
+        spec.wait_for_children();
+    }
     let new = tx.update(&old, name, &spec).await?;
-    if reconciled.became_terminal {
-        deps::propagate(&mut tx, &new).await?;
-        release_slot(&mut tx, locked_queue, &new).await?;
+    if cancelled_now {
+        children::cancel_subtree(&mut tx, id).await?;
+    }
+    if new.spec.state.is_terminal() {
+        children::finished(&mut tx, new.clone(), locked_queue).await?;
     }
     tx.commit().await?;
     Ok(new)
@@ -245,29 +280,41 @@ pub async fn reap(mut tx: Tx, id: JobId, stale_after: TimeDelta) -> Result<bool>
     if !spec.finalize_lost(tx.now) {
         return Ok(false);
     }
+    if children::has_unfinished_children(&mut tx, id).await? {
+        spec.wait_for_children();
+    }
     debug_assert!(validate_job_update(&old, &old.name, &spec, &Actor::Server).is_ok());
     let new = tx.update(&old, old.name.clone(), &spec).await?;
-    deps::propagate(&mut tx, &new).await?;
-    release_slot(&mut tx, locked_queue, &new).await?;
+    if new.spec.state.is_terminal() {
+        children::finished(&mut tx, new, locked_queue).await?;
+    }
     tx.commit().await?;
     Ok(true)
 }
 
-/// Releases the queue slot of `job`, which just finished, and pops into it (D89). Uses the queue
-/// locked up front when there is one, otherwise locks it late.
-async fn release_slot(tx: &mut Tx, locked: Option<Object<Queue>>, job: &Object<Job>) -> Result<()> {
-    let Some(qid) = job.spec.queue else {
+/// How many parents up [`check_no_ancestor_dependency`] looks.
+const MAX_ANCESTORS: usize = 1000;
+
+/// Refuses a job that depends on one of its ancestors: the ancestor waits for it (D116), so
+/// neither would ever finish.
+async fn check_no_ancestor_dependency(tx: &mut Tx, job: &Job) -> Result<()> {
+    let Some(mut next) = job.parent.filter(|_| !job.depends_on.is_empty()) else {
         return Ok(());
     };
-    let queue = match locked {
-        Some(q) => Some(q),
-        None => {
-            tracing::debug!(job = %job.id, "job finished without its queue locked first");
-            queue::lock_late(tx, qid).await?
+    let mut violations = Vec::new();
+    for _ in 0..MAX_ANCESTORS {
+        if let Some(i) = job.depends_on.iter().position(|d| *d == next) {
+            violations.push(Violation::new(
+                format!("/depends_on/{i}"),
+                Code::DependsOnAncestor,
+                format!("job {next} is an ancestor of this job and waits for it"),
+            ));
         }
-    };
-    match queue {
-        Some(q) => queue::release(tx, &q, job.id).await,
-        None => Ok(()),
+        // `parent` is immutable, so the chain can be read without locks.
+        match tx.conn().find::<Job>(next).await?.and_then(|j| j.spec.parent) {
+            Some(p) => next = p,
+            None => break,
+        }
     }
+    ValidationError::check(violations).map_err(Into::into)
 }

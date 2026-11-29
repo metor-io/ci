@@ -1,0 +1,130 @@
+# CI for metor-io/ci on the k8s example
+
+An overlay on [`example/k8s/base`](../README.md) that runs this repository's CI on the local cluster
+(plan 12):
+
+- A **Cloudflare Tunnel** (`cloudflared`) serves the server at `https://ci.metor.io`: the GUI,
+  the API it calls, and `/hooks/`. Every API call needs a metor-ci token: people sign in
+  through an identity provider (plan 10) or paste a token.
+- The **`github` webhook** ([`webhook.toml`](webhook.toml)) turns each push to a branch of
+  `metor-io/ci` into a job. That job creates [`.ci/main.toml`](../../../.ci/main.toml) from
+  the pushed commit, which runs `.ci/pipeline.py`, which creates the build jobs.
+- The **reporter** ([`reporter.sh`](reporter.sh)) posts every job's state to the commit as a
+  status, `metor-ci/<job name>`, whose Details link opens the job in the GUI. It holds the GitHub token; the runners never see it.
+
+Only pushes run. The GitHub hook sends push events alone, and the webhook's `when` skips
+anything else, so code from forks never runs here (plan 12 §6).
+
+Run every command from the **repository root**, after the base example's steps 1–3.
+
+## 1. Cloudflare tunnel
+
+Once, on this machine, with `cloudflared` (`nix shell nixpkgs#cloudflared`) and a Cloudflare
+account that has the `metor.io` zone:
+
+```sh
+cloudflared tunnel login                         # opens a browser; writes ~/.cloudflared/cert.pem
+cloudflared tunnel create metor-ci               # writes ~/.cloudflared/<tunnel id>.json
+cloudflared tunnel route dns metor-ci ci.metor.io
+```
+
+The certificate stays on this machine; the cluster gets only the tunnel's credentials.
+
+## 2. GitHub token for the reporter
+
+Create a fine-grained personal access token (GitHub → Settings → Developer settings) with
+access to **`metor-io/ci` only** and the single permission **Commit statuses: Read and
+write**. Without one, the reporter only logs what it would post.
+
+## 3. Secrets, images, deploy
+
+```sh
+CLOUDFLARED_CREDENTIALS=~/.cloudflared/<tunnel id>.json GITHUB_TOKEN=github_pat_... \
+  example/k8s/github/setup.sh
+
+nix build .#server-image .#runner-image .#cloudflared-image
+sudo k3s ctr images import result      # metor-ci-server:dev
+sudo k3s ctr images import result-1    # metor-ci-runner:dev (now with python3 and jq)
+sudo k3s ctr images import result-2    # cloudflared:dev
+
+kubectl apply -k example/k8s/github
+kubectl -n metor-ci rollout restart deploy/metor-ci-server sts/metor-ci-runner
+```
+
+`setup.sh` writes `example/k8s/github/secrets/` (git-ignored): the tunnel credentials, the
+tunnel id, the reporter's tokens (a metor-ci `user` token it mints, and `GITHUB_TOKEN`), and the
+server's session key with a certificate from the root key, capped at `admin`, for sign-in. The
+server gets its own config, [`server.toml`](server.toml): the base `[server]` block plus
+`public_url = "https://ci.metor.io"` and the session key paths.
+Run it again with a new `GITHUB_TOKEN` to replace the token, then re-apply.
+
+Check the tunnel: `curl -i https://ci.metor.io/healthz` answers 200, and
+<https://ci.metor.io/> shows the GUI's login. Sign in with a `user` token rather than the
+admin token in browsers, and give it an expiry:
+`metor-ci auth mint --role user --ttl 30days --private-key example/k8s/base/secrets/root.key`.
+
+## Sign-in
+
+Add identity providers and role bindings as admin, in the GUI's Access section or with
+`metor-ci identity-provider` and `metor-ci role-binding`. For a GitHub OAuth app, the callback
+URL is `https://ci.metor.io/auth/github/callback` (`{public_url}/auth/{provider}/callback`).
+The login page shows a provider's button once the server has sign-in configured and the
+provider is enabled.
+
+## 4. The webhook
+
+```sh
+export METOR_CI_CONFIG="$PWD/example/k8s/cli.toml"
+metor-ci webhook create -f example/k8s/github/webhook.toml
+metor-ci webhook secret set github --generate    # prints the secret once
+```
+
+On GitHub, in the repository's Settings → Webhooks → Add webhook:
+
+| Field | Value |
+| --- | --- |
+| Payload URL | `https://ci.metor.io/hooks/github` |
+| Content type | `application/json` |
+| Secret | the secret from `secret set` |
+| Events | **Just the push event** |
+
+GitHub sends a `ping` first; `metor-ci webhook deliveries github` shows it as skipped. After
+editing `webhook.toml`, apply it with `metor-ci webhook update -f`.
+
+## 5. Push
+
+Push a commit to any branch. Then:
+
+```sh
+metor-ci webhook deliveries github
+metor-ci job list --webhook github
+kubectl -n metor-ci logs deploy/github-reporter
+```
+
+The commit shows `metor-ci/github`, `metor-ci/pipeline`, `metor-ci/build` and `metor-ci/web`.
+To try the pipeline without a push:
+
+```sh
+metor-ci job create -f .ci/main.toml --env GITHUB_REPOSITORY=metor-io/ci \
+  --env GITHUB_SHA=$(git rev-parse origin/main) --env GITHUB_REF=refs/heads/main
+python3 .ci/pipeline.py      # outside a job: prints the jobs it would create
+```
+
+## Notes
+
+- **Pipeline changes ride with the commit.** `.ci/` is read from the pushed commit, so a
+  branch can change its own pipeline. `webhook.toml` is server config: changes need
+  `webhook update`.
+- **Caches are per runner.** Each runner's `/work/cache/target` is shared by the jobs it runs,
+  so a job is fast on a runner that has built recently and slow on one that hasn't.
+- **Cold builds load the disk.** The first build on a fresh runner fetches the Nix closure and
+  compiles everything, on the disk Postgres uses. The base example's longer runner timeout and
+  `synchronous_commit = off` keep that from failing jobs as runner lost (plan 12).
+- **Concurrent test runs on one runner collide.** The test task starts Postgres on port 54329
+  in its checkout; two `build` jobs testing at once on the same runner pod contend for it.
+- **The API is public too.** The GUI calls the API from the same origin, so the tunnel
+  forwards all of it. Tokens guard every route except `/healthz`, `/hooks/` and the GUI's
+  files. Tokens can't be revoked one at a time: a leaked token works from anywhere until it
+  expires or the root key is replaced. Cloudflare Access in front of everything but
+  `/hooks/` would add a second gate.
+- **Status links** come from `GUI_URL` in `reporter.yaml`.

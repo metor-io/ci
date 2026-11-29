@@ -14,6 +14,10 @@ pub enum DbObjectType {
     Webhook,
     #[sea_orm(string_value = "queue")]
     Queue,
+    #[sea_orm(string_value = "identity_provider")]
+    IdentityProvider,
+    #[sea_orm(string_value = "role_binding")]
+    RoleBinding,
 }
 
 impl From<ObjectType> for DbObjectType {
@@ -23,6 +27,8 @@ impl From<ObjectType> for DbObjectType {
             ObjectType::Runner => Self::Runner,
             ObjectType::Webhook => Self::Webhook,
             ObjectType::Queue => Self::Queue,
+            ObjectType::IdentityProvider => Self::IdentityProvider,
+            ObjectType::RoleBinding => Self::RoleBinding,
         }
     }
 }
@@ -34,6 +40,8 @@ impl From<DbObjectType> for ObjectType {
             DbObjectType::Runner => Self::Runner,
             DbObjectType::Webhook => Self::Webhook,
             DbObjectType::Queue => Self::Queue,
+            DbObjectType::IdentityProvider => Self::IdentityProvider,
+            DbObjectType::RoleBinding => Self::RoleBinding,
         }
     }
 }

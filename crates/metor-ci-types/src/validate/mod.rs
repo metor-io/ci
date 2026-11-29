@@ -4,15 +4,21 @@
 //! [`ValidationError`], so a client sees all problems at once. The job validators also check the
 //! transition table (D2); callers stamp timestamps first (see [`crate::stamp`]).
 
+mod access;
 mod create;
 mod dag;
 mod delete;
 mod error;
+mod grant;
 mod names;
 mod update;
 #[cfg(feature = "template")]
 mod webhook;
 
+pub use access::{
+    AccessUpdate, validate_identity_provider_create, validate_identity_provider_update,
+    validate_role_binding_create, validate_role_binding_update, validate_subject,
+};
 pub use create::{
     DEFAULT_JOB_NAME, validate_job_create, validate_job_spec, validate_queue_create,
     validate_runner_create,
@@ -20,6 +26,7 @@ pub use create::{
 pub use dag::{topo_order, validate_task_graph};
 pub use delete::validate_job_delete;
 pub use error::{ValidationError, Violation};
+pub use grant::validate_grant;
 pub use names::{RESERVED_NAMES, validate_addressable_name, validate_job_name};
 pub use update::{
     JobUpdate, QueueUpdate, RunnerUpdate, validate_job_update, validate_queue_update,

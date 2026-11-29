@@ -1,0 +1,22 @@
+# Gives the server its own config (server.toml, with sign-in) and mounts the session key and
+# certificate it names. Runners keep the base config, so changing this doesn't restart them.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: metor-ci-server
+spec:
+  template:
+    spec:
+      containers:
+        - name: server
+          volumeMounts:
+            - name: session
+              mountPath: /etc/metor-ci/session
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: metor-ci-server-config
+        - name: session
+          secret:
+            secretName: metor-ci-session

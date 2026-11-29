@@ -7,12 +7,13 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use futures_util::{Stream, StreamExt, TryStreamExt, pin_mut};
 use metor_ci_types::api::{
-    CreateJob, CreateRunner, Delivery, DeliveryList, Enqueued, HookResponse, JobFilter,
-    ListResponse, Order, PageParams, Put, Ref, Resource, SetSecret, headers, list, routes,
+    CreateJob, CreateRunner, Delivery, DeliveryList, Enqueued, HookResponse, JobFamily, JobFilter,
+    ListResponse, LoginAttemptList, Order, PageParams, Put, Ref, Resource, SetSecret, headers,
+    list, routes,
 };
 use metor_ci_types::{
-    Code, DeliveryId, Event, Job, JobId, JobState, Object, Queue, QueueEntryId, QueueId, Runner,
-    Webhook,
+    Code, DeliveryId, Event, IdentityProvider, Job, JobId, JobState, Object, Queue, QueueEntryId,
+    QueueId, Runner, Webhook,
 };
 use reqwest::Method;
 use serde_json::Value;
@@ -233,6 +234,15 @@ pub enum EntryOutcome {
 }
 
 impl Api<Job> {
+    /// `GET /jobs/{id}/family`: the job's whole family (D122), with the `as_of` to watch it
+    /// from.
+    pub async fn family(&self, id: JobId) -> Result<JobFamily> {
+        let path = format!("{}/family", routes::item_path(&Ref::<Job>::Id(id)));
+        self.client
+            .send(self.client.request(Method::GET, &path))
+            .await
+    }
+
     /// `POST /jobs`, accepting both answers: the created job, or the queue entry it became.
     ///
     /// [`Api::create`] decodes only a created object, so it fails on a 202; use this for any job
@@ -272,17 +282,20 @@ impl Api<Job> {
 
     /// Cancels a job using the right form for its state (D51), retrying on conflict.
     ///
-    /// `blocked`/`pending` become `cancelled`; `claimed`/`running` become `cancelling` with the
-    /// current runner. Cancelling or terminal jobs are returned unchanged. The timestamps sent
+    /// `blocked`, `pending` and `waiting` become `cancelled`; `claimed`/`running` become
+    /// `cancelling` with the current runner. Cancelling or terminal jobs are returned unchanged.
+    /// The server cancels the job's child jobs too (D118). The timestamps sent
     /// are placeholders; the server stamps the transition.
     pub async fn cancel(&self, id: JobId) -> Result<Object<Job>> {
         self.retry_on_conflict(id, |job| {
             let next = match &job.spec.state {
-                JobState::Blocked | JobState::Pending => JobState::Cancelled {
+                JobState::Blocked | JobState::Pending | JobState::Waiting { .. } => {
+                    JobState::Cancelled {
                     runner_id: None,
                     started_at: None,
-                    finished_at: DateTime::<Utc>::default(),
-                },
+                        finished_at: DateTime::<Utc>::default(),
+                    }
+                }
                 JobState::Claimed { runner_id, .. } | JobState::Running { runner_id, .. } => {
                     JobState::Cancelling {
                         started_at: None,
@@ -432,6 +445,56 @@ impl Api<Webhook> {
             req = req.header(k, v);
         }
         self.client.send(req.body(body)).await
+    }
+}
+
+impl Api<IdentityProvider> {
+    /// `PUT /identity_providers/{ref}/secret`: sets the OAuth client secret. Answers with the
+    /// provider; the secret is never readable.
+    pub async fn set_secret(
+        &self,
+        r: impl Into<Ref<IdentityProvider>>,
+        secret: &str,
+    ) -> Result<Object<IdentityProvider>> {
+        let body = SetSecret {
+            secret: secret.into(),
+        };
+        let req = self
+            .client
+            .request(
+                Method::PUT,
+                &format!("{}/secret", routes::item_path(&r.into())),
+            )
+            .json(&body);
+        self.client.send(req).await
+    }
+
+    /// `DELETE /identity_providers/{ref}/secret`.
+    pub async fn clear_secret(
+        &self,
+        r: impl Into<Ref<IdentityProvider>>,
+    ) -> Result<Object<IdentityProvider>> {
+        let req = self.client.request(
+            Method::DELETE,
+            &format!("{}/secret", routes::item_path(&r.into())),
+        );
+        self.client.send(req).await
+    }
+
+    /// One page of the provider's sign-in attempts, newest first. Admins only.
+    pub async fn attempts(
+        &self,
+        r: impl Into<Ref<IdentityProvider>>,
+        page: &PageParams,
+    ) -> Result<LoginAttemptList> {
+        let req = self
+            .client
+            .request(
+                Method::GET,
+                &format!("{}/attempts", routes::item_path(&r.into())),
+            )
+            .query(page);
+        self.client.send(req).await
     }
 }
 

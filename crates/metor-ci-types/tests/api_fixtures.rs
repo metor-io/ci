@@ -121,6 +121,14 @@ fn check_typed(rel: &str, v: &Value) {
         ("objects", "runner") => roundtrip::<Object<Runner>>(rel, v),
         ("objects", "queue") => roundtrip::<Object<Queue>>(rel, v),
         ("objects", "webhook") => roundtrip::<Object<Webhook>>(rel, v),
+        ("objects", "identity_provider") => roundtrip::<Object<IdentityProvider>>(rel, v),
+        ("objects", "role_binding") => roundtrip::<Object<RoleBinding>>(rel, v),
+        ("write", "create_identity_provider") => roundtrip::<CreateIdentityProvider>(rel, v),
+        ("write", "create_role_binding") => roundtrip::<CreateRoleBinding>(rel, v),
+        ("list", "sessions_page") => roundtrip::<SessionList>(rel, v),
+        ("list", "login_attempts_page") => roundtrip::<LoginAttemptList>(rel, v),
+        ("info", "auth_providers") => roundtrip::<AuthProviders>(rel, v),
+        ("info", "caller_session") => roundtrip::<CallerInfo>(rel, v),
         ("objects", s) if s.starts_with("job_") => roundtrip::<Object<Job>>(rel, v),
         ("write", s) if s.starts_with("create_job_") => roundtrip::<CreateJob>(rel, v),
         ("write", "create_runner") => roundtrip::<CreateRunner>(rel, v),
@@ -134,6 +142,7 @@ fn check_typed(rel: &str, v: &Value) {
         ("write", s) if s.starts_with("put_job_") => roundtrip::<Put<Job>>(rel, v),
         ("errors", _) => roundtrip::<ApiError>(rel, v),
         ("list", "jobs_page") => roundtrip::<ListResponse<Object<Job>>>(rel, v),
+        ("list", "job_family") => roundtrip::<JobFamily>(rel, v),
         ("watch", s) if s.ends_with("_runner") => roundtrip::<WatchFrame<Runner>>(rel, v),
         ("watch", _) => roundtrip::<WatchFrame<Job>>(rel, v),
         ("info", "server_info") => roundtrip::<ServerInfo>(rel, v),
@@ -169,6 +178,10 @@ fn every_object_fixture_parses_as_put() {
             put_matches_object::<Queue>(rel, v);
         } else if rel.ends_with("webhook.json") {
             put_matches_object::<Webhook>(rel, v);
+        } else if rel.ends_with("identity_provider.json") {
+            put_matches_object::<IdentityProvider>(rel, v);
+        } else if rel.ends_with("role_binding.json") {
+            put_matches_object::<RoleBinding>(rel, v);
         } else {
             put_matches_object::<Job>(rel, v);
         }

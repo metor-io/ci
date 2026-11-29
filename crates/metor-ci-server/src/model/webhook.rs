@@ -16,7 +16,9 @@ use metor_ci_types::codes::Code;
 use metor_ci_types::template::{DeliveryInfo, HookContext, HookInfo, WebhookTemplate};
 use metor_ci_types::validate::{WebhookUpdate, validate_webhook_create, validate_webhook_update};
 use metor_ci_types::webhook::Scheme;
-use metor_ci_types::{Actor, DeliveryId, JobId, Object, QueueEntryId, Trigger, Webhook, WebhookId};
+use metor_ci_types::{
+    Actor, DeliveryId, JobId, Object, Principal, QueueEntryId, Trigger, Webhook, WebhookId,
+};
 use sea_orm::ConnectionTrait;
 use sea_orm::sea_query::LockType;
 use serde_json::{Value, json};
@@ -24,7 +26,7 @@ use sha2::Sha256;
 use sqlx::PgPool;
 use subtle::ConstantTimeEq;
 
-use super::job::{self, Created};
+use super::job::{self, Created, Origin};
 use crate::AppState;
 use crate::db::{ObjectQueries, Tx, sql, stmt, with_retry};
 use crate::error::{Result, ServerError};
@@ -247,7 +249,11 @@ pub async fn deliver(s: &AppState, inc: Incoming) -> Result<HookResponse> {
     let created = with_retry(&s.db, |mut tx| {
         let (req, rec, body) = (req.clone(), rec.clone(), inc.body.clone());
         async move {
-            let created = job::create_in(&mut tx, &actor, req, Some(trigger)).await?;
+            let origin = Origin {
+                trigger: Some(trigger),
+                created_by: Some(Principal::Webhook { id: hook.id }),
+            };
+            let created = job::create_in(&mut tx, &actor, req, origin).await?;
             let (outcome, job_id, entry_id) = match &created {
                 Created::Job(j) => (DeliveryOutcome::Created, Some(j.id), None),
                 Created::Enqueued(e) => (DeliveryOutcome::Enqueued, None, Some(e.entry_id)),

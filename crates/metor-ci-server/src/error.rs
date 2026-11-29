@@ -124,7 +124,7 @@ impl ServerError {
     }
 
     /// The wire form. Errors with a 5xx code are reported as a bare `internal error`.
-    fn to_api(&self) -> ApiError {
+    pub(crate) fn to_api(&self) -> ApiError {
         match self {
             Self::Api(e) => e.clone(),
             Self::Validation(e) => ApiError::from(e),

@@ -1,0 +1,53 @@
+# A family of jobs to try the job graph on (plan 13): a root whose last task spawns child jobs.
+# One child spawns shards of its own, and another child depends on its two siblings, so it
+# waits for the shards too. The root waits for all of them (D116).
+#   metor-ci job create -f example/jobs/family.toml
+#   then open the root job in the GUI: its Graph tab shows the whole family.
+name = "release"
+
+[[tasks]]
+id = "checkout"
+cmds = ["sleep 1", "echo checked out"]
+
+[[tasks]]
+id = "build"
+depends_on = ["checkout"]
+cmds = ["sleep 3", "echo built"]
+
+[[tasks]]
+id = "lint"
+depends_on = ["checkout"]
+cmds = ["sleep 2", "echo linted"]
+
+[[tasks]]
+id = "spawn"
+depends_on = ["build", "lint"]
+cmds = ['''
+set -e
+# Creates a child job of this one from JSON on stdin and prints its id.
+child() { metor-ci job create -o raw -f - | cut -f1; }
+linux=$(child <<'JSON'
+{"name": "test-linux", "tasks": [
+  {"id": "unit", "cmds": ["sleep 4", "echo unit tests passed"]},
+  {"id": "integration", "depends_on": ["unit"], "cmds": ["sleep 6", "echo integration passed"]}
+]}
+JSON
+)
+macos=$(child <<'JSON'
+{"name": "test-macos", "tasks": [
+  {"id": "prepare", "cmds": ["sleep 2", "echo simulator ready"]},
+  {"id": "shards", "depends_on": ["prepare"], "cmds": [
+    "for s in 1 2 3; do metor-ci job run -o raw -n \"shard-$s\" -c \"sleep $((s * 4)); echo shard $s passed\"; done"
+  ]}
+]}
+JSON
+)
+child <<JSON
+{"name": "package", "depends_on": [$linux, $macos], "tasks": [
+  {"id": "tarball", "cmds": ["sleep 2", "echo packaged"]},
+  {"id": "sign", "depends_on": ["tarball"], "cmds": ["sleep 1", "echo signed"]},
+  {"id": "upload", "depends_on": ["sign"], "cmds": ["sleep 2", "echo uploaded"]}
+]}
+JSON
+echo "spawned test-linux #$linux, test-macos #$macos and package"
+''']

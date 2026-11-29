@@ -40,6 +40,7 @@ fn sample_job() -> Object<Job> {
             queue_entry: None,
             enqueued_at: None,
             trigger: None,
+            created_by: None,
             runner_selector: RunnerSelector::contains("tags", "gpu"),
             allow_failure: false,
         },
@@ -59,7 +60,7 @@ fn job_object_golden() {
         }],
         "state": {"state": "running", "runner_id": 3, "started_at": "2026-11-26T10:00:30Z"},
         "depends_on": [7], "parent": null, "queue": null,
-        "queue_entry": null, "enqueued_at": null, "trigger": null,
+        "queue_entry": null, "enqueued_at": null, "trigger": null, "created_by": null,
         "runner_selector": {"kind": "contains", "key": "tags", "value": "gpu"},
         "allow_failure": false
     });
@@ -98,6 +99,26 @@ fn every_state_variant_golden() {
                 finished_at: at,
             },
             json!({"state": "failed", "reason": {"kind": "runner_lost"}, "runner_id": 1,
+                   "started_at": "2026-01-01T00:00:00Z", "finished_at": "2026-01-01T00:00:00Z"}),
+        ),
+        (
+            JobState::Waiting {
+                runner_id: Some(RunnerId(1)),
+                started_at: Some(at),
+                tasks_finished_at: at,
+                failure: None,
+            },
+            json!({"state": "waiting", "runner_id": 1, "started_at": "2026-01-01T00:00:00Z",
+                   "tasks_finished_at": "2026-01-01T00:00:00Z", "failure": null}),
+        ),
+        (
+            JobState::Failed {
+                runner_id: Some(RunnerId(1)),
+                started_at: Some(at),
+                reason: JobFailure::ChildFailed,
+                finished_at: at,
+            },
+            json!({"state": "failed", "reason": {"kind": "child_failed"}, "runner_id": 1,
                    "started_at": "2026-01-01T00:00:00Z", "finished_at": "2026-01-01T00:00:00Z"}),
         ),
         (

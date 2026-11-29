@@ -39,6 +39,7 @@ fn job(id: i64, name: &str, state: JobState, tasks: Vec<Task>) -> Object<Job> {
         queue_entry: None,
         enqueued_at: None,
         trigger: None,
+        created_by: None,
         runner_selector: RunnerSelector::default(),
         allow_failure: false,
     };
@@ -281,6 +282,44 @@ pub fn jobs() -> Vec<Object<Job>> {
             )],
         ),
         job(
+            12,
+            "fan-out",
+            JobState::Waiting {
+                runner_id: Some(r1),
+                started_at: Some(ago(300)),
+                tasks_finished_at: ago(240),
+                failure: None,
+            },
+            vec![task(
+                "spawn",
+                TaskState::Succeeded {
+                    started_at: Some(ago(290)),
+                    finished_at: ago(240),
+                    artifacts: vec![],
+                },
+                &[],
+            )],
+        ),
+        job(
+            13,
+            "fan-in",
+            JobState::Failed {
+                runner_id: Some(r1),
+                started_at: Some(ago(600)),
+                reason: JobFailure::ChildFailed,
+                finished_at: ago(20),
+            },
+            vec![task(
+                "spawn",
+                TaskState::Succeeded {
+                    started_at: Some(ago(590)),
+                    finished_at: ago(560),
+                    artifacts: vec![],
+                },
+                &[],
+            )],
+        ),
+        job(
             11,
             "skipped",
             JobState::Skipped {
@@ -347,6 +386,7 @@ pub fn queues() -> Vec<Object<Queue>> {
         }))
         .unwrap(),
         trigger: None,
+        created_by: None,
         enqueued_at: ago(waited),
     };
     let q = |id: i64, name: &str, spec: Queue| Object {

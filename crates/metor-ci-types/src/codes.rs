@@ -100,11 +100,15 @@ codes! {
     TemplateSyntax = 1024, "template_syntax", 422, "a webhook template or `when` expression doesn't parse; see the path";
     WebhookParent = 1025, "webhook_parent", 422, "webhook jobs are root jobs; remove `parent` from the template";
     BadHeaderName = 1026, "bad_header_name", 422, "verify headers are 1-64 characters of [A-Za-z0-9-]";
+    BadRight = 1027, "bad_right", 422, "rights take an operation, a resource and an optional name glob of [A-Za-z0-9._*?-]; jobs and access objects take no name";
+    BadSubject = 1028, "bad_subject", 422, "subjects name a user id, a verified email or a group id of 1-256 characters";
+    BadProvider = 1029, "bad_provider", 422, "check the provider's URLs (https, or http on localhost), tenant, client id and scopes";
+    DependsOnAncestor = 1030, "depends_on_ancestor", 422, "a job can't depend on its parent or another ancestor, which waits for it (D116); depend on a sibling instead";
     // 1100–1199: update / transition validation (plan 01)
     ImmutableField = 1100, "immutable_field", 422, "only state and task states may change after creation";
     IllegalTransition = 1101, "illegal_transition", 422, "this state change is not allowed; see the transition table";
     ServerOnlyTransition = 1102, "server_only_transition", 422, "this state is derived by the server";
-    WrongCancelForm = 1103, "wrong_cancel_form", 422, "PUT cancelled for blocked/pending jobs, cancelling{runner_id} for claimed/running jobs";
+    WrongCancelForm = 1103, "wrong_cancel_form", 422, "PUT cancelled for blocked/pending/waiting jobs, cancelling{runner_id} for claimed/running jobs";
     OwnerMismatch = 1104, "owner_mismatch", 422, "cancelling.runner_id must be the job's current runner";
     DependencyNotSatisfied = 1105, "dependency_not_satisfied", 422, "start a task only after its dependencies succeed";
     NotOwner = 1106, "not_owner", 403, "only the owning runner may do this";
@@ -123,6 +127,11 @@ codes! {
     KeyExists = 2008, "key_exists", -, "a key already exists there; pass --force to overwrite";
     WebhookSignatureInvalid = 2009, "webhook_signature_invalid", 401, "the sender's signature or token doesn't match the webhook's secret";
     WebhookSecretMissing = 2010, "webhook_secret_missing", 401, "the webhook verifies deliveries but has no secret; set one with `metor-ci webhook secret set`";
+    DelegationInvalid = 2011, "delegation_invalid", 401, "the session certificate is invalid, expired or for another key; run `metor-ci auth delegate` again";
+    GrantExceedsDelegation = 2012, "grant_exceeds_delegation", 401, "the session grants more than the server's certificate allows; raise --max-role on `auth delegate` or narrow the binding";
+    SessionRevoked = 2013, "session_revoked", 401, "your session was signed out or revoked; sign in again";
+    LoginFailed = 2014, "login_failed", 401, "sign-in didn't complete; start again from the sign-in page";
+    LoginNoAccess = 2015, "login_no_access", 403, "you signed in, but no role binding grants you anything; ask an admin to add one";
     // 3000–3094: API transport (plan 02)
     BadRequest = 3001, "bad_request", 400, "the request was malformed";
     IfMatchMismatch = 3002, "if_match_mismatch", 400, "If-Match must equal the body version";
@@ -141,9 +150,12 @@ codes! {
     PreconditionRequired = 3015, "precondition_required", 428, "PUT requires the current version in the body";
     QueueBusy = 3016, "queue_busy", 409, "remove the queue's entries and let its active jobs finish first";
     WebhookRenderFailed = 3017, "webhook_render_failed", 422, "the delivery lacks a field the template uses; guard it with `when`, `default` or `is defined`";
+    ProviderInUse = 3018, "provider_in_use", 409, "role bindings still reference this provider; delete them first";
+    ProviderSecretMissing = 3019, "provider_secret_missing", 409, "the provider has no client secret; set one with `metor-ci identity-provider secret set`";
     // 3020–3089: server (plan 03)
     MigrationFailed = 3020, "migration_failed", -, "check database connectivity and migration state";
     BindFailed = 3021, "bind_failed", -, "the listen address is in use or not permitted";
+    ProviderUnreachable = 3022, "provider_unreachable", 502, "the identity provider didn't answer as expected; check its URLs and try again";
     Internal = 3090, "internal", 500, "an internal server error occurred; see the server logs";
     Unavailable = 3091, "unavailable", 503, "the server is temporarily unavailable; retry";
     // 3095–3099: database (plan 01)
@@ -181,6 +193,7 @@ codes! {
     WaitTimeout = 5107, "wait_timeout", -, "the job did not finish before --timeout";
     Interrupted = 5108, "interrupted", -, "interrupted; the job keeps running";
     Io = 5109, "io", -, "an I/O error occurred";
+    LoginTimeout = 5110, "login_timeout", -, "the browser didn't finish signing in within five minutes; run `metor-ci auth login` again";
     // 5200–5299: config (plan 04; shared by server and runner)
     ConfigNotFound = 5201, "config_not_found", -, "pass --config, set METOR_CI_CONFIG, or create $XDG_CONFIG_HOME/metor-ci/config.toml";
     ConfigParse = 5202, "config_parse", -, "the config file is not valid TOML";

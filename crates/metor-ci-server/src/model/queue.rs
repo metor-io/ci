@@ -64,7 +64,20 @@ pub async fn update(
     if validate_queue_update(&old, &name, &put.spec, actor)? == QueueUpdate::NoOp {
         return Ok(old);
     }
+    // A removed entry may have been the last unfinished child of a waiting parent (D116).
+    let parents: Vec<JobId> = old
+        .spec
+        .entries
+        .iter()
+        .filter(|e| !put.spec.entries.iter().any(|n| n.id == e.id))
+        .filter_map(|e| e.job.parent)
+        .collect();
     let new = settle(&mut tx, &old, put.spec).await?;
+    for parent in parents {
+        if let Some(settled) = super::children::settle(&mut tx, parent).await? {
+            super::children::finished_late(&mut tx, settled).await?;
+        }
+    }
     tx.commit().await?;
     Ok(new)
 }
@@ -133,6 +146,7 @@ pub(crate) async fn settle(
         job.queue_entry = Some(entry.id);
         job.enqueued_at = Some(entry.enqueued_at);
         job.trigger = entry.trigger;
+        job.created_by = entry.created_by;
         let job = tx.insert::<Job>(name, &job).await?;
         spec.active.push(job.id);
     }

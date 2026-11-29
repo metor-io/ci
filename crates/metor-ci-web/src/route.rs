@@ -28,10 +28,34 @@ pub enum Route {
     Webhooks,
     /// `/webhooks/{name}`.
     Webhook(String),
+    /// `/access`, `/access/bindings` and `/access/sessions` (plan 10 §7).
+    Access(AccessTab),
+    /// `/access/providers/{name}`.
+    Provider(String),
     /// `/settings`.
     Settings,
     /// Any other path, kept so the page can show it.
     NotFound(String),
+}
+
+/// The tabs of the Access page.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AccessTab {
+    #[default]
+    Providers,
+    Bindings,
+    Sessions,
+}
+
+impl AccessTab {
+    /// The path segment after `/access`, empty for the first tab.
+    pub fn segment(self) -> &'static str {
+        match self {
+            Self::Providers => "",
+            Self::Bindings => "bindings",
+            Self::Sessions => "sessions",
+        }
+    }
 }
 
 /// The filters of the jobs list, as the URL query `?state=…&name=…&runner=…&parent=…` carries
@@ -67,11 +91,11 @@ pub struct JobRoute {
 }
 
 impl JobRoute {
-    /// The Tasks tab of job `id`, with nothing expanded.
+    /// The Graph tab of job `id`, the default (D123), with nothing expanded.
     pub fn new(id: JobId) -> Self {
         Self {
             id,
-            tab: JobTab::Tasks,
+            tab: JobTab::Graph,
             task: None,
             line: None,
         }
@@ -98,18 +122,17 @@ impl JobRoute {
     }
 }
 
-/// The tabs of a job page (D72).
+/// The tabs of a job page (D72, D123). Graph shows the job's family and is the default.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum JobTab {
-    Tasks,
     Graph,
+    Tasks,
     Timeline,
-    Related,
 }
 
 impl JobTab {
     /// Every tab, in display order.
-    pub const ALL: [Self; 4] = [Self::Tasks, Self::Graph, Self::Timeline, Self::Related];
+    pub const ALL: [Self; 3] = [Self::Graph, Self::Tasks, Self::Timeline];
 
     /// The path segment, which is also the label in lowercase.
     pub const fn as_str(self) -> &'static str {
@@ -117,7 +140,6 @@ impl JobTab {
             Self::Tasks => "tasks",
             Self::Graph => "graph",
             Self::Timeline => "timeline",
-            Self::Related => "related",
         }
     }
 
@@ -127,12 +149,15 @@ impl JobTab {
             Self::Tasks => "Tasks",
             Self::Graph => "Graph",
             Self::Timeline => "Timeline",
-            Self::Related => "Related",
         }
     }
 
     fn from_segment(segment: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|tab| tab.as_str() == segment)
+        match segment {
+            // The Related tab became the family graph (D123); old links still open it.
+            "related" => Some(Self::Graph),
+            _ => Self::ALL.into_iter().find(|tab| tab.as_str() == segment),
+        }
     }
 }
 
@@ -154,6 +179,10 @@ impl Route {
             Self::Runner(name) | Self::Queue(name) | Self::Webhook(name) => name.clone(),
             Self::Queues => "Queues".to_string(),
             Self::Webhooks => "Webhooks".to_string(),
+            Self::Access(AccessTab::Providers) => "Identity providers".to_string(),
+            Self::Access(AccessTab::Bindings) => "Role bindings".to_string(),
+            Self::Access(AccessTab::Sessions) => "Sessions".to_string(),
+            Self::Provider(name) => name.clone(),
             Self::Settings => "Settings".to_string(),
             Self::NotFound(_) => "Not found".to_string(),
         };
@@ -167,6 +196,7 @@ impl Route {
             Self::Runners | Self::Runner(_) => Section::Runners,
             Self::Queues | Self::Queue(_) => Section::Queues,
             Self::Webhooks | Self::Webhook(_) => Section::Webhooks,
+            Self::Access(_) | Self::Provider(_) => Section::Access,
             Self::Settings => Section::Settings,
         }
     }
@@ -179,6 +209,7 @@ pub enum Section {
     Runners,
     Webhooks,
     Queues,
+    Access,
     Settings,
 }
 
@@ -204,6 +235,7 @@ impl From<&str> for Route {
                     },
                     ["tasks", key] => match TaskKey::new(*key) {
                         Ok(key) => {
+                            job.tab = JobTab::Tasks;
                             job.task = Some(key);
                             job.line = fragment
                                 .strip_prefix('L')
@@ -222,6 +254,10 @@ impl From<&str> for Route {
             ["queues", name] => Self::Queue((*name).to_string()),
             ["webhooks"] => Self::Webhooks,
             ["webhooks", name] => Self::Webhook((*name).to_string()),
+            ["access"] => Self::Access(AccessTab::Providers),
+            ["access", "bindings"] => Self::Access(AccessTab::Bindings),
+            ["access", "sessions"] => Self::Access(AccessTab::Sessions),
+            ["access", "providers", name] => Self::Provider((*name).to_string()),
             ["settings"] => Self::Settings,
             _ => not_found(),
         }
@@ -250,7 +286,7 @@ impl fmt::Display for Route {
                         }
                         Ok(())
                     }
-                    (None, JobTab::Tasks) => Ok(()),
+                    (None, JobTab::Graph) => Ok(()),
                     (None, tab) => write!(f, "/{}", tab.as_str()),
                 }
             }
@@ -260,6 +296,9 @@ impl fmt::Display for Route {
             Self::Queue(name) => write!(f, "/queues/{name}"),
             Self::Webhooks => f.write_str("/webhooks"),
             Self::Webhook(name) => write!(f, "/webhooks/{name}"),
+            Self::Access(AccessTab::Providers) => f.write_str("/access"),
+            Self::Access(tab) => write!(f, "/access/{}", tab.segment()),
+            Self::Provider(name) => write!(f, "/access/providers/{name}"),
             Self::Settings => f.write_str("/settings"),
             Self::NotFound(path) => f.write_str(path),
         }
@@ -327,9 +366,8 @@ mod tests {
             "/jobs",
             "/jobs?state=running%2Cpending&name=nightly+build&runner=local-1&parent=7",
             "/jobs/42",
-            "/jobs/42/graph",
+            "/jobs/42/tasks",
             "/jobs/42/timeline",
-            "/jobs/42/related",
             "/jobs/42/tasks/build",
             "/jobs/42/tasks/build#L120",
             "/runners",
@@ -338,6 +376,10 @@ mod tests {
             "/queues/hil-bench",
             "/webhooks",
             "/webhooks/github-push",
+            "/access",
+            "/access/bindings",
+            "/access/sessions",
+            "/access/providers/corp",
             "/settings",
         ] {
             assert_eq!(Route::from(location).to_string(), location, "{location}");
@@ -361,8 +403,14 @@ mod tests {
         assert_eq!(job.tab, JobTab::Tasks);
         assert_eq!(job.task, Some(key("unit-tests")));
         assert_eq!(job.line, Some(7));
-        // The tasks tab without a task is the job's root path.
-        assert_eq!(Route::from("/jobs/42/tasks").to_string(), "/jobs/42");
+        // The graph is the job's root path, and Related's old links open it (D123).
+        for old in ["/jobs/42/graph", "/jobs/42/related"] {
+            assert_eq!(Route::from(old).to_string(), "/jobs/42");
+        }
+        let Route::Job(job) = Route::from("/jobs/42") else {
+            panic!("not a job route");
+        };
+        assert_eq!(job.tab, JobTab::Graph);
     }
 
     #[test]

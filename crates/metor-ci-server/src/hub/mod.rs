@@ -19,7 +19,9 @@ use chrono::{TimeDelta, Utc};
 use metor_ci_types::api::watch::HEARTBEAT_SECS;
 use metor_ci_types::api::{ApiError, WatchFrame};
 use metor_ci_types::codes::Code;
-use metor_ci_types::{DeriveCtx, Event, Job, ObjectType, Queue, Runner, Spec, Webhook};
+use metor_ci_types::{
+    DeriveCtx, Event, IdentityProvider, Job, ObjectType, Queue, RoleBinding, Runner, Spec, Webhook,
+};
 use sea_orm::DatabaseConnection;
 use sqlx::PgPool;
 use tokio::sync::{Notify, broadcast, watch};
@@ -95,6 +97,8 @@ fn event_frame(row: &events::Model, ctx: &DeriveCtx) -> Result<Utf8Bytes, Conver
         ObjectType::Runner => typed::<Runner>(row, ctx)?,
         ObjectType::Queue => typed::<Queue>(row, ctx)?,
         ObjectType::Webhook => typed::<Webhook>(row, ctx)?,
+        ObjectType::IdentityProvider => typed::<IdentityProvider>(row, ctx)?,
+        ObjectType::RoleBinding => typed::<RoleBinding>(row, ctx)?,
     };
     Ok(text.into())
 }

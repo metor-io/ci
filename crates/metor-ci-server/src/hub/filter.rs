@@ -1,7 +1,11 @@
 //! Watch filters (plan 03 §7.4, D26, D79).
 
-use metor_ci_types::api::{JobFilter, QueueFilter, RunnerFilter, WebhookFilter};
-use metor_ci_types::{Job, ObjectType, Queue, Runner, Spec, Webhook};
+use metor_ci_types::api::{
+    IdentityProviderFilter, JobFilter, QueueFilter, RoleBindingFilter, RunnerFilter, WebhookFilter,
+};
+use metor_ci_types::{
+    IdentityProvider, Job, ObjectType, Queue, RoleBinding, Runner, Spec, Webhook,
+};
 use sea_orm::{ColumnTrait, QueryFilter, Select};
 use serde_json::Value;
 
@@ -28,6 +32,10 @@ pub struct WatchFilter {
     pub queues: QueueFilter,
     /// Webhook criteria. Empty unless `ty` is [`ObjectType::Webhook`].
     pub webhooks: WebhookFilter,
+    /// Identity provider criteria. Empty unless `ty` is [`ObjectType::IdentityProvider`].
+    pub identity_providers: IdentityProviderFilter,
+    /// Role binding criteria. Empty unless `ty` is [`ObjectType::RoleBinding`].
+    pub role_bindings: RoleBindingFilter,
 }
 
 impl WatchFilter {
@@ -40,6 +48,8 @@ impl WatchFilter {
             runners: RunnerFilter::default(),
             queues: QueueFilter::default(),
             webhooks: WebhookFilter::default(),
+            identity_providers: IdentityProviderFilter::default(),
+            role_bindings: RoleBindingFilter::default(),
         }
     }
 
@@ -78,6 +88,22 @@ impl WatchFilter {
         }
     }
 
+    /// Identity provider events matching `f`.
+    pub fn identity_providers(f: &IdentityProviderFilter) -> Self {
+        Self {
+            identity_providers: f.clone(),
+            ..Self::all::<IdentityProvider>(None)
+        }
+    }
+
+    /// Role binding events matching `f`.
+    pub fn role_bindings(f: &RoleBindingFilter) -> Self {
+        Self {
+            role_bindings: f.clone(),
+            ..Self::all::<RoleBinding>(None)
+        }
+    }
+
     /// Whether the filter has fixed criteria.
     ///
     /// A delete event carries only `prev_state`, so [`matches`](Self::matches) can't judge fixed
@@ -93,10 +119,16 @@ impl WatchFilter {
                     || f.name.is_some()
                     || f.queue.is_some()
                     || f.webhook.is_some()
+                    || f.ids.is_some()
+                    || f.linked_to.is_some()
             }
             ObjectType::Runner => self.runners.name.is_some(),
             ObjectType::Queue => self.queues.name.is_some(),
             ObjectType::Webhook => self.webhooks.name.is_some(),
+            ObjectType::IdentityProvider => self.identity_providers.name.is_some(),
+            ObjectType::RoleBinding => {
+                self.role_bindings.name.is_some() || self.role_bindings.provider.is_some()
+            }
         }
     }
 
@@ -106,7 +138,9 @@ impl WatchFilter {
             ObjectType::Runner => list::runner_query(&self.runners, 0),
             ObjectType::Queue => list::queue_query(&self.queues),
             ObjectType::Webhook => list::webhook_query(&self.webhooks),
-            _ => list::job_query(&self.jobs),
+            ObjectType::IdentityProvider => list::identity_provider_query(&self.identity_providers),
+            ObjectType::RoleBinding => list::role_binding_query(&self.role_bindings),
+            ObjectType::Job => list::job_query(&self.jobs),
         };
         match self.id {
             Some(id) => q.filter(objects::Column::Id.eq(id)),
@@ -155,6 +189,15 @@ impl WatchFilter {
                             .and_then(Value::as_i64)
                             == Some(w.0)
                     })
+                    && f.ids.as_ref().is_none_or(|ids| {
+                        let id = object.get("id").and_then(Value::as_i64);
+                        ids.iter().any(|i| Some(i.0) == id)
+                    })
+                    && f.linked_to.as_ref().is_none_or(|ids| {
+                        let named = |v: Option<i64>| ids.iter().any(|i| Some(i.0) == v);
+                        named(parent)
+                            || deps.is_some_and(|ds| ds.iter().any(|d| named(d.as_i64())))
+                    })
             }
             ObjectType::Runner => self
                 .runners
@@ -171,6 +214,17 @@ impl WatchFilter {
                 .name
                 .as_deref()
                 .is_none_or(|n| name() == Some(n)),
+            ObjectType::IdentityProvider => self
+                .identity_providers
+                .name
+                .as_deref()
+                .is_none_or(|n| name() == Some(n)),
+            ObjectType::RoleBinding => {
+                let f = &self.role_bindings;
+                f.name.as_deref().is_none_or(|n| name() == Some(n))
+                    && f.provider
+                        .is_none_or(|p| object.get("provider").and_then(Value::as_i64) == Some(p.0))
+            }
         }
     }
 
@@ -274,8 +328,10 @@ mod tests {
 
     #[test]
     fn fixed_criteria() {
-        let child = json!({"name": "a", "parent": 3, "depends_on": [4, 5], "state": running(1)});
-        let root = json!({"name": "b", "parent": null, "depends_on": [], "state": running(1)});
+        let child = json!({"id": 10, "name": "a", "parent": 3, "depends_on": [4, 5],
+                           "state": running(1)});
+        let root = json!({"id": 11, "name": "b", "parent": null, "depends_on": [],
+                          "state": running(1)});
         let f = |f: JobFilter| jobs(f);
         let cases = [
             (
@@ -306,6 +362,31 @@ mod tests {
                 f(JobFilter {
                     parent: Some(JobId(3)),
                     name: Some("a".into()),
+                    ..Default::default()
+                }),
+                true,
+                false,
+            ),
+            // D122: by id, and by a parent or dependency in the list.
+            (
+                f(JobFilter {
+                    ids: Some(vec![JobId(11), JobId(12)]),
+                    ..Default::default()
+                }),
+                false,
+                true,
+            ),
+            (
+                f(JobFilter {
+                    linked_to: Some(vec![JobId(5)]),
+                    ..Default::default()
+                }),
+                true,
+                false,
+            ),
+            (
+                f(JobFilter {
+                    linked_to: Some(vec![JobId(3), JobId(99)]),
                     ..Default::default()
                 }),
                 true,

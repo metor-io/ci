@@ -103,6 +103,7 @@
         default = metor-ci;
         server-image = images.server;
         runner-image = images.runner;
+        cloudflared-image = images.cloudflared;
       };
 
       checks = {

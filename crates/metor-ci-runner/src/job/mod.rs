@@ -296,8 +296,12 @@ impl<E: Executor, C: ControlPlane> JobActor<E, C> {
         while self.drivers.join_next().await.is_some() {}
         let state = self.job().spec.state.clone();
         if let Some(env) = self.env.take() {
-            // D44.7: the workspace is kept unless the job succeeded.
-            let keep = !matches!(state, JobState::Succeeded { .. });
+            // D44.7: the workspace is kept unless the job succeeded, or its tasks did and it
+            // waits for its children (D116).
+            let keep = !matches!(
+                state,
+                JobState::Succeeded { .. } | JobState::Waiting { failure: None, .. }
+            );
             if let Err(e) = env.cleanup(keep).await {
                 tracing::warn!(job = %self.id(), error = %e, "job cleanup failed");
             }

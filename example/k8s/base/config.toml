@@ -7,14 +7,19 @@ listen = "0.0.0.0:8420"
 # Overridden by METOR_CI_DATABASE_URL, which the Deployment builds from the Postgres secret.
 database_url = "postgres://metor@metor-ci-postgres:5432/metor_ci"
 root_public_key_path = "/etc/metor-ci/keys/root.pub"
+# How long a runner may go without a heartbeat before its jobs are failed as runner lost. The
+# default, 60 s, is too short here: builds share the node with Postgres, and heavy disk load has
+# delayed heartbeats past it while the runners were fine.
+runner_stale_after_secs = 300
 
 [runner]
 api_url = "http://metor-ci-server.metor-ci.svc:8420"
 executor = "local"
 work_dir = "/work"
-# Jobs this runner works on at once. A task that waits on its own child job holds its slot
-# meanwhile, so avoid waiting: use `depends_on` for work that must follow children.
-max_concurrent_jobs = 2
+# Jobs this runner works on at once. One, because two Rust builds at once on a single node starve
+# Postgres of disk and stall the API (plan 12). A task that waits on its own child job holds its
+# slot meanwhile, so avoid waiting: use `depends_on` for work that must follow children.
+max_concurrent_jobs = 1
 
 [runner.env]
 RUST_BACKTRACE = "1"

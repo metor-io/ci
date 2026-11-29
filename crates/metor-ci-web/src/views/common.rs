@@ -41,6 +41,29 @@ pub fn dot(tone: StateTone, cx: &App) -> Div {
 
 /// A text button.
 pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App) -> Stateful<Div> {
+    button_frame(id, cx).child(label.into())
+}
+
+/// A [`button`] led by a glyph of the bundled Nerd Font, such as a provider's logo. The glyph
+/// keeps that font even when the UI uses another, which may not have it.
+pub fn glyph_button(
+    id: impl Into<ElementId>,
+    glyph: &'static str,
+    label: impl Into<SharedString>,
+    cx: &App,
+) -> Stateful<Div> {
+    button_frame(id, cx)
+        .gap(px(8.0))
+        .child(
+            div()
+                .font_family(metor_gpui::BUNDLED_FAMILY)
+                .text_size(px(14.0))
+                .child(glyph),
+        )
+        .child(label.into())
+}
+
+fn button_frame(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
     let theme = theme(cx);
     let hover = theme.selection_bg;
     div()
@@ -59,7 +82,6 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App
         .text_color(theme.text_primary)
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
-        .child(label.into())
 }
 
 /// A choice between a few named options, drawn as the panel's sliding switch.
@@ -261,7 +283,7 @@ impl TimeStyle {
 pub fn job_duration(job: &Job, now: DateTime<Utc>) -> Option<TimeDelta> {
     let started = job.state.started_at()?;
     let end = match &job.state {
-        JobState::Running { .. } | JobState::Cancelling { .. } => now,
+        JobState::Running { .. } | JobState::Cancelling { .. } | JobState::Waiting { .. } => now,
         state => state.finished_at()?,
     };
     Some(end - started)

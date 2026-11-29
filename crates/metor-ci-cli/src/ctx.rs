@@ -23,6 +23,8 @@ pub enum Source {
     Flag,
     Env,
     File,
+    /// The session token `auth login` saved.
+    Session,
     Default,
 }
 
@@ -32,6 +34,7 @@ impl Source {
             Self::Flag => "flag",
             Self::Env => "env",
             Self::File => "config file",
+            Self::Session => "auth login",
             Self::Default => "default",
         }
     }
@@ -93,7 +96,8 @@ impl Ctx {
         }
     }
 
-    /// The bearer token: `--token-file`, then `$METOR_CI_TOKEN`, then `token_path` if it exists.
+    /// The bearer token: `--token-file`, then `$METOR_CI_TOKEN`, then a configured `token_path`,
+    /// then the session from `auth login`, then the default token path, each if it exists.
     pub fn token(&self) -> Result<Option<(String, Source)>> {
         let read = |path: PathBuf| {
             std::fs::read_to_string(&path)
@@ -109,10 +113,27 @@ impl Ctx {
             return Ok(Some((t.trim().to_string(), Source::Env)));
         }
         let (path, src) = self.token_path();
-        if !path.exists() {
-            return Ok(None);
+        let session = config::session_token_path();
+        let candidates = match src {
+            Source::File => [(path, Source::File), (session, Source::Session)],
+            _ => [(session, Source::Session), (path, src)],
+        };
+        for (path, src) in candidates {
+            if path.exists() {
+                let t = read(path)?;
+                if !t.is_empty() {
+                    return Ok(Some((t, src)));
+                }
+            }
         }
-        Ok(Some((read(path)?, src)).filter(|(t, _)| !t.is_empty()))
+        Ok(None)
+    }
+
+    /// A client for the resolved URL with no token, for sign-in.
+    pub fn anonymous_client(&self) -> Result<Client> {
+        Ok(Client::builder(self.api_url().0.as_str())
+            .user_agent(concat!("metor-ci/", env!("CARGO_PKG_VERSION")))
+            .build()?)
     }
 
     /// A client for the resolved URL and token.

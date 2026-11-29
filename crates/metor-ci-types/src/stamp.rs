@@ -15,7 +15,13 @@ use crate::task::TaskState;
 ///
 /// A state whose kind and non-time fields are unchanged keeps the old timestamps; any other
 /// state gets `now` in every timestamp. Tasks are matched by position, as validation requires.
+///
+/// A PUT that leaves out `created_by` keeps the stored one, so minimal bodies stay valid; any
+/// other value is caught as an immutable-field change.
 pub fn stamp_job_update(old: &Job, new: &mut Job, now: DateTime<Utc>) {
+    if new.created_by.is_none() {
+        new.created_by.clone_from(&old.created_by);
+    }
     stamp_job_state(&old.state, &mut new.state, now);
     for (o, n) in old.tasks.iter().zip(&mut new.tasks) {
         if o.id == n.id {
@@ -84,6 +90,10 @@ fn with_job_times(s: JobState, t: DateTime<Utc>) -> JobState {
         | JobState::Running { started_at: at, .. }
         | JobState::Cancelling {
             requested_at: at, ..
+        }
+        | JobState::Waiting {
+            tasks_finished_at: at,
+            ..
         }
         | JobState::Succeeded {
             finished_at: at, ..

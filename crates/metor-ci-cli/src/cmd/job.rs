@@ -95,6 +95,7 @@ async fn list(ctx: &Ctx, a: JobListArgs) -> Result<u8> {
             }),
             None => None,
         },
+        ..JobFilter::default()
     };
     let sp = ctx.p.spinner("listing jobs");
     let jobs = list_page(&client.jobs(), filter, &a.paging).await?;
@@ -123,7 +124,8 @@ async fn get(ctx: &Ctx, id: JobId) -> Result<u8> {
 }
 
 async fn create(ctx: &Ctx, a: JobCreateArgs) -> Result<u8> {
-    let spec = input::read_job_file(&a.file, a.format)?;
+    let mut spec = input::read_job_file(&a.file, a.format)?;
+    input::apply_env(&mut spec, &a.env)?;
     submit(ctx, spec, a.no_parent, a.follow).await
 }
 

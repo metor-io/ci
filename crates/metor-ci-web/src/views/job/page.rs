@@ -1,4 +1,5 @@
-//! The job page (D72): a header, then the Tasks, Graph, Timeline and Related tabs.
+//! The job page (D72, D123): a header, then the Graph (the job's family, the default), Tasks
+//! and Timeline tabs.
 
 use std::time::Duration;
 
@@ -9,7 +10,6 @@ use gpui::{
 use metor_ci_types::api::{JobFilter, Order, PageParams, RunnerFilter};
 use metor_ci_types::{Job, JobId, Object, Runner, TaskKey, TaskStateKind};
 use metor_gpui::gantt::{Gantt, GanttEvent};
-use metor_gpui::graph::{GraphEvent, GraphView};
 use metor_gpui::motion::SECTION_SLIDE;
 use metor_gpui::{Fade, Modal, Reveal, StateTone, theme};
 
@@ -19,9 +19,9 @@ use crate::route::{JobRoute, JobTab, Route};
 use crate::session::session;
 use crate::store::{Scope, Status, Store, Stores};
 use crate::views::common::{error_message, message};
-use crate::views::job::graph::{gantt_model, graph_model};
+use crate::views::job::family::{FamilyEvent, FamilyGraph};
+use crate::views::job::graph::gantt_model;
 use crate::views::job::log_view::{LogEvent, LogView};
-use crate::views::job::related::RelatedView;
 
 /// The side panel's width range in pixels.
 const PANEL_WIDTH: std::ops::RangeInclusive<f32> = 280.0..=1000.0;
@@ -37,18 +37,19 @@ pub struct JobPage {
     pub(super) log_reveal: Reveal,
     /// A log that was expanded and is sliding shut, with its task.
     pub(super) closing_log: Option<(TaskKey, Entity<LogView>, Reveal)>,
-    /// The Graph and Timeline tabs' side panel log.
+    /// The Graph and Timeline tabs' side panel log, and whose task it is: on Graph, any family
+    /// member's.
     pub(super) panel: Option<Entity<LogView>>,
+    panel_task: Option<(JobId, TaskKey)>,
     /// How far the side panel has slid in.
     panel_open: Fade,
     /// A side panel log sliding out after it was closed.
     closing_panel: Option<Entity<LogView>>,
     pub(super) panel_width: f32,
     resizing: bool,
-    pub(super) graph: Option<Entity<GraphView>>,
+    pub(super) family: Option<Entity<FamilyGraph>>,
     pub(super) gantt: Option<Entity<Gantt>>,
     pub(super) show_links: bool,
-    pub(super) related: Option<Entity<RelatedView>>,
     /// How many children the job has, and whether there are more than counted.
     pub(super) children: Option<(usize, bool)>,
     pub(super) confirm_cancel: bool,
@@ -89,14 +90,14 @@ impl JobPage {
             log_reveal: Reveal::closed(),
             closing_log: None,
             panel: None,
+            panel_task: None,
             panel_open: Fade::settled(0.0),
             closing_panel: None,
             panel_width: 520.0,
             resizing: false,
-            graph: None,
+            family: None,
             gantt: None,
             show_links: true,
-            related: None,
             children: None,
             confirm_cancel: false,
             error: None,
@@ -122,6 +123,16 @@ impl JobPage {
         self.log.as_ref()
     }
 
+    /// The Graph tab's family view, once the tab has opened.
+    pub fn family(&self) -> Option<&Entity<FamilyGraph>> {
+        self.family.as_ref()
+    }
+
+    /// Whose log the side panel shows.
+    pub fn panel_task(&self) -> Option<&(JobId, TaskKey)> {
+        self.panel_task.as_ref()
+    }
+
     /// Shows another tab, task or line of the same job.
     pub fn show(&mut self, route: JobRoute, cx: &mut Context<Self>) {
         let task_changed = route.task != self.route.task || self.log.is_none();
@@ -137,6 +148,7 @@ impl JobPage {
         }
         if route.tab != self.route.tab {
             self.panel = None;
+            self.panel_task = None;
             self.closing_panel = None;
             self.panel_open = Fade::settled(0.0);
         }
@@ -145,9 +157,15 @@ impl JobPage {
         cx.notify();
     }
 
-    /// Whether `task` is still running or waiting, so its log should follow the tail.
-    fn is_live(&self, task: &TaskKey, cx: &gpui::App) -> bool {
-        self.job(cx).is_none_or(|job| {
+    /// Whether `task` of job `id`, this one or a family member, is still running or waiting,
+    /// so its log should follow the tail.
+    fn is_live(&self, id: JobId, task: &TaskKey, cx: &gpui::App) -> bool {
+        let job = if id == self.route.id {
+            self.job(cx)
+        } else {
+            self.family.as_ref().and_then(|f| f.read(cx).job(id))
+        };
+        job.is_none_or(|job| {
             !job.spec.state.is_terminal()
                 && job
                     .spec
@@ -164,8 +182,8 @@ impl JobPage {
         {
             self.closing_log = None;
         }
-        let live = self.is_live(&task, cx);
         let id = self.route.id;
+        let live = self.is_live(id, &task, cx);
         let log = cx.new(|cx| LogView::new(id, task, line.map(u64::from), live, cx));
         let subscription = cx.subscribe(&log, |this, _, event: &LogEvent, cx| {
             if let LogEvent::LineSelected(n) = event {
@@ -196,22 +214,21 @@ impl JobPage {
         let Some(panel) = self.panel.take() else {
             return false;
         };
+        self.panel_task = None;
         self.closing_panel = Some(panel);
         self.panel_open.exit(SECTION_SLIDE);
         true
     }
 
-    /// Opens `task`'s log in the side panel.
-    pub(super) fn open_panel(&mut self, task: TaskKey, cx: &mut Context<Self>) {
-        if self
-            .panel
-            .as_ref()
-            .is_some_and(|p| p.read(cx).task(cx) == task)
-        {
+    /// Opens the log of `task` of job `id` in the side panel.
+    pub(super) fn open_panel(&mut self, id: JobId, task: TaskKey, cx: &mut Context<Self>) {
+        let which = (id, task);
+        if self.panel.is_some() && self.panel_task.as_ref() == Some(&which) {
             return;
         }
-        let live = self.is_live(&task, cx);
-        let id = self.route.id;
+        let (id, task) = which;
+        let live = self.is_live(id, &task, cx);
+        self.panel_task = Some((id, task.clone()));
         let panel = cx.new(|cx| LogView::new(id, task, None, live, cx).closable());
         let subscription = cx.subscribe(&panel, |this, _, event: &LogEvent, cx| {
             if *event == LogEvent::Closed {
@@ -228,26 +245,19 @@ impl JobPage {
 
     /// Creates the widget the current tab needs.
     fn ensure_tab(&mut self, cx: &mut Context<Self>) {
-        let now = session(cx).now();
         let Some(job) = self.job(cx).map(|j| j.spec.clone()) else {
             return;
         };
         match self.route.tab {
-            JobTab::Graph if self.graph.is_none() => {
-                let graph = cx.new(|cx| GraphView::new(graph_model(&job, now), cx));
-                let subscription = cx.subscribe(&graph, |this, _, event: &GraphEvent, cx| {
-                    if let GraphEvent::NodeClicked(ix) = event {
-                        let key = this
-                            .job(cx)
-                            .and_then(|j| j.spec.tasks.get(*ix as usize))
-                            .map(|t| t.id.clone());
-                        if let Some(key) = key {
-                            this.open_panel(key, cx);
-                        }
-                    }
+            JobTab::Graph if self.family.is_none() => {
+                let id = self.route.id;
+                let family = cx.new(|cx| FamilyGraph::new(id, cx));
+                let subscription = cx.subscribe(&family, |this, _, event: &FamilyEvent, cx| {
+                    let FamilyEvent::TaskClicked(job, task) = event;
+                    this.open_panel(*job, task.clone(), cx);
                 });
                 self._subscriptions.push(subscription);
-                self.graph = Some(graph);
+                self.family = Some(family);
             }
             JobTab::Timeline if self.gantt.is_none() => {
                 let gantt = cx.new(|cx| Gantt::new(gantt_model(&job, self.show_links), cx));
@@ -258,15 +268,12 @@ impl JobPage {
                         .and_then(|j| j.spec.tasks.get(*ix as usize))
                         .map(|t| t.id.clone());
                     if let Some(key) = key {
-                        this.open_panel(key, cx);
+                        let id = this.route.id;
+                        this.open_panel(id, key, cx);
                     }
                 });
                 self._subscriptions.push(subscription);
                 self.gantt = Some(gantt);
-            }
-            JobTab::Related if self.related.is_none() => {
-                let id = self.route.id;
-                self.related = Some(cx.new(|cx| RelatedView::new(id, cx)));
             }
             _ => {}
         }
@@ -275,15 +282,11 @@ impl JobPage {
     /// Updates the tab widgets after the job changed, and opens the first failed task once a
     /// job has finished with failures.
     fn job_changed(&mut self, cx: &mut Context<Self>) {
-        let now = session(cx).now();
         let Some(job) = self.job(cx).map(|j| j.spec.clone()) else {
             cx.notify();
             return;
         };
         self.ensure_tab(cx);
-        if let Some(graph) = &self.graph {
-            graph.update(cx, |g, cx| g.set_model(graph_model(&job, now), cx));
-        }
         if let Some(gantt) = &self.gantt {
             let show = self.show_links;
             gantt.update(cx, |g, cx| g.set_model(gantt_model(&job, show), cx));
@@ -549,8 +552,8 @@ impl JobPage {
     fn render_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match self.route.tab {
             JobTab::Tasks => self.render_tasks(window, cx).into_any_element(),
-            JobTab::Graph => match self.graph.clone() {
-                Some(graph) => self.with_panel(graph.into_any_element(), window, cx),
+            JobTab::Graph => match self.family.clone() {
+                Some(family) => self.with_panel(family.into_any_element(), window, cx),
                 None => message("Loading…", cx).into_any_element(),
             },
             JobTab::Timeline => match self.gantt.clone() {
@@ -581,10 +584,6 @@ impl JobPage {
                             .into_any_element();
                     self.with_panel(content, window, cx)
                 }
-                None => message("Loading…", cx).into_any_element(),
-            },
-            JobTab::Related => match &self.related {
-                Some(related) => related.clone().into_any_element(),
                 None => message("Loading…", cx).into_any_element(),
             },
         }

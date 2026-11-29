@@ -1,5 +1,6 @@
 //! Command implementations, one module per noun, plus `version` and `config`.
 
+mod access;
 mod auth;
 mod job;
 mod queue;
@@ -23,7 +24,10 @@ pub async fn run(ctx: &Ctx, cmd: Command) -> Result<u8> {
         Command::Job(c) => job::run(ctx, c).await,
         Command::Queue(c) => queue::run(ctx, c).await,
         Command::Webhook(c) => webhook::run(ctx, c).await,
-        Command::Auth(c) => auth::run(ctx, c),
+        Command::Auth(c) => auth::run(ctx, c).await,
+        Command::IdentityProvider(c) => access::providers(ctx, c).await,
+        Command::RoleBinding(c) => access::bindings(ctx, c).await,
+        Command::Session(c) => access::sessions(ctx, c).await,
         Command::Config(c) => config(ctx, c),
         Command::Version => version(ctx).await,
     }

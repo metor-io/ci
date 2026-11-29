@@ -7,7 +7,7 @@ for the idea and `plans/` for how it is built.
 ## Working with the user
 
 - **The user makes the consequential design decisions.** `plans/00-overview.md` holds the
-  binding decision log (D1–D102). Check it before proposing anything. When a choice it doesn't
+  binding decision log (D1–D126). Check it before proposing anything. When a choice it doesn't
   settle has real consequences (wire formats, schema, config keys, UX direction, durability),
   ask, offering a recommended option, rather than deciding inline. They often pick the option
   you didn't recommend, so the question is worth asking. Record small choices you make yourself
@@ -29,7 +29,7 @@ for the idea and `plans/` for how it is built.
 | `metor-ci` | The single binary: `serve`, `runner start`, and the CLI. |
 | `metor-ci-web` | The web GUI: a gpui app built for the browser with gpui_web. |
 
-`plans/01`–`09` describe each piece. Each ends with implementation notes on what was built and
+`plans/01`–`13` describe each piece. Each ends with implementation notes on what was built and
 where it deviated from the plan.
 
 ## Commands
@@ -48,7 +48,10 @@ just build-web      # just web, then cargo build -p metor-ci --features web
 
 `nix build .#metor-ci` builds the binary with the GUI embedded (`.#metor-ci-web` is the bundle
 alone), and `.#server-image` / `.#runner-image` are OCI images (`nix/images.nix`).
-`example/k8s/` deploys Postgres, the server and runners to Kubernetes with kustomize.
+`example/k8s/` deploys Postgres, the server and runners to Kubernetes with kustomize, and its
+`github/` overlay runs this repository's CI there (plan 12). The pipeline lives in `.ci/`:
+`main.toml` runs `pipeline.py`, which creates the jobs through `metor_ci.py` (standard-library
+Python). `python3 .ci/pipeline.py` outside a job prints them.
 
 `example/` has a full single-machine setup (config, keys, sample jobs) and a README that walks
 through it, including the GUI. `example/jobs/build-ci.toml` clones this repo and builds and tests
@@ -117,9 +120,6 @@ it as a metor-ci job.
 - **ANSI colors in logs:** the viewer renders them, but tools turn color off when their output
   isn't a terminal. Jobs set `CARGO_TERM_COLOR=always` themselves today. Whether the runner
   should force color by default, or run tasks in a PTY, is undecided.
-- **Errors from child jobs:** a parent doesn't see its children fail (D8). The user doesn't want
-  this solved by tasks blocking on children (`job run --wait`) and doesn't want the runner
-  designed around that pattern; the mechanism is undecided.
 - **Nix:** the flake builds `metor-ci`, `metor-ci-web` and the two images with crane. The
   `checks` (clippy, non-DB tests) haven't been run since the source filter changed.
 - **Known test issues:**

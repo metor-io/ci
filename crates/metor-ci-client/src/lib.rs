@@ -16,8 +16,12 @@ mod ws;
 use std::sync::Arc;
 use std::time::Duration;
 
-use metor_ci_types::api::{Ref, Resource, ServerInfo, routes};
-use metor_ci_types::{Job, JobId, Queue, Runner, TaskKey, Webhook};
+use metor_ci_types::api::{
+    AuthProviders, PageParams, Ref, Resource, ServerInfo, SessionFilter, SessionList, routes,
+};
+use metor_ci_types::{
+    IdentityProvider, Job, JobId, Queue, RoleBinding, Runner, SessionId, TaskKey, Webhook,
+};
 use reqwest::{Method, RequestBuilder, Response};
 use serde::de::DeserializeOwned;
 use url::Url;
@@ -196,14 +200,68 @@ impl Client {
         self.api()
     }
 
-    /// The URL outside services post deliveries to: `/hooks/{name}` at the server root (D96).
-    pub fn hook_url(&self, name: &str) -> String {
-        let root = self
-            .inner
+    /// The identity providers collection (plan 10).
+    pub fn identity_providers(&self) -> Api<IdentityProvider> {
+        self.api()
+    }
+
+    /// The role bindings collection (plan 10).
+    pub fn role_bindings(&self) -> Api<RoleBinding> {
+        self.api()
+    }
+
+    /// The server root, without the API prefix.
+    pub fn root_url(&self) -> &str {
+        self.inner
             .base
             .strip_suffix(routes::PREFIX)
-            .unwrap_or(&self.inner.base);
-        format!("{root}/hooks/{}", Ref::<Webhook>::Name(name.into()))
+            .unwrap_or(&self.inner.base)
+    }
+
+    /// The URL outside services post deliveries to: `/hooks/{name}` at the server root (D96).
+    pub fn hook_url(&self, name: &str) -> String {
+        format!(
+            "{}/hooks/{}",
+            self.root_url(),
+            Ref::<Webhook>::Name(name.into())
+        )
+    }
+
+    /// Where a browser starts signing in through `provider`, coming back to `return_to`
+    /// (plan 10 §4.1).
+    pub fn login_url(&self, provider: &str, return_to: &str) -> String {
+        let mut url = format!(
+            "{}/auth/{}/login",
+            self.root_url(),
+            Ref::<IdentityProvider>::Name(provider.into())
+        );
+        url.push_str("?return_to=");
+        url.extend(url::form_urlencoded::byte_serialize(return_to.as_bytes()));
+        url
+    }
+
+    /// `GET /auth/providers`, without a token: what the sign-in page offers.
+    pub async fn auth_providers(&self) -> Result<AuthProviders> {
+        let req = self.unauthenticated(Method::GET, &self.url("/auth/providers"));
+        self.send(req).await
+    }
+
+    /// `GET /sessions`: every session for admins, the caller's own otherwise.
+    pub async fn sessions(&self, f: &SessionFilter, page: &PageParams) -> Result<SessionList> {
+        let req = self.request(Method::GET, "/sessions").query(f).query(page);
+        self.send(req).await
+    }
+
+    /// `DELETE /sessions/{id}`: revokes a session.
+    pub async fn revoke_session(&self, id: SessionId) -> Result<()> {
+        self.send_empty(self.request(Method::DELETE, &format!("/sessions/{id}")))
+            .await
+    }
+
+    /// `DELETE /sessions/self`: signs the caller's session out.
+    pub async fn sign_out(&self) -> Result<()> {
+        self.send_empty(self.request(Method::DELETE, "/sessions/self"))
+            .await
     }
 
     /// Any resource collection.

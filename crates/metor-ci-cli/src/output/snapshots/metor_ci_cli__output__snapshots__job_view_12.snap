@@ -1,0 +1,35 @@
+---
+source: crates/metor-ci-cli/src/output/mod.rs
+expression: "all_formats(&view, 100)"
+---
+--- pretty ---
+#12  fan-out  ◑ waiting for child jobs
+  runner         gpu-box-1
+  parent         #1
+  depends        —
+  selector       any runner
+  version        120
+  allow_failure  false
+  created        12m ago
+  started        5m ago
+
+ TASK   STATE        DURATION  DEPENDS
+ spawn  ✓ succeeded  50s       —
+--- pretty+ansi ---
+[38;2;255;95;175m#12[0m  fan-out  [34m◑ waiting for child jobs[0m
+  [38;2;108;108;108mrunner       [0m  gpu-box-1
+  [38;2;108;108;108mparent       [0m  #1
+  [38;2;108;108;108mdepends      [0m  —
+  [38;2;108;108;108mselector     [0m  any runner
+  [38;2;108;108;108mversion      [0m  120
+  [38;2;108;108;108mallow_failure[0m  false
+  [38;2;108;108;108mcreated      [0m  12m ago
+  [38;2;108;108;108mstarted      [0m  5m ago
+
+ [38;2;255;95;175mTASK[0m   [38;2;255;95;175mSTATE[0m        [38;2;255;95;175mDURATION[0m  [38;2;255;95;175mDEPENDS[0m
+ [33mspawn[0m  [32m✓ succeeded[0m  50s       [2m—[0m
+--- raw ---
+12	waiting	fan-out	1	2026-11-18T10:54:40Z
+12/spawn	succeeded	-	2026-11-18T11:01:50Z	2026-11-18T11:02:40Z
+--- json ---
+{"id":12,"name":"fan-out","version":120,"created_at":"2026-11-18T10:54:40Z","updated_at":"2026-11-18T11:00:40Z","derived":{"task_counts":{"pending":0,"running":0,"succeeded":1,"failed":0,"cancelled":0,"skipped":0}},"tasks":[{"id":"spawn","name":null,"env_vars":{},"cmds":["./spawn.sh"],"depends_on":[],"timeout_secs":null,"allow_failure":false,"state":{"state":"succeeded","started_at":"2026-11-18T11:01:50Z","finished_at":"2026-11-18T11:02:40Z","artifacts":[]}}],"state":{"state":"waiting","runner_id":1,"started_at":"2026-11-18T11:01:40Z","tasks_finished_at":"2026-11-18T11:02:40Z","failure":null},"depends_on":[],"parent":1,"queue":null,"queue_entry":null,"enqueued_at":null,"trigger":null,"created_by":null,"runner_selector":{"kind":"all","selectors":[]},"allow_failure":false}

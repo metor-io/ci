@@ -10,7 +10,8 @@ use metor_ci_types::api::headers::{X_METOR_SEQ, etag, parse_if_match};
 use metor_ci_types::api::routes::{PREFIX, item_path};
 use metor_ci_types::api::{
     ApiError, CreateJob, CreateQueue, CreateRunner, CreateWebhook, Delivery, DeliveryList,
-    JobFilter, ListResponse, PageParams, Put, QueueFilter, Ref, Resource, RunnerFilter, SetSecret,
+    JobFamily, JobFilter, ListResponse, PageParams, Put, QueueFilter, Ref, Resource, RunnerFilter,
+    SetSecret,
     WebhookFilter,
 };
 use metor_ci_types::codes::Code;
@@ -23,16 +24,20 @@ use crate::auth::{Authed, Target};
 use crate::db::{ObjectQueries, Tx, with_retry};
 use crate::error::{Result, ServerError};
 use crate::model;
-use crate::model::job::Created;
+use crate::model::job::{Created, Origin};
 
 #[derive(Deserialize, Default)]
 pub struct DeleteParams {
     #[serde(default)]
-    version: Option<i64>,
+    pub(super) version: Option<i64>,
 }
 
 /// The object with `derived` stamped, an `ETag`, and a `Location` on 201.
-fn object_response<T: Resource>(s: &AppState, status: StatusCode, obj: Object<T>) -> Response
+pub(super) fn object_response<T: Resource>(
+    s: &AppState,
+    status: StatusCode,
+    obj: Object<T>,
+) -> Response
 where
     Ref<T>: From<T::Id>,
 {
@@ -50,7 +55,7 @@ where
 }
 
 /// The page with `derived` stamped on every item and `as_of` in `X-Metor-Seq`.
-fn list_response<T: Spec>(s: &AppState, mut list: ListResponse<Object<T>>) -> Response {
+pub(super) fn list_response<T: Spec>(s: &AppState, mut list: ListResponse<Object<T>>) -> Response {
     let ctx = s.derive_ctx();
     list.items = list
         .items
@@ -65,7 +70,7 @@ fn list_response<T: Spec>(s: &AppState, mut list: ListResponse<Object<T>>) -> Re
 }
 
 /// D33: the body version is required; `If-Match`, if sent, must equal it; the body id must match.
-fn check_put<T: Spec>(headers: &HeaderMap, put: &Put<T>, path_id: T::Id) -> Result<()> {
+pub(super) fn check_put<T: Spec>(headers: &HeaderMap, put: &Put<T>, path_id: T::Id) -> Result<()> {
     let Some(version) = put.version else {
         return Err(ServerError::api(
             Code::PreconditionRequired,
@@ -95,7 +100,7 @@ fn check_put<T: Spec>(headers: &HeaderMap, put: &Put<T>, path_id: T::Id) -> Resu
 
 /// The version a DELETE is conditional on: `If-Match`, `?version=`, or neither. Both, if sent,
 /// must agree.
-fn expected_version(headers: &HeaderMap, query: Option<i64>) -> Result<Option<i64>> {
+pub(super) fn expected_version(headers: &HeaderMap, query: Option<i64>) -> Result<Option<i64>> {
     let header = headers
         .get(IF_MATCH)
         .map(|h| parse_if_match(h.to_str().unwrap_or_default()))
@@ -117,6 +122,7 @@ pub async fn list_jobs(
     ApiQuery(filter): ApiQuery<JobFilter>,
 ) -> Result<Response> {
     authed.authorize(Operation::Read, ResourceKind::Job, Target::default())?;
+    filter.check()?;
     let as_of = s.hub.head();
     let list = model::list::jobs(&s.db, &filter, &page, as_of).await?;
     Ok(list_response(&s, list))
@@ -136,9 +142,13 @@ pub async fn create_job(
         },
     )?;
     let actor = authed.actor()?;
+    let origin = Origin {
+        trigger: None,
+        created_by: Some(authed.principal()),
+    };
     let created = with_retry(&s.db, |tx| {
-        let req = req.clone();
-        async move { model::job::create(tx, &actor, req).await }
+        let (req, origin) = (req.clone(), origin.clone());
+        async move { model::job::create_with(tx, &actor, req, origin).await }
     })
     .await?;
     Ok(match created {
@@ -156,6 +166,18 @@ pub async fn get_job(
     authed.authorize(Operation::Read, ResourceKind::Job, Target::object(id.0))?;
     let job = s.db.get::<Job>(id).await?;
     Ok(object_response(&s, StatusCode::OK, job))
+}
+
+/// `GET /jobs/{id}/family` (D122).
+pub async fn job_family(
+    State(s): State<AppState>,
+    authed: Authed,
+    Path(id): Path<String>,
+) -> Result<Json<JobFamily>> {
+    let id = job_id(&id)?;
+    authed.authorize(Operation::Read, ResourceKind::Job, Target::object(id.0))?;
+    let as_of = s.hub.head();
+    Ok(Json(model::family::family(&s.db, id, as_of).await?))
 }
 
 pub async fn put_job(
@@ -266,7 +288,7 @@ pub async fn put_runner(
         ResourceKind::Runner,
         Target::runner(&current),
     )?;
-    let actor = authed.actor()?;
+    let actor = authed.actor_for(Operation::Update, ResourceKind::Runner, Some(&current.name))?;
     let id = Ref::Id(current.id);
     let runner = with_retry(&s.db, |tx| {
         let (put, id) = (put.clone(), id.clone());
@@ -358,7 +380,7 @@ pub async fn put_queue(
         ResourceKind::Queue,
         queue_target(&current),
     )?;
-    let actor = authed.actor()?;
+    let actor = authed.actor_for(Operation::Update, ResourceKind::Queue, Some(&current.name))?;
     let queue = with_retry(&s.db, |tx| {
         let put = put.clone();
         async move { model::queue::update(tx, &actor, current.id, put).await }
@@ -457,7 +479,11 @@ pub async fn put_webhook(
         ResourceKind::Webhook,
         webhook_target(&current),
     )?;
-    let actor = authed.actor()?;
+    let actor = authed.actor_for(
+        Operation::Update,
+        ResourceKind::Webhook,
+        Some(&current.name),
+    )?;
     let hook = with_retry(&s.db, |tx| {
         let put = put.clone();
         async move { model::webhook::update(tx, &actor, current.id, put).await }

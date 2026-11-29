@@ -29,6 +29,11 @@ spec:
       containers:
         - name: postgres
           image: postgres:17-alpine
+          # Commits don't wait for the WAL to reach disk. CI builds share this node's disk, and
+          # under their load an fsync can take seconds, stalling every API call (and runner
+          # heartbeats) behind it. A crash can lose the last moments of writes, but never
+          # corrupts the database.
+          args: ["-c", "synchronous_commit=off"]
           envFrom:
             - secretRef:
                 name: metor-ci-postgres

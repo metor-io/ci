@@ -125,7 +125,8 @@ mod tests {
         };
         assert_eq!(
             metor_ci_cli::args::states(&l.state).map(|s| s.len()),
-            Some(6)
+            Some(7),
+            "the six active states, waiting included, and failed"
         );
         let e = parse("job list --state bogus").unwrap_err().to_string();
         assert!(e.contains("unknown job state \"bogus\""), "{e}");

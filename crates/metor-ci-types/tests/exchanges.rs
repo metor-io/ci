@@ -41,10 +41,10 @@ fn walk(v: &Value, refs: &mut Vec<String>, caps: &mut Vec<String>) {
     }
 }
 
-/// Plan 02 defined twelve scenarios; plan 09 added the queue scenario.
+/// Plan 02 defined twelve scenarios; plan 09 added the queue scenario and plan 10 the access one.
 #[test]
-fn thirteen_scenarios() {
-    assert_eq!(EXCHANGES.len(), 13);
+fn fourteen_scenarios() {
+    assert_eq!(EXCHANGES.len(), 14);
 }
 
 /// Refs only name values captured by an earlier step (or, for response headers, the same body).
@@ -208,6 +208,16 @@ fn bodies_match_the_contract_types() {
                 ("PUT", ["queues", _], Some(b)) if !malformed => decodes::<Put<Queue>>(&what, b),
                 ("PUT", ["jobs", _], Some(b)) if !malformed => decodes::<Put<Job>>(&what, b),
                 ("PUT", ["runners", _], Some(b)) => decodes::<Put<Runner>>(&what, b),
+                ("POST", ["identity_providers"], Some(b)) => {
+                    decodes::<CreateIdentityProvider>(&what, b)
+                }
+                ("PUT", ["identity_providers", _, "secret"], Some(b)) => {
+                    decodes::<SetSecret>(&what, b)
+                }
+                ("POST", ["role_bindings"], Some(b)) if rs != 422 => {
+                    decodes::<CreateRoleBinding>(&what, b)
+                }
+                ("POST", ["role_bindings"], Some(_)) => {}
                 ("POST", ["jobs", _, "tasks", _, "logs"], Some(b)) => {
                     decodes::<AppendLogs>(&what, b)
                 }
@@ -234,6 +244,17 @@ fn bodies_match_the_contract_types() {
                 {
                     full_object::<Queue>(&what, body)
                 }
+                ("POST" | "GET" | "PUT", ["identity_providers", ..])
+                    if body.get("items").is_none() =>
+                {
+                    full_object::<IdentityProvider>(&what, body)
+                }
+                ("POST" | "GET" | "PUT", ["role_bindings"] | ["role_bindings", _])
+                    if body.get("items").is_none() =>
+                {
+                    full_object::<RoleBinding>(&what, body)
+                }
+                ("GET", ["auth", "providers"]) => decodes::<AuthProviders>(&what, &dummy_any(body)),
                 ("GET", ["jobs" | "runners" | "queues"]) => {
                     decodes::<ListResponse<Value>>(&what, body)
                 }

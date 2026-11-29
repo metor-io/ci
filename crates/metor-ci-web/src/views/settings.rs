@@ -33,6 +33,7 @@ pub struct SettingsPage {
     /// The replacement token field, while replacing.
     token: Option<Entity<Input>>,
     checking: bool,
+    signing_out: bool,
     error: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
@@ -52,6 +53,7 @@ impl SettingsPage {
             api_url,
             token: None,
             checking: false,
+            signing_out: false,
             error: None,
             _subscriptions: subscriptions,
         }
@@ -104,6 +106,42 @@ impl SettingsPage {
         .detach();
     }
 
+    /// Signs out. A provider session is ended on the server first, so the token stops working
+    /// everywhere; a pasted token is only forgotten here, since it outlives any sign-out.
+    fn sign_out(&mut self, cx: &mut Context<Self>) {
+        let forget = |cx: &mut App| {
+            crate::store::Stores::clear(cx);
+            cx.update_global::<Session, _>(|s, _| s.sign_out());
+        };
+        let s = session(cx);
+        let Some(client) = s.client().cloned().filter(|_| s.is_session()) else {
+            forget(cx);
+            return;
+        };
+        self.signing_out = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = client.sign_out().await;
+            this.update(cx, |this, cx| {
+                this.signing_out = false;
+                // A 401 means the session had already ended, which is what was asked for. The
+                // notice goes first: the sign-in page reads it when it opens.
+                if let Err(e) = result
+                    && !crate::session::is_unauthorized(&e)
+                {
+                    cx.update_global::<Session, _>(|s, _| {
+                        s.notice = Some(format!(
+                            "Signed out in this browser, but the server didn't end the session: {e}"
+                        ));
+                    });
+                }
+                forget(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn connection(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let session = session(cx);
         let time = TimeStyle::from_settings(cx);
@@ -118,6 +156,9 @@ impl SettingsPage {
                 Some(job) => format!("runner {name}, scoped to job #{job}"),
                 None => format!("runner {name}"),
             },
+            CallerInfo::Session { provider, name, .. } => {
+                format!("{name}, signed in with {provider}")
+            }
         });
         let expiry = session
             .info
@@ -160,10 +201,12 @@ impl SettingsPage {
                         cx.notify();
                     },
                 )))
-                .child(button("token-clear", "Clear", cx).on_click(|_, _, cx| {
-                    crate::store::Stores::clear(cx);
-                    cx.update_global::<Session, _>(|s, _| s.sign_out());
-                })),
+                .child(if self.signing_out {
+                    button("sign-out", "Signing out…", cx)
+                } else {
+                    button("sign-out", "Sign out", cx)
+                        .on_click(cx.listener(|this, _, _, cx| this.sign_out(cx)))
+                }),
         };
         let label = if self.checking {
             "Checking…"

@@ -117,6 +117,7 @@ pub(crate) fn job_spec(tasks: Vec<Task>) -> Job {
         queue_entry: None,
         enqueued_at: None,
         trigger: None,
+        created_by: None,
         runner_selector: Default::default(),
         allow_failure: false,
     }
@@ -319,6 +320,7 @@ impl ControlPlane for FakeCp {
             now: Utc::now(),
             caller: CallerInfo::Admin,
             token_expires_at: None,
+            public_url: None,
         })
     }
 

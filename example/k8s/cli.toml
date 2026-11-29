@@ -3,4 +3,4 @@
 #   export METOR_CI_CONFIG="$PWD/example/k8s/cli.toml"
 [cli]
 api_url = "http://127.0.0.1"
-token_path = "example/k8s/secrets/admin.token"
+token_path = "example/k8s/base/secrets/admin.token"

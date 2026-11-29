@@ -70,6 +70,22 @@ id_newtype!(
     /// The id of a received webhook delivery, from the `webhook_deliveries` table.
     DeliveryId
 );
+id_newtype!(
+    /// The id of an [`IdentityProvider`](crate::IdentityProvider).
+    IdentityProviderId
+);
+id_newtype!(
+    /// The id of a [`RoleBinding`](crate::RoleBinding).
+    RoleBindingId
+);
+id_newtype!(
+    /// The id of a sign-in session, from the `sessions` table (D109).
+    SessionId
+);
+id_newtype!(
+    /// The id of a sign-in attempt, from the `login_attempts` table.
+    LoginAttemptId
+);
 
 /// A task's key, unique within its job and matching `[a-z0-9_-]{1,64}`.
 ///

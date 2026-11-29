@@ -14,7 +14,7 @@ use metor_ci_client::Mutate;
 use metor_ci_server::testing::{TestServer, spawn_test_server};
 use metor_ci_types::api::{CreateJob, CreateTask, LogChunkIn};
 use metor_ci_types::{
-    Job, JobId, JobState, LogStream, Object, RunnerId, TaskFailure, TaskKey, TaskState,
+    Job, JobId, JobState, JobStateKind, LogStream, Object, RunnerId, TaskFailure, TaskKey, TaskState,
 };
 use sqlx::PgPool;
 use tokio::runtime::Handle;
@@ -23,11 +23,12 @@ use crate::app::Root;
 use crate::session::Session;
 use crate::settings::Settings;
 use crate::store::Stores;
-use crate::store::related::Neighbourhood;
 
 /// A signed-in app and a client for driving the server.
 pub struct Harness {
     pub cx: TestAppContext,
+    /// The server, for minting tokens and starting sessions.
+    pub server: std::sync::Arc<TestServer>,
     pub client: Client,
     /// A registered runner, `fake-1`, for running jobs by hand.
     runner: Client,
@@ -42,7 +43,8 @@ impl Harness {
         token: Option<&str>,
         body: impl FnOnce(&mut Harness) + Send + 'static,
     ) {
-        let server: TestServer = spawn_test_server(pool).await;
+        let server = std::sync::Arc::new(spawn_test_server(pool).await);
+        let shared = server.clone();
         let url = server.url.clone();
         let admin = server.admin_token.clone();
         let token = token.map_or_else(|| admin.clone(), str::to_string);
@@ -64,6 +66,7 @@ impl Harness {
                 .expect("register runner");
             let mut harness = Harness {
                 cx,
+                server: shared,
                 client: Client::new(&url, admin).expect("client"),
                 runner,
                 runner_id: me.id,
@@ -178,6 +181,19 @@ impl Harness {
         .expect("append logs");
     }
 
+    /// Succeeds every task of job `id`.
+    pub fn succeed(&self, id: JobId) {
+        self.put(id, |job| {
+            for task in &mut job.spec.tasks {
+                task.state = TaskState::Succeeded {
+                    started_at: None,
+                    finished_at: DateTime::default(),
+                    artifacts: vec![],
+                };
+            }
+        });
+    }
+
     /// Fails every task of job `id` with `exit`.
     pub fn fail(&self, id: JobId, exit: i32) {
         self.put(id, |job| {
@@ -228,9 +244,9 @@ async fn the_job_page_tails_a_log_and_opens_the_failed_task(pool: PgPool) {
         });
 
         // Closing the task, then failing the job, opens the failed task by itself.
-        go(&mut h.cx, &format!("/jobs/{id}"));
+        go(&mut h.cx, &format!("/jobs/{id}/tasks"));
         h.wait("the closed task", |cx| {
-            job_page(&root, cx) == Some((format!("/jobs/{id}"), None))
+            job_page(&root, cx) == Some((format!("/jobs/{id}/tasks"), None))
         });
         h.fail(id, 3);
         h.wait("the failed task's log", |cx| {
@@ -277,6 +293,40 @@ async fn the_jobs_table_updates_a_cancelled_job_in_place(pool: PgPool) {
         // A new job appears live, above the older one.
         let second = h.create_job("second");
         h.wait("the new job", |cx| job_ids(&root, cx) == [second, id]);
+    })
+    .await;
+}
+
+#[sqlx::test]
+async fn a_waiting_parent_stays_active_until_its_child_finishes(pool: PgPool) {
+    Harness::run(pool, None, |h| {
+        let parent = h.create_job("parent");
+        let child = h.create(spec("child", &[], Some(parent)));
+        let root = h.open();
+        let state = |root: &WindowHandle<Root>, cx: &mut TestAppContext| {
+            root.update(cx, |root, _, cx| {
+                let table = root.jobs_page()?.read(cx).table().clone();
+                let job = table.read(cx).delegate().job(parent)?;
+                Some(job.spec.state.kind())
+            })
+            .ok()
+            .flatten()
+        };
+        h.wait("the parent listed", |cx| job_ids(&root, cx) == [parent]);
+
+        h.start(parent);
+        h.succeed(parent);
+        h.wait("the parent waiting", |cx| {
+            state(&root, cx) == Some(JobStateKind::Waiting)
+        });
+        assert!(crate::views::jobs::ACTIVE.contains(&JobStateKind::Waiting));
+
+        h.start(child);
+        h.succeed(child);
+        h.wait("the parent settled", |cx| {
+            state(&root, cx) == Some(JobStateKind::Succeeded)
+        });
+        assert_eq!(job_ids(&root, &mut h.cx), [parent], "children stay nested");
     })
     .await;
 }
@@ -332,6 +382,24 @@ async fn filters_come_from_the_url_and_children_expand(pool: PgPool) {
         h.wait("the child under its parent", |cx| {
             tree(&root, cx) == [(parent, 0), (child, 1)]
         });
+        // The expanded parent lists its task before its child (D125).
+        let rows = |root: &WindowHandle<Root>, cx: &mut TestAppContext| {
+            root.update(cx, |root, _, cx| {
+                let table = root.jobs_page()?.read(cx).table().clone();
+                Some(table.read(cx).delegate().rows())
+            })
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+        };
+        h.wait("the parent's task row", |cx| {
+            rows(&root, cx)
+                == [
+                    (format!("#{parent}"), 0),
+                    ("main".to_string(), 1),
+                    (format!("#{child}"), 1),
+                ]
+        });
 
         // Back to the unfiltered list.
         go(&mut h.cx, "/jobs");
@@ -341,25 +409,67 @@ async fn filters_come_from_the_url_and_children_expand(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn the_neighbourhood_walks_dependencies_dependents_and_children(pool: PgPool) {
+async fn the_graph_tab_shows_the_whole_family_live(pool: PgPool) {
+    use crate::views::job::family::task_id;
+
     Harness::run(pool, None, |h| {
         let upstream = h.create_job("upstream");
         let anchor = h.create(spec("anchor", &[upstream], None));
         let dependent = h.create(spec("dependent", &[anchor], None));
         let child = h.create(spec("child", &[], Some(anchor)));
         let far = h.create(spec("far", &[dependent], None));
+        let unrelated = h.create_job("unrelated");
+        // A finished member, so its box starts collapsed (D124).
+        h.start(upstream);
+        h.succeed(upstream);
 
-        let one = h
-            .block(Neighbourhood::fetch(&h.client, anchor, 1))
-            .expect("fetch");
-        let ids: Vec<JobId> = one.jobs.keys().copied().collect();
-        assert_eq!(ids, [upstream, anchor, dependent, child]);
-        assert!(!one.truncated);
+        let root = h.open();
+        go(&mut h.cx, &format!("/jobs/{anchor}"));
+        let members = |root: &WindowHandle<Root>, cx: &mut TestAppContext| -> Vec<JobId> {
+            root.update(cx, |root, _, cx| {
+                let page = root.job_page()?.read(cx);
+                let family = page.family()?.read(cx);
+                Some(family.family()?.jobs.keys().copied().collect())
+            })
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+        };
+        h.wait("the family on the default tab", |cx| {
+            members(&root, cx) == [upstream, anchor, dependent, child, far]
+        });
+        assert!(!members(&root, &mut h.cx).contains(&unrelated));
+        root.update(&mut h.cx, |root, _, cx| {
+            let family = root.job_page().unwrap().read(cx).family().unwrap().read(cx);
+            assert!(family.expanded(anchor) && family.expanded(child));
+            assert!(!family.expanded(upstream), "finished and fine: collapsed");
+        })
+        .unwrap();
 
-        let two = h
-            .block(Neighbourhood::fetch(&h.client, anchor, 2))
-            .expect("fetch");
-        assert!(two.jobs.contains_key(&far));
+        // A new child of a member joins without a refresh.
+        let late = h.create(spec("late", &[], Some(child)));
+        h.wait("the new grandchild", |cx| members(&root, cx).contains(&late));
+
+        // A task in another job's box opens that job's log in the side panel.
+        root.update(&mut h.cx, |root, _, cx| {
+            let family = root.job_page().unwrap().read(cx).family().unwrap().clone();
+            let graph = family.read(cx).graph().unwrap().clone();
+            graph.update(cx, |_, cx| {
+                cx.emit(metor_gpui::graph::GraphEvent::NodeClicked(task_id(child, 0)))
+            });
+        })
+        .unwrap();
+        h.wait("the child's log in the panel", |cx| {
+            root.update(cx, |root, _, cx| {
+                root.job_page()?
+                    .read(cx)
+                    .panel_task()
+                    .map(|(job, task)| (*job, task.as_str().to_string()))
+            })
+            .ok()
+            .flatten()
+                == Some((child, "main".to_string()))
+        });
     })
     .await;
 }
@@ -524,6 +634,131 @@ async fn the_webhook_pages_show_deliveries(pool: PgPool) {
             ids(&root, cx).first() == Some(&third.delivery_id)
                 && body.as_deref() == Some(r#"{"ref": "main"}"#)
         });
+    })
+    .await;
+}
+
+#[sqlx::test]
+async fn signing_in_through_a_provider(pool: PgPool) {
+    use metor_ci_types::api::CreateIdentityProvider;
+    use metor_ci_types::{Grant, GrantRole, Identity};
+
+    Harness::run(pool, None, |h| {
+        let body: CreateIdentityProvider = serde_json::from_value(serde_json::json!({
+            "name": "github", "kind": "github", "display_name": "GitHub", "client_id": "c",
+        }))
+        .unwrap();
+        let provider = h
+            .block(h.client.identity_providers().create(&body))
+            .expect("create provider");
+        let grant = Grant {
+            role: Some(GrantRole::User),
+            rights: vec![],
+        };
+        let who = Identity {
+            subject: "583231".into(),
+            name: "Ada".into(),
+            ..Identity::default()
+        };
+        let token = h.block(h.server.sign_in(&provider, &who, &grant));
+
+        // Signed out, the login page offers the provider and leaves for its sign-in.
+        h.cx.update(|cx| {
+            use gpui::BorrowAppContext;
+            cx.update_global::<Session, _>(|s, _| s.sign_out());
+        });
+        let root = h.open();
+        h.wait("the GitHub button", |cx| {
+            root.update(cx, |root, _, cx| {
+                root.login_page()
+                    .map(|p| p.read(cx).provider_names())
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default()
+                == ["github"]
+        });
+        // The token form waits behind "Use a token or another server".
+        root.update(&mut h.cx, |root, _, cx| {
+            let page = root.login_page().unwrap().clone();
+            assert!(!page.read(cx).shows_token_form());
+            page.update(cx, |p, cx| p.set_advanced(true, cx));
+            assert!(page.read(cx).shows_token_form());
+            page.update(cx, |p, cx| p.sign_in_with("github", cx));
+        })
+        .unwrap();
+        let opened = crate::platform::opened();
+        assert!(
+            opened
+                .last()
+                .is_some_and(|u| u.ends_with("/auth/github/login?return_to=%2F")),
+            "{opened:?}"
+        );
+
+        // Coming back with the token in the fragment signs in and clears it from the URL.
+        crate::platform::replace(&format!("/jobs#token={token}"));
+        h.open();
+        h.wait("the session", |cx| {
+            cx.read(|cx| {
+                let s = cx.global::<Session>();
+                s.is_signed_in() && s.is_session()
+            })
+        });
+        assert_eq!(crate::platform::location(), "/jobs");
+    })
+    .await;
+}
+
+#[sqlx::test]
+async fn role_bindings_are_made_on_the_access_page(pool: PgPool) {
+    use metor_ci_types::api::CreateIdentityProvider;
+    use metor_ci_types::{Operation, ResourceKind, Right};
+
+    Harness::run(pool, None, |h| {
+        let body: CreateIdentityProvider = serde_json::from_value(serde_json::json!({
+            "name": "corp", "kind": "oidc", "issuer": "https://id.example.com",
+            "display_name": "Corp", "client_id": "c",
+        }))
+        .unwrap();
+        h.block(h.client.identity_providers().create(&body))
+            .expect("create provider");
+        let root = h.open();
+        go(&mut h.cx, "/access/bindings");
+        h.wait("the provider known", |cx| {
+            root.update(cx, |root, _, cx| {
+                root.access_page().map(|p| p.read(cx).provider_count(cx))
+            })
+            .ok()
+            .flatten()
+                == Some(1)
+        });
+        let right = Right {
+            op: Operation::Update,
+            resource: ResourceKind::Queue,
+            name: Some("bench-*".into()),
+        };
+        root.update(&mut h.cx, |root, _, cx| {
+            let page = root.access_page().unwrap().clone();
+            page.update(cx, |p, cx| p.new_binding(cx));
+            let form = page.read(cx).binding_form().expect("the form opens");
+            form.update(cx, |f, cx| {
+                f.fill("staff", "staff", right.clone(), cx);
+                f.save(cx);
+            });
+        })
+        .unwrap();
+        h.wait("the new binding listed", |cx| {
+            root.update(cx, |root, _, cx| {
+                root.access_page()
+                    .map(|p| p.read(cx).binding_names(cx))
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default()
+                == ["staff"]
+        });
+        let b = h
+            .block(h.client.role_bindings().get("staff"))
+            .expect("the binding exists");
+        assert_eq!(b.spec.grant.rights, [right]);
     })
     .await;
 }

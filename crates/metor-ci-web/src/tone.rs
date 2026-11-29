@@ -18,7 +18,8 @@ impl Tone for JobStateKind {
         match self {
             Self::Blocked => StateTone::Idle,
             Self::Pending => StateTone::Queued,
-            Self::Claimed | Self::Running => StateTone::Active,
+            // A waiting parent's work is still running, in its children (D116).
+            Self::Claimed | Self::Running | Self::Waiting => StateTone::Active,
             // A cancel in progress already reads as cancelled; the label tells them apart.
             Self::Cancelling | Self::Cancelled => StateTone::Cancelled,
             Self::Succeeded => StateTone::Success,

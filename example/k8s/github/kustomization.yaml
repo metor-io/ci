@@ -1,0 +1,57 @@
+# CI for metor-io/ci on top of example/k8s/base: a Cloudflare Tunnel that serves the server at
+# ci.metor.io with sign-in through identity providers, and a reporter that posts job results to
+# GitHub as commit statuses. See
+# README.md; run ../setup.sh and ./setup.sh first, because the secrets below come from files they write.
+#
+#   kubectl apply -k example/k8s/github
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: metor-ci
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: metor-ci
+
+resources:
+  - ../base
+  - cloudflared.yaml
+  - reporter.yaml
+
+patches:
+  - path: server-session.yaml
+
+configMapGenerator:
+  # The server's [server] block with sign-in (server-session.yaml mounts it).
+  - name: metor-ci-server-config
+    files:
+      - config.toml=server.toml
+  - name: cloudflared-config
+    files:
+      - config.yaml=cloudflared.yml
+  - name: github-reporter
+    files:
+      - reporter.sh
+
+secretGenerator:
+  # From `cloudflared tunnel create`. TUNNEL_ID is read out of it by setup.sh.
+  - name: cloudflared-credentials
+    files:
+      - credentials.json=secrets/cloudflared.json
+  - name: cloudflared-tunnel
+    envs:
+      - secrets/tunnel.env
+  # METOR_CI_TOKEN (a `user` token, to watch jobs) and GITHUB_TOKEN (commit statuses).
+  - name: github-reporter
+    envs:
+      - secrets/reporter.env
+  # The server's session key and its certificate from the root key, for sign-in.
+  - name: metor-ci-session
+    files:
+      - secrets/session.key
+      - secrets/session.cert
+
+images:
+  - name: cloudflared
+    newTag: dev
+  - name: metor-ci-runner
+    newTag: dev

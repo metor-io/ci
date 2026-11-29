@@ -92,6 +92,7 @@ impl CreateJob {
             queue_entry: None,
             enqueued_at: None,
             trigger: None,
+            created_by: None,
             runner_selector: self.runner_selector,
             allow_failure: self.allow_failure,
         };

@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Writes the files this overlay turns into secrets, under example/k8s/github/secrets/:
+#
+#   cloudflared.json   the tunnel's credentials, copied from $CLOUDFLARED_CREDENTIALS
+#   tunnel.env         TUNNEL_ID, read from the credentials
+#   reporter.env       METOR_CI_TOKEN (minted here, role user) and GITHUB_TOKEN
+#   session.key        the server's session key, for sign-in through identity providers
+#   session.cert       its certificate from the root key, capped at the admin role
+#
+# Run ../setup.sh first: minting needs its root key. Existing files are kept, so re-running it
+# only fills in what's missing. Set GITHUB_TOKEN to store or replace the reporter's token:
+#   CLOUDFLARED_CREDENTIALS=~/.cloudflared/<id>.json GITHUB_TOKEN=github_pat_... example/k8s/github/setup.sh
+#
+# Uses `metor-ci` from PATH, or builds it with Nix.
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+dir="$here/secrets"
+root_key="$here/../base/secrets/root.key"
+mkdir -p "$dir"
+chmod 700 "$dir"
+
+[ -f "$root_key" ] || { echo "no $root_key: run example/k8s/setup.sh first" >&2; exit 1; }
+if command -v metor-ci >/dev/null; then
+    mci=(metor-ci)
+else
+    mci=(nix run "$here/../../..#metor-ci" --)
+fi
+
+if [ ! -f "$dir/cloudflared.json" ]; then
+    src=${CLOUDFLARED_CREDENTIALS:-}
+    if [ -z "$src" ] || [ ! -f "$src" ]; then
+        echo "set CLOUDFLARED_CREDENTIALS to the JSON from \`cloudflared tunnel create metor-ci\`" >&2
+        exit 1
+    fi
+    cp "$src" "$dir/cloudflared.json"
+fi
+echo "TUNNEL_ID=$(jq -er .TunnelID "$dir/cloudflared.json")" > "$dir/tunnel.env"
+
+touch "$dir/reporter.env"
+metor_token=$(sed -n 's/^METOR_CI_TOKEN=//p' "$dir/reporter.env")
+[ -n "$metor_token" ] || metor_token=$("${mci[@]}" auth mint --role user --private-key "$root_key")
+github_token=${GITHUB_TOKEN:-$(sed -n 's/^GITHUB_TOKEN=//p' "$dir/reporter.env")}
+printf 'METOR_CI_TOKEN=%s\nGITHUB_TOKEN=%s\n' "$metor_token" "$github_token" > "$dir/reporter.env"
+[ -n "$github_token" ] || echo "no GITHUB_TOKEN yet: the reporter will only log statuses" >&2
+
+if [ ! -f "$dir/session.key" ]; then
+    "${mci[@]}" auth keygen --session --out-dir "$dir"
+    "${mci[@]}" auth delegate --session-pub "$dir/session.pub" --max-role admin \
+        --private-key "$root_key" > "$dir/session.cert"
+fi
+
+chmod 600 "$dir"/*
+echo "wrote $dir"

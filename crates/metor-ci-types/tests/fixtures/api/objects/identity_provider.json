@@ -1,0 +1,21 @@
+{
+  "id": 21,
+  "name": "corp",
+  "version": 1300,
+  "created_at": "2026-11-26T20:00:00Z",
+  "updated_at": "2026-11-26T20:05:00Z",
+  "derived": { "secret_set": true },
+  "kind": "entra",
+  "tenant": "9188040d-6c67-4c5b-b112-36a304b66dad",
+  "authority": null,
+  "graph_url": null,
+  "display_name": "Corp Entra",
+  "client_id": "6731de76-14a6-49ae-97bc-6eba6914391e",
+  "enabled": true,
+  "default_grant": {
+    "role": null,
+    "rights": [{ "op": "read", "resource": "job", "name": null }]
+  },
+  "extra_scopes": ["GroupMember.Read.All"],
+  "secret_set_at": "2026-11-26T20:05:00Z"
+}

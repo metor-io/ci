@@ -8,14 +8,20 @@ use crate::app::navigate;
 use crate::route::{JobRoute, Route};
 use crate::session::{Session, session};
 
-/// What cancelling a job in `state` does, for the confirm dialog (D51).
+/// What cancelling a job in `state` does, for the confirm dialog (D51). Its child jobs are
+/// cancelled too (D118).
 pub fn cancel_effect(state: JobStateKind) -> &'static str {
     match state {
         JobStateKind::Blocked | JobStateKind::Pending => {
             "The job hasn't started, so it ends as cancelled right away."
         }
         JobStateKind::Claimed | JobStateKind::Running => {
-            "The runner stops its tasks, then the job ends as cancelled."
+            "The runner stops its tasks, then the job ends as cancelled. Its child jobs are \
+             cancelled too."
+        }
+        JobStateKind::Waiting => {
+            "Its tasks are done, so it ends as cancelled right away, and its child jobs are \
+             cancelled."
         }
         _ => "The job has already finished or is being cancelled.",
     }
@@ -133,6 +139,7 @@ mod tests {
                 queue_entry: None,
                 enqueued_at: None,
                 trigger: None,
+                created_by: None,
                 runner_selector: Default::default(),
                 allow_failure: true,
             },

@@ -38,6 +38,63 @@ pub const BLOCKED_DEPENDENT_CLOSURE: &str = concat!(
     " AND o.payload->'state'->>'state' = 'blocked') SELECT id FROM c ORDER BY id LIMIT $2"
 );
 
+/// One non-terminal child of job `$1`, if any (D116). Uses the `objects_job_parent` index.
+pub const NONTERMINAL_CHILD: &str = "SELECT id FROM objects WHERE type = 'job' \
+     AND (payload->>'parent')::bigint = $1 \
+     AND payload->'state'->>'state' NOT IN ('succeeded', 'failed', 'cancelled', 'skipped') LIMIT 1";
+
+/// Children of job `$1` that ended failed or cancelled; [`Job::fails_parent`] decides (D117).
+///
+/// [`Job::fails_parent`]: metor_ci_types::Job::fails_parent
+pub const UNSUCCESSFUL_CHILDREN: &str = "SELECT id FROM objects WHERE type = 'job' \
+     AND (payload->>'parent')::bigint = $1 \
+     AND payload->'state'->>'state' IN ('failed', 'cancelled') ORDER BY id";
+
+/// Queues holding an entry whose job's parent is `$1`: a child that doesn't exist yet (D116).
+pub const QUEUES_WITH_CHILD_ENTRY: &str = "SELECT id FROM objects WHERE type = 'queue' \
+     AND payload->'entries' @> jsonb_build_array(jsonb_build_object('job', \
+     jsonb_build_object('parent', $1::bigint))) ORDER BY id";
+
+/// The non-terminal descendants of job `$1`, for the cancel cascade (D118).
+pub const NONTERMINAL_DESCENDANTS: &str = "WITH RECURSIVE d(id) AS (\
+     SELECT id FROM objects WHERE type = 'job' AND (payload->>'parent')::bigint = $1 \
+     UNION SELECT o.id FROM objects o JOIN d ON o.type = 'job' \
+     AND (o.payload->>'parent')::bigint = d.id) \
+     SELECT o.id FROM objects o JOIN d ON o.id = d.id \
+     WHERE o.payload->'state'->>'state' NOT IN ('succeeded', 'failed', 'cancelled', 'skipped') \
+     ORDER BY o.id LIMIT $2";
+
+/// The family of job `$1` (D120, plan 13 §1), at most `$2` rows of `(id, down, root)`.
+///
+/// `anc` walks `parent` up to the root: the ancestor whose parent is gone or absent. `down`
+/// walks children and dependents from the root, and `up` walks parents and dependencies from
+/// every Down member without walking down again. `LIMIT` stops each recursion early.
+pub const JOB_FAMILY: &str = "WITH RECURSIVE \
+     anc(id, parent) AS (\
+       SELECT id, (payload->>'parent')::bigint FROM objects WHERE type = 'job' AND id = $1 \
+       UNION SELECT o.id, (o.payload->>'parent')::bigint FROM objects o \
+       JOIN anc a ON o.id = a.parent WHERE o.type = 'job'), \
+     root AS (SELECT a.id FROM anc a \
+       WHERE NOT EXISTS (SELECT 1 FROM anc b WHERE b.id = a.parent) LIMIT 1), \
+     down(id) AS (\
+       SELECT id FROM root \
+       UNION SELECT n.id FROM down d CROSS JOIN LATERAL (\
+         SELECT o.id FROM objects o WHERE o.type = 'job' \
+           AND (o.payload->>'parent')::bigint = d.id \
+         UNION ALL SELECT o.id FROM objects o WHERE o.type = 'job' \
+           AND o.payload->'depends_on' @> jsonb_build_array(d.id)) n), \
+     down_capped AS (SELECT id FROM down LIMIT $2), \
+     up(id) AS (\
+       SELECT id FROM down_capped \
+       UNION SELECT n.id FROM up u CROSS JOIN LATERAL (\
+         SELECT (o.payload->>'parent')::bigint AS id FROM objects o \
+           WHERE o.id = u.id AND o.payload->>'parent' IS NOT NULL \
+         UNION ALL SELECT d::bigint FROM objects o, \
+           jsonb_array_elements_text(o.payload->'depends_on') d WHERE o.id = u.id) n) \
+     SELECT f.id, EXISTS (SELECT 1 FROM down_capped c WHERE c.id = f.id), \
+       f.id = (SELECT id FROM root) \
+     FROM (SELECT id FROM up LIMIT $2) f";
+
 /// List filter: jobs depending directly on `$1`, in any state (D79). Uses the full
 /// `objects_job_depends_on_all` index, not the D54 one, which covers only non-terminal jobs.
 pub const FILTER_DEPENDS_ON: &str = "payload->'depends_on' @> jsonb_build_array($1::bigint)";
@@ -133,3 +190,66 @@ pub const DELIVERY_GET: &str = "SELECT id, webhook_id, received_at, headers, bod
 pub const DELIVERY_PRUNE: &str = "WITH d AS (DELETE FROM webhook_deliveries WHERE id IN \
      (SELECT id FROM webhook_deliveries WHERE received_at < now() - make_interval(secs => $1::double precision) \
      ORDER BY id LIMIT 10000) RETURNING 1) SELECT count(*) FROM d";
+
+// ---------- sign-in (plan 10 §3–§5) ----------
+
+/// List filter: role bindings of provider `$1`. Uses `objects_binding_provider`.
+pub const FILTER_PROVIDER: &str = "(payload->>'provider')::bigint = $1";
+/// Whether any role binding references provider `$1`.
+pub const PROVIDER_IN_USE: &str = "SELECT EXISTS (SELECT 1 FROM objects WHERE type = 'role_binding' \
+     AND (payload->>'provider')::bigint = $1)";
+
+pub const PROVIDER_SECRET_GET: &str =
+    "SELECT secret FROM identity_provider_secrets WHERE provider_id = $1";
+pub const PROVIDER_SECRET_SET: &str = "INSERT INTO identity_provider_secrets (provider_id, secret, set_at) \
+     VALUES ($1, $2, $3) \
+     ON CONFLICT (provider_id) DO UPDATE SET secret = EXCLUDED.secret, set_at = EXCLUDED.set_at";
+pub const PROVIDER_SECRET_DELETE: &str =
+    "DELETE FROM identity_provider_secrets WHERE provider_id = $1";
+
+pub const SESSION_NEXT_ID: &str = "SELECT nextval('session_seq')";
+pub const SESSION_INSERT: &str = "INSERT INTO sessions \
+     (id, provider_id, subject, name, email, granted, created_at, expires_at) \
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)";
+/// One session with its provider's name.
+pub const SESSION_GET: &str = "SELECT s.id, s.provider_id, o.name AS provider, s.subject, s.name, s.email, \
+     s.granted, s.created_at, s.expires_at, s.last_seen_at, s.revoked_at \
+     FROM sessions s JOIN objects o ON o.id = s.provider_id WHERE s.id = $1";
+/// One page of sessions, newest first: `$1` provider or NULL, `$2` subject or NULL, `$3` whether
+/// to include ended ones, `$4` the exclusive id cursor or NULL, `$5` the limit.
+pub const SESSION_LIST: &str = "SELECT s.id, s.provider_id, o.name AS provider, s.subject, s.name, s.email, \
+     s.granted, s.created_at, s.expires_at, s.last_seen_at, s.revoked_at \
+     FROM sessions s JOIN objects o ON o.id = s.provider_id \
+     WHERE ($1::bigint IS NULL OR s.provider_id = $1) AND ($2::text IS NULL OR s.subject = $2) \
+     AND ($3 OR (s.revoked_at IS NULL AND s.expires_at > now())) \
+     AND ($4::bigint IS NULL OR s.id < $4) ORDER BY s.id DESC LIMIT $5";
+/// Revokes session `$1` if it is live; returns its id when it was.
+pub const SESSION_REVOKE: &str = "UPDATE sessions SET revoked_at = now() \
+     WHERE id = $1 AND revoked_at IS NULL RETURNING id";
+pub const SESSION_TOUCH: &str = "UPDATE sessions SET last_seen_at = now() WHERE id = $1";
+/// One prune batch: sessions that ended over a week ago, and attempts older than `$1` seconds.
+pub const SESSION_PRUNE: &str = "WITH d AS (DELETE FROM sessions WHERE id IN \
+     (SELECT id FROM sessions WHERE coalesce(revoked_at, expires_at) < now() - interval '7 days' \
+     ORDER BY id LIMIT 10000) RETURNING 1) SELECT count(*) FROM d";
+pub const ATTEMPT_PRUNE: &str = "WITH d AS (DELETE FROM login_attempts WHERE id IN \
+     (SELECT id FROM login_attempts WHERE at < now() - make_interval(secs => $1::double precision) \
+     ORDER BY id LIMIT 10000) RETURNING 1) SELECT count(*) FROM d";
+/// One page of a provider's sign-in attempts, newest first: `$2` the exclusive id cursor or
+/// NULL, `$3` the limit.
+pub const ATTEMPT_LIST: &str = "SELECT id, provider_id, at, outcome, subject, name, email, groups, \
+     session_id FROM login_attempts \
+     WHERE provider_id = $1 AND ($2::bigint IS NULL OR id < $2) ORDER BY id DESC LIMIT $3";
+/// Starts a sign-in attempt; returns its id.
+pub const ATTEMPT_BEGIN: &str = "INSERT INTO login_attempts \
+     (provider_id, state, nonce, pkce_verifier, return_to, outcome) \
+     VALUES ($1, $2, $3, $4, $5, '{\"kind\":\"pending\"}') RETURNING id";
+/// Takes the pending attempt with state `$1` for provider `$2`, if it is under ten minutes old,
+/// and clears its secrets so the state can't be replayed. Returns what the callback needs.
+pub const ATTEMPT_TAKE: &str = "WITH a AS (SELECT id, nonce, pkce_verifier, return_to FROM login_attempts \
+     WHERE state = $1 AND provider_id = $2 AND outcome->>'kind' = 'pending' \
+     AND at > now() - interval '10 minutes' FOR UPDATE) \
+     UPDATE login_attempts l SET state = NULL, nonce = NULL, pkce_verifier = NULL FROM a \
+     WHERE l.id = a.id RETURNING a.id, a.nonce, a.pkce_verifier, a.return_to";
+/// Records how attempt `$1` ended.
+pub const ATTEMPT_FINISH: &str = "UPDATE login_attempts SET outcome = $2, subject = $3, name = $4, \
+     email = $5, groups = $6, session_id = $7 WHERE id = $1";
