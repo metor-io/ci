@@ -19,6 +19,7 @@ Base design: [`../DESIGN.md`](../DESIGN.md).
 | 07 | [GUI support in API, server and client](07-gui-api-support.md) | `metor-ci-types`, `metor-ci-server`, `metor-ci-client`, `metor-ci` | 01–05 (parallel with 06) |
 | 08 | [Web GUI](08-web-gui.md) | `metor-ci-web` (new), `metor-ci` | 06, 07 |
 | 09 | [Queues and webhooks](09-queues-and-webhooks.md) | all crates | 01–08 |
+| 10 | [Sign-in through identity providers](10-oidc-login.md) | all crates | 01–09 |
 
 Plans 03 and 04 run in parallel. Both code against the contract and client from plan 02.
 
@@ -352,6 +353,24 @@ tasks running inside a job reach the API.
 | D101 | Renderer | The renderer and template validator live in **`metor-ci-types` behind a `template` feature**, shared by the server, `webhook test` and the GUI. |
 | D102 | Plan shape | **One plan (09), GUI included**, built queues first, then webhooks. The sidebar entries are enabled, and D70's routes gain `/queues`, `/queues/{name}`, `/webhooks` and `/webhooks/{name}`. |
 
+### Sign-in through identity providers (plan 10)
+
+| ID | Topic | Decision |
+|----|-------|----------|
+| D103 | Providers | Three provider kinds: **generic `oidc`** (discovery; covers Google, Okta, Keycloak, Cognito), **`entra`** (single tenant) and **`github`** (OAuth2 plus the REST API, since GitHub has no OIDC for user sign-in). Built on the **`openidconnect`** crate and its `oauth2` re-export. AWS IAM Identity Center (SAML) is **deferred**. |
+| D104 | Session key (amends D56) | The server signs session tokens with its own **session key**, trusted through a **root-signed delegation certificate** made offline by `auth delegate`. The server still never holds `root.key`. Session tokens use biscuit `root_key_id` 1. |
+| D105 | Grants | A binding grants a **role (admin or user) and/or scoped rights**: `{op, resource, name?}`, where `name` is a glob on named resources (queue, webhook, runner) and jobs are resource-wide. Rights become `right(..)` authority facts, and `POLICY` gains rules that allow on them. |
+| D106 | Storage | **`identity_provider` and `role_binding` are object types** (versioned, evented, watchable, CRUD from the CLI and GUI). Provider client secrets live in a write-only table, as in D94. Admins write; everyone reads. |
+| D107 | Matching | A binding names a **subject**: a user by the provider's stable id, a verified email, or a group (Entra group id, OIDC groups claim, GitHub `org` or `org/team`). An optional minijinja **`when`** over the normalized claims can only narrow the match. |
+| D108 | No match | Each provider has an optional **`default_grant`** for anyone it authenticates. With no default and no matching binding, sign-in is refused. |
+| D109 | Sessions | After the callback, the token goes to the GUI in the URL fragment and is **kept in `localStorage`** like a pasted token (D77). A **`sessions` table** backs every session token (`session(id)`): rights are fixed at sign-in, and logout and admin revoke take effect on the next request. Mapping changes apply at the next sign-in. |
+| D110 | Identity | Session tokens carry **`identity(provider, subject)`**, and `Job` and `QueueEntry` record a server-set **`created_by`** principal. This is a wire change. |
+| D111 | Entra groups | Group ids come from the ID token's `groups` claim. On **overage**, they come from Microsoft Graph `getMemberObjects`. |
+| D112 | CLI sign-in | **`metor-ci auth login`** uses a loopback redirect to `127.0.0.1` and saves the session token. |
+| D113 | Session TTL | A fixed lifetime, **`session_ttl_hours`, default 12**, then sign in again. No refresh. |
+| D114 | Certificate cap | The delegation certificate pins a **maximum role and an expiry**. Session tokens beyond the cap are refused at verify time. |
+| D115 | Plan shape | **One plan (10), GUI included**, on the stacked branch `oidc`. Object names are `identity_provider` and `role_binding` (`/identity_providers`, `/role_bindings`). |
+
 The type sketches and the transition table near the top of this file are superseded by D25–D60 wherever they conflict. That includes If-Match (now D33), the "job role" (now D30) and the cancel forms (now D51).
 
 ## Error code allocation (authoritative; plan 01 §3 holds the registry)
@@ -410,5 +429,15 @@ The type sketches and the transition table near the top of this file are superse
 | 2010 | webhook_secret_missing | 401 | 09 |
 | 3016 | queue_busy | 409 | 09 |
 | 3017 | webhook_render_failed | 422 | 09 |
+| 1027–1029 | bad_right, bad_subject, bad_provider | 422 | 10 |
+| 2011 | delegation_invalid | — / 401 | 10 |
+| 2012 | grant_exceeds_delegation | 401 | 10 |
+| 2013 | session_revoked | 401 | 10 |
+| 2014 | login_failed | 401 | 10 |
+| 2015 | login_no_access | 403 | 10 |
+| 3018 | provider_in_use | 409 | 10 |
+| 3019 | provider_secret_missing | 409 | 10 |
+| 3022 | provider_unreachable | 502 | 10 |
+| 5110–5111 | login_timeout, browser_open_failed | — | 10 |
 
 The numbering is compacted, with no unissued gaps, because `codes.lock` doesn't exist yet. The CLI exit code for 50xx client errors is 6. A job found locally to be non-terminal raises 3007.
