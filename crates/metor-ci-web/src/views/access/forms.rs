@@ -11,7 +11,7 @@ use gpui::{
 use metor_ci_types::api::{CreateIdentityProvider, CreateRoleBinding, Ref};
 use metor_ci_types::validate::{validate_identity_provider_create, validate_role_binding_create};
 use metor_ci_types::{
-    Grant, GrantRole, IdentityProviderId, Object, Operation, ProviderKind, ResourceKind, Right,
+    Grant, GrantRole, IdentityProvider, IdentityProviderId, Object, Operation, ProviderKind, ResourceKind, Right,
     RoleBinding, Subject,
 };
 use metor_gpui::{DialogButton, Modal, StateTone, theme};
@@ -19,6 +19,25 @@ use metor_gpui::{DialogButton, Modal, StateTone, theme};
 use crate::session::{Session, session};
 use crate::views::common::{button, error_message, heading, muted, primary_button, selector};
 use crate::views::input::Input;
+
+/// An identity provider a binding can name.
+#[derive(Clone, Debug)]
+pub struct ProviderChoice {
+    pub id: IdentityProviderId,
+    pub name: String,
+    /// GitHub providers take a login for a user subject.
+    pub github: bool,
+}
+
+impl From<&Object<IdentityProvider>> for ProviderChoice {
+    fn from(p: &Object<IdentityProvider>) -> Self {
+        Self {
+            id: p.id,
+            name: p.name.clone(),
+            github: matches!(p.spec.kind, ProviderKind::Github { .. }),
+        }
+    }
+}
 
 /// What a form tells its owner.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,7 +56,7 @@ enum SubjectKind {
 
 const SUBJECT_KINDS: &[(&str, SubjectKind)] = &[
     ("Group", SubjectKind::Group),
-    ("User id", SubjectKind::User),
+    ("User", SubjectKind::User),
     ("Email", SubjectKind::Email),
 ];
 const ROLES: &[(&str, Option<GrantRole>)] = &[
@@ -72,7 +91,7 @@ struct RightRow {
 /// optional `when`, and what it grants.
 pub struct BindingForm {
     editing: Option<Object<RoleBinding>>,
-    providers: Vec<(IdentityProviderId, String)>,
+    providers: Vec<ProviderChoice>,
     provider: Option<IdentityProviderId>,
     name: Entity<Input>,
     subject_kind: SubjectKind,
@@ -90,18 +109,18 @@ impl EventEmitter<FormEvent> for BindingForm {}
 impl BindingForm {
     /// A form for a new binding, optionally for one provider and subject (from a sign-in).
     pub fn new(
-        providers: Vec<(IdentityProviderId, String)>,
+        providers: Vec<ProviderChoice>,
         provider: Option<IdentityProviderId>,
         subject: Option<Subject>,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut form = Self {
             editing: None,
-            provider: provider.or_else(|| providers.first().map(|(id, _)| *id)),
+            provider: provider.or_else(|| providers.first().map(|p| p.id)),
             providers,
             name: cx.new(|cx| Input::new("name, such as platform-team", cx)),
             subject_kind: SubjectKind::Group,
-            subject: cx.new(|cx| Input::new("group id, org/team, user id or email", cx)),
+            subject: cx.new(|cx| Input::new("group id, org/team, user, or email", cx)),
             when: cx.new(|cx| Input::new("optional, such as claims.tid == '…'", cx)),
             role: Some(GrantRole::User),
             rights: Vec::new(),
@@ -118,7 +137,7 @@ impl BindingForm {
     /// A form editing `binding`. Its name and provider are fixed.
     pub fn edit(
         binding: Object<RoleBinding>,
-        providers: Vec<(IdentityProviderId, String)>,
+        providers: Vec<ProviderChoice>,
         cx: &mut Context<Self>,
     ) -> Self {
         let provider = match binding.spec.provider {
@@ -146,7 +165,11 @@ impl BindingForm {
     fn set_subject(&mut self, s: &Subject, cx: &mut Context<Self>) {
         let (kind, value) = match s {
             Subject::Group { id } => (SubjectKind::Group, id),
-            Subject::User { id } => (SubjectKind::User, id),
+            Subject::User {
+                login: Some(login),
+                ..
+            } => (SubjectKind::User, login),
+            Subject::User { id, .. } => (SubjectKind::User, id),
             Subject::Email { email } => (SubjectKind::Email, email),
         };
         self.subject_kind = kind;
@@ -167,6 +190,46 @@ impl BindingForm {
         cx.notify();
     }
 
+    /// Whether the chosen provider is a GitHub one.
+    fn github(&self) -> bool {
+        self.providers
+            .iter()
+            .any(|p| Some(p.id) == self.provider && p.github)
+    }
+
+    /// A user subject from what was typed. For GitHub, digits are a user id and anything else a
+    /// login the server looks up, unless it is the login the binding already has.
+    fn user_subject(&self, value: String) -> Subject {
+        if !self.github() || value.bytes().all(|b| b.is_ascii_digit()) {
+            return Subject::User {
+                id: value,
+                login: None,
+            };
+        }
+        if let Some(Object {
+            spec:
+                RoleBinding {
+                    subject: Subject::User {
+                        id,
+                        login: Some(login),
+                    },
+                    ..
+                },
+            ..
+        }) = &self.editing
+            && *login == value
+        {
+            return Subject::User {
+                id: id.clone(),
+                login: Some(value),
+            };
+        }
+        Subject::User {
+            id: String::new(),
+            login: Some(value),
+        }
+    }
+
     /// The binding the fields describe.
     fn spec(&self, cx: &App) -> Option<(String, RoleBinding)> {
         let text = |i: &Entity<Input>| i.read(cx).text().trim().to_string();
@@ -174,7 +237,7 @@ impl BindingForm {
         let value = text(&self.subject);
         let subject = match self.subject_kind {
             SubjectKind::Group => Subject::Group { id: value },
-            SubjectKind::User => Subject::User { id: value },
+            SubjectKind::User => self.user_subject(value),
             SubjectKind::Email => Subject::Email { email: value },
         };
         let rights = self
@@ -352,7 +415,7 @@ impl Render for BindingForm {
         };
         let providers = self.providers.iter().fold(
             div().flex().flex_row().flex_wrap().gap(px(6.0)),
-            |row, (id, name)| {
+            |row, ProviderChoice { id, name, .. }| {
                 let id = *id;
                 let chosen = self.provider == Some(id);
                 let b = if chosen {
@@ -370,7 +433,7 @@ impl Render for BindingForm {
         );
         let body = div()
             .id("binding-form")
-            .w(px(520.0))
+            .w(px(480.0))
             .max_h(px(560.0))
             .overflow_y_scroll()
             .flex()
@@ -397,6 +460,12 @@ impl Render for BindingForm {
                 cx,
             ))
             .child(self.subject.clone())
+            .when(self.subject_kind == SubjectKind::User && self.github(), |c| {
+                c.child(div().text_color(muted(cx)).child(
+                    "A GitHub login or numeric user id. The binding keeps the id, so a renamed \
+                     login can't be taken over.",
+                ))
+            })
             .child(heading("Only when", cx))
             .child(self.when.clone())
             .child(heading("Role", cx))

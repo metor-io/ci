@@ -14,12 +14,12 @@ use metor_ci_types::api::{
     Session as SignInSession, SessionFilter,
 };
 use metor_ci_types::{
-    Code, Grant, IdentityProvider, IdentityProviderId, Object, ProviderKind, RoleBinding,
+    Code, Grant, IdentityProvider, Object, ProviderKind, RoleBinding,
     SessionId, Subject,
 };
 use metor_gpui::{Modal, SelectableText, StateTone, theme};
 
-pub use self::forms::{BindingForm, FormEvent, ProviderForm, SecretForm};
+pub use self::forms::{BindingForm, FormEvent, ProviderChoice, ProviderForm, SecretForm};
 use crate::app::navigate;
 use crate::route::{AccessTab, Route};
 use crate::session::{Session, session};
@@ -41,7 +41,11 @@ pub fn grant_summary(g: &Grant) -> String {
 
 fn subject_label(s: &Subject) -> String {
     match s {
-        Subject::User { id } => format!("user {id}"),
+        Subject::User {
+            id,
+            login: Some(login),
+        } => format!("user {login} ({id})"),
+        Subject::User { id, .. } => format!("user {id}"),
         Subject::Email { email } => format!("email {email}"),
         Subject::Group { id } => format!("group {id}"),
     }
@@ -63,16 +67,16 @@ fn status_pill(p: &Object<IdentityProvider>, cx: &App) -> Div {
     }
 }
 
-fn provider_names(store: &Store<IdentityProvider>) -> Vec<(IdentityProviderId, String)> {
-    store.items.iter().map(|p| (p.id, p.name.clone())).collect()
+fn provider_names(store: &Store<IdentityProvider>) -> Vec<ProviderChoice> {
+    store.items.iter().map(ProviderChoice::from).collect()
 }
 
-fn provider_of(providers: &[(IdentityProviderId, String)], b: &RoleBinding) -> String {
+fn provider_of(providers: &[ProviderChoice], b: &RoleBinding) -> String {
     match &b.provider {
         Ref::Id(id) => providers
             .iter()
-            .find(|(p, _)| p == id)
-            .map_or_else(|| format!("#{id}"), |(_, n)| n.clone()),
+            .find(|p| p.id == *id)
+            .map_or_else(|| format!("#{id}"), |p| p.name.clone()),
         Ref::Name(n) => n.clone(),
     }
 }
@@ -92,7 +96,7 @@ enum Dialog {
 fn binding_rows(
     id: &'static str,
     bindings: &[&Object<RoleBinding>],
-    providers: &[(IdentityProviderId, String)],
+    providers: &[ProviderChoice],
     admin: bool,
     cx: &mut Context<impl BindingActions>,
 ) -> Div {
@@ -949,6 +953,7 @@ impl ProviderPage {
                                             cx.listener(move |this, _, _, cx| {
                                                 let s = Subject::User {
                                                     id: subject.clone().unwrap_or_default(),
+                                                    login: None,
                                                 };
                                                 this.bind(Some(s), cx)
                                             }),

@@ -198,6 +198,54 @@ fn provider_violations(p: &IdentityProvider) -> Vec<Violation> {
     v
 }
 
+/// Checks a binding's subject alone, such as before looking a GitHub login up.
+pub fn validate_subject(subject: &Subject) -> Result<(), ValidationError> {
+    ValidationError::check(subject_violations(subject))
+}
+
+fn subject_violations(subject: &Subject) -> Vec<Violation> {
+    let (path, value) = match subject {
+        Subject::User { id, login } => {
+            if let Some(login) = login
+                && !is_github_login(login)
+            {
+                return vec![Violation::new(
+                    "/subject/login",
+                    Code::BadSubject,
+                    format!("{login:?} is not a GitHub login"),
+                )];
+            }
+            // The server fills the id in from the login before it stores the binding.
+            if id.is_empty() && login.is_some() {
+                return vec![];
+            }
+            ("/subject/id", id)
+        }
+        Subject::Group { id } => ("/subject/id", id),
+        Subject::Email { email } => ("/subject/email", email),
+    };
+    let ok = (1..=MAX_TEXT).contains(&value.len())
+        && value.trim() == value
+        && (!matches!(subject, Subject::Email { .. }) || value.contains('@'));
+    if ok {
+        return vec![];
+    }
+    vec![Violation::new(
+        path,
+        Code::BadSubject,
+        format!("{value:?} is not a valid subject"),
+    )]
+}
+
+/// GitHub's login rules: 1-39 ASCII letters, digits and single inner hyphens.
+fn is_github_login(s: &str) -> bool {
+    (1..=39).contains(&s.len())
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !s.starts_with('-')
+        && !s.ends_with('-')
+        && !s.contains("--")
+}
+
 /// `8-4-4-4-12` hex digits.
 fn is_guid(s: &str) -> bool {
     let groups: Vec<&str> = s.split('-').collect();
@@ -238,25 +286,7 @@ fn url_problem(url: &str) -> Option<String> {
 }
 
 fn binding_violations(b: &RoleBinding) -> Vec<Violation> {
-    let mut v = Vec::new();
-    let (path, value) = match &b.subject {
-        Subject::User { id } => ("/subject/id", id),
-        Subject::Group { id } => ("/subject/id", id),
-        Subject::Email { email } => ("/subject/email", email),
-    };
-    let ok = (1..=MAX_TEXT).contains(&value.len())
-        && value.trim() == value
-        && match &b.subject {
-            Subject::Email { email } => email.contains('@'),
-            _ => true,
-        };
-    if !ok {
-        v.push(Violation::new(
-            path,
-            Code::BadSubject,
-            format!("{value:?} is not a valid subject"),
-        ));
-    }
+    let mut v = subject_violations(&b.subject);
     if b.grant.is_empty() {
         v.push(Violation::new(
             "/grant",
@@ -385,6 +415,24 @@ mod tests {
                 ("/subject/email".to_string(), Code::BadSubject),
                 ("/grant".to_string(), Code::BadRight)
             ]
+        );
+        let user_subject = |id: &str, login: Option<&str>| Subject::User {
+            id: id.into(),
+            login: login.map(Into::into),
+        };
+        let check = |s| codes(validate_role_binding_create("devs", &binding(s, user.clone())));
+        assert!(check(user_subject("", Some("sphw"))).is_empty());
+        assert!(check(user_subject("83453", Some("sphw"))).is_empty());
+        for bad in ["-x", "a--b", "has space", &"x".repeat(40)] {
+            assert_eq!(
+                check(user_subject("", Some(bad))),
+                [("/subject/login".to_string(), Code::BadSubject)],
+                "{bad}"
+            );
+        }
+        assert_eq!(
+            check(user_subject("", None)),
+            [("/subject/id".to_string(), Code::BadSubject)]
         );
     }
 }

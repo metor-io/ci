@@ -1,5 +1,6 @@
 //! A fake identity provider for sign-in tests (plan 10 §9): OIDC discovery, authorize, token and
-//! JWKS endpoints that sign real RS256 ID tokens, GitHub's OAuth and `/user*` routes, and Graph's
+//! JWKS endpoints that sign real RS256 ID tokens, GitHub's OAuth, `/user*` and `/users/{login}`
+//! routes, and Graph's
 //! `getMemberObjects`.
 //!
 //! `/authorize` signs the user in at once and redirects to the callback, so a test drives the
@@ -151,6 +152,18 @@ async fn route(
         ("GET", "/authorize" | "/login/oauth/authorize") => authorize(&state, &q),
         ("POST", "/token") => token(&state, &headers, &form, true),
         ("POST", "/login/oauth/access_token") => token(&state, &headers, &form, false),
+        ("GET", p) if p.starts_with("/api/v3/users/") => {
+            let user = state.lock().unwrap().github_user.clone();
+            let login = p.trim_start_matches("/api/v3/users/");
+            if user["login"]
+                .as_str()
+                .is_some_and(|l| l.eq_ignore_ascii_case(login))
+            {
+                Json(user).into_response()
+            } else {
+                StatusCode::NOT_FOUND.into_response()
+            }
+        }
         ("GET", p) if p.starts_with("/api/v3/") => github(&state, &headers, p),
         ("POST", "/v1.0/me/getMemberObjects") => {
             if !authorized(&state, &headers) {

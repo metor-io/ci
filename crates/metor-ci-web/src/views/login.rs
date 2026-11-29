@@ -15,7 +15,7 @@ use metor_gpui::theme;
 
 use crate::platform;
 use crate::session::{Session, is_unauthorized, session};
-use crate::views::common::{button, card, error_message, heading, muted, primary_button};
+use crate::views::common::{card, error_message, glyph_button, heading, muted, primary_button};
 use crate::views::input::{Input, InputEvent};
 
 /// The token form. Signing in updates the [`Session`], and the app then opens the page the
@@ -54,6 +54,16 @@ impl Handoff {
             (None, None) => return None,
         };
         Some((handoff, rest.to_string()))
+    }
+}
+
+/// A provider kind's logo in the bundled Nerd Font: GitHub's mark, Microsoft's logo for Entra
+/// ID, and a key for any other OIDC provider.
+fn provider_glyph(kind: &str) -> &'static str {
+    match kind {
+        "github" => "\u{f408}",
+        "entra" => "\u{f0372}",
+        _ => "\u{f084}",
     }
 }
 
@@ -235,8 +245,13 @@ impl Render for LoginPage {
                                 |list, (i, p)| {
                                     let name = p.name.clone();
                                     list.child(
-                                        button(("login-provider", i), p.display_name.clone(), cx)
-                                            .justify_center()
+                                        glyph_button(
+                                            ("login-provider", i),
+                                            provider_glyph(&p.kind),
+                                            p.display_name.clone(),
+                                            cx,
+                                        )
+                                        .justify_center()
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.sign_in_with(&name, cx)
                                             })),

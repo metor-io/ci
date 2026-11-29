@@ -137,7 +137,16 @@ impl Spec for RoleBinding {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Subject {
     /// The provider's stable user id: OIDC `sub`, Entra `oid`, GitHub's numeric user id.
-    User { id: String },
+    ///
+    /// For a GitHub provider, a binding may give `login` instead of `id`. The server looks the
+    /// login up when the binding is saved and stores both, but matches only the id, because a
+    /// login can be renamed and then claimed by someone else.
+    User {
+        #[serde(default)]
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        login: Option<String>,
+    },
     /// A verified email address, compared case-insensitively.
     Email { email: String },
     /// An Entra group object id, a value of an OIDC provider's groups claim, or a GitHub `org`
@@ -149,7 +158,7 @@ impl Subject {
     /// Whether this subject names `identity`, without any `when`.
     pub fn matches(&self, identity: &Identity) -> bool {
         match self {
-            Subject::User { id } => *id == identity.subject,
+            Subject::User { id, .. } => !id.is_empty() && *id == identity.subject,
             Subject::Email { email } => identity
                 .email
                 .as_ref()
@@ -224,7 +233,10 @@ mod tests {
             groups: vec!["metor-io".into(), "metor-io/core".into()],
             claims: serde_json::Value::Null,
         };
-        let user = |id: &str| Subject::User { id: id.into() };
+        let user = |id: &str| Subject::User {
+            id: id.into(),
+            login: None,
+        };
         let group = |id: &str| Subject::Group { id: id.into() };
         assert!(user("583231").matches(&who));
         assert!(!user("58323").matches(&who));

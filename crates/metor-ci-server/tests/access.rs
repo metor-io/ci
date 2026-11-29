@@ -407,3 +407,58 @@ async fn healthz_reports_the_delegation(pool: PgPool) {
     let r = call(&server.url, Method::GET, "/healthz", None, None).await;
     assert_eq!(r.body["delegation"], "ok");
 }
+
+#[sqlx::test]
+async fn github_user_bindings_take_a_login(pool: PgPool) {
+    let server = spawn_test_server(pool).await;
+    let (url, admin) = (&server.url, Some(server.admin_token.as_str()));
+    let idp = metor_ci_server::testing::MockIdp::start().await;
+    let create = |name: &str, provider: &str, subject: Value| {
+        call(
+            url,
+            Method::POST,
+            "/api/v1/role_bindings",
+            admin,
+            Some(json!({"name": name, "provider": provider, "subject": subject,
+                        "grant": {"role": "admin"}})),
+        )
+    };
+    let r = call(
+        url,
+        Method::POST,
+        "/api/v1/identity_providers",
+        admin,
+        Some(json!({"name": "github", "kind": "github", "display_name": "GitHub",
+                    "client_id": "c", "api_url": format!("{}/api/v3", idp.url)})),
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", r.body);
+
+    // The login is looked up and stored with GitHub's spelling, next to the id that matches.
+    let r = create("ada", "github", json!({"kind": "user", "login": "ADA"})).await;
+    assert_eq!(r.status, 201, "{}", r.body);
+    assert_eq!(
+        r.body["subject"],
+        json!({"kind": "user", "id": "583231", "login": "ada"})
+    );
+    let b: Object<metor_ci_types::RoleBinding> = serde_json::from_value(r.body).unwrap();
+    assert!(b.spec.subject.matches(&ada()));
+
+    // An unknown or malformed login, or a login on a non-GitHub provider, is refused.
+    let r = create("x", "github", json!({"kind": "user", "login": "grace"})).await;
+    assert_eq!((r.status, r.code()), (422, "MCI-1028"), "{}", r.body);
+    let r = create("x", "github", json!({"kind": "user", "login": "../user"})).await;
+    assert_eq!((r.status, r.code()), (422, "MCI-1028"), "{}", r.body);
+    let r = call(
+        url,
+        Method::POST,
+        "/api/v1/identity_providers",
+        admin,
+        Some(json!({"name": "corp", "kind": "oidc", "display_name": "Corp",
+                    "client_id": "c", "issuer": idp.url})),
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", r.body);
+    let r = create("x", "corp", json!({"kind": "user", "login": "ada"})).await;
+    assert_eq!((r.status, r.code()), (422, "MCI-1028"), "{}", r.body);
+}

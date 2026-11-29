@@ -760,3 +760,34 @@ Choices made without a decision, for review:
     right.
   - A route round-trip covers the new paths.
 - **Not checked in a real browser yet** (CLAUDE.md: GUI changes are checked by the user).
+
+### After O6: GitHub logins, Sign out, provider icons
+
+From trying sign-in against real GitHub:
+
+- **GitHub logins in user bindings.** Binding the login `sphw` as a user id never matched,
+  because GitHub's subject is the numeric id. `Subject::User` gained an optional `login`; `id`
+  now defaults to empty and is serialized as before, so the fixtures are unchanged.
+  - A binding may give `login` without `id`. Before the transaction, the create and PUT
+    handlers (`http/access.rs` `resolve_login`) look it up with an unauthenticated
+    `GET {api}/users/{login}` (`Flows::github_user`) and store GitHub's id and spelling.
+    Matching uses only the id, so a renamed login can't be taken over.
+  - A login is checked against GitHub's rules (`validate_subject`) before it goes into a URL.
+    An unknown login, a malformed one, or a login on a non-GitHub provider is 422
+    `bad_subject` at `/subject/login`. GitHub being unreachable or rate limited is 502
+    `provider_unreachable`. No new codes.
+  - When both are given, the id is kept and the login isn't re-checked. The GUI sends both
+    only when the login field still shows the binding's stored login; a changed login is sent
+    alone, so it is looked up again.
+  - GUI: the subject kind is "User". For a GitHub provider, digits are an id and anything
+    else a login, with a hint under the field. Lists show `user sphw (83453)`.
+  - `MockIdp` serves `/api/v3/users/{login}` for its one GitHub user.
+- **Sign out.** Settings' token row has **Sign out** in place of **Clear**. For a provider
+  session it calls `DELETE /sessions/self` first, then forgets the token. A failure other than
+  401 is reported on the sign-in page. A pasted token is only forgotten, as before.
+- **Provider icons.** Sign-in buttons lead with a glyph from the bundled Nerd Font
+  (`glyph_button`): Octicons' GitHub mark (U+F408), the Material Design Microsoft logo
+  (U+F0372) for Entra ID, and Font Awesome's key (U+F084) for other OIDC providers. The glyph
+  pins `BUNDLED_FAMILY`, so it survives a different UI font. No new assets.
+- **Binding dialog width.** The form body was 520 px inside a `Modal` capped at 520 px
+  including 16 px padding, so it overflowed. It is 480 px, like the provider form.

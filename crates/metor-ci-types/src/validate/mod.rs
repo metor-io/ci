@@ -17,7 +17,7 @@ mod webhook;
 
 pub use access::{
     AccessUpdate, validate_identity_provider_create, validate_identity_provider_update,
-    validate_role_binding_create, validate_role_binding_update,
+    validate_role_binding_create, validate_role_binding_update, validate_subject,
 };
 pub use create::{
     DEFAULT_JOB_NAME, validate_job_create, validate_job_spec, validate_queue_create,

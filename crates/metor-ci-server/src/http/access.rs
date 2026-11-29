@@ -11,7 +11,8 @@ use metor_ci_types::api::{
     SessionList, SetSecret,
 };
 use metor_ci_types::codes::Code;
-use metor_ci_types::{IdentityProvider, Object, RoleBinding, SessionId};
+use metor_ci_types::validate::{ValidationError, Violation, validate_subject};
+use metor_ci_types::{IdentityProvider, Object, ProviderKind, RoleBinding, SessionId, Subject};
 
 use super::objects::{DeleteParams, check_put, expected_version, list_response, object_response};
 use super::{ApiJson, ApiQuery};
@@ -246,10 +247,52 @@ pub async fn list_bindings(
     Ok(list_response(&s, list))
 }
 
+/// Fills in the id of a user subject that names a GitHub login. This calls GitHub, so it runs
+/// before the binding's transaction starts.
+async fn resolve_login(
+    s: &AppState,
+    provider: &Ref<IdentityProvider>,
+    subject: &mut Subject,
+) -> Result<()> {
+    // Checked before the login goes into a GitHub URL.
+    validate_subject(subject)?;
+    let Subject::User {
+        id,
+        login: Some(login),
+    } = subject
+    else {
+        return Ok(());
+    };
+    let bad = |msg: String| -> ServerError {
+        ValidationError::from(Violation::new("/subject/login", Code::BadSubject, msg)).into()
+    };
+    // A missing provider is reported by the model, as for any binding.
+    let Some(p) = s.db.find_ref(provider).await? else {
+        return Ok(());
+    };
+    let ProviderKind::Github { api_url } = &p.spec.kind else {
+        return Err(bad(format!(
+            "logins name GitHub users, and {} isn't a GitHub provider; give the user id",
+            p.name
+        )));
+    };
+    if !id.is_empty() {
+        return Ok(());
+    }
+    match s.oidc.github_user(api_url.as_deref(), login).await? {
+        Some((found, canonical)) => {
+            *id = found;
+            *login = canonical;
+            Ok(())
+        }
+        None => Err(bad(format!("GitHub has no user {login}"))),
+    }
+}
+
 pub async fn create_binding(
     State(s): State<AppState>,
     authed: Authed,
-    ApiJson(req): ApiJson<CreateRoleBinding>,
+    ApiJson(mut req): ApiJson<CreateRoleBinding>,
 ) -> Result<Response> {
     authed.authorize(
         Operation::Create,
@@ -259,6 +302,7 @@ pub async fn create_binding(
             ..Target::default()
         },
     )?;
+    resolve_login(&s, &req.provider, &mut req.subject).await?;
     let b = model::identity::create_binding(Tx::begin(&s.db).await?, req).await?;
     Ok(object_response(&s, StatusCode::CREATED, b))
 }
@@ -282,7 +326,7 @@ pub async fn put_binding(
     authed: Authed,
     Path(r): Path<String>,
     headers: HeaderMap,
-    ApiJson(put): ApiJson<Put<RoleBinding>>,
+    ApiJson(mut put): ApiJson<Put<RoleBinding>>,
 ) -> Result<Response> {
     let current = s.db.get_ref(&Ref::<RoleBinding>::parse(&r)).await?;
     check_put(&headers, &put, current.id)?;
@@ -291,6 +335,7 @@ pub async fn put_binding(
         ResourceKind::RoleBinding,
         binding_target(&current),
     )?;
+    resolve_login(&s, &put.spec.provider, &mut put.spec.subject).await?;
     let actor = authed.actor()?;
     let b = with_retry(&s.db, |tx| {
         let put = put.clone();
