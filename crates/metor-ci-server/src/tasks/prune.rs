@@ -1,6 +1,7 @@
 //! The pruner (plan 03 §10): deletes events past retention in short batches and advances
 //! `event_watermark.pruned_through` in the same transaction (D44.10), then webhook deliveries past
-//! theirs (D95). Logs are never pruned by age (D41).
+//! theirs (D95), then ended sessions and old sign-in attempts (plan 10 §5). Logs are never pruned
+//! by age (D41).
 
 use std::time::Duration;
 
@@ -42,6 +43,16 @@ pub fn spawn(state: &AppState, tracker: &TaskTracker) {
                 Ok(Some(n)) if n > 0 => tracing::info!(deliveries = n, "pruned webhook deliveries"),
                 Ok(_) => {}
                 Err(e) => tracing::warn!(error = %e, "delivery prune failed"),
+            }
+            // Sign-in attempts share the delivery retention.
+            match under_advisory_lock(&pool, sql::PRUNE_KEY, || {
+                crate::model::session::prune(&pool, deliveries)
+            })
+            .await
+            {
+                Ok(Some(n)) if n > 0 => tracing::info!(rows = n, "pruned sessions and sign-ins"),
+                Ok(_) => {}
+                Err(e) => tracing::warn!(error = %e, "session prune failed"),
             }
         }
     });

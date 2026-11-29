@@ -136,7 +136,9 @@ impl WatchFilter {
             ObjectType::Runner => list::runner_query(&self.runners, 0),
             ObjectType::Queue => list::queue_query(&self.queues),
             ObjectType::Webhook => list::webhook_query(&self.webhooks),
-            _ => list::job_query(&self.jobs),
+            ObjectType::IdentityProvider => list::identity_provider_query(&self.identity_providers),
+            ObjectType::RoleBinding => list::role_binding_query(&self.role_bindings),
+            ObjectType::Job => list::job_query(&self.jobs),
         };
         match self.id {
             Some(id) => q.filter(objects::Column::Id.eq(id)),

@@ -1,0 +1,269 @@
+[
+  {
+    "note": "an admin adds a GitHub provider; the response never carries a secret",
+    "request": {
+      "method": "POST",
+      "path": "/api/v1/identity_providers",
+      "headers": {
+        "authorization": "$token:admin"
+      },
+      "body": {
+        "name": "github",
+        "kind": "github",
+        "display_name": "GitHub",
+        "client_id": "Ov23li"
+      }
+    },
+    "response": {
+      "status": 201,
+      "headers": {
+        "location": "/api/v1/identity_providers/$ref:p",
+        "etag": "\"$ref:vp1\""
+      },
+      "body": {
+        "id": "$capture:p",
+        "name": "github",
+        "version": "$capture:vp1",
+        "created_at": "$timestamp",
+        "updated_at": "$timestamp",
+        "derived": {
+          "secret_set": false
+        },
+        "kind": "github",
+        "api_url": null,
+        "display_name": "GitHub",
+        "client_id": "Ov23li",
+        "enabled": true,
+        "default_grant": null,
+        "extra_scopes": [],
+        "secret_set_at": null
+      }
+    }
+  },
+  {
+    "note": "users can't set the client secret",
+    "request": {
+      "method": "PUT",
+      "path": "/api/v1/identity_providers/github/secret",
+      "headers": {
+        "authorization": "$token:user"
+      },
+      "body": {
+        "secret": "s3cret"
+      }
+    },
+    "response": {
+      "status": 403,
+      "body": {
+        "code": "MCI-2004",
+        "name": "forbidden",
+        "message": "$any"
+      }
+    }
+  },
+  {
+    "note": "an admin sets it: the provider says so, and nothing more",
+    "request": {
+      "method": "PUT",
+      "path": "/api/v1/identity_providers/github/secret",
+      "headers": {
+        "authorization": "$token:admin"
+      },
+      "body": {
+        "secret": "s3cret"
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "etag": "\"$ref:vp2\""
+      },
+      "body": {
+        "id": "$ref:p",
+        "name": "github",
+        "version": "$capture:vp2",
+        "created_at": "$timestamp",
+        "updated_at": "$timestamp",
+        "derived": {
+          "secret_set": true
+        },
+        "kind": "github",
+        "api_url": null,
+        "display_name": "GitHub",
+        "client_id": "Ov23li",
+        "enabled": true,
+        "default_grant": null,
+        "extra_scopes": [],
+        "secret_set_at": "$timestamp"
+      }
+    }
+  },
+  {
+    "note": "the sign-in page lists it without a token",
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/auth/providers"
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "sign_in": true,
+        "providers": [
+          {
+            "name": "github",
+            "display_name": "GitHub",
+            "kind": "github"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "note": "a binding names its provider by name; it is stored as the id",
+    "request": {
+      "method": "POST",
+      "path": "/api/v1/role_bindings",
+      "headers": {
+        "authorization": "$token:admin"
+      },
+      "body": {
+        "name": "metor-core",
+        "provider": "github",
+        "subject": {
+          "kind": "group",
+          "id": "metor-io/core"
+        },
+        "grant": {
+          "role": "user",
+          "rights": [
+            {
+              "op": "update",
+              "resource": "queue",
+              "name": "bench-*"
+            }
+          ]
+        }
+      }
+    },
+    "response": {
+      "status": 201,
+      "headers": {
+        "location": "/api/v1/role_bindings/$ref:b",
+        "etag": "\"$ref:vb1\""
+      },
+      "body": {
+        "id": "$capture:b",
+        "name": "metor-core",
+        "version": "$capture:vb1",
+        "created_at": "$timestamp",
+        "updated_at": "$timestamp",
+        "derived": null,
+        "provider": "$ref:p",
+        "subject": {
+          "kind": "group",
+          "id": "metor-io/core"
+        },
+        "when": null,
+        "grant": {
+          "role": "user",
+          "rights": [
+            {
+              "op": "update",
+              "resource": "queue",
+              "name": "bench-*"
+            }
+          ]
+        },
+        "description": null
+      }
+    }
+  },
+  {
+    "note": "rights never reach access objects",
+    "request": {
+      "method": "POST",
+      "path": "/api/v1/role_bindings",
+      "headers": {
+        "authorization": "$token:admin"
+      },
+      "body": {
+        "name": "sneaky",
+        "provider": "github",
+        "subject": {
+          "kind": "user",
+          "id": "1"
+        },
+        "grant": {
+          "rights": [
+            {
+              "op": "update",
+              "resource": "role_binding"
+            }
+          ]
+        }
+      }
+    },
+    "response": {
+      "status": 422,
+      "body": {
+        "code": "MCI-1027",
+        "name": "bad_right",
+        "message": "$any",
+        "details": {
+          "violations": [
+            {
+              "path": "/grant/rights/0",
+              "code": "MCI-1027",
+              "message": "$any",
+              "name": "bad_right"
+            }
+          ]
+        }
+      }
+    }
+  },
+  {
+    "note": "a provider with bindings can't be deleted",
+    "request": {
+      "method": "DELETE",
+      "path": "/api/v1/identity_providers/github",
+      "headers": {
+        "authorization": "$token:admin"
+      }
+    },
+    "response": {
+      "status": 409,
+      "body": {
+        "code": "MCI-3018",
+        "name": "provider_in_use",
+        "message": "$any"
+      }
+    }
+  },
+  {
+    "note": "delete the binding, then the provider",
+    "request": {
+      "method": "DELETE",
+      "path": "/api/v1/role_bindings/metor-core",
+      "headers": {
+        "authorization": "$token:admin"
+      }
+    },
+    "response": {
+      "status": 204
+    }
+  },
+  {
+    "note": "the provider goes, with its secret",
+    "request": {
+      "method": "DELETE",
+      "path": "/api/v1/identity_providers/github",
+      "headers": {
+        "authorization": "$token:admin"
+      }
+    },
+    "response": {
+      "status": 204
+    }
+  }
+]

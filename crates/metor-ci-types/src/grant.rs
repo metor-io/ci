@@ -234,6 +234,40 @@ impl Right {
     }
 }
 
+impl Right {
+    /// Whether this right covers `op` on a `resource` named `name` (`None` for unnamed targets,
+    /// which only rights without a glob cover). The same rule as the policy's (D105).
+    pub fn covers(&self, op: Operation, resource: ResourceKind, name: Option<&str>) -> bool {
+        self.op == op
+            && self.resource == resource
+            && match (&self.name, name) {
+                (None, _) => true,
+                (Some(glob), Some(n)) => glob_match(glob.as_bytes(), n.as_bytes()),
+                (Some(_), None) => false,
+            }
+    }
+}
+
+impl Grant {
+    /// Whether a right, not the role, covers `op` on `resource` named `name`.
+    pub fn rights_cover(&self, op: Operation, resource: ResourceKind, name: Option<&str>) -> bool {
+        self.rights.iter().any(|r| r.covers(op, resource, name))
+    }
+}
+
+/// `*` matches any run, `?` any one byte; everything else matches itself.
+fn glob_match(glob: &[u8], s: &[u8]) -> bool {
+    match (glob.split_first(), s.split_first()) {
+        (None, _) => s.is_empty(),
+        (Some((b'*', rest)), _) => {
+            glob_match(rest, s) || s.split_first().is_some_and(|(_, t)| glob_match(glob, t))
+        }
+        (Some((b'?', rest)), Some((_, t))) => glob_match(rest, t),
+        (Some((g, rest)), Some((c, t))) if g == c => glob_match(rest, t),
+        _ => false,
+    }
+}
+
 impl fmt::Display for Right {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} {}", self.op, self.resource)?;
@@ -261,6 +295,21 @@ mod tests {
         assert_eq!(right(None).pattern(), ".*");
         assert_eq!(right(Some("bench-*")).pattern(), "^bench\\-.*$");
         assert_eq!(right(Some("a.b?")).pattern(), "^a\\.b.$");
+    }
+
+    #[test]
+    fn covers_matches_globs_like_the_policy() {
+        use Operation::Update;
+        use ResourceKind::Queue;
+        let r = right(Some("bench-*"));
+        assert!(r.covers(Update, Queue, Some("bench-1")));
+        assert!(r.covers(Update, Queue, Some("bench-")));
+        assert!(!r.covers(Update, Queue, Some("xbench-1")));
+        assert!(!r.covers(Update, Queue, None));
+        assert!(!r.covers(Operation::Delete, Queue, Some("bench-1")));
+        assert!(right(Some("a?c")).covers(Update, Queue, Some("abc")));
+        assert!(!right(Some("a?c")).covers(Update, Queue, Some("ac")));
+        assert!(right(None).covers(Update, Queue, None));
     }
 
     #[test]

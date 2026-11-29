@@ -513,3 +513,75 @@ Choices made without a decision, for review:
     `provider`)
   - `public_url: None` in `/info`
   - `created_by: None` placeholders
+
+### O3 (server), as built
+
+- **Migrations:**
+  - `000005_access_types` adds the two `object_type` values on their own, because Postgres
+    won't let an index name an enum value committed in the same transaction.
+  - `000006_sign_in` creates `identity_provider_secrets`, `sessions` (ids from `session_seq`;
+    the grant column is `granted`, since `grant` is reserved), `login_attempts` (also holding a
+    pending redirect's state, nonce and PKCE verifier for O4) and `objects_binding_provider`.
+  - Every table cascades from its provider row, so deleting a provider ends its sessions.
+- **Config:** `session_key_path`, `session_cert_path`, `public_url` and `session_ttl_hours`
+  (default 12).
+  - `finalize` requires the key and certificate together, and `public_url` whenever sign-in is
+    on. It also strips trailing slashes from `public_url`.
+  - `load_signer` verifies the certificate against `root.pub` and checks it names the key. Both
+    failures are startup errors.
+- **App state:**
+  - `serve_on` takes a `Trust {root, signer}`.
+  - `AppState` gains `signer: Option<Arc<SessionSigner>>`; `keys.session` is the signer's
+    delegation.
+  - The test server always enables sign-in, with an admin-capped certificate valid for 30 days,
+    and `public_url` set to its URL. `TestServer::sign_in(provider, identity, grant)` starts a
+    session the way the O4 callback will.
+- **`model/session.rs`:**
+  - `SessionSigner::start` takes an id from `session_seq`, mints, then inserts the row.
+  - `live` reads the row on every session request, and touches `last_seen_at` at most once a
+    minute off the request path.
+  - `list`, `revoke`, `prune` (sessions a week after they end, attempts after
+    `delivery_retention_hours`).
+- **Liveness deviates from §5:** there is no 30 s cache or `NOTIFY`. Each session request does
+  one primary-key read joined to its provider. A revoke takes effect on the very next request,
+  and a cache can come later if the read ever shows up.
+- **`Authed`:**
+  - `session: Option<Session>` is checked against the token's identity.
+  - `principal()` feeds `created_by`.
+  - `caller()` reports `CallerInfo::Session`.
+- **No `Actor::Session` (deviates from §5):** sessions map onto the existing actors: role admin
+  becomes `Admin`, anything else `User`. `Authed::actor_for(op, resource, name)` returns `Admin`
+  when a right covers that one object (`Grant::rights_cover`, a glob matcher with the same
+  semantics as the policy's regex).
+  - The queue, webhook and runner PUT handlers use `actor_for`, so `update queue bench-*`
+    changes those queues' config.
+  - Validators are unchanged.
+- **`created_by`:**
+  - `model::job::Origin {trigger, created_by}` replaces the `trigger` argument (`create_with`,
+    `create_in`).
+  - `POST /jobs` records `authed.principal()` and webhooks record `Principal::Webhook`. Queue
+    entries carry it, and pops copy it.
+  - `stamp_job_update` keeps the stored `created_by` when a PUT omits it, so minimal PUT bodies
+    stay valid.
+- **Routes:**
+  - `/api/v1/auth/providers` is unauthenticated. `sign_in` is true only with a signer and a
+    `public_url`.
+  - `/identity_providers[/{ref}[/secret|/attempts|/watch]]`; attempts are admin only.
+  - `/role_bindings[/{ref}[/watch]]`.
+  - `/sessions`: admins list all, sessions list their own, other tokens get an empty list.
+  - `DELETE /sessions/{id}`: admins revoke any session, the owner their own.
+  - `DELETE /sessions/self`: 400 for minted tokens.
+- **Responses:**
+  - Deleting a referenced provider is 409 `provider_in_use` (3018).
+  - A binding naming an unknown provider is 422 `bad_provider` at `/provider`.
+  - An ended session is 401 `session_revoked` (2013).
+- **`/healthz`:** reports `delegation: none|ok|expiring`. `expiring` (under 14 days) makes the
+  status `degraded`.
+- **`/info`:** returns `public_url`.
+- **Tests:**
+  - **Exchange 14 (`14-access`):** provider CRUD, the write-only secret, the sign-in page, a
+    binding stored by provider id, rights refused on access objects, and `provider_in_use`.
+  - **Exchange fixtures:** every job now shows `created_by: {"kind":"token","role":"user"}`.
+  - **`tests/access.rs`:** CRUD and validation, sessions (identity, `created_by`, listing,
+    revoke, sign-out, provider deletion), rights end to end, and `healthz`.
+- **Example config:** sign-in keys are listed as comments.

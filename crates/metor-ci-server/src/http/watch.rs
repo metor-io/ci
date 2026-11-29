@@ -8,9 +8,10 @@ use axum::response::Response;
 use metor_ci_auth::{Operation, ResourceKind};
 use metor_ci_types::api::headers::WS_PROTOCOL;
 use metor_ci_types::api::{
-    JobFilter, QueueFilter, Ref, Resource, RunnerFilter, WatchParams, WebhookFilter,
+    IdentityProviderFilter, JobFilter, QueueFilter, Ref, Resource, RoleBindingFilter, RunnerFilter,
+    WatchParams, WebhookFilter,
 };
-use metor_ci_types::{Job, Queue, Runner, Webhook};
+use metor_ci_types::{IdentityProvider, Job, Queue, RoleBinding, Runner, Webhook};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, interval};
 use tokio_util::sync::CancellationToken;
@@ -216,6 +217,84 @@ pub async fn watch_webhook(
     let sub = s
         .hub
         .subscribe(WatchFilter::all::<Webhook>(Some(hook.id.0)), q.since)
+        .await?;
+    Ok(upgrade(ws, &s, sub.into_inner()))
+}
+
+pub async fn watch_identity_providers(
+    State(s): State<AppState>,
+    authed: Authed,
+    ApiQuery(q): ApiQuery<WatchParams>,
+    ApiQuery(f): ApiQuery<IdentityProviderFilter>,
+    ws: WebSocketUpgrade,
+) -> Result<Response> {
+    authed.authorize(
+        Operation::Watch,
+        ResourceKind::IdentityProvider,
+        Target::default(),
+    )?;
+    let sub = s
+        .hub
+        .subscribe(WatchFilter::identity_providers(&f), q.since)
+        .await?;
+    Ok(upgrade(ws, &s, sub.into_inner()))
+}
+
+pub async fn watch_identity_provider(
+    State(s): State<AppState>,
+    authed: Authed,
+    Path(r): Path<String>,
+    ApiQuery(q): ApiQuery<WatchParams>,
+    ws: WebSocketUpgrade,
+) -> Result<Response> {
+    let p = s.db.get_ref(&Ref::<IdentityProvider>::parse(&r)).await?;
+    authed.authorize(
+        Operation::Watch,
+        ResourceKind::IdentityProvider,
+        Target::object(p.id.0),
+    )?;
+    let sub = s
+        .hub
+        .subscribe(WatchFilter::all::<IdentityProvider>(Some(p.id.0)), q.since)
+        .await?;
+    Ok(upgrade(ws, &s, sub.into_inner()))
+}
+
+pub async fn watch_role_bindings(
+    State(s): State<AppState>,
+    authed: Authed,
+    ApiQuery(q): ApiQuery<WatchParams>,
+    ApiQuery(f): ApiQuery<RoleBindingFilter>,
+    ws: WebSocketUpgrade,
+) -> Result<Response> {
+    authed.authorize(
+        Operation::Watch,
+        ResourceKind::RoleBinding,
+        Target::default(),
+    )?;
+    let sub = s
+        .hub
+        .subscribe(WatchFilter::role_bindings(&f), q.since)
+        .await?;
+    Ok(upgrade(ws, &s, sub.into_inner()))
+}
+
+pub async fn watch_role_binding(
+    State(s): State<AppState>,
+    authed: Authed,
+    Path(r): Path<String>,
+    ApiQuery(q): ApiQuery<WatchParams>,
+    ws: WebSocketUpgrade,
+) -> Result<Response> {
+    let b = s.db.get_ref(&Ref::<RoleBinding>::parse(&r)).await?;
+    authed.authorize(
+        Operation::Watch,
+        ResourceKind::RoleBinding,
+        Target::object(b.id.0),
+    )?;
+    let sub = s
+        .hub
+        .subscribe(WatchFilter::all::<RoleBinding>(Some(b.id.0)), q.since)
         .await?;
     Ok(upgrade(ws, &s, sub.into_inner()))
 }

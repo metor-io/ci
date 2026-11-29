@@ -5,8 +5,10 @@
 //! [`ObjectQueries`]: crate::db::ObjectQueries
 
 pub mod deps;
+pub mod identity;
 pub mod job;
 pub mod list;
 pub mod queue;
 pub mod runner;
+pub mod session;
 pub mod webhook;

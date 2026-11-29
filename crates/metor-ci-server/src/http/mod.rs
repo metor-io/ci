@@ -1,5 +1,6 @@
 //! The HTTP surface (plan 03 §11): the router and the handler modules.
 
+mod access;
 mod extract;
 mod hooks;
 mod info;
@@ -11,7 +12,7 @@ mod web;
 use axum::Router;
 use axum::http::Uri;
 use axum::http::header::{AUTHORIZATION, SEC_WEBSOCKET_PROTOCOL};
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use metor_ci_types::api::Ref;
 use metor_ci_types::api::routes::{LOGS, LOGS_WATCH, PREFIX};
 use metor_ci_types::{Job, JobId};
@@ -67,6 +68,48 @@ pub fn router(state: AppState) -> Router {
             "/webhooks/{id}/deliveries/{delivery}",
             get(objects::get_delivery),
         )
+        .route("/auth/providers", get(access::auth_providers))
+        .route(
+            "/identity_providers",
+            get(access::list_providers).post(access::create_provider),
+        )
+        .route(
+            "/identity_providers/watch",
+            get(watch::watch_identity_providers),
+        )
+        .route(
+            "/identity_providers/{id}/watch",
+            get(watch::watch_identity_provider),
+        )
+        .route(
+            "/identity_providers/{id}",
+            get(access::get_provider)
+                .put(access::put_provider)
+                .delete(access::delete_provider),
+        )
+        .route(
+            "/identity_providers/{id}/secret",
+            put(access::put_provider_secret).delete(access::delete_provider_secret),
+        )
+        .route(
+            "/identity_providers/{id}/attempts",
+            get(access::list_attempts),
+        )
+        .route(
+            "/role_bindings",
+            get(access::list_bindings).post(access::create_binding),
+        )
+        .route("/role_bindings/watch", get(watch::watch_role_bindings))
+        .route("/role_bindings/{id}/watch", get(watch::watch_role_binding))
+        .route(
+            "/role_bindings/{id}",
+            get(access::get_binding)
+                .put(access::put_binding)
+                .delete(access::delete_binding),
+        )
+        .route("/sessions", get(access::list_sessions))
+        .route("/sessions/self", delete(access::sign_out))
+        .route("/sessions/{id}", delete(access::revoke_session))
         .route(LOGS, get(logs::read).post(logs::append))
         .route(LOGS_WATCH, get(logs::tail))
         .route(
