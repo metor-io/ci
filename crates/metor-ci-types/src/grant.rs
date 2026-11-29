@@ -17,11 +17,13 @@ pub enum Operation {
     Watch,
     LogsAppend,
     LogsRead,
+    /// Running a JobSpec, which creates the jobs its program returns (D137).
+    Run,
 }
 
 impl Operation {
     /// Every operation.
-    pub const ALL: [Operation; 7] = [
+    pub const ALL: [Operation; 8] = [
         Operation::Create,
         Operation::Read,
         Operation::Update,
@@ -29,6 +31,7 @@ impl Operation {
         Operation::Watch,
         Operation::LogsAppend,
         Operation::LogsRead,
+        Operation::Run,
     ];
 
     /// The datalog value, such as `"logs_append"`.
@@ -41,6 +44,7 @@ impl Operation {
             Operation::Watch => "watch",
             Operation::LogsAppend => "logs_append",
             Operation::LogsRead => "logs_read",
+            Operation::Run => "run",
         }
     }
 }
@@ -83,17 +87,19 @@ pub enum ResourceKind {
     Webhook,
     IdentityProvider,
     RoleBinding,
+    JobSpec,
 }
 
 impl ResourceKind {
     /// Every resource kind.
-    pub const ALL: [ResourceKind; 6] = [
+    pub const ALL: [ResourceKind; 7] = [
         ResourceKind::Job,
         ResourceKind::Runner,
         ResourceKind::Queue,
         ResourceKind::Webhook,
         ResourceKind::IdentityProvider,
         ResourceKind::RoleBinding,
+        ResourceKind::JobSpec,
     ];
 
     /// The datalog value, such as `"job"`.
@@ -105,6 +111,7 @@ impl ResourceKind {
             ResourceKind::Webhook => "webhook",
             ResourceKind::IdentityProvider => "identity_provider",
             ResourceKind::RoleBinding => "role_binding",
+            ResourceKind::JobSpec => "job_spec",
         }
     }
 

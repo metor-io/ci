@@ -110,6 +110,12 @@ pub const FILTER_RAN_BY: &str = "(payload->'state'->>'runner_id')::bigint = $1";
 /// List filter: jobs with parent `$1`.
 pub const FILTER_PARENT: &str = "(payload->>'parent')::bigint = $1";
 
+/// List filter: jobs created by runs of spec `$1` (D136). Uses `objects_job_spec_run`.
+pub const FILTER_SPEC: &str = "(payload->'spec_run'->>'spec')::bigint = $1";
+
+/// List filter: jobs created by run `$1` of the spec in `FILTER_SPEC`.
+pub const FILTER_SPEC_RUN: &str = "(payload->'spec_run'->>'number')::bigint = $1";
+
 /// List filter: jobs in queue `$1` (D97). Uses the `objects_job_queue` index.
 pub const FILTER_QUEUE: &str = "(payload->>'queue')::bigint = $1";
 
@@ -253,3 +259,20 @@ pub const ATTEMPT_TAKE: &str = "WITH a AS (SELECT id, nonce, pkce_verifier, retu
 /// Records how attempt `$1` ended.
 pub const ATTEMPT_FINISH: &str = "UPDATE login_attempts SET outcome = $2, subject = $3, name = $4, \
      email = $5, groups = $6, session_id = $7 WHERE id = $1";
+
+/// Serializes the runs of one spec, so each takes the next number (D136). Keyed by the spec's
+/// id, which no row lock could do without breaking the ascending lock order (plan 03 §4.3).
+pub const SPEC_RUN_LOCK: &str = "SELECT pg_advisory_xact_lock($1)";
+pub const NEXT_SPEC_RUN: &str = "SELECT coalesce(max(number), 0) + 1 FROM job_spec_runs WHERE spec_id = $1";
+pub const INSERT_SPEC_RUN: &str = "INSERT INTO job_spec_runs \
+     (spec_id, number, revision, args, output, trigger, created_by, jobs, rerun_of) \
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING created_at";
+pub const SPEC_RUN: &str = "SELECT number, revision, args, output, trigger, created_by, created_at, jobs, \
+     rerun_of FROM job_spec_runs WHERE spec_id = $1 AND number = $2";
+pub const SPEC_RUNS: &str = "SELECT number, revision, args, output, trigger, created_by, created_at, jobs, \
+     rerun_of FROM job_spec_runs WHERE spec_id = $1 AND number < $2 ORDER BY number DESC LIMIT $3";
+pub const INSERT_SPEC_REVISION: &str = "INSERT INTO job_spec_revisions (spec_id, revision, program, saved_by) \
+     VALUES ($1, $2, $3, $4)";
+pub const SPEC_REVISIONS: &str = "SELECT revision, program, saved_at, saved_by FROM job_spec_revisions \
+     WHERE spec_id = $1 ORDER BY revision DESC";
+

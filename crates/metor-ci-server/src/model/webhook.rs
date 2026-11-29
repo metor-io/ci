@@ -252,6 +252,7 @@ pub async fn deliver(s: &AppState, inc: Incoming) -> Result<HookResponse> {
             let origin = Origin {
                 trigger: Some(trigger),
                 created_by: Some(Principal::Webhook { id: hook.id }),
+                spec_run: None,
             };
             let created = job::create_in(&mut tx, &actor, req, origin).await?;
             let (outcome, job_id, entry_id) = match &created {

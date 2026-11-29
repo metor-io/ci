@@ -18,6 +18,8 @@ pub enum DbObjectType {
     IdentityProvider,
     #[sea_orm(string_value = "role_binding")]
     RoleBinding,
+    #[sea_orm(string_value = "job_spec")]
+    JobSpec,
 }
 
 impl From<ObjectType> for DbObjectType {
@@ -29,6 +31,7 @@ impl From<ObjectType> for DbObjectType {
             ObjectType::Queue => Self::Queue,
             ObjectType::IdentityProvider => Self::IdentityProvider,
             ObjectType::RoleBinding => Self::RoleBinding,
+            ObjectType::JobSpec => Self::JobSpec,
         }
     }
 }
@@ -42,6 +45,7 @@ impl From<DbObjectType> for ObjectType {
             DbObjectType::Queue => Self::Queue,
             DbObjectType::IdentityProvider => Self::IdentityProvider,
             DbObjectType::RoleBinding => Self::RoleBinding,
+            DbObjectType::JobSpec => Self::JobSpec,
         }
     }
 }

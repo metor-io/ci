@@ -1,0 +1,542 @@
+//! JobSpecs (plan 14): CRUD with revisions, runs that create a spec program's tree of jobs, and
+//! re-runs (D130, D135–D138).
+//!
+//! A spec's program is evaluated by `metor-ci-starlark` on the blocking pool. Saving runs only
+//! the module's top level, to read the inputs. A run evaluates `main` inside the run's
+//! transaction, after taking the spec's advisory lock, so the number `ctx.run.number` shows is
+//! the one the run gets.
+
+use std::collections::HashMap;
+
+use metor_ci_starlark as starlark;
+use metor_ci_types::api::{CreateJobSpec, Put, RunCreated, SpecChecked};
+use metor_ci_types::codes::Code;
+use metor_ci_types::spec::{
+    Input, JobSpec, RunTrigger, SpecJob, SpecOutput, SpecRevision, SpecRun, SpecRunRef,
+};
+use metor_ci_types::validate::{
+    SpecUpdate, ValidationError, Violation, validate_job_spec_create, validate_job_spec_update,
+};
+use metor_ci_types::{Actor, JobId, JobSpecId, Object, Principal, Trigger};
+use sea_orm::sea_query::LockType;
+use sea_orm::{ConnectionTrait, DatabaseConnection, QueryResult};
+use serde_json::{Map, Value as Json, json};
+
+use super::job::{self, Created, Origin};
+use crate::db::{ObjectQueries, Tx, sql, stmt};
+use crate::error::{Result, ServerError};
+
+/// A starlark failure as an API error.
+pub fn starlark_error(e: starlark::Error) -> ServerError {
+    match e {
+        starlark::Error::Syntax(m) | starlark::Error::Invalid(m) => {
+            ValidationError::from(Violation::new("/program", Code::SpecInvalid, m)).into()
+        }
+        starlark::Error::Failed(m) => ServerError::api(Code::SpecFailed, m),
+        starlark::Error::Limit(m) => ServerError::api(Code::SpecLimit, m),
+        starlark::Error::Output(m) => ServerError::api(Code::BadSpecOutput, m),
+        starlark::Error::Args(problems) => ValidationError {
+            violations: problems
+                .into_iter()
+                .map(|p| {
+                    Violation::new(
+                        format!("/args/{}", p.input),
+                        Code::BadArgs,
+                        format!("{} {}", p.input, p.message),
+                    )
+                })
+                .collect(),
+        }
+        .into(),
+    }
+}
+
+/// Runs `f` on the blocking pool, since evaluation is CPU-bound.
+async fn blocking<R: Send + 'static>(
+    f: impl FnOnce() -> std::result::Result<R, starlark::Error> + Send + 'static,
+) -> Result<R> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| ServerError::api(Code::Internal, format!("evaluation panicked: {e}")))?
+        .map_err(starlark_error)
+}
+
+/// Reads a program's inputs: it parses, defines `main`, and every parameter is an input.
+pub async fn read_inputs(program: &str) -> Result<Vec<Input>> {
+    let program = program.to_owned();
+    blocking(move || starlark::inputs(&program)).await
+}
+
+/// `POST /job_specs`, with the inputs already read from the program.
+pub async fn create(
+    mut tx: Tx,
+    req: CreateJobSpec,
+    inputs: Vec<Input>,
+    saved_by: Principal,
+) -> Result<Object<JobSpec>> {
+    let (name, mut spec) = req.into_parts();
+    validate_job_spec_create(&name, &spec)?;
+    spec.inputs = inputs;
+    spec.revision = 1;
+    if let Some(existing) = tx
+        .conn()
+        .find_ref(&metor_ci_types::api::Ref::<JobSpec>::Name(name.clone()))
+        .await?
+    {
+        return Err(already_exists(&name, Some(existing.id)));
+    }
+    let obj = match tx.insert(name.clone(), &spec).await {
+        Ok(o) => o,
+        Err(e) if e.is_unique_violation() => return Err(already_exists(&name, None)),
+        Err(e) => return Err(e),
+    };
+    save_revision(&mut tx, &obj, &saved_by).await?;
+    tx.commit().await?;
+    Ok(obj)
+}
+
+fn already_exists(name: &str, id: Option<JobSpecId>) -> ServerError {
+    metor_ci_types::api::ApiError::new(Code::AlreadyExists, format!("spec {name:?} already exists"))
+        .with_details(json!({ "id": id }))
+        .into()
+}
+
+async fn save_revision(tx: &mut Tx, spec: &Object<JobSpec>, by: &Principal) -> Result<()> {
+    let by = serde_json::to_value(by).map_err(|e| ServerError::api(Code::Internal, e.to_string()))?;
+    tx.conn()
+        .execute_raw(stmt(
+            sql::INSERT_SPEC_REVISION,
+            vec![
+                spec.id.0.into(),
+                i64::from(spec.spec.revision).into(),
+                spec.spec.program.clone().into(),
+                by.into(),
+            ],
+        ))
+        .await?;
+    Ok(())
+}
+
+/// `PUT /job_specs/{ref}`: admins only. A changed program gets the next revision, with the
+/// inputs read from it; the body's `inputs` and `revision` are the server's to set.
+pub async fn update(
+    mut tx: Tx,
+    actor: &Actor,
+    id: JobSpecId,
+    put: Put<JobSpec>,
+    inputs: Option<Vec<Input>>,
+    saved_by: Principal,
+) -> Result<Object<JobSpec>> {
+    let expected = put.version.ok_or_else(|| {
+        ServerError::api(Code::PreconditionRequired, "PUT requires the current version")
+    })?;
+    let old = tx
+        .lock::<JobSpec>(id, LockType::NoKeyUpdate, Some(expected))
+        .await?;
+    let name = put.name.unwrap_or_else(|| old.name.clone());
+    let mut spec = put.spec;
+    if validate_job_spec_update(&old, &name, &spec, actor)? == SpecUpdate::NoOp {
+        return Ok(old);
+    }
+    let changed = spec.program != old.spec.program;
+    spec.inputs = match (changed, inputs) {
+        (true, Some(inputs)) => inputs,
+        _ => old.spec.inputs.clone(),
+    };
+    spec.revision = old.spec.revision + u32::from(changed);
+    let new = tx.update(&old, name, &spec).await?;
+    if changed {
+        save_revision(&mut tx, &new, &saved_by).await?;
+    }
+    tx.commit().await?;
+    Ok(new)
+}
+
+/// `DELETE /job_specs/{ref}`. Its revisions and runs go with it; the jobs its runs created
+/// stay, still naming it.
+pub async fn delete(mut tx: Tx, id: JobSpecId, expected: Option<i64>) -> Result<()> {
+    let old = tx.lock::<JobSpec>(id, LockType::Update, expected).await?;
+    tx.delete(&old).await?;
+    tx.commit().await
+}
+
+/// Who asked for a run, and what the run's jobs hang under.
+#[derive(Clone, Debug)]
+pub struct RunOrigin {
+    pub trigger: RunTrigger,
+    pub created_by: Option<Principal>,
+}
+
+impl RunOrigin {
+    /// A job token's runs create their tree under its job.
+    fn parent(&self) -> Option<JobId> {
+        match self.trigger {
+            RunTrigger::Job { job_id } => Some(job_id),
+            _ => None,
+        }
+    }
+
+    /// The jobs' own trigger: a webhook run's jobs keep its delivery (D97).
+    fn job_trigger(&self) -> Option<Trigger> {
+        match self.trigger {
+            RunTrigger::Webhook {
+                webhook_id,
+                delivery_id,
+            } => Some(Trigger::Webhook {
+                webhook_id,
+                delivery_id,
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// The context a program's `main` may take as `ctx`.
+fn context(spec: &Object<JobSpec>, number: u64, origin: &RunOrigin) -> Json {
+    json!({
+        "spec": {"name": spec.name, "revision": spec.spec.revision},
+        "run": {"number": number},
+        "trigger": origin.trigger,
+    })
+}
+
+/// `POST /job_specs/{ref}/runs`: evaluates the spec with `args` and creates the jobs.
+pub async fn run(
+    mut tx: Tx,
+    spec_id: JobSpecId,
+    args: Map<String, Json>,
+    origin: RunOrigin,
+) -> Result<RunCreated> {
+    let (spec, number) = begin_run(&mut tx, spec_id).await?;
+    let ctx = context(&spec, number, &origin);
+    let program = spec.spec.program.clone();
+    let evaluated = blocking(move || starlark::run(&program, &args, &ctx)).await?;
+    finish_run(
+        tx,
+        &spec,
+        number,
+        spec.spec.revision,
+        evaluated.args,
+        &evaluated.output,
+        evaluated.printed,
+        origin,
+        None,
+    )
+    .await
+}
+
+/// `POST /job_specs/{ref}/runs/{n}/rerun`: replays run `n`'s jobs exactly, or with `latest`
+/// evaluates the newest revision with its arguments (D135).
+pub async fn rerun(
+    mut tx: Tx,
+    spec_id: JobSpecId,
+    of: u64,
+    latest: bool,
+    origin: RunOrigin,
+) -> Result<RunCreated> {
+    let (spec, number) = begin_run(&mut tx, spec_id).await?;
+    let (old, output) = load_run(tx.conn(), spec_id, of)
+        .await?
+        .ok_or_else(|| ServerError::not_found(format!("run {of} of spec {}", spec.name)))?;
+    if !latest {
+        return finish_run(
+            tx,
+            &spec,
+            number,
+            old.revision,
+            old.args,
+            &output,
+            Vec::new(),
+            origin,
+            Some(of),
+        )
+        .await;
+    }
+    let ctx = context(&spec, number, &origin);
+    let program = spec.spec.program.clone();
+    let args = old.args.clone();
+    let evaluated = blocking(move || starlark::run(&program, &args, &ctx)).await?;
+    finish_run(
+        tx,
+        &spec,
+        number,
+        spec.spec.revision,
+        evaluated.args,
+        &evaluated.output,
+        evaluated.printed,
+        origin,
+        Some(of),
+    )
+    .await
+}
+
+/// Takes the spec's run lock and its next number.
+async fn begin_run(tx: &mut Tx, spec_id: JobSpecId) -> Result<(Object<JobSpec>, u64)> {
+    tx.conn()
+        .execute_raw(stmt(sql::SPEC_RUN_LOCK, vec![spec_id.0.into()]))
+        .await?;
+    let spec = tx.conn().get::<JobSpec>(spec_id).await?;
+    let number = tx
+        .conn()
+        .ids(sql::NEXT_SPEC_RUN, vec![spec_id.0.into()])
+        .await?
+        .first()
+        .copied()
+        .unwrap_or(1);
+    Ok((spec, u64::try_from(number).unwrap_or(1)))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn finish_run(
+    mut tx: Tx,
+    spec: &Object<JobSpec>,
+    number: u64,
+    revision: u32,
+    args: Map<String, Json>,
+    output: &SpecOutput,
+    printed: Vec<String>,
+    origin: RunOrigin,
+    rerun_of: Option<u64>,
+) -> Result<RunCreated> {
+    let job_origin = Origin {
+        trigger: origin.job_trigger(),
+        created_by: origin.created_by.clone(),
+        spec_run: Some(SpecRunRef {
+            spec: spec.id,
+            revision,
+            number,
+        }),
+    };
+    let jobs = create_tree(&mut tx, output, origin.parent(), &job_origin).await?;
+    let row = tx
+        .conn()
+        .query_one_raw(stmt(
+            sql::INSERT_SPEC_RUN,
+            vec![
+                spec.id.0.into(),
+                i64::try_from(number).unwrap_or(i64::MAX).into(),
+                i64::from(revision).into(),
+                Json::Object(args.clone()).into(),
+                to_json(output).into(),
+                to_json(&origin.trigger).into(),
+                origin.created_by.as_ref().map(to_json).into(),
+                to_json(&jobs).into(),
+                rerun_of.map(|n| i64::try_from(n).unwrap_or(i64::MAX)).into(),
+            ],
+        ))
+        .await?
+        .ok_or_else(|| ServerError::api(Code::Internal, "recording the run returned nothing"))?;
+    let created_at = row.try_get_by_index(0)?;
+    tx.commit().await?;
+    Ok(RunCreated {
+        run: SpecRun {
+            spec: spec.id,
+            number,
+            revision,
+            args,
+            trigger: origin.trigger,
+            created_by: origin.created_by,
+            created_at,
+            jobs,
+            rerun_of,
+        },
+        printed,
+    })
+}
+
+/// A value for one of the run row's JSON columns. These types always serialize.
+fn to_json<T: serde::Serialize>(v: &T) -> Json {
+    serde_json::to_value(v).unwrap_or(Json::Null)
+}
+
+/// Creates a run's jobs: parents before children and dependencies before dependents, each
+/// through the ordinary create path (D130). Returns their ids, top-level jobs first.
+///
+/// A job with a queue may wait as a queue entry, which has no id yet, so it may have no
+/// children or dependents in the run (plan 14 §3 notes).
+async fn create_tree(
+    tx: &mut Tx,
+    output: &SpecOutput,
+    parent: Option<JobId>,
+    origin: &Origin,
+) -> Result<Vec<JobId>> {
+    let mut parent_of: HashMap<u32, u32> = HashMap::new();
+    fn parents(jobs: &[SpecJob], above: Option<u32>, out: &mut HashMap<u32, u32>) {
+        for j in jobs {
+            if let Some(p) = above {
+                out.insert(j.key, p);
+            }
+            parents(&j.children, Some(j.key), out);
+        }
+    }
+    parents(&output.jobs, None, &mut parent_of);
+    let all = output.walk();
+    let needed: std::collections::HashSet<u32> = all
+        .iter()
+        .flat_map(|j| j.after.iter().copied())
+        .chain(parent_of.values().copied())
+        .collect();
+    for j in &all {
+        if j.job.queue.is_some() && needed.contains(&j.key) {
+            return Err(ServerError::api(
+                Code::BadSpecOutput,
+                format!(
+                    "job {:?} names a queue, so it may wait without an id; it can't have \
+                     children or dependents in the same run",
+                    j.job.name.as_deref().unwrap_or("job")
+                ),
+            ));
+        }
+    }
+    // Kahn's algorithm over parent and `after` edges, in tree order.
+    let mut created: HashMap<u32, Option<JobId>> = HashMap::new();
+    let mut pending: Vec<&SpecJob> = all.clone();
+    while !pending.is_empty() {
+        let ready = pending.iter().position(|j| {
+            j.after.iter().all(|a| created.contains_key(a))
+                && parent_of.get(&j.key).is_none_or(|p| created.contains_key(p))
+        });
+        let Some(at) = ready else {
+            return Err(ServerError::api(
+                Code::BadSpecOutput,
+                "the run's jobs depend on each other in a cycle",
+            ));
+        };
+        let j = pending.remove(at);
+        let id_of = |k: &u32| created.get(k).copied().flatten();
+        let mut req = j.job.clone();
+        req.parent = match parent_of.get(&j.key) {
+            Some(p) => id_of(p),
+            None => parent,
+        };
+        req.depends_on.extend(j.after.iter().filter_map(id_of));
+        // The parent and dependencies are usually jobs this loop just inserted.
+        tx.restart_lock_order();
+        let id = match job::create_in(tx, &Actor::Server, req, origin.clone()).await? {
+            Created::Job(job) => Some(job.id),
+            Created::Enqueued(_) => None,
+        };
+        created.insert(j.key, id);
+    }
+    Ok(all
+        .iter()
+        .filter_map(|j| created.get(&j.key).copied().flatten())
+        .collect())
+}
+
+/// A stored run and its output.
+async fn load_run(
+    db: &impl ConnectionTrait,
+    spec: JobSpecId,
+    number: u64,
+) -> Result<Option<(SpecRun, SpecOutput)>> {
+    let n = i64::try_from(number).unwrap_or(i64::MAX);
+    let Some(row) = db
+        .query_one_raw(stmt(sql::SPEC_RUN, vec![spec.0.into(), n.into()]))
+        .await?
+    else {
+        return Ok(None);
+    };
+    let output: Json = row.try_get_by_index(3)?;
+    let output = serde_json::from_value(output).map_err(corrupt)?;
+    Ok(Some((run_of(spec, &row)?, output)))
+}
+
+fn corrupt(e: serde_json::Error) -> ServerError {
+    ServerError::api(Code::DbCorruptPayload, e.to_string())
+}
+
+fn run_of(spec: JobSpecId, row: &QueryResult) -> Result<SpecRun> {
+    let number: i64 = row.try_get_by_index(0)?;
+    let revision: i32 = row.try_get_by_index(1)?;
+    let args: Json = row.try_get_by_index(2)?;
+    let trigger: Json = row.try_get_by_index(4)?;
+    let created_by: Option<Json> = row.try_get_by_index(5)?;
+    let jobs: Json = row.try_get_by_index(7)?;
+    let rerun_of: Option<i64> = row.try_get_by_index(8)?;
+    Ok(SpecRun {
+        spec,
+        number: u64::try_from(number).unwrap_or_default(),
+        revision: u32::try_from(revision).unwrap_or_default(),
+        args: serde_json::from_value(args).map_err(corrupt)?,
+        trigger: serde_json::from_value(trigger).map_err(corrupt)?,
+        created_by: created_by
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(corrupt)?,
+        created_at: row.try_get_by_index(6)?,
+        jobs: serde_json::from_value(jobs).map_err(corrupt)?,
+        rerun_of: rerun_of.and_then(|n| u64::try_from(n).ok()),
+    })
+}
+
+/// `GET /job_specs/{ref}/runs/{n}`.
+pub async fn get_run(db: &DatabaseConnection, spec: JobSpecId, number: u64) -> Result<SpecRun> {
+    load_run(db, spec, number)
+        .await?
+        .map(|(run, _)| run)
+        .ok_or_else(|| ServerError::not_found(format!("run {number}")))
+}
+
+/// `GET /job_specs/{ref}/runs`: newest first, `before` a number, at most `limit`.
+pub async fn runs(
+    db: &DatabaseConnection,
+    spec: JobSpecId,
+    before: Option<u64>,
+    limit: u32,
+) -> Result<metor_ci_types::api::SpecRunList> {
+    let before = before.map_or(i64::MAX, |b| i64::try_from(b).unwrap_or(i64::MAX));
+    let rows = db
+        .query_all_raw(stmt(
+            sql::SPEC_RUNS,
+            vec![spec.0.into(), before.into(), i64::from(limit + 1).into()],
+        ))
+        .await?;
+    let mut items: Vec<SpecRun> = rows.iter().map(|r| run_of(spec, r)).collect::<Result<_>>()?;
+    let next_before = (items.len() > limit as usize).then(|| {
+        items.truncate(limit as usize);
+        items.last().map(|r| r.number)
+    });
+    Ok(metor_ci_types::api::SpecRunList {
+        items,
+        next_before: next_before.flatten(),
+    })
+}
+
+/// `GET /job_specs/{ref}/revisions`, newest first.
+pub async fn revisions(db: &DatabaseConnection, spec: JobSpecId) -> Result<Vec<SpecRevision>> {
+    let rows = db
+        .query_all_raw(stmt(sql::SPEC_REVISIONS, vec![spec.0.into()]))
+        .await?;
+    rows.iter()
+        .map(|r| {
+            let revision: i32 = r.try_get_by_index(0)?;
+            let saved_by: Option<Json> = r.try_get_by_index(3)?;
+            Ok(SpecRevision {
+                revision: u32::try_from(revision).unwrap_or_default(),
+                program: r.try_get_by_index(1)?,
+                saved_at: r.try_get_by_index(2)?,
+                saved_by: saved_by
+                    .map(serde_json::from_value)
+                    .transpose()
+                    .map_err(corrupt)?,
+            })
+        })
+        .collect()
+}
+
+/// `POST /job_specs/check`: what a program declares and, with `args`, what it would create.
+pub async fn check(program: String, args: Map<String, Json>) -> Result<SpecChecked> {
+    blocking(move || {
+        let inputs = starlark::inputs(&program)?;
+        let ctx = json!({"spec": {"name": "check", "revision": 0}, "run": {"number": 0},
+                         "trigger": {"kind": "manual"}});
+        let run = starlark::run(&program, &args, &ctx)?;
+        Ok(SpecChecked {
+            inputs,
+            output: run.output,
+            printed: run.printed,
+        })
+    })
+    .await
+}

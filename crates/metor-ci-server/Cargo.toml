@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 metor-ci-types = { workspace = true, features = ["template"] }
+metor-ci-starlark.workspace = true
 hmac.workspace = true
 form_urlencoded.workspace = true
 sha2.workspace = true

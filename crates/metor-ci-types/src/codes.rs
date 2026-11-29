@@ -97,13 +97,16 @@ codes! {
     UnknownQueue = 1021, "unknown_queue", 422, "queue must name an existing queue by id or name";
     QueueWithDependsOn = 1022, "queue_with_depends_on", 422, "a job in a queue can't have depends_on; enqueue it from a task of the upstream job instead";
     BadConcurrency = 1023, "bad_concurrency", 422, "concurrency is between 1 and 1024; pause the queue to stop it";
-    TemplateSyntax = 1024, "template_syntax", 422, "a webhook template or `when` expression doesn't parse; see the path";
+    TemplateSyntax = 1024, "template_syntax", 422, "a Starlark `when` or `args` expression doesn't parse; see the path";
     WebhookParent = 1025, "webhook_parent", 422, "webhook jobs are root jobs; remove `parent` from the template";
     BadHeaderName = 1026, "bad_header_name", 422, "verify headers are 1-64 characters of [A-Za-z0-9-]";
     BadRight = 1027, "bad_right", 422, "rights take an operation, a resource and an optional name glob of [A-Za-z0-9._*?-]; jobs and access objects take no name";
     BadSubject = 1028, "bad_subject", 422, "subjects name a user id, a verified email or a group id of 1-256 characters";
     BadProvider = 1029, "bad_provider", 422, "check the provider's URLs (https, or http on localhost), tenant, client id and scopes";
     DependsOnAncestor = 1030, "depends_on_ancestor", 422, "a job can't depend on its parent or another ancestor, which waits for it (D116); depend on a sibling instead";
+    SpecInvalid = 1031, "spec_invalid", 422, "the program must parse, define main(), and give every parameter of main an input default such as string(\"main\")";
+    BadArgs = 1032, "bad_args", 422, "the arguments don't pass the spec's inputs; see details for each one";
+    BadSpecOutput = 1033, "bad_spec_output", 422, "main must return job() values: each once, depending only on jobs it also returns or that already exist";
     // 1100–1199: update / transition validation (plan 01)
     ImmutableField = 1100, "immutable_field", 422, "only state and task states may change after creation";
     IllegalTransition = 1101, "illegal_transition", 422, "this state change is not allowed; see the transition table";
@@ -156,6 +159,8 @@ codes! {
     MigrationFailed = 3020, "migration_failed", -, "check database connectivity and migration state";
     BindFailed = 3021, "bind_failed", -, "the listen address is in use or not permitted";
     ProviderUnreachable = 3022, "provider_unreachable", 502, "the identity provider didn't answer as expected; check its URLs and try again";
+    SpecFailed = 3023, "spec_failed", 422, "the spec's program raised an error; see the message for where";
+    SpecLimit = 3024, "spec_limit", 422, "the spec's program ran out of steps, memory or time";
     Internal = 3090, "internal", 500, "an internal server error occurred; see the server logs";
     Unavailable = 3091, "unavailable", 503, "the server is temporarily unavailable; retry";
     // 3095–3099: database (plan 01)

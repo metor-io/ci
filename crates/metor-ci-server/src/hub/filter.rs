@@ -1,8 +1,7 @@
 //! Watch filters (plan 03 §7.4, D26, D79).
 
 use metor_ci_types::api::{
-    IdentityProviderFilter, JobFilter, QueueFilter, RoleBindingFilter, RunnerFilter, WebhookFilter,
-};
+    IdentityProviderFilter, JobFilter, QueueFilter, RoleBindingFilter, RunnerFilter, WebhookFilter, JobSpecFilter};
 use metor_ci_types::{
     IdentityProvider, Job, ObjectType, Queue, RoleBinding, Runner, Spec, Webhook,
 };
@@ -36,6 +35,8 @@ pub struct WatchFilter {
     pub identity_providers: IdentityProviderFilter,
     /// Role binding criteria. Empty unless `ty` is [`ObjectType::RoleBinding`].
     pub role_bindings: RoleBindingFilter,
+    /// Spec criteria. Empty unless `ty` is [`ObjectType::JobSpec`].
+    pub job_specs: JobSpecFilter,
 }
 
 impl WatchFilter {
@@ -50,6 +51,15 @@ impl WatchFilter {
             webhooks: WebhookFilter::default(),
             identity_providers: IdentityProviderFilter::default(),
             role_bindings: RoleBindingFilter::default(),
+            job_specs: JobSpecFilter::default(),
+        }
+    }
+
+    /// Spec events matching `f`.
+    pub fn job_specs(f: &JobSpecFilter) -> Self {
+        Self {
+            job_specs: f.clone(),
+            ..Self::all::<metor_ci_types::spec::JobSpec>(None)
         }
     }
 
@@ -121,6 +131,8 @@ impl WatchFilter {
                     || f.webhook.is_some()
                     || f.ids.is_some()
                     || f.linked_to.is_some()
+                    || f.spec.is_some()
+                    || f.spec_run.is_some()
             }
             ObjectType::Runner => self.runners.name.is_some(),
             ObjectType::Queue => self.queues.name.is_some(),
@@ -129,6 +141,7 @@ impl WatchFilter {
             ObjectType::RoleBinding => {
                 self.role_bindings.name.is_some() || self.role_bindings.provider.is_some()
             }
+            ObjectType::JobSpec => self.job_specs.name.is_some(),
         }
     }
 
@@ -141,6 +154,7 @@ impl WatchFilter {
             ObjectType::IdentityProvider => list::identity_provider_query(&self.identity_providers),
             ObjectType::RoleBinding => list::role_binding_query(&self.role_bindings),
             ObjectType::Job => list::job_query(&self.jobs),
+            ObjectType::JobSpec => list::job_spec_query(&self.job_specs),
         };
         match self.id {
             Some(id) => q.filter(objects::Column::Id.eq(id)),
@@ -198,6 +212,14 @@ impl WatchFilter {
                         named(parent)
                             || deps.is_some_and(|ds| ds.iter().any(|d| named(d.as_i64())))
                     })
+                    && {
+                        let run = object.get("spec_run");
+                        let field = |k: &str| run.and_then(|r| r.get(k)).and_then(Value::as_i64);
+                        f.spec.is_none_or(|s| field("spec") == Some(s.0))
+                            && f.spec_run.is_none_or(|n| {
+                                field("number") == i64::try_from(n).ok()
+                            })
+                    }
             }
             ObjectType::Runner => self
                 .runners
@@ -216,6 +238,11 @@ impl WatchFilter {
                 .is_none_or(|n| name() == Some(n)),
             ObjectType::IdentityProvider => self
                 .identity_providers
+                .name
+                .as_deref()
+                .is_none_or(|n| name() == Some(n)),
+            ObjectType::JobSpec => self
+                .job_specs
                 .name
                 .as_deref()
                 .is_none_or(|n| name() == Some(n)),

@@ -147,6 +147,7 @@ pub(crate) async fn settle(
         job.enqueued_at = Some(entry.enqueued_at);
         job.trigger = entry.trigger;
         job.created_by = entry.created_by;
+        job.spec_run = entry.spec_run;
         let job = tx.insert::<Job>(name, &job).await?;
         spec.active.push(job.id);
     }

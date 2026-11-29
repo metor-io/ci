@@ -5149,6 +5149,7 @@ dependencies = [
  "hmac 0.12.1",
  "metor-ci-auth",
  "metor-ci-client",
+ "metor-ci-starlark",
  "metor-ci-types",
  "miette",
  "oauth2",

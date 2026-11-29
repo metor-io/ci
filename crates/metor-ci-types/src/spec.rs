@@ -9,6 +9,84 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::api::CreateJob;
+use crate::ids::{JobId, JobSpecId};
+use crate::object::{DeriveCtx, ObjectType, Spec};
+
+/// A named, versioned Starlark program that builds jobs (D131): `main(...)` takes the spec's
+/// inputs and returns a job or a list of jobs.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct JobSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub program: String,
+    /// Server-owned: read from `main`'s defaults whenever the program is saved (D141).
+    #[serde(default)]
+    pub inputs: Vec<Input>,
+    /// Server-owned: the number of the saved program, from 1 (D138).
+    #[serde(default)]
+    pub revision: u32,
+}
+
+impl Spec for JobSpec {
+    const TYPE: ObjectType = ObjectType::JobSpec;
+    type Id = JobSpecId;
+    type Derived = ();
+
+    fn derive(&self, _ctx: &DeriveCtx) {}
+}
+
+/// Which run of which spec created a job (D136). Server-set and immutable.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SpecRunRef {
+    pub spec: JobSpecId,
+    pub revision: u32,
+    pub number: u64,
+}
+
+/// One run of a spec, as `GET /job_specs/{ref}/runs` lists it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SpecRun {
+    pub spec: JobSpecId,
+    pub number: u64,
+    pub revision: u32,
+    /// The checked arguments `main` received.
+    pub args: Map<String, Value>,
+    /// Who or what started it.
+    pub trigger: RunTrigger,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<crate::Principal>,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+    /// The jobs it created, top-level jobs first.
+    pub jobs: Vec<JobId>,
+    /// The run this one replayed or re-evaluated, if any (D135).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rerun_of: Option<u64>,
+}
+
+/// What started a spec run.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RunTrigger {
+    /// Through the API, the CLI or the GUI.
+    Manual,
+    /// A webhook delivery (D132).
+    Webhook {
+        webhook_id: crate::ids::WebhookId,
+        delivery_id: crate::ids::DeliveryId,
+    },
+    /// A job's task, with its job token; the run's jobs are its children.
+    Job { job_id: JobId },
+}
+
+/// One saved revision of a spec's program (D138).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SpecRevision {
+    pub revision: u32,
+    pub program: String,
+    pub saved_at: chrono::DateTime<chrono::Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_by: Option<crate::Principal>,
+}
 
 /// One input of a spec: a parameter of its `main` whose default is an input builtin.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

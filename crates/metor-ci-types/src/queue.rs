@@ -47,6 +47,9 @@ pub struct QueueEntry {
     /// Who enqueued it; carried to the job when it is popped (D110).
     #[serde(default)]
     pub created_by: Option<Principal>,
+    /// The spec run it belongs to; carried to the job when it is popped (D136).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec_run: Option<crate::spec::SpecRunRef>,
     /// Server-stamped (D28).
     #[serde(default)]
     pub enqueued_at: DateTime<Utc>,

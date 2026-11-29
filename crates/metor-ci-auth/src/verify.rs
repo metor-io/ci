@@ -23,6 +23,7 @@ allow if role("user"), operation($op), ["read", "watch", "logs_read"].contains($
 allow if role("user"), resource("job"), operation($op), ["create", "update"].contains($op);
 // validator: users may only remove queue entries (D86)
 allow if role("user"), resource("queue"), operation("update");
+allow if role("user"), resource("job_spec"), operation("run");
 // runners: read, claim/advance/abandon jobs, append logs (ownership enforced elsewhere)
 allow if role("runner"), operation($op), ["read", "watch", "logs_read"].contains($op);
 allow if role("runner"), resource("job"), operation($op), ["update", "logs_append"].contains($op);
@@ -33,6 +34,7 @@ allow if role("runner"), job_scope($j), resource("job"), operation("update"), ob
 allow if role("runner"), job_scope($j), resource("job"), operation("update"), object_parent($j);
 // validator: only entries whose parent is the token's job (D86)
 allow if role("runner"), job_scope($j), resource("queue"), operation("update");
+allow if role("runner"), job_scope($j), resource("job_spec"), operation("run");
 // session rights (D105): a name pattern matches named targets; ".*" also covers unnamed ones
 allow if right($r, $op, $re), resource($r), operation($op), object_name($n), $n.matches($re);
 allow if right($r, $op, ".*"), resource($r), operation($op);

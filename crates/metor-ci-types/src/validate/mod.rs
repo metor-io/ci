@@ -11,6 +11,7 @@ mod delete;
 mod error;
 mod grant;
 mod names;
+mod spec;
 mod update;
 #[cfg(feature = "template")]
 mod webhook;
@@ -33,6 +34,7 @@ pub use update::{
     validate_runner_update,
 };
 #[cfg(feature = "template")]
+pub use spec::{MAX_PROGRAM, SpecUpdate, validate_job_spec_create, validate_job_spec_update};
 pub use webhook::{WebhookUpdate, validate_webhook_create, validate_webhook_update};
 
 #[cfg(test)]

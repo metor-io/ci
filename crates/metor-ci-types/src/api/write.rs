@@ -93,6 +93,7 @@ impl CreateJob {
             enqueued_at: None,
             trigger: None,
             created_by: None,
+            spec_run: None,
             runner_selector: self.runner_selector,
             allow_failure: self.allow_failure,
         };

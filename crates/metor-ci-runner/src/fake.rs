@@ -118,6 +118,7 @@ pub(crate) fn job_spec(tasks: Vec<Task>) -> Job {
         enqueued_at: None,
         trigger: None,
         created_by: None,
+        spec_run: None,
         runner_selector: Default::default(),
         allow_failure: false,
     }

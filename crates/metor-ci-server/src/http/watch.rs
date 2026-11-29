@@ -221,6 +221,38 @@ pub async fn watch_webhook(
     Ok(upgrade(ws, &s, sub.into_inner()))
 }
 
+pub async fn watch_job_specs(
+    State(s): State<AppState>,
+    authed: Authed,
+    ApiQuery(q): ApiQuery<WatchParams>,
+    ApiQuery(f): ApiQuery<metor_ci_types::api::JobSpecFilter>,
+    ws: WebSocketUpgrade,
+) -> Result<Response> {
+    authed.authorize(Operation::Watch, ResourceKind::JobSpec, Target::default())?;
+    let sub = s
+        .hub
+        .subscribe(WatchFilter::job_specs(&f), q.since)
+        .await?;
+    Ok(upgrade(ws, &s, sub.into_inner()))
+}
+
+pub async fn watch_job_spec(
+    State(s): State<AppState>,
+    authed: Authed,
+    Path(r): Path<String>,
+    ApiQuery(q): ApiQuery<WatchParams>,
+    ws: WebSocketUpgrade,
+) -> Result<Response> {
+    use metor_ci_types::spec::JobSpec;
+    let spec = s.db.get_ref(&Ref::<JobSpec>::parse(&r)).await?;
+    authed.authorize(Operation::Watch, ResourceKind::JobSpec, Target::object(spec.id.0))?;
+    let sub = s
+        .hub
+        .subscribe(WatchFilter::all::<JobSpec>(Some(spec.id.0)), q.since)
+        .await?;
+    Ok(upgrade(ws, &s, sub.into_inner()))
+}
+
 pub async fn watch_identity_providers(
     State(s): State<AppState>,
     authed: Authed,

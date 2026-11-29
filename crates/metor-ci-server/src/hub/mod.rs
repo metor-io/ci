@@ -99,6 +99,7 @@ fn event_frame(row: &events::Model, ctx: &DeriveCtx) -> Result<Utf8Bytes, Conver
         ObjectType::Webhook => typed::<Webhook>(row, ctx)?,
         ObjectType::IdentityProvider => typed::<IdentityProvider>(row, ctx)?,
         ObjectType::RoleBinding => typed::<RoleBinding>(row, ctx)?,
+        ObjectType::JobSpec => typed::<metor_ci_types::spec::JobSpec>(row, ctx)?,
     };
     Ok(text.into())
 }

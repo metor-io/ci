@@ -54,6 +54,10 @@ id_newtype!(
     RunnerId
 );
 id_newtype!(
+    /// The id of a [`JobSpec`](crate::spec::JobSpec).
+    JobSpecId
+);
+id_newtype!(
     /// The id of a [`Queue`](crate::Queue).
     QueueId
 );

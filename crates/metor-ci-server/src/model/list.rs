@@ -131,7 +131,33 @@ pub fn job_query(f: &JobFilter) -> Select<objects::Entity> {
     if let Some(ids) = &f.linked_to {
         q = q.filter(linked_to(ids));
     }
+    if let Some(spec) = f.spec {
+        q = q.filter(Expr::cust_with_values(sql::FILTER_SPEC, [spec.0]));
+    }
+    if let Some(n) = f.spec_run {
+        let n = i64::try_from(n).unwrap_or(i64::MAX);
+        q = q.filter(Expr::cust_with_values(sql::FILTER_SPEC_RUN, [n]));
+    }
     q
+}
+
+/// The specs matching `f`.
+pub fn job_spec_query(f: &metor_ci_types::api::JobSpecFilter) -> Select<objects::Entity> {
+    let mut q = base(ObjectType::JobSpec);
+    if let Some(n) = &f.name {
+        q = q.filter(objects::Column::Name.eq(n.as_str()));
+    }
+    q
+}
+
+/// `GET /job_specs`: one page of specs matching `f`.
+pub async fn job_specs(
+    db: &DatabaseConnection,
+    f: &metor_ci_types::api::JobSpecFilter,
+    page: &PageParams,
+    as_of: i64,
+) -> Result<ListResponse<Object<metor_ci_types::spec::JobSpec>>> {
+    run(db, job_spec_query(f), page, as_of).await
 }
 
 /// Jobs whose parent, or one of whose dependencies, is in `ids` (D122). The ids are integers,

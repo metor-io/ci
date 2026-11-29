@@ -17,6 +17,7 @@ pub enum ObjectType {
     Queue,
     IdentityProvider,
     RoleBinding,
+    JobSpec,
 }
 
 impl ObjectType {
@@ -29,6 +30,7 @@ impl ObjectType {
             Self::Queue => "queues",
             Self::IdentityProvider => "identity_providers",
             Self::RoleBinding => "role_bindings",
+            Self::JobSpec => "job_specs",
         }
     }
 
@@ -41,6 +43,7 @@ impl ObjectType {
             Self::Queue => "queue",
             Self::IdentityProvider => "identity_provider",
             Self::RoleBinding => "role_binding",
+            Self::JobSpec => "job_spec",
         }
     }
 }

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::ApiError;
 use crate::codes::Code;
-use crate::ids::{JobId, QueueId, RunnerId, WebhookId};
+use crate::ids::{JobId, JobSpecId, QueueId, RunnerId, WebhookId};
 use crate::job::{Job, JobStateKind};
 use crate::object::Object;
 
@@ -109,6 +109,12 @@ pub struct JobFilter {
         with = "comma_list::option"
     )]
     pub linked_to: Option<Vec<JobId>>,
+    /// Jobs created by runs of this spec (D136).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec: Option<JobSpecId>,
+    /// With `spec`: jobs created by this run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec_run: Option<u64>,
 }
 
 /// The most ids one `ids` or `linked_to` filter takes.
@@ -148,6 +154,14 @@ pub struct JobFamily {
     pub truncated: bool,
     /// The event high-water mark at read time, the `since` for a gap-free watch.
     pub as_of: i64,
+}
+
+/// `GET /job_specs` filters.
+#[derive(Default, Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct JobSpecFilter {
+    /// Exact match.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 /// `GET /queues` filters.

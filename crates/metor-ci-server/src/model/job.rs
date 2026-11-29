@@ -47,6 +47,8 @@ pub struct Origin {
     pub trigger: Option<Trigger>,
     /// The caller that created it (D110).
     pub created_by: Option<Principal>,
+    /// The spec run that created it (D136).
+    pub spec_run: Option<metor_ci_types::spec::SpecRunRef>,
 }
 
 /// `POST /jobs`: validates, then inserts the job with its initial state from dependencies, or,
@@ -92,6 +94,7 @@ pub async fn create_in(
     let (name, mut job) = req.clone().into_parts();
     job.trigger = origin.trigger;
     job.created_by = origin.created_by.clone();
+    job.spec_run = origin.spec_run;
     validate_job_create(&name, &job, actor)?;
 
     // Referenced jobs are locked FOR SHARE and the queue FOR NO KEY UPDATE, all in ascending
@@ -170,6 +173,7 @@ pub async fn create_in(
                 job: req,
                 trigger: origin.trigger,
                 created_by: origin.created_by,
+                spec_run: origin.spec_run,
                 enqueued_at: now,
             });
             spec

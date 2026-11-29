@@ -7,6 +7,7 @@ mod info;
 mod logs;
 mod objects;
 mod signin;
+mod specs;
 mod watch;
 mod web;
 
@@ -70,6 +71,26 @@ pub fn router(state: AppState) -> Router {
             "/webhooks/{id}/deliveries/{delivery}",
             get(objects::get_delivery),
         )
+        .route(
+            "/job_specs",
+            get(specs::list_specs).post(specs::create_spec),
+        )
+        .route("/job_specs/check", post(specs::check_spec))
+        .route("/job_specs/watch", get(watch::watch_job_specs))
+        .route("/job_specs/{id}/watch", get(watch::watch_job_spec))
+        .route(
+            "/job_specs/{id}",
+            get(specs::get_spec)
+                .put(specs::put_spec)
+                .delete(specs::delete_spec),
+        )
+        .route(
+            "/job_specs/{id}/runs",
+            get(specs::list_runs).post(specs::run_spec),
+        )
+        .route("/job_specs/{id}/runs/{n}", get(specs::get_run))
+        .route("/job_specs/{id}/runs/{n}/rerun", post(specs::rerun_spec))
+        .route("/job_specs/{id}/revisions", get(specs::list_revisions))
         .route("/auth/providers", get(access::auth_providers))
         .route(
             "/identity_providers",

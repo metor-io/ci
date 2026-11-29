@@ -163,6 +163,14 @@ impl Tx {
         objects
     }
 
+    /// Forgets the ids locked so far, for a write that goes on to lock rows it just inserted,
+    /// such as a spec run creating a child after its parent. Those rows are invisible to other
+    /// transactions until commit, so locking them again can't deadlock. Any older row it then
+    /// locks out of order may, and the deadlock is retried by [`with_retry`].
+    pub fn restart_lock_order(&mut self) {
+        self.locked_max = 0;
+    }
+
     fn note_lock(&mut self, id: i64) {
         debug_assert!(
             id > self.locked_max || self.locked_max == 0,

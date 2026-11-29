@@ -19,6 +19,7 @@ use crate::job::Job;
 use crate::object::Spec;
 use crate::queue::Queue;
 use crate::runner::Runner;
+use crate::spec::JobSpec;
 use crate::webhook::Webhook;
 
 /// An object type exposed as a REST collection.
@@ -83,6 +84,14 @@ impl Resource for Webhook {
 }
 
 impl NameAddressable for Webhook {}
+
+impl Resource for JobSpec {
+    const PATH: &'static str = "job_specs";
+    type Create = super::CreateJobSpec;
+    type Filter = super::list::JobSpecFilter;
+}
+
+impl NameAddressable for JobSpec {}
 
 impl Resource for IdentityProvider {
     const PATH: &'static str = "identity_providers";
@@ -299,6 +308,24 @@ impl From<&str> for Ref<RoleBinding> {
 }
 
 impl From<String> for Ref<RoleBinding> {
+    fn from(s: String) -> Self {
+        Self::parse(&s)
+    }
+}
+
+impl From<crate::ids::JobSpecId> for Ref<JobSpec> {
+    fn from(id: crate::ids::JobSpecId) -> Self {
+        Self::Id(id)
+    }
+}
+
+impl From<&str> for Ref<JobSpec> {
+    fn from(s: &str) -> Self {
+        Self::parse(s)
+    }
+}
+
+impl From<String> for Ref<JobSpec> {
     fn from(s: String) -> Self {
         Self::parse(&s)
     }

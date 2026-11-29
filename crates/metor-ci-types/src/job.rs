@@ -43,6 +43,9 @@ pub struct Job {
     /// Server-set.
     #[serde(default)]
     pub created_by: Option<Principal>,
+    /// The spec run that created the job (D136). Server-set and immutable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec_run: Option<crate::spec::SpecRunRef>,
     /// Which runners may claim the job (D9).
     #[serde(default)]
     pub runner_selector: RunnerSelector,

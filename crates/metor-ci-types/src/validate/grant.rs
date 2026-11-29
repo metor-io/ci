@@ -2,7 +2,7 @@
 
 use super::Violation;
 use crate::codes::Code;
-use crate::grant::{Grant, Operation, Right};
+use crate::grant::{Grant, Operation, ResourceKind, Right};
 
 const MAX_RIGHTS: usize = 256;
 const MAX_GLOB: usize = 128;
@@ -39,6 +39,9 @@ fn right_problem(r: &Right) -> Option<String> {
     }
     if r.op == Operation::LogsAppend {
         return Some("logs_append belongs to runners and can't be granted".into());
+    }
+    if r.op == Operation::Run && r.resource != ResourceKind::JobSpec {
+        return Some("run applies to job_spec only".into());
     }
     let name = r.name.as_deref()?;
     if !r.resource.is_named() {

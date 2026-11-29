@@ -41,6 +41,7 @@ fn sample_job() -> Object<Job> {
             enqueued_at: None,
             trigger: None,
             created_by: None,
+        spec_run: None,
             runner_selector: RunnerSelector::contains("tags", "gpu"),
             allow_failure: false,
         },
