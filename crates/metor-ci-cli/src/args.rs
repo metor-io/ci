@@ -22,6 +22,9 @@ pub enum Command {
     /// Create webhooks, set their secrets, read and test deliveries
     #[command(subcommand)]
     Webhook(WebhookCmd),
+    /// JobSpecs: Starlark programs that build jobs, and their numbered runs (plan 14)
+    #[command(subcommand)]
+    Spec(SpecCmd),
     /// Identity providers people sign in through (admin only to change)
     #[command(subcommand, name = "identity-provider")]
     IdentityProvider(IdentityProviderCmd),
@@ -158,6 +161,91 @@ pub enum QueueCmd {
 
 /// `webhook` commands (plan 09 §2.6).
 #[derive(Subcommand, Debug)]
+pub enum SpecCmd {
+    /// List specs
+    List {
+        /// Exact name
+        #[arg(long)]
+        name: Option<String>,
+        #[command(flatten)]
+        paging: Paging,
+    },
+    /// Show one spec: its inputs, revision and program
+    Get {
+        /// Spec id or name
+        spec: String,
+        /// Print the program too
+        #[arg(long)]
+        program: bool,
+    },
+    /// Create a spec from a Starlark file, or update the one with its name (admin only)
+    Apply {
+        /// The program, a .star file, or - for stdin
+        #[arg(short = 'f', long = "file")]
+        file: String,
+        /// The spec's name; defaults to the file's name without its extension
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        description: Option<String>,
+    },
+    /// Delete specs (admin only); refused while webhooks run them
+    Delete {
+        #[arg(required = true)]
+        specs: Vec<String>,
+        /// Don't ask for confirmation
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Run a spec. Missing required inputs are asked for when stdin is a terminal
+    Run {
+        spec: String,
+        /// An input, NAME=VALUE; choices take a comma-separated list
+        #[arg(short = 'a', long = "arg")]
+        args: Vec<String>,
+        #[command(flatten)]
+        follow: FollowOpts,
+    },
+    /// Run a past run again: its exact jobs, or with --latest the newest program
+    Rerun {
+        spec: String,
+        /// The run's number
+        run: u64,
+        /// Evaluate the newest revision with the run's arguments instead of replaying it
+        #[arg(long)]
+        latest: bool,
+        #[command(flatten)]
+        follow: FollowOpts,
+    },
+    /// A spec's runs, newest first
+    Runs {
+        spec: String,
+        /// Maximum number of runs
+        #[arg(long, default_value_t = 20)]
+        limit: u32,
+        /// Runs numbered below this one
+        #[arg(long)]
+        before: Option<u64>,
+    },
+    /// A spec's saved programs, newest first
+    Revisions {
+        spec: String,
+        /// Print revision N's program
+        #[arg(long)]
+        show: Option<u32>,
+    },
+    /// Evaluate a program locally: its inputs and the jobs it would create
+    Check {
+        /// The program, a .star file, or - for stdin
+        #[arg(short = 'f', long = "file")]
+        file: String,
+        /// An input, NAME=VALUE
+        #[arg(short = 'a', long = "arg")]
+        args: Vec<String>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
 pub enum WebhookCmd {
     /// List webhooks
     List {
@@ -167,7 +255,7 @@ pub enum WebhookCmd {
         #[command(flatten)]
         paging: Paging,
     },
-    /// Show one webhook: its URL, verify mode, `when` and job template
+    /// Show one webhook: its URL, verify mode, `when`, spec and args
     Get {
         /// Webhook id or name
         webhook: String,

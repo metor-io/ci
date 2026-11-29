@@ -5,6 +5,7 @@ mod auth;
 mod job;
 mod queue;
 pub mod runner;
+mod spec;
 mod watch;
 mod webhook;
 
@@ -24,6 +25,7 @@ pub async fn run(ctx: &Ctx, cmd: Command) -> Result<u8> {
         Command::Job(c) => job::run(ctx, c).await,
         Command::Queue(c) => queue::run(ctx, c).await,
         Command::Webhook(c) => webhook::run(ctx, c).await,
+        Command::Spec(c) => spec::run(ctx, c).await,
         Command::Auth(c) => auth::run(ctx, c).await,
         Command::IdentityProvider(c) => access::providers(ctx, c).await,
         Command::RoleBinding(c) => access::bindings(ctx, c).await,

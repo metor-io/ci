@@ -200,6 +200,11 @@ impl Client {
         self.api()
     }
 
+    /// The JobSpecs collection (plan 14).
+    pub fn job_specs(&self) -> Api<metor_ci_types::spec::JobSpec> {
+        self.api()
+    }
+
     /// The identity providers collection (plan 10).
     pub fn identity_providers(&self) -> Api<IdentityProvider> {
         self.api()

@@ -1102,3 +1102,68 @@ async fn sign_in_end_to_end(pool: PgPool) {
         .json();
     assert!(sessions[0]["revoked_at"].is_string());
 }
+
+#[sqlx::test(migrations = false)]
+async fn db_spec_commands(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let dir = env.home.path();
+    let file = dir.join("release.star");
+    let program = |greeting: &str| {
+        format!(
+            r#"
+def main(
+        env = choice(["staging", "prod"], default = "staging", description = "Where to deploy"),
+        shards = integer(2, min = 1, max = 4),
+        ref = string(None),
+        ctx = None):
+    shards = [job("shard-%d" % i, [task("t", "echo {greeting} %d" % i)]) for i in range(shards)]
+    return [job("deploy-" + env, [task("go", "echo " + shell_quote(ref))], children = shards)]
+"#
+        )
+    };
+    std::fs::write(&file, program("hello")).unwrap();
+    let file = file.to_str().unwrap();
+
+    let applied = env.admin(&["-o", "json", "spec", "apply", "-f", file]).await.json();
+    assert_eq!((applied["name"].as_str(), applied["revision"].as_i64()), (Some("release"), Some(1)));
+    let got = env.admin(&["-o", "raw", "spec", "get", "release"]).await.ok();
+    assert!(got.contains("env\tchoice\t\"staging\""), "{got}");
+    assert!(got.contains("ref\tstring\trequired"), "{got}");
+
+    // Without a terminal, a missing required input is an error, not a prompt.
+    env.admin(&["spec", "run", "release"]).await.fails(7, "MCI-1032");
+    let ran = env
+        .admin(&["-o", "json", "spec", "run", "release", "-a", "ref=main", "-a", "shards=3"])
+        .await
+        .json();
+    assert_eq!(ran["run"]["number"], 1);
+    assert_eq!(ran["run"]["jobs"].as_array().unwrap().len(), 4);
+    let runs = env.admin(&["-o", "raw", "spec", "runs", "release"]).await.ok();
+    assert!(runs.starts_with("1\t1\t"), "{runs}");
+
+    // A new revision; a rerun with --latest uses it, a plain one replays.
+    std::fs::write(dir.join("release.star"), program("hi")).unwrap();
+    let applied = env.admin(&["-o", "json", "spec", "apply", "-f", file]).await.json();
+    assert_eq!(applied["revision"], 2);
+    let again = env.admin(&["-o", "json", "spec", "rerun", "release", "1", "--latest"]).await.json();
+    assert_eq!((again["run"]["number"].as_i64(), again["run"]["revision"].as_i64()), (Some(2), Some(2)));
+    let old = env
+        .admin(&["spec", "revisions", "release", "--show", "1"])
+        .await
+        .ok();
+    assert!(old.contains("echo hello"), "{old}");
+
+    // `check` evaluates locally and prints the tree as JSON in raw mode.
+    let checked = env
+        .admin(&["-o", "raw", "spec", "check", "-f", file, "-a", "ref=x", "-a", "env=prod"])
+        .await
+        .ok();
+    let tree: serde_json::Value = serde_json::from_str(checked.trim()).unwrap();
+    assert_eq!(tree["jobs"][0]["job"]["name"], "deploy-prod");
+    env.admin(&["spec", "check", "-f", file, "-a", "shards=9", "-a", "ref=x"])
+        .await
+        .fails(7, "MCI-1032");
+
+    let deleted = env.admin(&["spec", "delete", "release", "--yes"]).await;
+    assert_eq!(deleted.code(), 0, "{}", deleted.stderr());
+}

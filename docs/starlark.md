@@ -1,0 +1,115 @@
+# Starlark in metor-ci
+
+metor-ci uses [Starlark](https://github.com/bazelbuild/starlark/blob/master/spec.md), a small
+Python-like language, in three places (plan 14, D127):
+
+- **Spec programs**: a spec's `main` returns the jobs a run creates.
+- **Webhook `when` and `args`**: these decide whether a delivery runs the spec, and with which
+  arguments.
+- **Role binding `when`**: this narrows who a binding matches at sign-in.
+
+Everything runs on the server, so the result doesn't depend on any machine's environment.
+
+## The language
+
+Standard Starlark with a few additions:
+
+- **Supported:** type annotations, checked when the program runs; keyword-only arguments; and
+  f-strings.
+- **Not supported:** `load()`. Each program stands alone (D134).
+- **No outside world:** no files, network, clock or randomness. The same program and
+  arguments always give the same jobs.
+- **Limits:**
+
+  | | Steps | Memory | Time |
+  |---|---|---|---|
+  | Spec programs | 10 million | 64 MiB | 2 s |
+  | Expressions | 100,000 | 8 MiB | 250 ms |
+
+  A program that hits a limit fails with `spec_limit`, MCI-3024.
+- **Available:** `struct`, `json.encode`/`json.decode`, `map`, `filter`, `partial` and
+  `print`. In a spec, `print` output is shown by `spec run` and `spec check`.
+
+## Spec programs
+
+A spec defines `main`. Every parameter of `main` is an **input**, declared by its default, or
+`ctx`:
+
+```python
+def main(
+        ref = string("main", description = "Branch or tag"),
+        platforms = choices(["linux", "macos"], default = ["linux"]),
+        shards = integer(4, min = 1, max = 16),
+        env = choice(["staging", "prod"], default = "staging"),
+        dry_run = boolean(False),
+        ctx = None):
+    ...
+    return [job(...), ...]
+```
+
+### Inputs
+
+`main` receives plain values. The server reads the inputs when the spec is saved. The GUI's
+Run dialog, `spec run`'s prompts and the checks on every run's arguments all come from them.
+
+| Builtin | Value | Options |
+|---|---|---|
+| `string(default, description, multiline, pattern)` | a string | `pattern` must match the whole value |
+| `integer(default, description, min, max)` | an int | |
+| `number(default, description, min, max)` | a float | |
+| `boolean(default, description)` | a bool, defaulting to false | |
+| `choice(options, default, description)` | one of `options` | |
+| `choices(options, default, description)` | a list from `options` | |
+
+A `default` of `None` makes an input required, except for a boolean. On the command line,
+pass every value as text with `-a NAME=VALUE`, and choices as `a,b`.
+
+### Context
+
+When `main` has a `ctx` parameter, it receives:
+
+- `ctx.spec.name` and `ctx.spec.revision`;
+- `ctx.run.number`, the run's number;
+- `ctx.trigger`: `{kind: "manual"}`, `{kind: "webhook", webhook_id, delivery_id}` or
+  `{kind: "job", job_id}`.
+
+### Jobs
+
+- `job(name, tasks, depends_on = [], children = [], runner = None, queue = None,
+  allow_failure = False)` builds a job.
+  - `depends_on` takes other `job()` values of the same program, or the ids of existing jobs.
+  - `children` are created as the job's child jobs. A parent waits for its children (D116).
+  - A job with a `queue` can't have children or dependents in the same run.
+- `task(id, cmds, depends_on = [], env = {}, name = None, timeout = None,
+  allow_failure = False)` builds a task.
+  - `cmds` is a string or a list of strings, run as one bash script.
+  - `depends_on` names other tasks of the same job.
+- `runner.exact(key, value)`, `runner.contains(key, value)`, `runner.all(...)` and
+  `runner.any(...)` choose runners by their metadata.
+- `shell_quote(s)` quotes `s` as one shell word. Use it when a value from arguments or a
+  payload goes into `cmds`, or pass the value in through `env`.
+
+`main` returns a job or a list of jobs. Each job may appear once. The server creates them all
+in one transaction, numbered as one run (D130, D136).
+
+## Expressions
+
+A webhook's `when` and `args`, and a role binding's `when`, are expressions. A program whose
+last statement is an expression also works.
+
+- **Webhooks:** `when` and `args` see `body`, `query`, `headers` (lowercase names), `webhook`
+  and `delivery`. `args` gives a dict of the spec's arguments.
+- **Role bindings:** `when` sees `claims`, `email`, `groups`, `subject` and `name`.
+
+Objects from outside, such as payloads and claims, read as `x.field` or `x["field"]`. A
+missing field is an error. Use `"field" in x` or `getattr(x, "field", default)` for optional
+ones, and `json.decode(body.payload)` for GitHub's form-encoded payloads.
+
+```python
+# webhook `when`
+headers['x-github-event'] == 'push' and body.ref.startswith('refs/heads/')
+# webhook `args`
+{"ref": body.ref, "sha": body.after}
+# role binding `when`
+claims.tid == '9188040d-6c67-4c5b-b112-36a304b66dad' and 'metor-io/core' in groups
+```

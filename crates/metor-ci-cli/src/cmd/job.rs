@@ -355,7 +355,12 @@ async fn delete(ctx: &Ctx, ids: &[JobId], yes: bool) -> Result<u8> {
     Ok(0)
 }
 
-async fn wait(ctx: &Ctx, ids: &[JobId], timeout: Option<Duration>, cancel: bool) -> Result<u8> {
+pub(super) async fn wait(
+    ctx: &Ctx,
+    ids: &[JobId],
+    timeout: Option<Duration>,
+    cancel: bool,
+) -> Result<u8> {
     let client = ctx.client()?;
     let mut jobs = Vec::new();
     for &id in ids {

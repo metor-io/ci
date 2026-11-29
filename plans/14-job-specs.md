@@ -332,3 +332,27 @@ its binding never match, which is safe because `when` only narrows. `/healthz` a
   - `CliError::Starlark` maps each kind of evaluation error to its code, with exit code 7.
 - **Example:** `example/k8s/github` gains `github.star`, and `webhook.toml` is now a trigger.
   A starlark-crate test runs both against push, ping, fork and tag payloads.
+
+### S4 (client, CLI, docs), as built
+
+- **Client:** `job_specs()`, with `run`, `rerun`, `runs`, `spec_run`, `revisions` and `check`
+  on `Api<JobSpec>`.
+- **CLI commands:**
+  - `spec list|get [--program]|apply -f [--name] [--description]|delete`.
+  - `spec run NAME -a k=v [--follow|--wait]` and `spec rerun NAME N [--latest]`.
+  - `spec runs NAME [--limit --before]` and `spec revisions NAME [--show N]`.
+  - `spec check -f FILE -a k=v` evaluates locally and never calls the server.
+- **`apply`:** checks the program locally, then creates the spec or replaces the program of
+  the one with that name. The name defaults to the file's stem.
+- **Prompts** (D144): `cliclack`'s select, multi-select, confirm and input. A text field is
+  checked as it's typed with `Input::check`. Arguments go through `check_args` locally first,
+  so problems show as 1032 with exit code 7 before anything is sent.
+- **`--follow` and `--wait`:** apply to the run's top-level jobs (those whose parent isn't in
+  the run). Parents wait for their children (D116), so these cover the tree. `--follow` with
+  one top-level job follows its logs; anything else waits for all of them with `job wait`'s
+  helper.
+- **Docs:** `docs/starlark.md` covers the language, inputs, `ctx`, the builtins and the
+  expression contexts. `example/specs/release.star` and a new section 7 in `example/README.md`.
+- **Tests:** e2e `db_spec_commands` covers apply, get, the missing-input error without a
+  terminal, run, runs, apply of revision 2, rerun with `--latest`, revisions `--show`, check
+  and delete.

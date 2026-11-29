@@ -546,3 +546,96 @@ impl Api<Runner> {
         }
     }
 }
+
+impl Api<metor_ci_types::spec::JobSpec> {
+    fn spec_path(r: &Ref<metor_ci_types::spec::JobSpec>, rest: &str) -> String {
+        format!("{}{rest}", routes::item_path(r))
+    }
+
+    /// `POST /job_specs/{ref}/runs`: runs the spec with `args` (D141), creating its jobs.
+    pub async fn run(
+        &self,
+        r: impl Into<Ref<metor_ci_types::spec::JobSpec>>,
+        args: serde_json::Map<String, Value>,
+    ) -> Result<metor_ci_types::api::RunCreated> {
+        let path = Self::spec_path(&r.into(), "/runs");
+        let body = metor_ci_types::api::RunSpec { args };
+        self.client
+            .send(self.client.request(Method::POST, &path).json(&body))
+            .await
+    }
+
+    /// `POST /job_specs/{ref}/runs/{n}/rerun`: replays run `n`, or with `latest` evaluates the
+    /// newest revision with its arguments (D135).
+    pub async fn rerun(
+        &self,
+        r: impl Into<Ref<metor_ci_types::spec::JobSpec>>,
+        number: u64,
+        latest: bool,
+    ) -> Result<metor_ci_types::api::RunCreated> {
+        let path = Self::spec_path(&r.into(), &format!("/runs/{number}/rerun"));
+        let req = self
+            .client
+            .request(Method::POST, &path)
+            .query(&metor_ci_types::api::RerunParams { latest });
+        self.client.send(req).await
+    }
+
+    /// `GET /job_specs/{ref}/runs`: newest first.
+    pub async fn runs(
+        &self,
+        r: impl Into<Ref<metor_ci_types::spec::JobSpec>>,
+        page: &metor_ci_types::api::RunPage,
+    ) -> Result<metor_ci_types::api::SpecRunList> {
+        let path = Self::spec_path(&r.into(), "/runs");
+        self.client
+            .send(self.client.request(Method::GET, &path).query(page))
+            .await
+    }
+
+    /// `GET /job_specs/{ref}/runs/{n}`.
+    pub async fn spec_run(
+        &self,
+        r: impl Into<Ref<metor_ci_types::spec::JobSpec>>,
+        number: u64,
+    ) -> Result<metor_ci_types::spec::SpecRun> {
+        let path = Self::spec_path(&r.into(), &format!("/runs/{number}"));
+        self.client
+            .send(self.client.request(Method::GET, &path))
+            .await
+    }
+
+    /// `GET /job_specs/{ref}/revisions`: every saved program, newest first (D138).
+    pub async fn revisions(
+        &self,
+        r: impl Into<Ref<metor_ci_types::spec::JobSpec>>,
+    ) -> Result<metor_ci_types::api::SpecRevisionList> {
+        let path = Self::spec_path(&r.into(), "/revisions");
+        self.client
+            .send(self.client.request(Method::GET, &path))
+            .await
+    }
+
+    /// `POST /job_specs/check`: evaluates a program without saving it.
+    pub async fn check(
+        &self,
+        program: &str,
+        args: serde_json::Map<String, Value>,
+    ) -> Result<metor_ci_types::api::SpecChecked> {
+        let body = metor_ci_types::api::CheckSpec {
+            program: program.into(),
+            args,
+        };
+        let req = self
+            .client
+            .request(
+                Method::POST,
+                &format!(
+                    "{}/check",
+                    routes::collection::<metor_ci_types::spec::JobSpec>()
+                ),
+            )
+            .json(&body);
+        self.client.send(req).await
+    }
+}

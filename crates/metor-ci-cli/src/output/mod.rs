@@ -9,6 +9,7 @@ mod job;
 mod logs;
 mod queue;
 mod runner;
+mod spec;
 mod version;
 mod webhook;
 
@@ -31,6 +32,7 @@ pub use logs::LogPrinter;
 pub use queue::{JobEnqueued, QueueList, QueueView};
 pub use runner::{RunnerList, RunnerView};
 pub use version::VersionOut;
+pub use spec::{RevisionsOut, RunOut, RunsOut, SpecCheckOut, SpecList, SpecView};
 pub use webhook::{
     DeliveryListOut, DeliveryView, HookPreview, HookRun, HookSent, WebhookList, WebhookView,
 };
