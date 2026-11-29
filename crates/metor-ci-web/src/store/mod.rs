@@ -4,9 +4,9 @@
 //! only holds weak handles, so once the last view drops its handle the store is released, and
 //! with it the task that feeds it, which closes the socket.
 
+pub mod family;
 pub mod logs;
 pub mod reduce;
-pub mod related;
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;

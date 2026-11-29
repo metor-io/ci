@@ -1,11 +1,11 @@
-//! The Graph and Timeline tabs' models: a job's tasks as a [`GraphModel`] and a
-//! [`GanttModel`].
+//! A job's tasks as graph nodes for the family graph, and as a [`GanttModel`] for the Timeline
+//! tab.
 
 use chrono::{DateTime, Utc};
 use metor_ci_types::{Job, Task};
 use metor_gpui::StateTone;
 use metor_gpui::gantt::{GanttBar, GanttLane, GanttModel};
-use metor_gpui::graph::{EdgeStyle, GraphEdge, GraphModel, GraphNode};
+use metor_gpui::graph::{EdgeStyle, GraphEdge, GraphNode};
 use smallvec::SmallVec;
 
 use crate::tone::Tone;
@@ -28,36 +28,40 @@ pub fn task_duration(task: &Task, now: DateTime<Utc>) -> Option<chrono::TimeDelt
     Some(task.state.finished_at().unwrap_or(now) - started)
 }
 
-/// The tasks as graph nodes, ids being task indices, with `depends_on` edges.
-pub fn graph_model(job: &Job, now: DateTime<Utc>) -> GraphModel {
+/// The tasks of `job` as graph nodes, each with the id `id(index)`, and their `depends_on`
+/// edges, for drawing inside the job's box.
+pub fn task_graph(
+    job: &Job,
+    now: DateTime<Utc>,
+    id: impl Fn(usize) -> u64,
+) -> (Vec<GraphNode>, Vec<GraphEdge>) {
     let index = |key: &metor_ci_types::TaskKey| job.tasks.iter().position(|t| t.id == *key);
-    GraphModel {
-        groups: Vec::new(),
-        nodes: job
-            .tasks
-            .iter()
-            .enumerate()
-            .map(|(i, task)| GraphNode {
-                state: Some(task.state.kind().tone()),
-                detail: task_duration(task, now).map(|d| format_duration(d).into()),
-                ..GraphNode::new(i as u64, task.id.as_str().to_string())
-            })
-            .collect(),
-        edges: job
-            .tasks
-            .iter()
-            .enumerate()
-            .flat_map(|(i, task)| {
-                task.depends_on.iter().filter_map(move |dep| {
-                    Some(GraphEdge {
-                        from: index(dep)? as u64,
-                        to: i as u64,
-                        style: EdgeStyle::Solid,
-                    })
+    let nodes = job
+        .tasks
+        .iter()
+        .enumerate()
+        .map(|(i, task)| GraphNode {
+            state: Some(task.state.kind().tone()),
+            detail: task_duration(task, now).map(|d| format_duration(d).into()),
+            ..GraphNode::new(id(i), task.id.as_str().to_string())
+        })
+        .collect();
+    let (id, index) = (&id, &index);
+    let edges = job
+        .tasks
+        .iter()
+        .enumerate()
+        .flat_map(|(i, task)| {
+            task.depends_on.iter().filter_map(move |dep| {
+                Some(GraphEdge {
+                    from: id(index(dep)?),
+                    to: id(i),
+                    style: EdgeStyle::Solid,
                 })
             })
-            .collect(),
-    }
+        })
+        .collect();
+    (nodes, edges)
 }
 
 /// Microseconds since the epoch, the Gantt's time unit.
@@ -180,13 +184,13 @@ mod tests {
 
     #[test]
     fn graph_nodes_carry_state_and_duration_and_edges_follow_deps() {
-        let model = graph_model(&job(), at(70));
-        assert_eq!(model.nodes.len(), 3);
-        assert_eq!(model.nodes[1].state, Some(StateTone::Active));
-        assert_eq!(model.nodes[1].detail.as_deref(), Some("1m 00s"));
-        assert_eq!(model.nodes[0].detail, None);
-        assert_eq!(model.edges.len(), 1);
-        assert_eq!((model.edges[0].from, model.edges[0].to), (1, 0));
+        let (nodes, edges) = task_graph(&job(), at(70), |i| 100 + i as u64);
+        assert_eq!(nodes.len(), 3);
+        assert_eq!(nodes[1].state, Some(StateTone::Active));
+        assert_eq!(nodes[1].detail.as_deref(), Some("1m 00s"));
+        assert_eq!(nodes[0].detail, None);
+        assert_eq!(edges.len(), 1);
+        assert_eq!((edges[0].from, edges[0].to), (101, 100));
     }
 
     #[test]

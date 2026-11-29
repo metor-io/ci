@@ -91,11 +91,11 @@ pub struct JobRoute {
 }
 
 impl JobRoute {
-    /// The Tasks tab of job `id`, with nothing expanded.
+    /// The Graph tab of job `id`, the default (D123), with nothing expanded.
     pub fn new(id: JobId) -> Self {
         Self {
             id,
-            tab: JobTab::Tasks,
+            tab: JobTab::Graph,
             task: None,
             line: None,
         }
@@ -122,18 +122,17 @@ impl JobRoute {
     }
 }
 
-/// The tabs of a job page (D72).
+/// The tabs of a job page (D72, D123). Graph shows the job's family and is the default.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum JobTab {
-    Tasks,
     Graph,
+    Tasks,
     Timeline,
-    Related,
 }
 
 impl JobTab {
     /// Every tab, in display order.
-    pub const ALL: [Self; 4] = [Self::Tasks, Self::Graph, Self::Timeline, Self::Related];
+    pub const ALL: [Self; 3] = [Self::Graph, Self::Tasks, Self::Timeline];
 
     /// The path segment, which is also the label in lowercase.
     pub const fn as_str(self) -> &'static str {
@@ -141,7 +140,6 @@ impl JobTab {
             Self::Tasks => "tasks",
             Self::Graph => "graph",
             Self::Timeline => "timeline",
-            Self::Related => "related",
         }
     }
 
@@ -151,12 +149,15 @@ impl JobTab {
             Self::Tasks => "Tasks",
             Self::Graph => "Graph",
             Self::Timeline => "Timeline",
-            Self::Related => "Related",
         }
     }
 
     fn from_segment(segment: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|tab| tab.as_str() == segment)
+        match segment {
+            // The Related tab became the family graph (D123); old links still open it.
+            "related" => Some(Self::Graph),
+            _ => Self::ALL.into_iter().find(|tab| tab.as_str() == segment),
+        }
     }
 }
 
@@ -234,6 +235,7 @@ impl From<&str> for Route {
                     },
                     ["tasks", key] => match TaskKey::new(*key) {
                         Ok(key) => {
+                            job.tab = JobTab::Tasks;
                             job.task = Some(key);
                             job.line = fragment
                                 .strip_prefix('L')
@@ -284,7 +286,7 @@ impl fmt::Display for Route {
                         }
                         Ok(())
                     }
-                    (None, JobTab::Tasks) => Ok(()),
+                    (None, JobTab::Graph) => Ok(()),
                     (None, tab) => write!(f, "/{}", tab.as_str()),
                 }
             }
@@ -364,9 +366,8 @@ mod tests {
             "/jobs",
             "/jobs?state=running%2Cpending&name=nightly+build&runner=local-1&parent=7",
             "/jobs/42",
-            "/jobs/42/graph",
+            "/jobs/42/tasks",
             "/jobs/42/timeline",
-            "/jobs/42/related",
             "/jobs/42/tasks/build",
             "/jobs/42/tasks/build#L120",
             "/runners",
@@ -402,8 +403,14 @@ mod tests {
         assert_eq!(job.tab, JobTab::Tasks);
         assert_eq!(job.task, Some(key("unit-tests")));
         assert_eq!(job.line, Some(7));
-        // The tasks tab without a task is the job's root path.
-        assert_eq!(Route::from("/jobs/42/tasks").to_string(), "/jobs/42");
+        // The graph is the job's root path, and Related's old links open it (D123).
+        for old in ["/jobs/42/graph", "/jobs/42/related"] {
+            assert_eq!(Route::from(old).to_string(), "/jobs/42");
+        }
+        let Route::Job(job) = Route::from("/jobs/42") else {
+            panic!("not a job route");
+        };
+        assert_eq!(job.tab, JobTab::Graph);
     }
 
     #[test]

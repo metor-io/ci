@@ -23,7 +23,6 @@ use crate::app::Root;
 use crate::session::Session;
 use crate::settings::Settings;
 use crate::store::Stores;
-use crate::store::related::Neighbourhood;
 
 /// A signed-in app and a client for driving the server.
 pub struct Harness {
@@ -245,9 +244,9 @@ async fn the_job_page_tails_a_log_and_opens_the_failed_task(pool: PgPool) {
         });
 
         // Closing the task, then failing the job, opens the failed task by itself.
-        go(&mut h.cx, &format!("/jobs/{id}"));
+        go(&mut h.cx, &format!("/jobs/{id}/tasks"));
         h.wait("the closed task", |cx| {
-            job_page(&root, cx) == Some((format!("/jobs/{id}"), None))
+            job_page(&root, cx) == Some((format!("/jobs/{id}/tasks"), None))
         });
         h.fail(id, 3);
         h.wait("the failed task's log", |cx| {
@@ -392,25 +391,67 @@ async fn filters_come_from_the_url_and_children_expand(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn the_neighbourhood_walks_dependencies_dependents_and_children(pool: PgPool) {
+async fn the_graph_tab_shows_the_whole_family_live(pool: PgPool) {
+    use crate::views::job::family::task_id;
+
     Harness::run(pool, None, |h| {
         let upstream = h.create_job("upstream");
         let anchor = h.create(spec("anchor", &[upstream], None));
         let dependent = h.create(spec("dependent", &[anchor], None));
         let child = h.create(spec("child", &[], Some(anchor)));
         let far = h.create(spec("far", &[dependent], None));
+        let unrelated = h.create_job("unrelated");
+        // A finished member, so its box starts collapsed (D124).
+        h.start(upstream);
+        h.succeed(upstream);
 
-        let one = h
-            .block(Neighbourhood::fetch(&h.client, anchor, 1))
-            .expect("fetch");
-        let ids: Vec<JobId> = one.jobs.keys().copied().collect();
-        assert_eq!(ids, [upstream, anchor, dependent, child]);
-        assert!(!one.truncated);
+        let root = h.open();
+        go(&mut h.cx, &format!("/jobs/{anchor}"));
+        let members = |root: &WindowHandle<Root>, cx: &mut TestAppContext| -> Vec<JobId> {
+            root.update(cx, |root, _, cx| {
+                let page = root.job_page()?.read(cx);
+                let family = page.family()?.read(cx);
+                Some(family.family()?.jobs.keys().copied().collect())
+            })
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+        };
+        h.wait("the family on the default tab", |cx| {
+            members(&root, cx) == [upstream, anchor, dependent, child, far]
+        });
+        assert!(!members(&root, &mut h.cx).contains(&unrelated));
+        root.update(&mut h.cx, |root, _, cx| {
+            let family = root.job_page().unwrap().read(cx).family().unwrap().read(cx);
+            assert!(family.expanded(anchor) && family.expanded(child));
+            assert!(!family.expanded(upstream), "finished and fine: collapsed");
+        })
+        .unwrap();
 
-        let two = h
-            .block(Neighbourhood::fetch(&h.client, anchor, 2))
-            .expect("fetch");
-        assert!(two.jobs.contains_key(&far));
+        // A new child of a member joins without a refresh.
+        let late = h.create(spec("late", &[], Some(child)));
+        h.wait("the new grandchild", |cx| members(&root, cx).contains(&late));
+
+        // A task in another job's box opens that job's log in the side panel.
+        root.update(&mut h.cx, |root, _, cx| {
+            let family = root.job_page().unwrap().read(cx).family().unwrap().clone();
+            let graph = family.read(cx).graph().unwrap().clone();
+            graph.update(cx, |_, cx| {
+                cx.emit(metor_gpui::graph::GraphEvent::NodeClicked(task_id(child, 0)))
+            });
+        })
+        .unwrap();
+        h.wait("the child's log in the panel", |cx| {
+            root.update(cx, |root, _, cx| {
+                root.job_page()?
+                    .read(cx)
+                    .panel_task()
+                    .map(|(job, task)| (*job, task.as_str().to_string()))
+            })
+            .ok()
+            .flatten()
+                == Some((child, "main".to_string()))
+        });
     })
     .await;
 }
