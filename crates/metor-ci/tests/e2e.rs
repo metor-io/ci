@@ -36,6 +36,7 @@ impl Env {
         c.args(args)
             .env("METOR_CI_API_URL", &self.server.url)
             .env("XDG_CONFIG_HOME", self.home.path())
+            .env("XDG_STATE_HOME", self.home.path())
             .env("NO_COLOR", "1")
             .env("RUST_LOG", "off")
             .env_remove("METOR_CI_CONFIG")
@@ -799,6 +800,7 @@ async fn auth_keygen_mint_inspect_roundtrip() {
         let out = Command::new(cargo_bin!("metor-ci"))
             .args(args)
             .env("XDG_CONFIG_HOME", home.path())
+            .env("XDG_STATE_HOME", home.path())
             .env_remove("METOR_CI_TOKEN")
             .env_remove("METOR_CI_OUTPUT")
             .stdin(Stdio::null())
@@ -853,6 +855,7 @@ async fn auth_keygen_mint_inspect_roundtrip() {
     let mut c = Command::new(cargo_bin!("metor-ci"));
     c.args(["auth", "save-token", token])
         .env("XDG_CONFIG_HOME", home.path())
+        .env("XDG_STATE_HOME", home.path())
         .env_remove("METOR_CI_TOKEN");
     assert!(c.output().unwrap().status.success());
     let saved = home.path().join("metor-ci/token");
@@ -904,6 +907,7 @@ async fn config_lookup_and_precedence() {
         let mut c = Command::new(cargo_bin!("metor-ci"));
         c.args(args)
             .env("XDG_CONFIG_HOME", home.path())
+            .env("XDG_STATE_HOME", home.path())
             .env_remove("METOR_CI_API_URL")
             .env_remove("METOR_CI_TOKEN")
             .env_remove("METOR_CI_OUTPUT")
