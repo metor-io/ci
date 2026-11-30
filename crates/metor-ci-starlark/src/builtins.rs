@@ -10,9 +10,9 @@ use metor_ci_types::{Queue, RunnerSelector, TaskKey};
 use serde_json::Value as Json;
 use starlark::environment::GlobalsBuilder;
 use starlark::starlark_module;
+use starlark::values::Value;
 use starlark::values::list::ListRef;
 use starlark::values::tuple::{TupleRef, UnpackTuple};
-use starlark::values::Value;
 
 use crate::values::{InputValue, JobValue, SelectorValue, TaskValue, job_id};
 
@@ -59,7 +59,11 @@ fn task_key(id: &str) -> anyhow::Result<TaskKey> {
 }
 
 /// An input descriptor, its default checked against its own rules.
-fn input(kind: InputKind, default: Option<Json>, description: Option<&str>) -> anyhow::Result<InputValue> {
+fn input(
+    kind: InputKind,
+    default: Option<Json>,
+    description: Option<&str>,
+) -> anyhow::Result<InputValue> {
     let mut input = Input {
         name: String::new(),
         kind,
@@ -109,7 +113,9 @@ pub fn builtins(builder: &mut GlobalsBuilder) {
                         let v = match v {
                             Json::String(s) => s,
                             Json::Number(_) | Json::Bool(_) => v.to_string(),
-                            other => return Err(bad(format!("env {k} must be a string, not {other}"))),
+                            other => {
+                                return Err(bad(format!("env {k} must be a string, not {other}")));
+                            }
                         };
                         Ok((k, v))
                     })
@@ -124,6 +130,7 @@ pub fn builtins(builder: &mut GlobalsBuilder) {
             None => None,
         };
         Ok(TaskValue(CreateTask {
+            metadata: Default::default(),
             id: task_key(id)?,
             name: name.map(str::to_owned),
             env_vars,
@@ -151,7 +158,9 @@ pub fn builtins(builder: &mut GlobalsBuilder) {
             .map(|t| {
                 TaskValue::from_value(t)
                     .map(|t| t.0.clone())
-                    .ok_or_else(|| bad(format!("tasks must be task() values, not {}", t.get_type())))
+                    .ok_or_else(|| {
+                        bad(format!("tasks must be task() values, not {}", t.get_type()))
+                    })
             })
             .collect::<anyhow::Result<Vec<_>>>()?;
         let (mut after, mut existing) = (Vec::new(), Vec::new());
@@ -172,9 +181,12 @@ pub fn builtins(builder: &mut GlobalsBuilder) {
             .unwrap_or_default()
             .into_iter()
             .map(|c| {
-                JobValue::from_value(c)
-                    .cloned()
-                    .ok_or_else(|| bad(format!("children must be job() values, not {}", c.get_type())))
+                JobValue::from_value(c).cloned().ok_or_else(|| {
+                    bad(format!(
+                        "children must be job() values, not {}",
+                        c.get_type()
+                    ))
+                })
             })
             .collect::<anyhow::Result<Vec<_>>>()?;
         let runner_selector = match runner {
@@ -186,6 +198,7 @@ pub fn builtins(builder: &mut GlobalsBuilder) {
         };
         Ok(JobValue::new(
             CreateJob {
+                metadata: Default::default(),
                 name: Some(name.to_owned()),
                 tasks,
                 depends_on: existing,
@@ -245,8 +258,12 @@ pub fn builtins(builder: &mut GlobalsBuilder) {
         #[starlark(require = named)] max: Option<Value<'v>>,
     ) -> anyhow::Result<InputValue> {
         let bound = |v: Option<Value>| -> anyhow::Result<Option<f64>> {
-            v.map(|v| json(v)?.as_f64().ok_or_else(|| bad("min and max must be numbers")))
-                .transpose()
+            v.map(|v| {
+                json(v)?
+                    .as_f64()
+                    .ok_or_else(|| bad("min and max must be numbers"))
+            })
+            .transpose()
         };
         input(
             InputKind::Number {
@@ -311,12 +328,16 @@ pub fn runner_members(builder: &mut GlobalsBuilder) {
     }
 
     /// Runners matching every selector.
-    fn all<'v>(#[starlark(args)] selectors: UnpackTuple<Value<'v>>) -> anyhow::Result<SelectorValue> {
+    fn all<'v>(
+        #[starlark(args)] selectors: UnpackTuple<Value<'v>>,
+    ) -> anyhow::Result<SelectorValue> {
         Ok(SelectorValue(RunnerSelector::all(selectors_of(selectors)?)))
     }
 
     /// Runners matching at least one selector.
-    fn any<'v>(#[starlark(args)] selectors: UnpackTuple<Value<'v>>) -> anyhow::Result<SelectorValue> {
+    fn any<'v>(
+        #[starlark(args)] selectors: UnpackTuple<Value<'v>>,
+    ) -> anyhow::Result<SelectorValue> {
         Ok(SelectorValue(RunnerSelector::any(selectors_of(selectors)?)))
     }
 }

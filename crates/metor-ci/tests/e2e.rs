@@ -103,10 +103,12 @@ impl Out {
 
 fn spec(tasks: &[&str]) -> CreateJob {
     CreateJob {
+        metadata: Default::default(),
         name: Some("e2e".into()),
         tasks: tasks
             .iter()
             .map(|k| CreateTask {
+                metadata: Default::default(),
                 id: TaskKey::new(*k).unwrap(),
                 name: None,
                 env_vars: BTreeMap::new(),
@@ -1124,29 +1126,57 @@ def main(
     std::fs::write(&file, program("hello")).unwrap();
     let file = file.to_str().unwrap();
 
-    let applied = env.admin(&["-o", "json", "spec", "apply", "-f", file]).await.json();
-    assert_eq!((applied["name"].as_str(), applied["revision"].as_i64()), (Some("release"), Some(1)));
-    let got = env.admin(&["-o", "raw", "spec", "get", "release"]).await.ok();
+    let applied = env
+        .admin(&["-o", "json", "spec", "apply", "-f", file])
+        .await
+        .json();
+    assert_eq!(
+        (applied["name"].as_str(), applied["revision"].as_i64()),
+        (Some("release"), Some(1))
+    );
+    let got = env
+        .admin(&["-o", "raw", "spec", "get", "release"])
+        .await
+        .ok();
     assert!(got.contains("env\tchoice\t\"staging\""), "{got}");
     assert!(got.contains("ref\tstring\trequired"), "{got}");
 
     // Without a terminal, a missing required input is an error, not a prompt.
-    env.admin(&["spec", "run", "release"]).await.fails(7, "MCI-1032");
+    env.admin(&["spec", "run", "release"])
+        .await
+        .fails(7, "MCI-1032");
     let ran = env
-        .admin(&["-o", "json", "spec", "run", "release", "-a", "ref=main", "-a", "shards=3"])
+        .admin(&[
+            "-o", "json", "spec", "run", "release", "-a", "ref=main", "-a", "shards=3",
+        ])
         .await
         .json();
     assert_eq!(ran["run"]["number"], 1);
     assert_eq!(ran["run"]["jobs"].as_array().unwrap().len(), 4);
-    let runs = env.admin(&["-o", "raw", "spec", "runs", "release"]).await.ok();
+    let runs = env
+        .admin(&["-o", "raw", "spec", "runs", "release"])
+        .await
+        .ok();
     assert!(runs.starts_with("1\t1\t"), "{runs}");
 
     // A new revision; a rerun with --latest uses it, a plain one replays.
     std::fs::write(dir.join("release.star"), program("hi")).unwrap();
-    let applied = env.admin(&["-o", "json", "spec", "apply", "-f", file]).await.json();
+    let applied = env
+        .admin(&["-o", "json", "spec", "apply", "-f", file])
+        .await
+        .json();
     assert_eq!(applied["revision"], 2);
-    let again = env.admin(&["-o", "json", "spec", "rerun", "release", "1", "--latest"]).await.json();
-    assert_eq!((again["run"]["number"].as_i64(), again["run"]["revision"].as_i64()), (Some(2), Some(2)));
+    let again = env
+        .admin(&["-o", "json", "spec", "rerun", "release", "1", "--latest"])
+        .await
+        .json();
+    assert_eq!(
+        (
+            again["run"]["number"].as_i64(),
+            again["run"]["revision"].as_i64()
+        ),
+        (Some(2), Some(2))
+    );
     let old = env
         .admin(&["spec", "revisions", "release", "--show", "1"])
         .await
@@ -1155,7 +1185,9 @@ def main(
 
     // `check` evaluates locally and prints the tree as JSON in raw mode.
     let checked = env
-        .admin(&["-o", "raw", "spec", "check", "-f", file, "-a", "ref=x", "-a", "env=prod"])
+        .admin(&[
+            "-o", "raw", "spec", "check", "-f", file, "-a", "ref=x", "-a", "env=prod",
+        ])
         .await
         .ok();
     let tree: serde_json::Value = serde_json::from_str(checked.trim()).unwrap();

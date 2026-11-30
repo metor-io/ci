@@ -108,7 +108,10 @@ pub async fn settle(tx: &mut Tx, id: JobId) -> Result<Option<Object<Job>>> {
 /// popped. The jobs that became terminal go through [`finished`].
 pub async fn cancel_subtree(tx: &mut Tx, root: JobId) -> Result<()> {
     let params = || vec![root.0.into(), SUBTREE_CAP.into()];
-    let first = tx.conn().ids(sql::NONTERMINAL_DESCENDANTS, params()).await?;
+    let first = tx
+        .conn()
+        .ids(sql::NONTERMINAL_DESCENDANTS, params())
+        .await?;
     let mut jobs = tx.lock_many::<Job>(&first, LockType::NoKeyUpdate).await?;
     // Children created between the scan and the lock.
     let extra: Vec<i64> = tx

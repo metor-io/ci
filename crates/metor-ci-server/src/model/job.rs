@@ -11,8 +11,7 @@ use metor_ci_types::validate::{
 };
 use metor_ci_types::{
     Actor, Job, JobId, JobState, Object, Principal, Queue, QueueEntry, QueueEntryId, Runner,
-    Trigger,
-    ValidationError, Violation,
+    Trigger, ValidationError, Violation,
 };
 use sea_orm::sea_query::LockType;
 use serde_json::json;
@@ -315,7 +314,12 @@ async fn check_no_ancestor_dependency(tx: &mut Tx, job: &Job) -> Result<()> {
             ));
         }
         // `parent` is immutable, so the chain can be read without locks.
-        match tx.conn().find::<Job>(next).await?.and_then(|j| j.spec.parent) {
+        match tx
+            .conn()
+            .find::<Job>(next)
+            .await?
+            .and_then(|j| j.spec.parent)
+        {
             Some(p) => next = p,
             None => break,
         }

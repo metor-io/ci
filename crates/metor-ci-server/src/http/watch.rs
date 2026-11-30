@@ -42,10 +42,12 @@ pub async fn watch_jobs(
     State(s): State<AppState>,
     authed: Authed,
     ApiQuery(q): ApiQuery<WatchParams>,
-    ApiQuery(f): ApiQuery<JobFilter>,
+    ApiQuery(mut f): ApiQuery<JobFilter>,
+    axum::extract::RawQuery(raw): axum::extract::RawQuery,
     ws: WebSocketUpgrade,
 ) -> Result<Response> {
     authed.authorize(Operation::Watch, ResourceKind::Job, Target::default())?;
+    f.meta = metor_ci_types::metadata::MetaFilter::from_query(raw.as_deref().unwrap_or(""));
     Job::check_watch_filter(&f)?;
     let sub = s.hub.subscribe(WatchFilter::jobs(&f), q.since).await?;
     Ok(upgrade(ws, &s, sub.into_inner()))
@@ -229,10 +231,7 @@ pub async fn watch_job_specs(
     ws: WebSocketUpgrade,
 ) -> Result<Response> {
     authed.authorize(Operation::Watch, ResourceKind::JobSpec, Target::default())?;
-    let sub = s
-        .hub
-        .subscribe(WatchFilter::job_specs(&f), q.since)
-        .await?;
+    let sub = s.hub.subscribe(WatchFilter::job_specs(&f), q.since).await?;
     Ok(upgrade(ws, &s, sub.into_inner()))
 }
 
@@ -245,7 +244,11 @@ pub async fn watch_job_spec(
 ) -> Result<Response> {
     use metor_ci_types::spec::JobSpec;
     let spec = s.db.get_ref(&Ref::<JobSpec>::parse(&r)).await?;
-    authed.authorize(Operation::Watch, ResourceKind::JobSpec, Target::object(spec.id.0))?;
+    authed.authorize(
+        Operation::Watch,
+        ResourceKind::JobSpec,
+        Target::object(spec.id.0),
+    )?;
     let sub = s
         .hub
         .subscribe(WatchFilter::all::<JobSpec>(Some(spec.id.0)), q.since)

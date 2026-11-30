@@ -15,7 +15,7 @@ chrono.workspace = true
 thiserror.workspace = true
 miette.workspace = true
 regex.workspace = true
-form_urlencoded = { workspace = true, optional = true }
+form_urlencoded = { workspace = true }
 
 [dev-dependencies]
 proptest.workspace = true
@@ -25,7 +25,7 @@ proptest.workspace = true
 fixtures = []
 # Webhook body parsing and grant resolution (D101, D107). The expressions themselves are
 # Starlark, in metor-ci-starlark (D127).
-template = ["dep:form_urlencoded"]
+template = []
 
 [[test]]
 name = "exchanges"

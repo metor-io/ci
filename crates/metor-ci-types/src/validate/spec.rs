@@ -40,7 +40,9 @@ pub fn validate_job_spec_update(
         return Err(Violation::new("", Code::RoleNotAllowed, "only admins change specs").into());
     }
     if old.name != new_name {
-        return Err(Violation::new("/name", Code::ImmutableField, "spec names cannot change").into());
+        return Err(
+            Violation::new("/name", Code::ImmutableField, "spec names cannot change").into(),
+        );
     }
     if old.spec.program == new.program && old.spec.description == new.description {
         return Ok(SpecUpdate::NoOp);
@@ -57,7 +59,11 @@ fn spec_violations(spec: &JobSpec) -> Vec<Violation> {
             format!("programs are 1 byte to {} KiB", MAX_PROGRAM >> 10),
         ));
     }
-    if spec.description.as_ref().is_some_and(|d| d.len() > MAX_DESCRIPTION) {
+    if spec
+        .description
+        .as_ref()
+        .is_some_and(|d| d.len() > MAX_DESCRIPTION)
+    {
         v.push(Violation::new(
             "/description",
             Code::SpecInvalid,

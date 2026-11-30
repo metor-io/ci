@@ -52,6 +52,9 @@ pub struct Job {
     /// A failure counts as success for dependents (D5).
     #[serde(default)]
     pub allow_failure: bool,
+    /// Labels such as a commit or a link (plan 16, D150).
+    #[serde(default, skip_serializing_if = "crate::metadata::Metadata::is_empty")]
+    pub metadata: crate::metadata::Metadata,
 }
 
 /// The job lifecycle. Every timestamp is server-stamped (D28) and defaults to the epoch, so

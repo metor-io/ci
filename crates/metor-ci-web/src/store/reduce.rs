@@ -239,7 +239,9 @@ mod tests {
             updated_at: DateTime::default(),
             derived: Default::default(),
             spec: Job {
+                metadata: Default::default(),
                 tasks: vec![Task {
+                    metadata: Default::default(),
                     id: TaskKey::new("a").unwrap(),
                     name: None,
                     env_vars: Default::default(),

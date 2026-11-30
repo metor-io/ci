@@ -4,9 +4,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::api::Ref;
-use crate::spec::JobSpec;
 use crate::ids::WebhookId;
 use crate::object::{DeriveCtx, ObjectType, Spec};
+use crate::spec::JobSpec;
 
 /// A trigger for a spec, and how to accept deliveries for it (D132).
 ///

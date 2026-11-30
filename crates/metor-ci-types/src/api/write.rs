@@ -39,6 +39,9 @@ pub struct CreateJob {
     /// If present, must be `pending`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<JobState>,
+    /// Labels such as a commit or a link (plan 16, D150).
+    #[serde(default, skip_serializing_if = "crate::metadata::Metadata::is_empty")]
+    pub metadata: crate::metadata::Metadata,
 }
 
 /// One task of a [`CreateJob`].
@@ -60,6 +63,9 @@ pub struct CreateTask {
     /// If present, must be `pending`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<TaskState>,
+    /// Labels such as a commit or a link (plan 16, D150).
+    #[serde(default, skip_serializing_if = "crate::metadata::Metadata::is_empty")]
+    pub metadata: crate::metadata::Metadata,
 }
 
 fn is_default_selector(s: &RunnerSelector) -> bool {
@@ -96,6 +102,7 @@ impl CreateJob {
             spec_run: None,
             runner_selector: self.runner_selector,
             allow_failure: self.allow_failure,
+            metadata: self.metadata,
         };
         (name, job)
     }
@@ -112,6 +119,7 @@ impl From<CreateTask> for Task {
             depends_on: t.depends_on,
             timeout_secs: t.timeout_secs,
             allow_failure: t.allow_failure,
+            metadata: t.metadata,
             state: t.state.unwrap_or_default(),
         }
     }

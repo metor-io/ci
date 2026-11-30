@@ -72,13 +72,9 @@ async fn db_parent_waits_for_its_child_then_succeeds(pool: PgPool) {
     );
     assert_eq!(parent.spec.state.owner(), None, "the runner's slot is free");
     assert_eq!(kind(&get(&db, dependent.id).await), JobStateKind::Blocked);
-    let reaped = model::job::reap(
-        Tx::begin(&db).await.unwrap(),
-        parent.id,
-        TimeDelta::zero(),
-    )
-    .await
-    .unwrap();
+    let reaped = model::job::reap(Tx::begin(&db).await.unwrap(), parent.id, TimeDelta::zero())
+        .await
+        .unwrap();
     assert!(!reaped, "the reaper ignores waiting jobs");
 
     run_job(&db, &child, r, succeeded()).await;
@@ -180,7 +176,10 @@ async fn db_cancel_cascades_to_the_subtree(pool: PgPool) {
     .unwrap();
     assert_eq!(kind(&get(&db, pending.id).await), JobStateKind::Cancelled);
     assert_eq!(kind(&get(&db, running.id).await), JobStateKind::Cancelling);
-    assert_eq!(kind(&get(&db, grandchild.id).await), JobStateKind::Cancelled);
+    assert_eq!(
+        kind(&get(&db, grandchild.id).await),
+        JobStateKind::Cancelled
+    );
 
     // A waiting parent ends cancelled at once.
     let parent = new_job(&db, &[]).await;
@@ -249,7 +248,11 @@ async fn db_depending_on_an_ancestor_is_refused(pool: PgPool) {
     let root = new_job(&db, &[]).await;
     let child = child_of(&db, root.id, &[]).await;
     let sibling = child_of(&db, root.id, &[child.id]).await;
-    assert_eq!(sibling.spec.depends_on, [child.id], "siblings may depend on each other");
+    assert_eq!(
+        sibling.spec.depends_on,
+        [child.id],
+        "siblings may depend on each other"
+    );
     for ancestor in [child.id, root.id] {
         let mut req = create_job(&[("a", &[])], &[ancestor]);
         req.parent = Some(child.id);

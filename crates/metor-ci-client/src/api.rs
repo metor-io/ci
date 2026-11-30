@@ -70,7 +70,8 @@ impl<R: Resource> Api<R> {
             .client
             .request(Method::GET, &routes::collection::<R>())
             .query(page)
-            .query(filter);
+            .query(filter)
+            .query(&R::extra_query(filter));
         self.client.send(req).await
     }
 
@@ -291,8 +292,8 @@ impl Api<Job> {
             let next = match &job.spec.state {
                 JobState::Blocked | JobState::Pending | JobState::Waiting { .. } => {
                     JobState::Cancelled {
-                    runner_id: None,
-                    started_at: None,
+                        runner_id: None,
+                        started_at: None,
                         finished_at: DateTime::<Utc>::default(),
                     }
                 }
@@ -588,9 +589,12 @@ impl Api<metor_ci_types::spec::JobSpec> {
         page: &metor_ci_types::api::RunPage,
     ) -> Result<metor_ci_types::api::SpecRunList> {
         let path = Self::spec_path(&r.into(), "/runs");
-        self.client
-            .send(self.client.request(Method::GET, &path).query(page))
-            .await
+        let req = self
+            .client
+            .request(Method::GET, &path)
+            .query(page)
+            .query(&page.meta.pairs());
+        self.client.send(req).await
     }
 
     /// `GET /job_specs/{ref}/runs/{n}`.

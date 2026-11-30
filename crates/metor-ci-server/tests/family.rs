@@ -43,14 +43,7 @@ async fn db_family_walks_down_from_the_root_then_up(pool: PgPool) {
     let dependent_child = job(&db, Some(dependent), &[]).await;
     let unrelated = job(&db, None, &[]).await;
 
-    let want_down = vec![
-        root,
-        child,
-        grandchild,
-        sibling,
-        dependent,
-        dependent_child,
-    ];
+    let want_down = vec![root, child, grandchild, sibling, dependent, dependent_child];
     for from in [grandchild, root, sibling] {
         let f = model::family::family(&db, from, 0).await.unwrap();
         assert_eq!(f.root, root, "from {from}");
@@ -64,14 +57,19 @@ async fn db_family_walks_down_from_the_root_then_up(pool: PgPool) {
     }
     // From the dependent's side, its own root is `dependent`: the tree above `sibling` is
     // upstream context, so `child` and `grandchild` aren't walked down to.
-    let f = model::family::family(&db, dependent_child, 0).await.unwrap();
+    let f = model::family::family(&db, dependent_child, 0)
+        .await
+        .unwrap();
     assert_eq!(f.root, dependent);
     assert_eq!(f.down, [dependent, dependent_child]);
     assert_eq!(ids(&f), [root, sibling, dependent, dependent_child]);
 
     // A job with no relatives is its own family.
     let f = model::family::family(&db, unrelated, 0).await.unwrap();
-    assert_eq!((f.root, f.down.clone(), ids(&f)), (unrelated, vec![unrelated], vec![unrelated]));
+    assert_eq!(
+        (f.root, f.down.clone(), ids(&f)),
+        (unrelated, vec![unrelated], vec![unrelated])
+    );
 }
 
 #[sqlx::test]
@@ -85,8 +83,18 @@ async fn db_family_endpoint_and_id_filters(pool: PgPool) {
         req
     };
     let root = client.jobs().create(&mk(None, vec![])).await.unwrap().id;
-    let child = client.jobs().create(&mk(Some(root), vec![])).await.unwrap().id;
-    let dep = client.jobs().create(&mk(None, vec![root])).await.unwrap().id;
+    let child = client
+        .jobs()
+        .create(&mk(Some(root), vec![]))
+        .await
+        .unwrap()
+        .id;
+    let dep = client
+        .jobs()
+        .create(&mk(None, vec![root]))
+        .await
+        .unwrap()
+        .id;
     let other = client.jobs().create(&mk(None, vec![])).await.unwrap().id;
 
     let f = client.jobs().family(child).await.unwrap();

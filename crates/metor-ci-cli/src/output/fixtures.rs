@@ -18,6 +18,7 @@ fn ago(s: i64) -> DateTime<Utc> {
 
 fn task(id: &str, state: TaskState, deps: &[&str]) -> Task {
     Task {
+        metadata: Default::default(),
         id: TaskKey::new(id).unwrap(),
         name: None,
         env_vars: BTreeMap::new(),
@@ -31,6 +32,7 @@ fn task(id: &str, state: TaskState, deps: &[&str]) -> Task {
 
 fn job(id: i64, name: &str, state: JobState, tasks: Vec<Task>) -> Object<Job> {
     let spec = Job {
+        metadata: Default::default(),
         tasks,
         state,
         depends_on: vec![],

@@ -162,8 +162,10 @@ async fn list_all_follows_next_after() {
 async fn create_posts_body() {
     let (server, client) = setup().await;
     let body = CreateJob {
+        metadata: Default::default(),
         name: Some("ci".into()),
         tasks: vec![CreateTask {
+            metadata: Default::default(),
             id: TaskKey::new("build").unwrap(),
             name: None,
             env_vars: BTreeMap::new(),

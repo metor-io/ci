@@ -11,8 +11,7 @@ use metor_ci_types::api::routes::{PREFIX, item_path};
 use metor_ci_types::api::{
     ApiError, CreateJob, CreateQueue, CreateRunner, CreateWebhook, Delivery, DeliveryList,
     JobFamily, JobFilter, ListResponse, PageParams, Put, QueueFilter, Ref, Resource, RunnerFilter,
-    SetSecret,
-    WebhookFilter,
+    SetSecret, WebhookFilter,
 };
 use metor_ci_types::codes::Code;
 use metor_ci_types::{DeliveryId, Job, Object, Queue, Runner, Spec, Webhook};
@@ -119,9 +118,11 @@ pub async fn list_jobs(
     State(s): State<AppState>,
     authed: Authed,
     ApiQuery(page): ApiQuery<PageParams>,
-    ApiQuery(filter): ApiQuery<JobFilter>,
+    ApiQuery(mut filter): ApiQuery<JobFilter>,
+    axum::extract::RawQuery(raw): axum::extract::RawQuery,
 ) -> Result<Response> {
     authed.authorize(Operation::Read, ResourceKind::Job, Target::default())?;
+    filter.meta = metor_ci_types::metadata::MetaFilter::from_query(raw.as_deref().unwrap_or(""));
     filter.check()?;
     let as_of = s.hub.head();
     let list = model::list::jobs(&s.db, &filter, &page, as_of).await?;

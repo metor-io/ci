@@ -414,7 +414,12 @@ mod tests {
             id: id.into(),
             login: login.map(Into::into),
         };
-        let check = |s| codes(validate_role_binding_create("devs", &binding(s, user.clone())));
+        let check = |s| {
+            codes(validate_role_binding_create(
+                "devs",
+                &binding(s, user.clone()),
+            ))
+        };
         assert!(check(user_subject("", Some("sphw"))).is_empty());
         assert!(check(user_subject("83453", Some("sphw"))).is_empty());
         for bad in ["-x", "a--b", "has space", &"x".repeat(40)] {

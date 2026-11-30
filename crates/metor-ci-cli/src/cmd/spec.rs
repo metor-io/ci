@@ -79,6 +79,7 @@ pub async fn run(ctx: &Ctx, cmd: SpecCmd) -> Result<u8> {
                     &RunPage {
                         limit: Some(limit),
                         before,
+                        meta: Default::default(),
                     },
                 )
                 .await?;
@@ -201,9 +202,8 @@ fn collect_args(ctx: &Ctx, inputs: &[Input], given: &[String]) -> Result<Map<Str
         }
     }
     // The server checks again; checking here names every problem before sending.
-    metor_ci_types::spec::check_args(inputs, &args).map_err(|problems| {
-        metor_ci_starlark::Error::Args(problems).into()
-    })
+    metor_ci_types::spec::check_args(inputs, &args)
+        .map_err(|problems| metor_ci_starlark::Error::Args(problems).into())
 }
 
 /// Asks for one input in the terminal, with a control by its kind.
@@ -231,7 +231,9 @@ fn prompt(input: &Input) -> Result<Value> {
         _ => {
             let checked = input.clone();
             let text: String = cliclack::input(label)
-                .validate(move |s: &String| checked.check(Some(&Value::String(s.clone()))).map(|_| ()))
+                .validate(move |s: &String| {
+                    checked.check(Some(&Value::String(s.clone()))).map(|_| ())
+                })
                 .interact()?;
             Value::String(text)
         }

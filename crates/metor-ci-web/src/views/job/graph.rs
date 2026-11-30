@@ -136,6 +136,7 @@ mod tests {
 
     fn task(key: &str, deps: &[&str], state: TaskState) -> Task {
         Task {
+            metadata: Default::default(),
             id: TaskKey::new(key).unwrap(),
             name: None,
             env_vars: Default::default(),
@@ -153,6 +154,7 @@ mod tests {
 
     fn job() -> Job {
         Job {
+            metadata: Default::default(),
             tasks: vec![
                 task("test", &["build"], TaskState::Pending),
                 task("build", &[], TaskState::Running { started_at: at(10) }),

@@ -31,8 +31,8 @@ pub use job::{JobCreated, JobList, JobView};
 pub use logs::LogPrinter;
 pub use queue::{JobEnqueued, QueueList, QueueView};
 pub use runner::{RunnerList, RunnerView};
-pub use version::VersionOut;
 pub use spec::{RevisionsOut, RunOut, RunsOut, SpecCheckOut, SpecList, SpecView};
+pub use version::VersionOut;
 pub use webhook::{
     DeliveryListOut, DeliveryView, HookPreview, HookRun, HookSent, WebhookList, WebhookView,
 };
@@ -258,10 +258,7 @@ mod snapshots {
         };
         insta::assert_snapshot!("job_list_120", all_formats(&list, 120));
         insta::assert_snapshot!("job_list_80", all_formats(&list, 80));
-        assert_eq!(
-            list.summary(),
-            "13 jobs · 1 running · 1 waiting · 4 failed"
-        );
+        assert_eq!(list.summary(), "13 jobs · 1 running · 1 waiting · 4 failed");
         let back: Vec<Object<Job>> =
             serde_json::from_value(serde_json::to_value(list.json()).unwrap()).unwrap();
         assert_eq!(back, list.jobs);

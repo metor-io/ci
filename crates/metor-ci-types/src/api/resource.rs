@@ -35,6 +35,11 @@ pub trait Resource: Spec {
     fn check_watch_filter(_: &Self::Filter) -> Result<(), ApiError> {
         Ok(())
     }
+
+    /// Query pairs a filter carries outside serde, such as a job filter's `meta.*` (D156).
+    fn extra_query(_: &Self::Filter) -> Vec<(String, String)> {
+        Vec::new()
+    }
 }
 
 /// Resources whose objects can be addressed by name as well as by id (D19).
@@ -47,6 +52,10 @@ impl Resource for Job {
 
     fn check_watch_filter(f: &JobFilter) -> Result<(), ApiError> {
         f.check()
+    }
+
+    fn extra_query(f: &JobFilter) -> Vec<(String, String)> {
+        f.meta.pairs()
     }
 }
 

@@ -33,6 +33,7 @@
 1032 bad_args
 1033 bad_spec_output
 1034 unknown_spec
+1035 bad_metadata
 1100 immutable_field
 1101 illegal_transition
 1102 server_only_transition

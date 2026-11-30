@@ -31,6 +31,9 @@ pub struct Task {
     pub allow_failure: bool,
     #[serde(default)]
     pub state: TaskState,
+    /// Labels such as a commit or a link (plan 16, D150).
+    #[serde(default, skip_serializing_if = "crate::metadata::Metadata::is_empty")]
+    pub metadata: crate::metadata::Metadata,
 }
 
 /// The task lifecycle. Every timestamp is server-stamped (D28, D62) and defaults to the epoch, so

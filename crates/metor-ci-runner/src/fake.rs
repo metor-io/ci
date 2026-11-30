@@ -96,6 +96,7 @@ impl Default for FakeCp {
 
 pub(crate) fn task(id: &str, deps: &[&str]) -> Task {
     Task {
+        metadata: Default::default(),
         id: TaskKey::new(id).unwrap(),
         name: None,
         env_vars: BTreeMap::new(),
@@ -109,6 +110,7 @@ pub(crate) fn task(id: &str, deps: &[&str]) -> Task {
 
 pub(crate) fn job_spec(tasks: Vec<Task>) -> Job {
     Job {
+        metadata: Default::default(),
         tasks,
         state: JobState::Pending,
         depends_on: vec![],

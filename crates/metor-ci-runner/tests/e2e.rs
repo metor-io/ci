@@ -51,6 +51,7 @@ impl Running {
 
 fn t(id: &str, cmds: &[&str], deps: &[&str]) -> CreateTask {
     CreateTask {
+        metadata: Default::default(),
         id: TaskKey::new(id).unwrap(),
         name: None,
         env_vars: BTreeMap::new(),
@@ -64,6 +65,7 @@ fn t(id: &str, cmds: &[&str], deps: &[&str]) -> CreateTask {
 
 fn job(tasks: Vec<CreateTask>) -> CreateJob {
     CreateJob {
+        metadata: Default::default(),
         name: None,
         tasks,
         depends_on: vec![],
@@ -1009,8 +1011,14 @@ async fn db_e2e_waiting_parent_frees_its_slot(pool: PgPool) {
         .await;
     assert_eq!(waiting.spec.state.owner(), None);
     let child = env.terminal(child.id).await;
-    assert_eq!(child.spec.state.kind(), metor_ci_types::JobStateKind::Succeeded);
+    assert_eq!(
+        child.spec.state.kind(),
+        metor_ci_types::JobStateKind::Succeeded
+    );
     let parent = env.terminal(parent.id).await;
-    assert_eq!(parent.spec.state.kind(), metor_ci_types::JobStateKind::Succeeded);
+    assert_eq!(
+        parent.spec.state.kind(),
+        metor_ci_types::JobStateKind::Succeeded
+    );
     r.drain().await.unwrap();
 }

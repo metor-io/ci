@@ -28,11 +28,11 @@ pub use delete::validate_job_delete;
 pub use error::{ValidationError, Violation};
 pub use grant::validate_grant;
 pub use names::{RESERVED_NAMES, validate_addressable_name, validate_job_name};
+pub use spec::{MAX_PROGRAM, SpecUpdate, validate_job_spec_create, validate_job_spec_update};
 pub use update::{
     JobUpdate, QueueUpdate, RunnerUpdate, validate_job_update, validate_queue_update,
     validate_runner_update,
 };
-pub use spec::{MAX_PROGRAM, SpecUpdate, validate_job_spec_create, validate_job_spec_update};
 pub use webhook::{WebhookUpdate, validate_webhook_create, validate_webhook_update};
 
 #[cfg(test)]

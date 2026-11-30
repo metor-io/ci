@@ -117,13 +117,18 @@ pub fn parse_env(s: &str) -> Result<(String, String)> {
     }
     match std::env::var(s) {
         Ok(v) if !s.is_empty() => Ok((s.into(), v)),
-        _ => Err(CliError::Usage(format!("--env {s}: not set in the environment"))),
+        _ => Err(CliError::Usage(format!(
+            "--env {s}: not set in the environment"
+        ))),
     }
 }
 
 /// Adds `--env` values to every task's `env_vars`, replacing values from the job file.
 pub fn apply_env(spec: &mut CreateJob, env: &[String]) -> Result<()> {
-    let env = env.iter().map(|s| parse_env(s)).collect::<Result<Vec<_>>>()?;
+    let env = env
+        .iter()
+        .map(|s| parse_env(s))
+        .collect::<Result<Vec<_>>>()?;
     for task in &mut spec.tasks {
         task.env_vars.extend(env.iter().cloned());
     }
@@ -160,6 +165,7 @@ impl TryFrom<&JobRunArgs> for CreateJob {
         let timeout_secs = a.timeout.map(|d| d.as_secs_f64().ceil().max(1.0) as u64);
         let key = |k: &str| TaskKey::new(k).map_err(|e| CliError::Usage(e.to_string()));
         let task = |id: TaskKey, cmds: Vec<String>| CreateTask {
+            metadata: Default::default(),
             id,
             name: None,
             env_vars: env.clone(),
@@ -202,6 +208,7 @@ impl TryFrom<&JobRunArgs> for CreateJob {
             _ => RunnerSelector::all(sels),
         };
         Ok(CreateJob {
+            metadata: Default::default(),
             name: a.name.clone(),
             tasks,
             depends_on: a.depends_on.clone(),
@@ -249,8 +256,14 @@ timeout_secs = 1800
         let path = std::env::var("PATH").unwrap();
         apply_env(&mut spec, &["RUSTFLAGS=".into(), "PATH".into()]).unwrap();
         for task in &spec.tasks {
-            assert_eq!(task.env_vars["RUSTFLAGS"], "", "the flag replaces the file's value");
-            assert_eq!(task.env_vars["PATH"], path, "a bare key comes from the environment");
+            assert_eq!(
+                task.env_vars["RUSTFLAGS"], "",
+                "the flag replaces the file's value"
+            );
+            assert_eq!(
+                task.env_vars["PATH"], path,
+                "a bare key comes from the environment"
+            );
         }
         let unset = "PARSE_ENV_TEST_SURELY_UNSET_VARIABLE";
         assert!(matches!(parse_env(unset), Err(CliError::Usage(_))));

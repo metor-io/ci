@@ -71,7 +71,8 @@ pub async fn create_spec(
     )?;
     too_big(&req.program)?;
     let inputs = model::spec::read_inputs(&req.program).await?;
-    let spec = model::spec::create(Tx::begin(&s.db).await?, req, inputs, authed.principal()).await?;
+    let spec =
+        model::spec::create(Tx::begin(&s.db).await?, req, inputs, authed.principal()).await?;
     Ok(object_response(&s, StatusCode::CREATED, spec))
 }
 
@@ -181,11 +182,15 @@ pub async fn list_runs(
     authed: Authed,
     Path(r): Path<String>,
     ApiQuery(page): ApiQuery<RunPage>,
+    axum::extract::RawQuery(raw): axum::extract::RawQuery,
 ) -> Result<Json<SpecRunList>> {
     let spec = spec(&s, &r).await?;
     authed.authorize(Operation::Read, ResourceKind::JobSpec, target(&spec))?;
     let limit = page.limit.unwrap_or(50).clamp(1, 500);
-    Ok(Json(model::spec::runs(&s.db, spec.id, page.before, limit).await?))
+    let meta = metor_ci_types::metadata::MetaFilter::from_query(raw.as_deref().unwrap_or(""));
+    Ok(Json(
+        model::spec::runs(&s.db, spec.id, page.before, &meta, limit).await?,
+    ))
 }
 
 pub async fn get_run(

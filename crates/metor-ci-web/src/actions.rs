@@ -42,16 +42,18 @@ pub fn cancel(id: JobId, cx: &mut App) -> Task<Result<(), SharedString>> {
     })
 }
 
-/// The create request that re-runs `job`: the same name, tasks, runner selector and
-/// `allow_failure`, without `depends_on` or `parent` (D76).
+/// The create request that re-runs `job`: the same name, tasks, runner selector,
+/// `allow_failure` and metadata, without `depends_on` or `parent` (D76).
 pub fn rerun_request(job: &Object<Job>) -> CreateJob {
     CreateJob {
+        metadata: job.spec.metadata.clone(),
         name: Some(job.name.clone()),
         tasks: job
             .spec
             .tasks
             .iter()
             .map(|task| CreateTask {
+                metadata: task.metadata.clone(),
                 id: task.id.clone(),
                 name: task.name.clone(),
                 env_vars: task.env_vars.clone(),
@@ -144,7 +146,9 @@ mod tests {
             updated_at: DateTime::default(),
             derived: Default::default(),
             spec: Job {
+                metadata: Default::default(),
                 tasks: vec![Task {
+                    metadata: Default::default(),
                     id: TaskKey::new("build").unwrap(),
                     name: Some("Build".into()),
                     env_vars: [("A".to_string(), "1".to_string())].into(),

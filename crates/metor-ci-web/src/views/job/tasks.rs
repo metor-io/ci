@@ -161,6 +161,7 @@ mod tests {
 
     fn failed(reason: TaskFailure) -> Task {
         Task {
+            metadata: Default::default(),
             id: TaskKey::new("t").unwrap(),
             name: None,
             env_vars: Default::default(),

@@ -20,9 +20,9 @@ use starlark::docs::{DocItem, DocMember};
 use starlark::environment::{Globals, GlobalsBuilder, LibraryExtension, Module};
 use starlark::eval::Evaluator;
 use starlark::syntax::{AstModule, Dialect, DialectTypes};
+use starlark::values::Value;
 use starlark::values::list::ListRef;
 use starlark::values::tuple::TupleRef;
-use starlark::values::Value;
 
 pub use builtins::BadArgument;
 use values::{JobValue, input_from_repr, to_value};
@@ -131,7 +131,9 @@ fn failed(e: starlark::Error) -> Error {
     let text = format!("{e}");
     let lower = text.to_lowercase();
     if lower.contains("tick") || lower.contains("heap") || lower.contains("cancel") {
-        Error::Limit(format!("the program ran out of steps, memory or time: {text}"))
+        Error::Limit(format!(
+            "the program ran out of steps, memory or time: {text}"
+        ))
     } else {
         Error::Failed(text)
     }
@@ -168,7 +170,12 @@ fn read_inputs(main: Value) -> Result<(Vec<Input>, bool), Error> {
     }
     let mut inputs = Vec::new();
     let mut takes_ctx = false;
-    for param in p.pos_only.iter().chain(&p.pos_or_named).chain(&p.named_only) {
+    for param in p
+        .pos_only
+        .iter()
+        .chain(&p.pos_or_named)
+        .chain(&p.named_only)
+    {
         if param.name == CTX {
             takes_ctx = true;
             continue;
@@ -309,6 +316,7 @@ fn renumber(roots: &[JobValue]) -> Result<SpecOutput, Error> {
     let mut keys = HashMap::new();
     roots.iter().try_for_each(|j| number(j, &mut keys))?;
     let output = SpecOutput {
+        metadata: Default::default(),
         jobs: roots
             .iter()
             .map(|j| convert(j, &keys))
@@ -386,7 +394,10 @@ pub fn eval_args(expr: &str, vars: &Map<String, Json>) -> Result<Map<String, Jso
 pub fn eval_identity_when(expr: &str, who: &metor_ci_types::Identity) -> Result<bool, String> {
     let mut vars = Map::new();
     vars.insert("claims".into(), who.claims.clone());
-    vars.insert("email".into(), who.email.clone().map_or(Json::Null, Json::String));
+    vars.insert(
+        "email".into(),
+        who.email.clone().map_or(Json::Null, Json::String),
+    );
     vars.insert("groups".into(), who.groups.clone().into());
     vars.insert("subject".into(), who.subject.clone().into());
     vars.insert("name".into(), who.name.clone().into());

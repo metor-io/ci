@@ -406,8 +406,10 @@ fn user_row(o: &JobState, n: &JobState) -> bool {
     use JobState as S;
     matches!(
         (o, n),
-        (S::Blocked | S::Pending | S::Waiting { .. }, S::Cancelled { .. })
-            | (S::Claimed { .. } | S::Running { .. }, S::Cancelling { .. })
+        (
+            S::Blocked | S::Pending | S::Waiting { .. },
+            S::Cancelled { .. }
+        ) | (S::Claimed { .. } | S::Running { .. }, S::Cancelling { .. })
     )
 }
 

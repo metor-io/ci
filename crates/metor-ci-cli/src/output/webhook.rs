@@ -255,7 +255,12 @@ impl Render for HookPreview {
                 writeln!(w, " {} would run spec {}", p.paint_out(OK, "✓"), run.spec)?;
                 let args = serde_json::to_string(&run.args).unwrap_or_default();
                 writeln!(w, "  args  {args}")?;
-                fn tree(p: &Printer, w: &mut dyn Write, jobs: &[metor_ci_types::spec::SpecJob], depth: usize) -> io::Result<()> {
+                fn tree(
+                    p: &Printer,
+                    w: &mut dyn Write,
+                    jobs: &[metor_ci_types::spec::SpecJob],
+                    depth: usize,
+                ) -> io::Result<()> {
                     for j in jobs {
                         let name = j.job.name.as_deref().unwrap_or("job");
                         writeln!(

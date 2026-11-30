@@ -252,10 +252,11 @@ impl<R: Resource> Api<R> {
             );
         }
         let client = self.client.clone();
+        let extra = R::extra_query(&filter);
         WatchStream::new(self.client.clone(), since, move |since| {
             client.url_with_query(
                 &routes::collection_watch::<R>(),
-                &[&WatchParams { since }, &filter],
+                &[&WatchParams { since }, &filter, &extra],
             )
         })
     }

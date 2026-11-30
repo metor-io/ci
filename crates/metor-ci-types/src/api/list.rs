@@ -115,6 +115,10 @@ pub struct JobFilter {
     /// With `spec`: jobs created by this run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spec_run: Option<u64>,
+    /// `?meta.KEY=VALUE`: jobs whose metadata holds each entry (D156). Sent and read as query
+    /// pairs, not by serde; see [`MetaFilter`](crate::metadata::MetaFilter).
+    #[serde(skip)]
+    pub meta: crate::metadata::MetaFilter,
 }
 
 /// The most ids one `ids` or `linked_to` filter takes.

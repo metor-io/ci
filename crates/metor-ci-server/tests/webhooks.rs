@@ -369,7 +369,10 @@ async fn db_gitlab_token_into_a_queue(pool: PgPool) {
     let second = hook(&server, "gl", &json!({"ref": "v2"}), &ok).await;
     assert_eq!(second.status, 201, "{:?}", second.body);
     assert_eq!(second.body["run"], 2);
-    assert!(second.body.get("job_id").is_none(), "its job waits in the queue");
+    assert!(
+        second.body.get("job_id").is_none(),
+        "its job waits in the queue"
+    );
 
     // The entry carries the trigger and the run, so the job it pops into will too.
     let q = call(
@@ -523,7 +526,14 @@ async fn db_bad_templates_and_cleanup(pool: PgPool) {
         1
     );
     hook(&server, "open", &json!("again"), &[]).await;
-    let r = call(&server.url, Method::DELETE, "/api/v1/job_specs/echo", Some(admin), None).await;
+    let r = call(
+        &server.url,
+        Method::DELETE,
+        "/api/v1/job_specs/echo",
+        Some(admin),
+        None,
+    )
+    .await;
     assert_eq!((r.status, r.code()), (409, "MCI-3025"), "{:?}", r.body);
     let r = call(
         &server.url,
@@ -535,7 +545,14 @@ async fn db_bad_templates_and_cleanup(pool: PgPool) {
     .await;
     assert_eq!(r.status, 204);
     // With no webhook running it any more, the spec can go.
-    let r = call(&server.url, Method::DELETE, "/api/v1/job_specs/echo", Some(admin), None).await;
+    let r = call(
+        &server.url,
+        Method::DELETE,
+        "/api/v1/job_specs/echo",
+        Some(admin),
+        None,
+    )
+    .await;
     assert_eq!(r.status, 204, "{:?}", r.body);
     let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM webhook_deliveries")
         .fetch_one(&pool)

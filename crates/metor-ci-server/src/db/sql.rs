@@ -115,6 +115,9 @@ pub const FILTER_SPEC: &str = "(payload->'spec_run'->>'spec')::bigint = $1";
 
 /// List filter: jobs created by run `$1` of the spec in `FILTER_SPEC`.
 pub const FILTER_SPEC_RUN: &str = "(payload->'spec_run'->>'number')::bigint = $1";
+/// Jobs whose metadata holds a filter's entries, as strings or as typed values (D156).
+pub const FILTER_JOB_METADATA: &str =
+    "(payload->'metadata' @> $1::jsonb OR payload->'metadata' @> $2::jsonb)";
 
 /// List filter: jobs in queue `$1` (D97). Uses the `objects_job_queue` index.
 pub const FILTER_QUEUE: &str = "(payload->>'queue')::bigint = $1";
@@ -266,16 +269,23 @@ pub const ATTEMPT_FINISH: &str = "UPDATE login_attempts SET outcome = $2, subjec
 /// Serializes the runs of one spec, so each takes the next number (D136). Keyed by the spec's
 /// id, which no row lock could do without breaking the ascending lock order (plan 03 §4.3).
 pub const SPEC_RUN_LOCK: &str = "SELECT pg_advisory_xact_lock($1)";
-pub const NEXT_SPEC_RUN: &str = "SELECT coalesce(max(number), 0) + 1 FROM job_spec_runs WHERE spec_id = $1";
+pub const NEXT_SPEC_RUN: &str =
+    "SELECT coalesce(max(number), 0) + 1 FROM job_spec_runs WHERE spec_id = $1";
 pub const INSERT_SPEC_RUN: &str = "INSERT INTO job_spec_runs \
-     (spec_id, number, revision, args, output, trigger, created_by, jobs, rerun_of) \
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING created_at";
+     (spec_id, number, revision, args, output, trigger, created_by, jobs, rerun_of, metadata) \
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING created_at";
 pub const SPEC_RUN: &str = "SELECT number, revision, args, output, trigger, created_by, created_at, jobs, \
-     rerun_of FROM job_spec_runs WHERE spec_id = $1 AND number = $2";
+     rerun_of, metadata FROM job_spec_runs WHERE spec_id = $1 AND number = $2";
+/// Newest first, before `$2`, whose metadata holds `$4` or `$5` (`{}` for any, D156).
 pub const SPEC_RUNS: &str = "SELECT number, revision, args, output, trigger, created_by, created_at, jobs, \
-     rerun_of FROM job_spec_runs WHERE spec_id = $1 AND number < $2 ORDER BY number DESC LIMIT $3";
+     rerun_of, metadata FROM job_spec_runs WHERE spec_id = $1 AND number < $2 \
+     AND (metadata @> $4 OR metadata @> $5) ORDER BY number DESC LIMIT $3";
+/// A run's metadata, locked for a merge (D155).
+pub const SPEC_RUN_METADATA_FOR_UPDATE: &str =
+    "SELECT metadata FROM job_spec_runs WHERE spec_id = $1 AND number = $2 FOR UPDATE";
+pub const SET_SPEC_RUN_METADATA: &str =
+    "UPDATE job_spec_runs SET metadata = $3, updated_at = now() WHERE spec_id = $1 AND number = $2";
 pub const INSERT_SPEC_REVISION: &str = "INSERT INTO job_spec_revisions (spec_id, revision, program, saved_by) \
      VALUES ($1, $2, $3, $4)";
 pub const SPEC_REVISIONS: &str = "SELECT revision, program, saved_at, saved_by FROM job_spec_revisions \
      WHERE spec_id = $1 ORDER BY revision DESC";
-

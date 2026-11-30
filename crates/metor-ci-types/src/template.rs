@@ -126,12 +126,7 @@ impl GrantResolution {
                 let outcome = if !b.spec.subject.matches(identity) {
                     MatchOutcome::SubjectMismatch
                 } else {
-                    match b
-                        .spec
-                        .when
-                        .as_deref()
-                        .map(|w| when(w, identity))
-                    {
+                    match b.spec.when.as_deref().map(|w| when(w, identity)) {
                         None | Some(Ok(true)) => MatchOutcome::Matched,
                         Some(Ok(false)) => MatchOutcome::WhenFalse,
                         Some(Err(message)) => MatchOutcome::WhenError { message },

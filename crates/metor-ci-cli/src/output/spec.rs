@@ -125,7 +125,12 @@ impl Render for SpecView {
 
     fn pretty(&self, p: &Printer, w: &mut dyn Write) -> io::Result<()> {
         let s = &self.spec;
-        writeln!(w, "{}  {}", p.paint_out(ACCENT, format!("#{}", s.id)), s.name)?;
+        writeln!(
+            w,
+            "{}  {}",
+            p.paint_out(ACCENT, format!("#{}", s.id)),
+            s.name
+        )?;
         let field = |w: &mut dyn Write, k: &str, v: String| {
             writeln!(w, "  {}  {v}", p.paint_out(MUTED, format!("{k:<12}")))
         };
@@ -133,7 +138,11 @@ impl Render for SpecView {
             field(w, "description", d.clone())?;
         }
         field(w, "revision", s.spec.revision.to_string())?;
-        field(w, "updated", format!("{} ago", style::age(p.now, s.updated_at)))?;
+        field(
+            w,
+            "updated",
+            format!("{} ago", style::age(p.now, s.updated_at)),
+        )?;
         if s.spec.inputs.is_empty() {
             writeln!(w, "\n  {}", p.paint_out(DIM, "no inputs"))?;
         } else {
@@ -190,7 +199,12 @@ impl Render for RunOut {
     }
 
     fn pretty(&self, p: &Printer, w: &mut dyn Write) -> io::Result<()> {
-        writeln!(w, " {} {}", p.paint_out(OK, "✓"), run_line(p, &self.spec, &self.created.run))
+        writeln!(
+            w,
+            " {} {}",
+            p.paint_out(OK, "✓"),
+            run_line(p, &self.spec, &self.created.run)
+        )
     }
 
     fn raw(&self, w: &mut dyn Write) -> io::Result<()> {
@@ -297,6 +311,10 @@ impl Render for SpecCheckOut {
     }
 
     fn raw(&self, w: &mut dyn Write) -> io::Result<()> {
-        writeln!(w, "{}", serde_json::to_string(&self.output).unwrap_or_default())
+        writeln!(
+            w,
+            "{}",
+            serde_json::to_string(&self.output).unwrap_or_default()
+        )
     }
 }

@@ -25,6 +25,9 @@ pub struct JobSpec {
     /// Server-owned: the number of the saved program, from 1 (D138).
     #[serde(default)]
     pub revision: u32,
+    /// Server-owned: the program's top-level `METADATA` dict, read whenever it is saved (D153).
+    #[serde(default, skip_serializing_if = "crate::metadata::Metadata::is_empty")]
+    pub metadata: crate::metadata::Metadata,
 }
 
 impl Spec for JobSpec {
@@ -61,6 +64,9 @@ pub struct SpecRun {
     /// The run this one replayed or re-evaluated, if any (D135).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rerun_of: Option<u64>,
+    /// Labels such as the commit it built: `main`'s, then merges (D153, D155).
+    #[serde(default, skip_serializing_if = "crate::metadata::Metadata::is_empty")]
+    pub metadata: crate::metadata::Metadata,
 }
 
 /// What started a spec run.
@@ -129,9 +135,13 @@ pub enum InputKind {
     },
     Boolean,
     /// One of `options`, shown as a dropdown.
-    Choice { options: Vec<String> },
+    Choice {
+        options: Vec<String>,
+    },
     /// Any subset of `options`, shown as a multi-select.
-    Choices { options: Vec<String> },
+    Choices {
+        options: Vec<String>,
+    },
 }
 
 impl InputKind {
@@ -269,7 +279,10 @@ pub struct ArgProblem {
 
 /// Checks `args` against `inputs` (D141, D144): fills defaults, normalizes values, and refuses
 /// unknown names. Every problem is reported, not just the first.
-pub fn check_args(inputs: &[Input], args: &Map<String, Value>) -> Result<Map<String, Value>, Vec<ArgProblem>> {
+pub fn check_args(
+    inputs: &[Input],
+    args: &Map<String, Value>,
+) -> Result<Map<String, Value>, Vec<ArgProblem>> {
     let mut out = Map::new();
     let mut problems = Vec::new();
     for input in inputs {
@@ -303,6 +316,9 @@ pub fn check_args(inputs: &[Input], args: &Map<String, Value>) -> Result<Map<Str
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct SpecOutput {
     pub jobs: Vec<SpecJob>,
+    /// The run's metadata, from `run(jobs, metadata = ...)` (D154).
+    #[serde(default, skip_serializing_if = "crate::metadata::Metadata::is_empty")]
+    pub metadata: crate::metadata::Metadata,
 }
 
 /// One job of a [`SpecOutput`].
@@ -375,7 +391,10 @@ mod tests {
         assert!(s.required());
         assert_eq!(s.check(None), Err("is required".into()));
         assert_eq!(s.check(Some(&json!("v12"))), Ok(json!("v12")));
-        assert!(s.check(Some(&json!("v12-rc"))).is_err(), "the whole value must match");
+        assert!(
+            s.check(Some(&json!("v12-rc"))).is_err(),
+            "the whole value must match"
+        );
         let b = input(InputKind::Boolean, None);
         assert!(!b.required());
         assert_eq!(b.check(None), Ok(json!(false)));

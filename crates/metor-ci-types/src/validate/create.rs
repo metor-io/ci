@@ -126,6 +126,9 @@ pub(super) fn concurrency_violation(c: u32) -> Option<Violation> {
 
 fn job_spec_violations(name: &str, job: &Job) -> Vec<Violation> {
     let mut v = Vec::new();
+    if let Some(problem) = job.metadata.problem() {
+        v.push(Violation::new("/metadata", Code::BadMetadata, problem));
+    }
     v.extend(validate_job_name(name));
     if job.state != JobState::Pending {
         v.push(Violation::new(
@@ -183,6 +186,9 @@ fn job_spec_violations(name: &str, job: &Job) -> Vec<Violation> {
 }
 
 fn task_violations(i: usize, t: &Task, v: &mut Vec<Violation>) {
+    if let Some(problem) = t.metadata.problem() {
+        v.push(Violation::new(format!("/tasks/{i}/metadata"), Code::BadMetadata, problem));
+    }
     let at = |field: &str| format!("/tasks/{i}/{field}");
     if t.state != TaskState::Pending {
         v.push(Violation::new(

@@ -118,8 +118,10 @@ impl Harness {
 /// A one-task job named `name`.
 fn spec(name: &str, depends_on: &[JobId], parent: Option<JobId>) -> CreateJob {
     CreateJob {
+        metadata: Default::default(),
         name: Some(name.to_string()),
         tasks: vec![CreateTask {
+            metadata: Default::default(),
             id: TaskKey::new("main").unwrap(),
             name: None,
             env_vars: Default::default(),

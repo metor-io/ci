@@ -102,7 +102,8 @@ fn already_exists(name: &str, id: Option<JobSpecId>) -> ServerError {
 }
 
 async fn save_revision(tx: &mut Tx, spec: &Object<JobSpec>, by: &Principal) -> Result<()> {
-    let by = serde_json::to_value(by).map_err(|e| ServerError::api(Code::Internal, e.to_string()))?;
+    let by =
+        serde_json::to_value(by).map_err(|e| ServerError::api(Code::Internal, e.to_string()))?;
     tx.conn()
         .execute_raw(stmt(
             sql::INSERT_SPEC_REVISION,
@@ -128,7 +129,10 @@ pub async fn update(
     saved_by: Principal,
 ) -> Result<Object<JobSpec>> {
     let expected = put.version.ok_or_else(|| {
-        ServerError::api(Code::PreconditionRequired, "PUT requires the current version")
+        ServerError::api(
+            Code::PreconditionRequired,
+            "PUT requires the current version",
+        )
     })?;
     let old = tx
         .lock::<JobSpec>(id, LockType::NoKeyUpdate, Some(expected))
@@ -330,7 +334,10 @@ async fn finish_run(
                 to_json(&origin.trigger).into(),
                 origin.created_by.as_ref().map(to_json).into(),
                 to_json(&jobs).into(),
-                rerun_of.map(|n| i64::try_from(n).unwrap_or(i64::MAX)).into(),
+                rerun_of
+                    .map(|n| i64::try_from(n).unwrap_or(i64::MAX))
+                    .into(),
+                to_json(&output.metadata).into(),
             ],
         ))
         .await?
@@ -339,6 +346,7 @@ async fn finish_run(
     tx.commit().await?;
     Ok(RunCreated {
         run: SpecRun {
+            metadata: output.metadata.clone(),
             spec: spec.id,
             number,
             revision,
@@ -403,7 +411,9 @@ async fn create_tree(
     while !pending.is_empty() {
         let ready = pending.iter().position(|j| {
             j.after.iter().all(|a| created.contains_key(a))
-                && parent_of.get(&j.key).is_none_or(|p| created.contains_key(p))
+                && parent_of
+                    .get(&j.key)
+                    .is_none_or(|p| created.contains_key(p))
         });
         let Some(at) = ready else {
             return Err(ServerError::api(
@@ -463,7 +473,9 @@ fn run_of(spec: JobSpecId, row: &QueryResult) -> Result<SpecRun> {
     let created_by: Option<Json> = row.try_get_by_index(5)?;
     let jobs: Json = row.try_get_by_index(7)?;
     let rerun_of: Option<i64> = row.try_get_by_index(8)?;
+    let metadata: Json = row.try_get_by_index(9)?;
     Ok(SpecRun {
+        metadata: serde_json::from_value(metadata).map_err(corrupt)?,
         spec,
         number: u64::try_from(number).unwrap_or_default(),
         revision: u32::try_from(revision).unwrap_or_default(),
@@ -492,16 +504,28 @@ pub async fn runs(
     db: &DatabaseConnection,
     spec: JobSpecId,
     before: Option<u64>,
+    meta: &metor_ci_types::metadata::MetaFilter,
     limit: u32,
 ) -> Result<metor_ci_types::api::SpecRunList> {
     let before = before.map_or(i64::MAX, |b| i64::try_from(b).unwrap_or(i64::MAX));
+    let any = || Json::Object(Default::default());
+    let [strings, typed] = meta.containment().unwrap_or_else(|| [any(), any()]);
     let rows = db
         .query_all_raw(stmt(
             sql::SPEC_RUNS,
-            vec![spec.0.into(), before.into(), i64::from(limit + 1).into()],
+            vec![
+                spec.0.into(),
+                before.into(),
+                i64::from(limit + 1).into(),
+                strings.into(),
+                typed.into(),
+            ],
         ))
         .await?;
-    let mut items: Vec<SpecRun> = rows.iter().map(|r| run_of(spec, r)).collect::<Result<_>>()?;
+    let mut items: Vec<SpecRun> = rows
+        .iter()
+        .map(|r| run_of(spec, r))
+        .collect::<Result<_>>()?;
     let next_before = (items.len() > limit as usize).then(|| {
         items.truncate(limit as usize);
         items.last().map(|r| r.number)

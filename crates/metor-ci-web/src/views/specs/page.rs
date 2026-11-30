@@ -91,6 +91,7 @@ impl SpecPage {
             let page = RunPage {
                 limit: Some(50),
                 before: None,
+                meta: Default::default(),
             };
             let result = client.job_specs().runs(name.as_str(), &page).await;
             this.update(cx, |this, cx| {

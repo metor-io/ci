@@ -1,7 +1,9 @@
 //! Watch filters (plan 03 §7.4, D26, D79).
 
 use metor_ci_types::api::{
-    IdentityProviderFilter, JobFilter, QueueFilter, RoleBindingFilter, RunnerFilter, WebhookFilter, JobSpecFilter};
+    IdentityProviderFilter, JobFilter, JobSpecFilter, QueueFilter, RoleBindingFilter, RunnerFilter,
+    WebhookFilter,
+};
 use metor_ci_types::{
     IdentityProvider, Job, ObjectType, Queue, RoleBinding, Runner, Spec, Webhook,
 };
@@ -133,6 +135,7 @@ impl WatchFilter {
                     || f.linked_to.is_some()
                     || f.spec.is_some()
                     || f.spec_run.is_some()
+                    || !f.meta.is_empty()
             }
             ObjectType::Runner => self.runners.name.is_some(),
             ObjectType::Queue => self.queues.name.is_some(),
@@ -209,17 +212,20 @@ impl WatchFilter {
                     })
                     && f.linked_to.as_ref().is_none_or(|ids| {
                         let named = |v: Option<i64>| ids.iter().any(|i| Some(i.0) == v);
-                        named(parent)
-                            || deps.is_some_and(|ds| ds.iter().any(|d| named(d.as_i64())))
+                        named(parent) || deps.is_some_and(|ds| ds.iter().any(|d| named(d.as_i64())))
                     })
                     && {
                         let run = object.get("spec_run");
                         let field = |k: &str| run.and_then(|r| r.get(k)).and_then(Value::as_i64);
                         f.spec.is_none_or(|s| field("spec") == Some(s.0))
-                            && f.spec_run.is_none_or(|n| {
-                                field("number") == i64::try_from(n).ok()
-                            })
+                            && f.spec_run
+                                .is_none_or(|n| field("number") == i64::try_from(n).ok())
                     }
+                    && (f.meta.is_empty()
+                        || object
+                            .get("metadata")
+                            .and_then(|m| serde_json::from_value::<metor_ci_types::Metadata>(m.clone()).ok())
+                            .is_some_and(|m| m.matches(&f.meta)))
             }
             ObjectType::Runner => self
                 .runners

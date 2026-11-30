@@ -49,7 +49,13 @@ fn inputs_come_from_mains_defaults() {
     );
     assert_eq!(inputs[0].default, Some(json!("staging")));
     assert_eq!(inputs[0].description.as_deref(), Some("Where to deploy"));
-    assert_eq!(inputs[2].kind, InputKind::Integer { min: Some(1), max: Some(8) });
+    assert_eq!(
+        inputs[2].kind,
+        InputKind::Integer {
+            min: Some(1),
+            max: Some(8)
+        }
+    );
     assert!(inputs[4].required() && !inputs[3].required());
 }
 
@@ -69,7 +75,10 @@ fn specs_need_main_and_input_defaults() {
     }
     assert!(matches!(inputs("def main(:"), Err(Error::Syntax(_))));
     assert!(
-        matches!(inputs("load('x.star', 'y')\ndef main():\n    return []"), Err(Error::Syntax(_))),
+        matches!(
+            inputs("load('x.star', 'y')\ndef main():\n    return []"),
+            Err(Error::Syntax(_))
+        ),
         "no load() (D134)"
     );
 }
@@ -86,8 +95,15 @@ fn runs_build_a_tree_of_jobs() {
     );
     assert_eq!(run.printed, ["building main for [\"linux\", \"macos\"]"]);
     let o = &run.output;
-    let names: Vec<&str> = o.jobs.iter().map(|j| j.job.name.as_deref().unwrap()).collect();
-    assert_eq!(names, ["build-linux", "build-macos", "test", "deploy-staging"]);
+    let names: Vec<&str> = o
+        .jobs
+        .iter()
+        .map(|j| j.job.name.as_deref().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        ["build-linux", "build-macos", "test", "deploy-staging"]
+    );
     // Keys follow tree order: the test job's three shards come right after it.
     let keys: Vec<u32> = o.walk().iter().map(|j| j.key).collect();
     assert_eq!(keys, (0..7).collect::<Vec<_>>());
@@ -107,7 +123,11 @@ fn runs_build_a_tree_of_jobs() {
 
 #[test]
 fn bad_args_and_outputs_are_reported() {
-    match run(RELEASE, &obj(json!({"shards": 99, "bogus": 1})), &Json::Null) {
+    match run(
+        RELEASE,
+        &obj(json!({"shards": 99, "bogus": 1})),
+        &Json::Null,
+    ) {
         Err(Error::Args(p)) => {
             let names: Vec<&str> = p.iter().map(|p| p.input.as_str()).collect();
             assert_eq!(names, ["shards", "ref", "bogus"]);
@@ -119,15 +139,17 @@ fn bad_args_and_outputs_are_reported() {
         other => panic!("{other:?}"),
     };
     assert!(output("def main():\n    return 3").contains("must return a job()"));
-    assert!(output(
-        "def main():\n    a = job('a', [task('t', 'true')])\n    return [a, a]"
-    )
-    .contains("twice"));
-    assert!(output(
-        "def main():\n    a = job('a', [task('t', 'true')])\n    \
+    assert!(
+        output("def main():\n    a = job('a', [task('t', 'true')])\n    return [a, a]")
+            .contains("twice")
+    );
+    assert!(
+        output(
+            "def main():\n    a = job('a', [task('t', 'true')])\n    \
          return [job('b', [task('t', 'true')], depends_on = [a])]"
-    )
-    .contains("doesn't return"));
+        )
+        .contains("doesn't return")
+    );
     match run("def main():\n    fail('nope')", &Map::new(), &Json::Null) {
         Err(Error::Failed(m)) => assert!(m.contains("nope"), "{m}"),
         other => panic!("{other:?}"),
@@ -161,7 +183,8 @@ fn jobs_may_depend_on_jobs_elsewhere_in_the_tree() {
 
 #[test]
 fn runaway_programs_hit_the_step_limit() {
-    let src = "def main():\n    n = 0\n    for i in range(1000000000):\n        n += i\n    return []";
+    let src =
+        "def main():\n    n = 0\n    for i in range(1000000000):\n        n += i\n    return []";
     match run(src, &Map::new(), &Json::Null) {
         Err(Error::Limit(_)) => {}
         other => panic!("{other:?}"),
@@ -177,10 +200,16 @@ fn expressions_read_payloads_by_field_or_key() {
     }));
     let when = "headers['x-github-event'] == 'push' and body.ref == 'refs/heads/main'";
     assert_eq!(eval_when(when, &vars), Ok(true));
-    assert_eq!(eval_when("'deleted' in body and body.deleted", &vars), Ok(false));
     assert_eq!(
-        eval("{'ref': body.ref.removeprefix('refs/heads/'), 'sha': body.after, \
-              'repo': body.repository['full_name'], 'n': len(body.commits)}", &vars),
+        eval_when("'deleted' in body and body.deleted", &vars),
+        Ok(false)
+    );
+    assert_eq!(
+        eval(
+            "{'ref': body.ref.removeprefix('refs/heads/'), 'sha': body.after, \
+              'repo': body.repository['full_name'], 'n': len(body.commits)}",
+            &vars
+        ),
         Ok(json!({"ref": "main", "sha": "abc123", "repo": "metor-io/ci", "n": 1}))
     );
     assert_eq!(
@@ -205,7 +234,10 @@ fn identity_when_and_args_helpers() {
         groups: vec!["metor-io".into(), "metor-io/core".into()],
         claims: json!({"tid": "t-1", "login": "ada"}),
     };
-    assert_eq!(eval_identity_when("claims.tid == 't-1' and 'metor-io/core' in groups", &who), Ok(true));
+    assert_eq!(
+        eval_identity_when("claims.tid == 't-1' and 'metor-io/core' in groups", &who),
+        Ok(true)
+    );
     assert_eq!(eval_identity_when("name != 'ada'", &who), Ok(false));
     assert!(eval_identity_when("claims.nope.deeper", &who).is_err());
     let vars = obj(json!({"body": {"ref": "refs/heads/x y"}}));
@@ -216,7 +248,10 @@ fn identity_when_and_args_helpers() {
     assert!(matches!(eval_args("[1]", &vars), Err(Error::Output(_))));
     // GitHub's form-encoded `payload=` is JSON inside a field.
     let form = obj(json!({"body": {"payload": "{\"ref\": \"main\"}"}}));
-    assert_eq!(eval("json.decode(body.payload)['ref']", &form), Ok(json!("main")));
+    assert_eq!(
+        eval("json.decode(body.payload)['ref']", &form),
+        Ok(json!("main"))
+    );
 }
 
 /// The k8s GitHub example's spec and webhook (example/k8s/github), run against a push.
@@ -253,5 +288,8 @@ fn the_github_example_runs_for_a_push_only() {
     let job = &out.jobs[0].job;
     assert_eq!(job.name.as_deref(), Some("github"));
     assert_eq!(job.tasks[0].env_vars["GITHUB_SHA"], sha);
-    assert!(job.tasks[0].cmds.iter().all(|c| !c.contains(sha)), "cmds stay literal");
+    assert!(
+        job.tasks[0].cmds.iter().all(|c| !c.contains(sha)),
+        "cmds stay literal"
+    );
 }

@@ -26,6 +26,7 @@ fn earlier() -> DateTime<Utc> {
 
 fn task(key: &str, deps: &[&str]) -> Task {
     Task {
+        metadata: Default::default(),
         id: TaskKey::new(key).unwrap(),
         name: None,
         env_vars: Default::default(),
@@ -39,6 +40,7 @@ fn task(key: &str, deps: &[&str]) -> Task {
 
 fn job(tasks: Vec<Task>) -> Job {
     Job {
+        metadata: Default::default(),
         tasks,
         state: JobState::Pending,
         depends_on: vec![],
@@ -1616,7 +1618,10 @@ fn waiting_jobs_cancel_with_cancelled_and_settle_as_server() {
 
 #[test]
 fn waiting_keeps_the_run_and_settles_to_the_worse_outcome() {
-    let done = |state| Job { state, ..two_tasks() };
+    let done = |state| Job {
+        state,
+        ..two_tasks()
+    };
     let succeeded = JobState::Succeeded {
         runner_id: Some(R),
         started_at: Some(earlier()),

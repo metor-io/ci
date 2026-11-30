@@ -22,6 +22,7 @@ impl CreateJobSpec {
         (
             self.name,
             JobSpec {
+                metadata: Default::default(),
                 description: self.description,
                 program: self.program,
                 inputs: Vec::new(),
@@ -73,13 +74,16 @@ pub struct SpecRunList {
 }
 
 /// `GET /job_specs/{ref}/runs` paging.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct RunPage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
     /// Runs numbered below this one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<u64>,
+    /// `?meta.KEY=VALUE`: runs whose metadata holds each entry (D156), as query pairs.
+    #[serde(skip)]
+    pub meta: crate::metadata::MetaFilter,
 }
 
 /// `GET /job_specs/{ref}/revisions`, newest first.

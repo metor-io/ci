@@ -8,19 +8,21 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
+use metor_ci_starlark as starlark;
 use metor_ci_types::api::{
     ApiError, BodyEncoding, CreateWebhook, Delivery, DeliveryList, DeliveryOutcome, HookResponse,
     PageParams, Put, Ref,
 };
 use metor_ci_types::codes::Code;
-use metor_ci_starlark as starlark;
 use metor_ci_types::spec::RunTrigger;
 use metor_ci_types::template::{DeliveryInfo, HookContext, HookInfo};
 use metor_ci_types::validate::{
     ValidationError, Violation, WebhookUpdate, validate_webhook_create, validate_webhook_update,
 };
 use metor_ci_types::webhook::Scheme;
-use metor_ci_types::{Actor, DeliveryId, JobId, Object, Principal, QueueEntryId, Webhook, WebhookId};
+use metor_ci_types::{
+    Actor, DeliveryId, JobId, Object, Principal, QueueEntryId, Webhook, WebhookId,
+};
 use sea_orm::ConnectionTrait;
 use sea_orm::sea_query::LockType;
 use serde_json::{Value, json};
@@ -255,8 +257,15 @@ pub async fn deliver(s: &AppState, inc: Incoming) -> Result<HookResponse> {
     let args = match evaluated {
         Ok(Some(args)) => args,
         Ok(None) => {
-            rec.save(&s.pool, Some(&inc.body), DeliveryOutcome::Skipped, None, None, None)
-                .await?;
+            rec.save(
+                &s.pool,
+                Some(&inc.body),
+                DeliveryOutcome::Skipped,
+                None,
+                None,
+                None,
+            )
+            .await?;
             return Ok(HookResponse {
                 delivery_id: id,
                 run: None,
@@ -268,7 +277,10 @@ pub async fn deliver(s: &AppState, inc: Incoming) -> Result<HookResponse> {
         Err(message) => return Err(rec.failed(&s.pool, &inc.body, message).await),
     };
     let Ref::Id(spec_id) = hook.spec.spec else {
-        let message = format!("webhook {} names spec {} by name", hook.name, hook.spec.spec);
+        let message = format!(
+            "webhook {} names spec {} by name",
+            hook.name, hook.spec.spec
+        );
         return Err(rec.failed(&s.pool, &inc.body, message).await);
     };
     let origin = RunOrigin {

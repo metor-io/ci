@@ -108,6 +108,7 @@ codes! {
     BadArgs = 1032, "bad_args", 422, "the arguments don't pass the spec's inputs; see details for each one";
     BadSpecOutput = 1033, "bad_spec_output", 422, "main must return job() values: each once, depending only on jobs it also returns or that already exist";
     UnknownSpec = 1034, "unknown_spec", 422, "no spec by that name or id; create it with `metor-ci spec apply`";
+    BadMetadata = 1035, "bad_metadata", 422, "metadata keys are 1-64 characters of [a-z0-9_.-]; at most 64 keys and 16 KiB per object";
     // 1100–1199: update / transition validation (plan 01)
     ImmutableField = 1100, "immutable_field", 422, "only state and task states may change after creation";
     IllegalTransition = 1101, "illegal_transition", 422, "this state change is not allowed; see the transition table";

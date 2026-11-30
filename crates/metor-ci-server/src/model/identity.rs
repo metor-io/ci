@@ -293,8 +293,10 @@ pub async fn update_binding(
         .lock::<RoleBinding>(id, LockType::NoKeyUpdate, Some(expected))
         .await?;
     let name = put.name.unwrap_or_else(|| old.name.clone());
-    if with_when(validate_role_binding_update(&old, &name, &put.spec, actor), &put.spec)?
-        == AccessUpdate::NoOp
+    if with_when(
+        validate_role_binding_update(&old, &name, &put.spec, actor),
+        &put.spec,
+    )? == AccessUpdate::NoOp
     {
         return Ok(old);
     }
