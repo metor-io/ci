@@ -1,6 +1,10 @@
-//! The builtins every program gets (D139, D141): `job()`, `task()`, the `runner` selector
+//! The builtins every program gets (D139, D141, D154): `job()`, `task()`, `run()`, the `runner` selector
 //! helpers, and the input builtins `string()`, `integer()`, `number()`, `boolean()`, `choice()`
 //! and `choices()`.
+
+// Each parameter of a builtin is one of its Starlark keyword arguments, and the module's
+// macro generates the functions, so the allowance is module-wide.
+#![allow(clippy::too_many_arguments)]
 
 use std::collections::BTreeMap;
 

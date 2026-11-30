@@ -21,14 +21,18 @@ use crate::views::common::{TimeStyle, button, format_duration, job_duration, mut
 use crate::views::job::graph::{task_duration, task_order};
 use crate::views::jobs::JobsPage;
 use crate::views::jobs::table::{Children, JobList, JobNode};
+use crate::views::metadata::{nearest_repo, row_pills};
 
 /// The names and clock a job's row is labelled with.
 #[derive(Clone)]
 pub struct JobLabels {
     pub runners: HashMap<RunnerId, String>,
     pub specs: HashMap<JobSpecId, String>,
+    /// Each spec's `git.repo`, so commits and PRs without one of their own still link (D151).
+    pub spec_repos: HashMap<JobSpecId, String>,
     pub now: DateTime<Utc>,
     pub time: TimeStyle,
+    pub theme: std::sync::Arc<metor_gpui::Theme>,
 }
 
 /// The runner and spec names a page labels its jobs with, kept live: the page re-renders when
@@ -94,9 +98,24 @@ impl JobLabels {
                 .map(|r| (r.id, r.name.clone()))
                 .collect(),
             specs: specs.items.iter().map(|s| (s.id, s.name.clone())).collect(),
+            spec_repos: specs
+                .items
+                .iter()
+                .filter_map(|s| Some((s.id, nearest_repo([&s.spec.metadata])?)))
+                .collect(),
             now: crate::session::session(cx).now(),
             time: TimeStyle::from_settings(cx),
+            theme: theme(cx),
         }
+    }
+
+    /// The repository an object's links use: its own `git.repo`, else its spec's.
+    pub fn repo(
+        &self,
+        metadata: &metor_ci_types::Metadata,
+        run: Option<&SpecRunRef>,
+    ) -> Option<String> {
+        nearest_repo([metadata]).or_else(|| self.spec_repos.get(&run?.spec).cloned())
     }
 
     /// A spec run as `release #3`, or `spec 4 #3` before the spec's name is known.
@@ -128,6 +147,12 @@ impl JobLabels {
         meta.push(self.time.format(at, self.now).into());
         ListRow {
             state: Some(kind.tone()),
+            tags: row_pills(
+                &job.spec.metadata,
+                self.repo(&job.spec.metadata, job.spec.spec_run.as_ref())
+                    .as_deref(),
+                &self.theme,
+            ),
             badge: job.spec.spec_run.as_ref().map(|r| self.run_label(r).into()),
             subtitle: Some(
                 format!(

@@ -274,6 +274,21 @@ impl JobPage {
                     .child(left)
                     .child(right),
             )
+            .children({
+                // Links use the job's own repository, else its spec's (D151).
+                let spec_meta = job.spec.spec_run.and_then(|run| {
+                    let specs = self.specs.read(cx);
+                    specs
+                        .items
+                        .iter()
+                        .find(|s| s.id == run.spec)
+                        .map(|s| s.spec.metadata.clone())
+                });
+                let repo = crate::views::metadata::nearest_repo(
+                    std::iter::once(&job.spec.metadata).chain(spec_meta.as_ref()),
+                );
+                crate::views::metadata::section("job-meta", &job.spec.metadata, repo.as_deref(), cx)
+            })
     }
 }
 

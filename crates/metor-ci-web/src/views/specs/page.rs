@@ -307,6 +307,12 @@ impl Render for SpecPage {
                     ),
             )
             .children(spec.spec.description.clone().map(|d| div().child(d)))
+            .children(crate::views::metadata::section(
+                "spec-meta",
+                &spec.spec.metadata,
+                crate::views::metadata::nearest_repo([&spec.spec.metadata]).as_deref(),
+                cx,
+            ))
             .child(div().text_color(muted(cx)).child(if inputs.is_empty() {
                 "No inputs".into()
             } else {

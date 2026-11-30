@@ -54,6 +54,7 @@ impl Matches<Job> for JobFilter {
             && self
                 .spec_run
                 .is_none_or(|n| spec.spec_run.is_some_and(|r| r.number == n))
+            && spec.metadata.matches(&self.meta)
     }
 }
 

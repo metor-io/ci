@@ -48,6 +48,7 @@ pub fn section_filters(
         root: filter.parent.is_none().then_some(true),
         name: filter.name.clone(),
         ran_by,
+        meta: filter.meta.clone().into_iter().collect(),
         ..Default::default()
     };
     let section = |states: &[JobStateKind]| {

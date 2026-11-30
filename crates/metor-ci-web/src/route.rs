@@ -78,6 +78,8 @@ pub struct JobsFilter {
     pub runner: Option<String>,
     /// Show the children of this job instead of root jobs.
     pub parent: Option<JobId>,
+    /// Metadata entries the job must hold, `?meta.KEY=VALUE` (D156).
+    pub meta: std::collections::BTreeMap<String, String>,
 }
 
 impl JobsFilter {
@@ -350,7 +352,12 @@ impl JobsFilter {
                 "name" => filter.name = Some(value.to_string()),
                 "runner" => filter.runner = Some(value.to_string()),
                 "parent" => filter.parent = parse_id(value),
-                _ => {}
+                key => {
+                    if let Some(k) = key.strip_prefix(metor_ci_types::metadata::MetaFilter::PREFIX)
+                    {
+                        filter.meta.insert(k.to_owned(), value.to_owned());
+                    }
+                }
             }
         }
         filter
@@ -371,6 +378,12 @@ impl JobsFilter {
         }
         if let Some(parent) = self.parent {
             query.append_pair("parent", &parent.to_string());
+        }
+        for (k, v) in &self.meta {
+            query.append_pair(
+                &format!("{}{k}", metor_ci_types::metadata::MetaFilter::PREFIX),
+                v,
+            );
         }
         query.finish()
     }
@@ -394,6 +407,7 @@ mod tests {
         for location in [
             "/jobs",
             "/jobs?state=running%2Cpending&name=nightly+build&runner=local-1&parent=7",
+            "/jobs?meta.git.branch=main&meta.team=ci",
             "/jobs/42",
             "/jobs/42/tasks",
             "/jobs/42/timeline",

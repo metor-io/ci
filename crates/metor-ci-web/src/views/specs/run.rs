@@ -48,6 +48,8 @@ pub struct RunPage {
     specs: Entity<Store<JobSpec>>,
     runners: Entity<Store<Runner>>,
     list: Entity<List<Items>>,
+    /// The sum of the run's job versions at the last fetch.
+    job_versions: i64,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -69,6 +71,7 @@ impl RunPage {
             specs,
             runners,
             list,
+            job_versions: 0,
             _subscriptions: subscriptions,
         };
         page.load(cx);
@@ -88,6 +91,28 @@ impl RunPage {
     /// The jobs list's rows.
     pub fn list(&self) -> &Entity<List<Items>> {
         &self.list
+    }
+
+    /// Fetches the run again, keeping its graph and jobs.
+    fn refetch(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = session(cx).client().cloned() else {
+            return;
+        };
+        let (name, number) = (self.name.clone(), self.number);
+        cx.spawn(async move |this, cx| {
+            let result = client
+                .job_specs()
+                .spec_run(Ref::<JobSpec>::parse(&name), number)
+                .await;
+            this.update(cx, |this, cx| {
+                if let (Ok(run), Some(loaded)) = (result, &mut this.loaded) {
+                    loaded.run = run;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
@@ -158,6 +183,15 @@ impl RunPage {
     }
 
     fn sync(&mut self, cx: &mut Context<Self>) {
+        // Refetch the run when its jobs change, which they do when one merges into the run's
+        // metadata (plan 16 §8).
+        let version: i64 = self
+            .loaded
+            .as_ref()
+            .map_or(0, |l| l.jobs.read(cx).items.iter().map(|j| j.version).sum());
+        if self.loaded.is_some() && std::mem::replace(&mut self.job_versions, version) != version {
+            self.refetch(cx);
+        }
         let labels = JobLabels::new(self.runners.read(cx), self.specs.read(cx), cx);
         let items: Vec<Item> = self
             .top_level(cx)
@@ -288,6 +322,19 @@ impl RunPage {
                     }))
                     .child(field("Args", arg_pills(&run.args, cx), cx)),
             )
+            .children({
+                let spec_meta = self
+                    .specs
+                    .read(cx)
+                    .items
+                    .iter()
+                    .find(|s| s.id == run.spec)
+                    .map(|s| s.spec.metadata.clone());
+                let repo = crate::views::metadata::nearest_repo(
+                    std::iter::once(&run.metadata).chain(spec_meta.as_ref()),
+                );
+                crate::views::metadata::section("run-meta", &run.metadata, repo.as_deref(), cx)
+            })
     }
 }
 

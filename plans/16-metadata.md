@@ -174,10 +174,47 @@ itself. The task's keys win over the job's, which win over the run's.
 
 ## Implementation notes
 
-- These choices are the plan's own, made while writing it:
-  - key format and limits;
-  - link resolution through the nearest `git.repo`;
-  - `METADATA` in the program for spec metadata;
-  - merge semantics;
-  - the env name mangling;
-  - the run refetch in place of a run feed.
+M1–M5 are built on `metadata`. The metor-gpui side (`MetaPill`, `ListRow::tags`) is on the
+local `metor-gpui` worktree, unpushed, so the workspace has a `path` dependency on it.
+
+- **Choices made while planning:** the key format and limits, link resolution through the
+  nearest `git.repo`, `METADATA` in the program for a spec's metadata, merge semantics, the env
+  name mangling, and the run refetch in place of a run feed.
+- **Filters on the wire (D156):** a query string can't nest a map, so `meta` is `#[serde(skip)]`
+  on `JobFilter` and `RunPage`, in a `MetaFilter` type.
+  - The client appends `MetaFilter::pairs` (`Resource::extra_query` for lists and watches).
+  - The server reads `MetaFilter::from_query` from the raw query.
+  - The web store keys shared stores by those pairs too, so a filtered page doesn't share the
+    unfiltered store.
+- **Filter matching:** the SQL probe is `@>` with every value as a string, OR with values that
+  read as numbers or booleans typed. A filter mixing a numeric-looking string with a real
+  number on different keys can miss rows the exact `Metadata::matches` would take; watches use
+  the exact rule.
+- **Spec metadata:** `starlark::describe` replaces `starlark::inputs` and returns the inputs
+  and `METADATA` together.
+- **Starlark builtins:** because `task()` and `job()` gained a parameter, `builtins.rs` allows
+  `clippy::too_many_arguments` module-wide.
+- **Run merges and job tokens:**
+  - The job-token rule is `update` on `job_spec` with `request_parent` equal to the token's job,
+    plus a matching policy rule.
+  - The server sets `request_parent` only after checking that the job belongs to the run.
+  - A runner's own token passes the policy for any job, so the merge handler also requires a
+    runner to own the job, as the update validator does for other writes.
+- **Writes:** a `PUT` that changes `metadata` fails as an immutable field, pointing at the merge
+  endpoint. A runner whose `PUT` conflicts with a merge re-applies its ops to the merged object
+  (plan 05's sync), so merges mid-run cost a retry, nothing more.
+- **Task environment:** the runner reads the run's metadata at each task start with a new
+  `ControlPlane::spec_run`, using the job's metadata from its local copy. The plan had the claim
+  response carry it, which would have changed the wire. A failed read logs and goes on without
+  the run's entries.
+- **GUI:**
+  - Pills use Octicons glyphs from the bundled Nerd Font (branch, commit, tag, PR, issue,
+    GitHub, repo, link), so there are no new SVGs.
+  - A warning status value takes the palette's yellow, `line_colors[6]`, since the state colors
+    have none.
+  - Rows show only well-known and typed entries; plain ones appear in the page sections.
+  - The jobs page's Filter popover has a Metadata field of `key=value` pairs, shown as one chip
+    each.
+- **Not done:**
+  - Right-clicking a pill to filter by it.
+  - The jobs list showing a run's metadata on its jobs' rows (the jobs page doesn't load runs).

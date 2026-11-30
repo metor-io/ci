@@ -23,6 +23,7 @@ use crate::views::items::{Item, Items, Line, More};
 use crate::views::job::graph::{task_duration, task_order};
 use crate::views::jobs::ACTIVE;
 use crate::views::jobs::rows::JobLabels;
+use crate::views::metadata::row_pills;
 
 /// A run, by spec and number.
 type RunKey = (JobSpecId, u64);
@@ -265,6 +266,14 @@ impl HomeData<'_> {
                     .get(&(r.spec, r.number))
                     .map(|run| arg_pairs(&run.args))
                     .unwrap_or_default(),
+                tags: self
+                    .runs
+                    .get(&(r.spec, r.number))
+                    .map(|run| {
+                        let repo = labels.repo(&run.metadata, Some(r));
+                        row_pills(&run.metadata, repo.as_deref(), &labels.theme)
+                    })
+                    .unwrap_or_default(),
                 meta,
                 ..ListRow::new(labels.run_label(r))
             },
@@ -279,9 +288,11 @@ pub struct HomePage {
     queues: Entity<Store<Queue>>,
     specs: Entity<Store<JobSpec>>,
     runners: Entity<Store<Runner>>,
-    /// Runs whose arguments were fetched, and those being fetched.
+    /// Runs fetched, for their arguments and metadata, and those being fetched.
     runs: HashMap<RunKey, SpecRun>,
     fetching: HashSet<RunKey>,
+    /// The sum of each run's job versions when it was last fetched.
+    run_versions: HashMap<RunKey, i64>,
     list: Entity<List<Items>>,
     _subscriptions: Vec<Subscription>,
     _tick: Task<()>,
@@ -343,6 +354,7 @@ impl HomePage {
             runners,
             runs: HashMap::new(),
             fetching: HashSet::new(),
+            run_versions: HashMap::new(),
             list,
             _subscriptions: subscriptions,
             _tick: tick,
@@ -369,13 +381,18 @@ impl HomePage {
             labels: &labels,
         }
         .items();
-        let runs: Vec<SpecRunRef> = active
-            .iter()
-            .chain(&finished)
-            .filter_map(|j| j.spec.spec_run)
-            .collect();
-        for r in runs {
-            self.fetch_run(r, cx);
+        // A run is fetched once, and again whenever one of its jobs changes: a job that merges
+        // into its run's metadata changes too, so the run's pills follow (plan 16 §8).
+        let mut versions: HashMap<RunKey, i64> = HashMap::new();
+        for j in active.iter().chain(&finished) {
+            if let Some(r) = j.spec.spec_run {
+                *versions.entry((r.spec, r.number)).or_default() += j.version;
+            }
+        }
+        for (key, version) in versions {
+            if self.run_versions.insert(key, version) != Some(version) {
+                self.fetch_run(key, cx);
+            }
         }
         let finished = self.finished.read(cx);
         let more = finished.has_more().then(|| {
@@ -399,18 +416,18 @@ impl HomePage {
     }
 
     /// Fetches a run's arguments once.
-    fn fetch_run(&mut self, r: SpecRunRef, cx: &mut Context<Self>) {
-        let key = (r.spec, r.number);
-        if self.runs.contains_key(&key) || !self.fetching.insert(key) {
+    fn fetch_run(&mut self, key: RunKey, cx: &mut Context<Self>) {
+        if !self.fetching.insert(key) {
             return;
         }
         let Some(client) = session(cx).client().cloned() else {
             return;
         };
         cx.spawn(async move |this, cx| {
-            let result = client.job_specs().spec_run(r.spec, r.number).await;
+            let result = client.job_specs().spec_run(key.0, key.1).await;
             this.update(cx, |this, cx| match result {
                 Ok(run) => {
+                    this.fetching.remove(&key);
                     this.runs.insert(key, run);
                     this.sync(cx);
                 }
@@ -510,11 +527,13 @@ mod tests {
         let labels = JobLabels {
             runners: HashMap::new(),
             specs: [(JobSpecId(1), "release".to_string())].into(),
+            spec_repos: HashMap::new(),
             now: DateTime::from_timestamp(1_800_000_100, 0).unwrap(),
             time: TimeStyle {
                 relative: true,
                 offset: None,
             },
+            theme: std::sync::Arc::new(metor_gpui::DARK.clone()),
         };
         let pending =
             || serde_json::from_value::<JobState>(serde_json::json!({"state": "pending"})).unwrap();

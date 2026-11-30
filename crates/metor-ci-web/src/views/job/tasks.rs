@@ -113,6 +113,16 @@ impl JobPage {
                 .when(task.allow_failure, |row| {
                     row.child(tone_pill(StateTone::Skipped, "allow failure", cx))
                 })
+                // The task's labels, linked through its own or its job's repository (D158).
+                .children({
+                    let repo =
+                        crate::views::metadata::nearest_repo([&task.metadata, &job.spec.metadata]);
+                    crate::views::metadata::row_pills(&task.metadata, repo.as_deref(), &theme)
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, p)| p.render(("task-meta", ix * 64 + i), &theme))
+                        .collect::<Vec<_>>()
+                })
                 .child(div().flex_1())
                 .children(outcome(task).map(|text| {
                     let failed = matches!(task.state, TaskState::Failed { .. });

@@ -43,11 +43,13 @@ pub enum Scope<R: Resource> {
 impl<R: Resource> Scope<R> {
     /// The registry key: the collection, the scope kind and the filter's query string.
     fn key(&self) -> String {
+        // The pairs a filter carries outside serde, such as `meta.*`, tell stores apart too.
         let filter = |kind: &str, filter: &R::Filter| {
             format!(
-                "{}:{kind}:{}",
+                "{}:{kind}:{}:{:?}",
                 R::PATH,
-                serde_json::to_string(filter).unwrap_or_default()
+                serde_json::to_string(filter).unwrap_or_default(),
+                R::extra_query(filter)
             )
         };
         match self {

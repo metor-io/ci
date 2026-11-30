@@ -938,3 +938,56 @@ async fn home_shows_a_spec_run_as_one_row_beside_loose_jobs(pool: PgPool) {
     })
     .await;
 }
+
+#[sqlx::test]
+async fn metadata_shows_as_pills_and_filters_the_jobs_list(pool: PgPool) {
+    Harness::run(pool, None, |h| {
+        let spec = metor_ci_types::api::CreateJobSpec {
+            name: "release".into(),
+            description: None,
+            program: "METADATA = {'git.repo': 'https://github.com/metor-io/ci'}\n\
+                      def main():\n    \
+                      return run([job('a', [task('go', 'true')], metadata = {'team': 'ci'})],\n               \
+                      metadata = {'git.commit': '53ccffd9a1', 'git.branch': 'main'})"
+                .into(),
+        };
+        h.block(h.client.job_specs().create(&spec)).expect("create spec");
+        h.block(h.client.job_specs().run("release", Default::default()))
+            .expect("run spec");
+        let other = h.create_job("other");
+        let root = h.open();
+        // The run's row carries its commit and branch, the commit linked through the spec's repo.
+        h.wait("the run's pills", |cx| {
+            root.update(cx, |root, _, cx| {
+                let Some(page) = root.home_page() else {
+                    return false;
+                };
+                let list = page.read(cx).list().clone();
+                let items = list.read(cx).delegate().items().to_vec();
+                items.iter().any(|i| {
+                    let tags: Vec<(String, Option<String>)> = i
+                        .row
+                        .tags
+                        .iter()
+                        .map(|t| (t.text.to_string(), t.href.as_ref().map(|h| h.to_string())))
+                        .collect();
+                    tags == [
+                        ("main".to_string(), Some("https://github.com/metor-io/ci/tree/main".into())),
+                        (
+                            "53ccffd".to_string(),
+                            Some("https://github.com/metor-io/ci/commit/53ccffd9a1".into()),
+                        ),
+                    ]
+                })
+            })
+            .unwrap_or(false)
+        });
+
+        go(&mut h.cx, "/jobs?meta.team=ci");
+        h.wait("only the labelled job", |cx| {
+            let ids = job_ids(&root, cx);
+            ids.len() == 1 && !ids.contains(&other)
+        });
+    })
+    .await;
+}

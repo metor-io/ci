@@ -178,7 +178,7 @@ impl FromIterator<(String, String)> for MetaFilter {
 pub fn value_matches(v: &Value, want: &str) -> bool {
     match v {
         Value::String(s) => s == want,
-        v => v.to_string() == want,
+        v => serde_json::to_string(v).is_ok_and(|text| text == want),
     }
 }
 
