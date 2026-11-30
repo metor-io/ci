@@ -112,7 +112,7 @@ top-level keys: a key with `null` is removed, and any other value replaces the k
 - **Client and CLI:**
   - Client: `Api<Job>::merge_metadata`, `merge_task_metadata` and `Api<JobSpec>::merge_run_metadata`.
   - CLI: `metor-ci meta set KEY=VALUE…`, `meta rm KEY…` and `meta get`. Inside a task these
-    default to the current job (from `METOR_CI_JOB_ID`); `--task [KEY]` and `--run` pick the
+    default to the current job (from `METOR_CI_JOB_ID`); `--task` (or `--task=KEY`) and `--run` pick the
     others, and `--job ID` targets another job.
   - Values parse as JSON when they can, and are strings otherwise, so `-m coverage='{"value":87,"unit":"%"}'` works.
 - **Job tokens:** they gain `update` on the job's own metadata and its run's (plan 10's token

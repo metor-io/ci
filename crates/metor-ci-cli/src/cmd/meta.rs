@@ -47,7 +47,7 @@ pub async fn run(ctx: &Ctx, cmd: MetaCmd) -> Result<u8> {
     } else if let Some(task) = target.task {
         let key = match task.as_str() {
             "" => std::env::var(ENV_TASK_KEY)
-                .map_err(|_| CliError::Usage("name the task: --task KEY".into()))?,
+                .map_err(|_| CliError::Usage("name the task: --task=KEY".into()))?,
             _ => task,
         };
         let key = TaskKey::new(&key).map_err(|e| CliError::Usage(format!("task {key:?}: {e}")))?;

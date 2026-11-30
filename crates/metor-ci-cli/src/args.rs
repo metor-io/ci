@@ -54,8 +54,8 @@ pub struct MetaTarget {
     /// The job, by id; defaults to $METOR_CI_JOB_ID or a job token's job
     #[arg(long)]
     pub job: Option<i64>,
-    /// A task of the job instead; with no key, $METOR_CI_TASK_KEY
-    #[arg(long, num_args = 0..=1, default_missing_value = "")]
+    /// A task of the job instead: --task for $METOR_CI_TASK_KEY, --task=KEY for another
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "")]
     pub task: Option<String>,
     /// The spec run that created the job instead
     #[arg(long, conflicts_with = "task")]
