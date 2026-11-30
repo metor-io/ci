@@ -1,11 +1,11 @@
-//! `GET /{collection}`: paging, ordering and filters (D44.5).
+//! `GET /{collection}`: paging, ordering and filters.
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::ApiError;
 use crate::codes::Code;
-use crate::ids::{JobId, QueueId, RunnerId, WebhookId};
+use crate::ids::{JobId, JobSpecId, QueueId, RunnerId, WebhookId};
 use crate::job::{Job, JobStateKind};
 use crate::object::Object;
 
@@ -16,7 +16,7 @@ pub const MAX_LIMIT: u32 = 1000;
 ///
 /// Query structs are never `#[serde(flatten)]`ed into each other: serde_urlencoded loses number
 /// types through `flatten`.
-#[derive(Default, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Default, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PageParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
@@ -44,7 +44,7 @@ impl PageParams {
 #[serde(rename_all = "snake_case")]
 pub enum Order {
     Asc,
-    /// Newest first (D44.5).
+    /// Newest first.
     #[default]
     Desc,
 }
@@ -61,10 +61,19 @@ pub struct ListResponse<T> {
     pub as_of: i64,
 }
 
+/// One cursor-paged slice of non-object records, newest first.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct CursorPage<T> {
+    pub items: Vec<T>,
+    /// Pass as `after` for the next page; `None` on the last.
+    #[serde(default)]
+    pub next_after: Option<i64>,
+}
+
 /// `GET /jobs` filters. Every field is optional and ANDed.
 #[derive(Default, Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct JobFilter {
-    /// `?state=pending,blocked`. Matches old or new state on watch (D26).
+    /// `?state=pending,blocked`. Matches old or new state on watch.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -73,28 +82,28 @@ pub struct JobFilter {
     pub state: Option<Vec<JobStateKind>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<JobId>,
-    /// `true` for jobs without a parent, `false` for child jobs (D79).
+    /// `true` for jobs without a parent, `false` for child jobs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root: Option<bool>,
-    /// Jobs that list this one in their `depends_on` (D79).
+    /// Jobs that list this one in their `depends_on`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub depends_on: Option<JobId>,
     /// The runner that owns the job now: it is claimed, running or cancelling.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner_id: Option<RunnerId>,
-    /// The runner that owns or last owned the job, in any state (D78).
+    /// The runner that owns or last owned the job, in any state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ran_by: Option<RunnerId>,
     /// Exact match.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    /// Jobs popped from, or sharing a slot in, this queue (D97).
+    /// Jobs popped from, or sharing a slot in, this queue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue: Option<QueueId>,
-    /// Jobs created by this webhook's deliveries (D97).
+    /// Jobs created by this webhook's deliveries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub webhook: Option<WebhookId>,
-    /// `?ids=4,7,9`: these jobs, at most [`MAX_FILTER_IDS`] (D122).
+    /// `?ids=4,7,9`: these jobs, at most [`MAX_FILTER_IDS`].
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -102,13 +111,23 @@ pub struct JobFilter {
     )]
     pub ids: Option<Vec<JobId>>,
     /// `?linked_to=4,7`: jobs whose `parent`, or one of whose `depends_on`, is in the list, at
-    /// most [`MAX_FILTER_IDS`]. A watch on it hears of new children and dependents (D122).
+    /// most [`MAX_FILTER_IDS`]. A watch on it hears of new children and dependents.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         with = "comma_list::option"
     )]
     pub linked_to: Option<Vec<JobId>>,
+    /// Jobs created by runs of this spec.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec: Option<JobSpecId>,
+    /// With `spec`: jobs created by this run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec_run: Option<u64>,
+    /// `?meta.KEY=VALUE`: jobs whose metadata holds each entry (D156). Sent and read as query
+    /// pairs, not by serde; see [`MetaFilter`](crate::metadata::MetaFilter).
+    #[serde(skip)]
+    pub meta: crate::metadata::MetaFilter,
 }
 
 /// The most ids one `ids` or `linked_to` filter takes.
@@ -130,10 +149,10 @@ impl JobFilter {
     }
 }
 
-/// The most jobs one family holds (D122).
+/// The most jobs one family holds.
 pub const MAX_FAMILY: usize = 1000;
 
-/// `GET /jobs/{id}/family`: a job's whole family (D120, plan 13 §1). Its root's descendants and
+/// `GET /jobs/{id}/family`: a job's whole family. Its root's descendants and
 /// dependents, all the way down, then everything they depend on or descend from, all the way
 /// up.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -148,6 +167,14 @@ pub struct JobFamily {
     pub truncated: bool,
     /// The event high-water mark at read time, the `since` for a gap-free watch.
     pub as_of: i64,
+}
+
+/// `GET /job_specs` filters.
+#[derive(Default, Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct JobSpecFilter {
+    /// Exact match.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 /// `GET /queues` filters.

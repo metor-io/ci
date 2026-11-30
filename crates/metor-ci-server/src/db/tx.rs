@@ -1,40 +1,66 @@
-//! Write transactions (plan 03 §4, D63).
+//! Write transactions over `objects` and `events`.
 //!
-//! [`Tx`] is a thin wrapper around a Postgres transaction that knows how objects and events are
-//! stored but nothing about any particular object type. Writes run immediately; every
+//! [`Tx`] is a thin wrapper around a sqlx Postgres transaction that knows how objects and events
+//! are stored but nothing about any particular object type. Writes run immediately; every
 //! version-bumping write also appends its event, and [`Tx::commit`] sends one `NOTIFY` for the
-//! highest seq written.
+//! highest sequence number written.
 
+use std::future::Future;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use metor_ci_types::api::ApiError;
 use metor_ci_types::codes::Code;
 use metor_ci_types::{Object, ObjectType, Spec};
-use sea_orm::sea_query::LockType;
-use sea_orm::{
-    ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction, EntityTrait,
-    FromQueryResult, QueryFilter, QueryOrder, QuerySelect, TransactionTrait, Value as DbValue,
-};
 use serde_json::Value;
+use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 
-use super::convert::{ConvertError, event_payload, prev_state_of};
-use super::entities::{DbObjectType, objects};
-use super::{sql, stmt};
+use super::convert::{ConvertError, ObjectRow, event_payload, prev_state_of};
+use super::sql;
 use crate::error::{Result, ServerError};
 
 const MAX_ATTEMPTS: u32 = 4;
 
-/// Runs `f` in a fresh transaction, retrying the whole thing on deadlocks and serialization
-/// failures. `f` must call [`Tx::commit`] itself.
-pub async fn with_retry<R, F, Fut>(db: &DatabaseConnection, mut f: F) -> Result<R>
+/// Row-level lock mode for [`Tx::lock`] and [`Tx::lock_many`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LockMode {
+    /// `FOR SHARE`: prevents concurrent updates or deletes while allowing other shared locks.
+    Share,
+    /// `FOR NO KEY UPDATE`: serializes payload updates while allowing `FOR KEY SHARE` FKs.
+    NoKeyUpdate,
+    /// `FOR UPDATE`: exclusive row lock used before deletes.
+    Update,
+}
+
+impl LockMode {
+    fn lock_one_sql(self) -> &'static str {
+        match self {
+            Self::Share => sql::LOCK_OBJECT_SHARE,
+            Self::NoKeyUpdate => sql::LOCK_OBJECT_NO_KEY_UPDATE,
+            Self::Update => sql::LOCK_OBJECT_UPDATE,
+        }
+    }
+
+    fn lock_many_sql(self) -> &'static str {
+        match self {
+            Self::Share => sql::LOCK_MANY_SHARE,
+            Self::NoKeyUpdate => sql::LOCK_MANY_NO_KEY_UPDATE,
+            Self::Update => sql::LOCK_MANY_UPDATE,
+        }
+    }
+}
+
+/// Runs `f` in a fresh transaction, retrying on deadlocks and serialization failures.
+///
+/// `f` must call [`Tx::commit`] itself.
+pub async fn with_retry<R, F, Fut>(pool: &PgPool, mut f: F) -> Result<R>
 where
     F: FnMut(Tx) -> Fut,
     Fut: Future<Output = Result<R>> + Send,
 {
     let mut attempt = 1;
     loop {
-        let tx = Tx::begin(db).await?;
+        let tx = Tx::begin(pool).await?;
         match f(tx).await {
             Err(e) if e.is_retryable() && attempt < MAX_ATTEMPTS => {
                 let ms = rand::random_range(5..50) * u64::from(attempt);
@@ -57,8 +83,8 @@ where
 ///
 /// Dropping a `Tx` without calling [`commit`](Self::commit) rolls it back.
 pub struct Tx {
-    txn: DatabaseTransaction,
-    /// The server clock, read once per transaction (D28).
+    txn: Transaction<'static, Postgres>,
+    /// The server clock, read once per transaction.
     pub now: DateTime<Utc>,
     /// Whether the transaction has an xid yet; see [`Self::next_seq`].
     has_xid: bool,
@@ -68,10 +94,20 @@ pub struct Tx {
     locked_max: i64,
 }
 
+impl std::fmt::Debug for Tx {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Tx")
+            .field("now", &self.now)
+            .field("max_seq", &self.max_seq)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Tx {
-    pub async fn begin(db: &DatabaseConnection) -> Result<Self> {
+    /// Begins a new write transaction on `pool`.
+    pub async fn begin(pool: &PgPool) -> Result<Self> {
         Ok(Self {
-            txn: db.begin().await?,
+            txn: pool.begin().await?,
             now: Utc::now(),
             has_xid: false,
             max_seq: None,
@@ -79,36 +115,37 @@ impl Tx {
         })
     }
 
-    /// The underlying transaction, for reads and type-specific statements.
-    pub fn conn(&self) -> &DatabaseTransaction {
-        &self.txn
+    /// Returns the underlying connection, for reads and type-specific statements.
+    pub fn conn(&mut self) -> &mut PgConnection {
+        &mut self.txn
     }
 
-    /// Notifies watchers of the highest seq written, if any, and commits.
-    pub async fn commit(self) -> Result<()> {
+    /// Notifies watchers of the highest sequence number written, if any, and commits.
+    pub async fn commit(mut self) -> Result<()> {
         if let Some(seq) = self.max_seq {
-            self.txn
-                .execute_raw(stmt(sql::NOTIFY_EVENTS, vec![seq.to_string().into()]))
+            sqlx::query(sql::NOTIFY_EVENTS)
+                .bind(seq.to_string())
+                .execute(&mut *self.txn)
                 .await?;
         }
         self.txn.commit().await?;
         Ok(())
     }
 
-    /// Locks the `T` with `id`, failing with 404 if there is none and with 409
-    /// `version_conflict` if `expected` is given and differs from its version.
+    /// Locks the `T` with `id`, failing with 404 if absent and with 409 `version_conflict` if
+    /// `expected` is given and differs from its version.
     pub async fn lock<T: Spec>(
         &mut self,
         id: T::Id,
-        mode: LockType,
+        mode: LockMode,
         expected: Option<i64>,
     ) -> Result<Object<T>> {
         let id: i64 = id.into();
         self.note_lock(id);
-        let row = objects::Entity::find_by_id(id)
-            .filter(objects::Column::Type.eq(DbObjectType::from(T::TYPE)))
-            .lock(mode)
-            .one(&self.txn)
+        let row = sqlx::query_as::<_, ObjectRow>(mode.lock_one_sql())
+            .bind(id)
+            .bind(T::TYPE.as_str())
+            .fetch_optional(&mut *self.txn)
             .await?
             .ok_or_else(|| ServerError::not_found(format!("{} {id}", T::TYPE.as_str())))?;
         let version = row.version;
@@ -124,24 +161,23 @@ impl Tx {
         }
     }
 
-    /// Locks the `T`s among `ids` in ascending id order, in one statement (the global lock order,
-    /// plan 03 §4.3). Ids that are missing or name another type are absent from the result.
+    /// Locks the `T`s among `ids` in ascending id order in one statement.
+    ///
+    /// Ids that are missing or name another type are absent from the result.
     pub async fn lock_many<T: Spec>(
         &mut self,
         ids: &[i64],
-        mode: LockType,
+        mode: LockMode,
     ) -> Result<Vec<Object<T>>> {
         let (Some(&first), Some(&last)) = (ids.iter().min(), ids.iter().max()) else {
             return Ok(Vec::new());
         };
         self.note_lock(first);
         self.locked_max = self.locked_max.max(last);
-        let rows = objects::Entity::find()
-            .filter(objects::Column::Id.is_in(ids.iter().copied()))
-            .filter(objects::Column::Type.eq(DbObjectType::from(T::TYPE)))
-            .order_by_asc(objects::Column::Id)
-            .lock(mode)
-            .all(&self.txn)
+        let rows = sqlx::query_as::<_, ObjectRow>(mode.lock_many_sql())
+            .bind(ids)
+            .bind(T::TYPE.as_str())
+            .fetch_all(&mut *self.txn)
             .await?;
         Ok(rows
             .into_iter()
@@ -149,18 +185,29 @@ impl Tx {
             .collect::<Result<_, _>>()?)
     }
 
-    /// Like [`lock_many`](Self::lock_many), but out of ascending order: the plan 03 §5.2
-    /// re-scan. A resulting deadlock (`40P01`) is retried by [`with_retry`].
+    /// Like [`lock_many`](Self::lock_many), but out of ascending order.
+    ///
+    /// A resulting deadlock (`40P01`) is retried by [`with_retry`].
     pub async fn lock_many_unordered<T: Spec>(
         &mut self,
         ids: &[i64],
-        mode: LockType,
+        mode: LockMode,
     ) -> Result<Vec<Object<T>>> {
         let saved = self.locked_max;
         self.locked_max = 0;
         let objects = self.lock_many(ids, mode).await;
         self.locked_max = self.locked_max.max(saved);
         objects
+    }
+
+    /// Forgets the ids locked so far, for a write that goes on to lock rows it just inserted
+    /// (such as a spec run creating a child after its parent).
+    ///
+    /// Newly inserted rows are invisible to other transactions until commit, so locking them again
+    /// cannot deadlock. Any older row then locked out of order may, and is retried by
+    /// [`with_retry`].
+    pub fn restart_lock_order(&mut self) {
+        self.locked_max = 0;
     }
 
     fn note_lock(&mut self, id: i64) {
@@ -172,17 +219,18 @@ impl Tx {
         self.locked_max = self.locked_max.max(id);
     }
 
-    /// Inserts a new object and its `create` event.
+    /// Inserts a new object and appends its `create` event.
     pub async fn insert<T: Spec>(&mut self, name: String, spec: &T) -> Result<Object<T>> {
         let payload = serde_json::to_value(spec).map_err(ConvertError::Payload)?;
         let seq = self.next_seq().await?;
-        let values = vec![
-            T::TYPE.as_str().into(),
-            name.into(),
-            payload.into(),
-            seq.into(),
-        ];
-        let row = self.returning(sql::INSERT_OBJECT, values).await?;
+        let row = sqlx::query_as::<_, ObjectRow>(sql::INSERT_OBJECT)
+            .bind(T::TYPE.as_str())
+            .bind(&name)
+            .bind(&payload)
+            .bind(seq)
+            .fetch_optional(&mut *self.txn)
+            .await?
+            .ok_or_else(|| ServerError::api(Code::NotFound, "object vanished"))?;
         self.event(
             seq,
             T::TYPE,
@@ -205,8 +253,8 @@ impl Tx {
         self.update_at_seq(old, name, |_| spec.clone()).await
     }
 
-    /// Like [`update`](Self::update), but builds the spec from the seq the update takes, which
-    /// becomes the object's new version. Queue entries take their id from it (D85).
+    /// Like [`update`](Self::update), but builds the spec from the sequence number assigned to the
+    /// update, which becomes the object's new version.
     pub async fn update_at_seq<T: Spec>(
         &mut self,
         old: &Object<T>,
@@ -217,8 +265,14 @@ impl Tx {
         let id: i64 = old.id.into();
         let seq = self.next_seq().await?;
         let payload = serde_json::to_value(build(seq)).map_err(ConvertError::Payload)?;
-        let values = vec![id.into(), name.into(), payload.into(), seq.into()];
-        let row = self.returning(sql::UPDATE_OBJECT, values).await?;
+        let row = sqlx::query_as::<_, ObjectRow>(sql::UPDATE_OBJECT)
+            .bind(id)
+            .bind(&name)
+            .bind(&payload)
+            .bind(seq)
+            .fetch_optional(&mut *self.txn)
+            .await?
+            .ok_or_else(|| ServerError::api(Code::NotFound, "object vanished"))?;
         self.event(
             seq,
             T::TYPE,
@@ -236,53 +290,35 @@ impl Tx {
         let prev_state = prev_state_of(&old.spec)?;
         let id: i64 = old.id.into();
         let seq = self.next_seq().await?;
-        self.txn
-            .execute_raw(stmt(sql::DELETE_OBJECT, vec![id.into()]))
+        sqlx::query(sql::DELETE_OBJECT)
+            .bind(id)
+            .execute(&mut *self.txn)
             .await?;
         self.event(seq, T::TYPE, id, "delete", None, Some(prev_state))
             .await
     }
 
-    /// Runs a statement returning one object row; 404 if it matched none.
-    pub(crate) async fn returning(
-        &self,
-        sql: &'static str,
-        values: Vec<DbValue>,
-    ) -> Result<objects::Model> {
-        let row = self
-            .txn
-            .query_one_raw(stmt(sql, values))
-            .await?
-            .ok_or_else(|| ServerError::api(Code::NotFound, "object vanished"))?;
-        Ok(objects::Model::from_query_result(&row, "")?)
-    }
-
-    /// The next version / event seq.
+    /// Allocates the next version / event sequence number.
     ///
     /// The transaction's xid is assigned before its first `nextval`. The watch horizon relies on
-    /// this: any seq a still-open transaction holds belongs to an xid the horizon can see
-    /// (D52, D61, plan 03 §7.1).
+    /// this so that any sequence number held by an open transaction belongs to an xid visible to
+    /// the horizon probe.
     async fn next_seq(&mut self) -> Result<i64> {
         if !self.has_xid {
-            self.scalar(sql::ASSIGN_XID).await?;
+            let _: i64 = sqlx::query_scalar(sql::ASSIGN_XID)
+                .fetch_one(&mut *self.txn)
+                .await?;
             self.has_xid = true;
         }
-        let seq = self.scalar(sql::NEXTVAL).await?;
+        let seq: i64 = sqlx::query_scalar(sql::NEXTVAL)
+            .fetch_one(&mut *self.txn)
+            .await?;
         self.max_seq = Some(seq);
         Ok(seq)
     }
 
-    async fn scalar(&self, sql: &'static str) -> Result<i64> {
-        let row = self
-            .txn
-            .query_one_raw(stmt(sql, vec![]))
-            .await?
-            .ok_or_else(|| ServerError::api(Code::Internal, "no row"))?;
-        Ok(row.try_get_by_index(0)?)
-    }
-
     async fn event(
-        &self,
+        &mut self,
         seq: i64,
         ty: ObjectType,
         id: i64,
@@ -290,16 +326,14 @@ impl Tx {
         payload: Option<Value>,
         prev_state: Option<Value>,
     ) -> Result<()> {
-        let values = vec![
-            seq.into(),
-            ty.as_str().into(),
-            id.into(),
-            op.into(),
-            payload.into(),
-            prev_state.into(),
-        ];
-        self.txn
-            .execute_raw(stmt(sql::INSERT_EVENT, values))
+        sqlx::query(sql::INSERT_EVENT)
+            .bind(seq)
+            .bind(ty.as_str())
+            .bind(id)
+            .bind(op)
+            .bind(payload)
+            .bind(prev_state)
+            .execute(&mut *self.txn)
             .await?;
         Ok(())
     }

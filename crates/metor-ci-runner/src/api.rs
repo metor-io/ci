@@ -1,4 +1,4 @@
-//! The slice of the API the control loop uses (plan 05 §9), as a trait so tests can swap in a
+//! The slice of the API the control loop uses, as a trait so tests can swap in a
 //! fake.
 
 use std::collections::BTreeMap;
@@ -7,6 +7,7 @@ use std::future::Future;
 use futures_util::stream::{BoxStream, StreamExt};
 use metor_ci_client::{Backoff, Client, Error as ClientError};
 use metor_ci_types::api::{JobFilter, Order, PageParams, Ref, ServerInfo, list};
+use metor_ci_types::spec::{SpecRun, SpecRunRef};
 use metor_ci_types::{Event, Job, JobId, Object, Runner};
 use serde_json::Value;
 
@@ -24,13 +25,13 @@ pub trait ControlPlane: LogSink {
         &self,
         r: Ref<Runner>,
     ) -> impl Future<Output = Result<Object<Runner>, ClientError>> + Send;
-    /// Creates the runner or replaces its metadata (D34).
+    /// Creates the runner or replaces its metadata.
     fn register(
         &self,
         name: &str,
         metadata: BTreeMap<String, Value>,
     ) -> impl Future<Output = Result<Object<Runner>, ClientError>> + Send;
-    /// The heartbeat: a PUT of the stored object, which only stamps `last_seen` (D35).
+    /// The heartbeat: a PUT of the stored object, which only stamps `last_seen`.
     fn touch(
         &self,
         me: &Object<Runner>,
@@ -45,11 +46,16 @@ pub trait ControlPlane: LogSink {
     fn watch_jobs(&self, filter: JobFilter, since: Option<i64>) -> JobEvents;
     /// `GET /jobs/{id}`.
     fn job(&self, id: JobId) -> impl Future<Output = Result<Object<Job>, ClientError>> + Send;
-    /// `PUT /jobs/{id}`; the body's `version` is the CAS precondition (D33).
+    /// `PUT /jobs/{id}`; the body's `version` is the CAS precondition.
     fn update_job(
         &self,
         job: &Object<Job>,
     ) -> impl Future<Output = Result<Object<Job>, ClientError>> + Send;
+    /// `GET /job_specs/{id}/runs/{n}`, for the run's metadata (D157).
+    fn spec_run(
+        &self,
+        run: SpecRunRef,
+    ) -> impl Future<Output = Result<SpecRun, ClientError>> + Send;
 }
 
 impl ControlPlane for Client {
@@ -103,6 +109,10 @@ impl ControlPlane for Client {
 
     async fn update_job(&self, job: &Object<Job>) -> Result<Object<Job>, ClientError> {
         self.jobs().update(job).await
+    }
+
+    async fn spec_run(&self, run: SpecRunRef) -> Result<SpecRun, ClientError> {
+        self.job_specs().spec_run(run.spec, run.number).await
     }
 }
 

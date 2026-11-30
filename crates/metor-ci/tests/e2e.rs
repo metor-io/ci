@@ -103,10 +103,12 @@ impl Out {
 
 fn spec(tasks: &[&str]) -> CreateJob {
     CreateJob {
+        metadata: Default::default(),
         name: Some("e2e".into()),
         tasks: tasks
             .iter()
             .map(|k| CreateTask {
+                metadata: Default::default(),
                 id: TaskKey::new(*k).unwrap(),
                 name: None,
                 env_vars: BTreeMap::new(),
@@ -656,31 +658,34 @@ async fn db_queue_commands(pool: PgPool) {
 async fn db_webhook_commands(pool: PgPool) {
     let env = Env::new(pool).await;
     let dir = env.home.path();
+    let spec = metor_ci_types::api::CreateJobSpec {
+        name: "build".into(),
+        description: None,
+        program: "def main(ref = string(None), sha = string(None)):\n    \
+                  return job('build ' + ref, [task('build', ['git checkout ' + shell_quote(sha), \
+                  'echo ' + shell_quote(ref)])])"
+            .into(),
+    };
+    env.client()
+        .api::<metor_ci_types::spec::JobSpec>()
+        .create(&spec)
+        .await
+        .unwrap();
     let hook = dir.join("gh.toml");
     std::fs::write(
         &hook,
         r#"
 name = "gh"
+spec = "build"
+args = "{'ref': body.ref, 'sha': body.after}"
 when = "headers['x-github-event'] == 'push'"
 verify = { kind = "github" }
-
-[job]
-name = "build {{ body.ref }}"
-
-[[job.tasks]]
-id = "build"
-cmds = ["git checkout {{ body.after | sh }}", "echo {{ body.ref }}"]
 "#,
     )
     .unwrap();
     let hook = hook.to_str().unwrap();
     let created = env.admin(&["webhook", "create", "-f", hook]).await;
     assert_eq!(created.code(), 0, "{}", created.stderr());
-    assert!(
-        created.stderr().contains("interpolates without `| sh`"),
-        "{}",
-        created.stderr()
-    );
 
     // A generated secret prints once, raw, on stdout.
     let secret = env
@@ -707,8 +712,10 @@ cmds = ["git checkout {{ body.after | sh }}", "echo {{ body.ref }}"]
         ])
         .await
         .json();
-    assert_eq!(preview["name"], "build main");
-    assert_eq!(preview["tasks"][0]["cmds"][0], "git checkout 'abc'");
+    assert_eq!(preview["spec"], "build");
+    let job = &preview["output"]["jobs"][0]["job"];
+    assert_eq!(job["name"], "build main");
+    assert_eq!(job["tasks"][0]["cmds"][0], "git checkout 'abc'");
     let skipped = env
         .admin(&[
             "-o",
@@ -1051,21 +1058,41 @@ async fn sign_in_end_to_end(pool: PgPool) {
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap();
+    // Carry the sign-in state cookie between hops, as a browser would.
     let mut at = url;
+    let mut cookie = None;
     for _ in 0..3 {
-        let r = http.get(&at).send().await.unwrap();
+        let mut req = http.get(&at);
+        if let Some(c) = &cookie {
+            req = req.header("cookie", c);
+        }
+        let r = req.send().await.unwrap();
+        assert!(r.status().is_redirection(), "{at}: {}", r.status());
+        if let Some(c) = r.headers().get("set-cookie") {
+            let c = c.to_str().unwrap();
+            cookie = Some(c.split(';').next().unwrap().to_string());
+        }
         at = r.headers()["location"].to_str().unwrap().to_string();
     }
     let (done, fragment) = at.split_once('#').expect("the token comes in the fragment");
     assert!(done.starts_with("http://127.0.0.1:"), "{done}");
     let page = http.get(done).send().await.unwrap().text().await.unwrap();
     assert!(page.contains("fetch(\"/result\""));
+    // The page posts with the nonce the CLI embedded in it, as the browser's script would.
+    let nonce = page
+        .split_once("\"x-metor-nonce\": \"")
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .map(|(nonce, _)| nonce)
+        .expect("the page embeds a nonce");
     let origin = done.trim_end_matches("/done");
-    http.post(format!("{origin}/result"))
+    let r = http
+        .post(format!("{origin}/result"))
+        .header("x-metor-nonce", nonce)
         .body(fragment.to_string())
         .send()
         .await
         .unwrap();
+    assert_eq!(r.status(), reqwest::StatusCode::NO_CONTENT);
     let status = tokio::task::spawn_blocking(move || {
         drop(stderr);
         child.wait().unwrap()
@@ -1096,4 +1123,99 @@ async fn sign_in_end_to_end(pool: PgPool) {
         .await
         .json();
     assert!(sessions[0]["revoked_at"].is_string());
+}
+
+#[sqlx::test(migrations = false)]
+async fn db_spec_commands(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let dir = env.home.path();
+    let file = dir.join("release.star");
+    let program = |greeting: &str| {
+        format!(
+            r#"
+def main(
+        env = choice(["staging", "prod"], default = "staging", description = "Where to deploy"),
+        shards = integer(2, min = 1, max = 4),
+        ref = string(None),
+        ctx = None):
+    shards = [job("shard-%d" % i, [task("t", "echo {greeting} %d" % i)]) for i in range(shards)]
+    return [job("deploy-" + env, [task("go", "echo " + shell_quote(ref))], children = shards)]
+"#
+        )
+    };
+    std::fs::write(&file, program("hello")).unwrap();
+    let file = file.to_str().unwrap();
+
+    let applied = env
+        .admin(&["-o", "json", "spec", "apply", "-f", file])
+        .await
+        .json();
+    assert_eq!(
+        (applied["name"].as_str(), applied["revision"].as_i64()),
+        (Some("release"), Some(1))
+    );
+    let got = env
+        .admin(&["-o", "raw", "spec", "get", "release"])
+        .await
+        .ok();
+    assert!(got.contains("env\tchoice\t\"staging\""), "{got}");
+    assert!(got.contains("ref\tstring\trequired"), "{got}");
+
+    // Without a terminal, a missing required input is an error, not a prompt.
+    env.admin(&["spec", "run", "release"])
+        .await
+        .fails(7, "MCI-1032");
+    let ran = env
+        .admin(&[
+            "-o", "json", "spec", "run", "release", "-a", "ref=main", "-a", "shards=3",
+        ])
+        .await
+        .json();
+    assert_eq!(ran["run"]["number"], 1);
+    assert_eq!(ran["run"]["jobs"].as_array().unwrap().len(), 4);
+    let runs = env
+        .admin(&["-o", "raw", "spec", "runs", "release"])
+        .await
+        .ok();
+    assert!(runs.starts_with("1\t1\t"), "{runs}");
+
+    // A new revision; a rerun with --latest uses it, a plain one replays.
+    std::fs::write(dir.join("release.star"), program("hi")).unwrap();
+    let applied = env
+        .admin(&["-o", "json", "spec", "apply", "-f", file])
+        .await
+        .json();
+    assert_eq!(applied["revision"], 2);
+    let again = env
+        .admin(&["-o", "json", "spec", "rerun", "release", "1", "--latest"])
+        .await
+        .json();
+    assert_eq!(
+        (
+            again["run"]["number"].as_i64(),
+            again["run"]["revision"].as_i64()
+        ),
+        (Some(2), Some(2))
+    );
+    let old = env
+        .admin(&["spec", "revisions", "release", "--show", "1"])
+        .await
+        .ok();
+    assert!(old.contains("echo hello"), "{old}");
+
+    // `check` evaluates locally and prints the tree as JSON in raw mode.
+    let checked = env
+        .admin(&[
+            "-o", "raw", "spec", "check", "-f", file, "-a", "ref=x", "-a", "env=prod",
+        ])
+        .await
+        .ok();
+    let tree: serde_json::Value = serde_json::from_str(checked.trim()).unwrap();
+    assert_eq!(tree["jobs"][0]["job"]["name"], "deploy-prod");
+    env.admin(&["spec", "check", "-f", file, "-a", "shards=9", "-a", "ref=x"])
+        .await
+        .fails(7, "MCI-1032");
+
+    let deleted = env.admin(&["spec", "delete", "release", "--yes"]).await;
+    assert_eq!(deleted.code(), 0, "{}", deleted.stderr());
 }

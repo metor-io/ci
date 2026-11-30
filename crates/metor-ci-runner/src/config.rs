@@ -1,4 +1,4 @@
-//! The `[runner]` config block and `runner start` flags (plan 05 §8).
+//! The `[runner]` config block and `runner start` flags.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -9,12 +9,12 @@ use serde::Deserialize;
 use crate::error::RunnerError;
 
 /// `metor-ci runner start` flags; they override the `[runner]` block.
-#[derive(clap::Args, Clone, Debug, Default)]
+#[derive(clap::Args, Clone, Debug, Default, PartialEq, Eq)]
 pub struct StartArgs {
     /// Runner name (defaults to the config value, then the hostname).
     #[arg(long)]
     pub name: Option<String>,
-    /// Skip the duplicate-instance guard (D48).
+    /// Skip the duplicate-instance guard.
     #[arg(long)]
     pub takeover: bool,
 }
@@ -35,7 +35,7 @@ pub struct RunnerConfig {
     /// Required unless `METOR_CI_TOKEN` is set.
     #[serde(default)]
     pub token_path: Option<PathBuf>,
-    /// Defaults to the hostname. Must not be all digits (D34).
+    /// Defaults to the hostname. Must not be all digits.
     #[serde(default)]
     pub name: Option<String>,
     #[serde(default)]
@@ -56,7 +56,7 @@ pub struct RunnerConfig {
     pub kill_grace_secs: u64,
     #[serde(default = "d::kept")]
     pub max_kept_work_dirs: usize,
-    /// 0 = drain forever (D40).
+    /// 0 = drain forever.
     #[serde(default)]
     pub shutdown_timeout_secs: u64,
     #[serde(default = "d::bash")]
@@ -64,7 +64,7 @@ pub struct RunnerConfig {
     /// The API URL tasks use, if they reach the API differently from the runner.
     #[serde(default)]
     pub task_api_url: Option<String>,
-    /// Host env names withheld from tasks; `METOR_CI_*` is always withheld (D38).
+    /// Host env names withheld from tasks; `METOR_CI_*` is always withheld.
     #[serde(default)]
     pub env_strip: Vec<String>,
     #[serde(default)]
@@ -185,6 +185,11 @@ impl RunnerConfig {
         {
             return Err(RunnerError::Config(
                 "log_chunk_max_bytes must be 1..=65536".into(),
+            ));
+        }
+        if self.log_buffer_max_bytes == 0 {
+            return Err(RunnerError::Config(
+                "log_buffer_max_bytes must be positive".into(),
             ));
         }
         Ok(self)

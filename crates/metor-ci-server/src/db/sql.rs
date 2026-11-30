@@ -5,16 +5,45 @@ pub const NEXTVAL: &str = "SELECT nextval('metor_version_seq')";
 pub const NOTIFY_EVENTS: &str = "SELECT pg_notify('metor_events', $1)";
 
 pub const INSERT_OBJECT: &str = "INSERT INTO objects (type, name, payload, version) VALUES ($1::object_type, $2, $3, $4) \
-     RETURNING id, type, name, version, payload, created_at, updated_at";
+     RETURNING id, type::text AS type, name, version, payload, created_at, updated_at";
 pub const UPDATE_OBJECT: &str = "UPDATE objects SET name = $2, payload = $3, version = $4, updated_at = now() WHERE id = $1 \
-     RETURNING id, type, name, version, payload, created_at, updated_at";
+     RETURNING id, type::text AS type, name, version, payload, created_at, updated_at";
 pub const TOUCH_OBJECT: &str = "UPDATE objects SET payload = jsonb_set(payload, '{last_seen}', to_jsonb($2::timestamptz)), \
-     updated_at = $2 WHERE id = $1 RETURNING id, type, name, version, payload, created_at, updated_at";
+     updated_at = $2 WHERE id = $1 RETURNING id, type::text AS type, name, version, payload, created_at, updated_at";
 pub const DELETE_OBJECT: &str = "DELETE FROM objects WHERE id = $1";
 pub const INSERT_EVENT: &str = "INSERT INTO events (seq, object_type, object_id, op, payload, prev_state) \
      VALUES ($1, $2::object_type, $3, $4, $5, $6)";
 
-/// Non-terminal jobs depending on `$1` (delete guard, D44.2). Repeats the GIN index predicate.
+pub const OBJECT_COLUMNS: &str =
+    "id, type::text AS type, name, version, payload, created_at, updated_at";
+pub const FIND_OBJECT_BY_ID: &str = "SELECT id, type::text AS type, name, version, payload, created_at, updated_at \
+     FROM objects WHERE id = $1 AND type = $2::object_type";
+pub const FIND_OBJECT_BY_NAME: &str = "SELECT id, type::text AS type, name, version, payload, created_at, updated_at \
+     FROM objects WHERE type = $1::object_type AND name = $2";
+pub const LOCK_OBJECT_SHARE: &str = "SELECT id, type::text AS type, name, version, payload, created_at, updated_at \
+     FROM objects WHERE id = $1 AND type = $2::object_type FOR SHARE";
+pub const LOCK_OBJECT_NO_KEY_UPDATE: &str = "SELECT id, type::text AS type, name, version, payload, created_at, updated_at \
+     FROM objects WHERE id = $1 AND type = $2::object_type FOR NO KEY UPDATE";
+pub const LOCK_OBJECT_UPDATE: &str = "SELECT id, type::text AS type, name, version, payload, created_at, updated_at \
+     FROM objects WHERE id = $1 AND type = $2::object_type FOR UPDATE";
+pub const LOCK_MANY_SHARE: &str = "SELECT id, type::text AS type, name, version, payload, created_at, updated_at \
+     FROM objects WHERE id = ANY($1) AND type = $2::object_type ORDER BY id ASC FOR SHARE";
+pub const LOCK_MANY_NO_KEY_UPDATE: &str = "SELECT id, type::text AS type, name, version, payload, created_at, updated_at \
+     FROM objects WHERE id = ANY($1) AND type = $2::object_type ORDER BY id ASC FOR NO KEY UPDATE";
+pub const LOCK_MANY_UPDATE: &str = "SELECT id, type::text AS type, name, version, payload, created_at, updated_at \
+     FROM objects WHERE id = ANY($1) AND type = $2::object_type ORDER BY id ASC FOR UPDATE";
+
+pub const EVENTS_RANGE: &str = "SELECT seq, object_type::text AS object_type, object_id, op, payload, prev_state, created_at \
+     FROM events WHERE seq > $1 AND seq <= $2 ORDER BY seq ASC LIMIT $3";
+pub const EVENTS_BACKFILL: &str = "SELECT seq, object_type::text AS object_type, object_id, op, payload, prev_state, created_at \
+     FROM events WHERE seq > $1 AND seq <= $2 AND object_type = $3::object_type ORDER BY seq ASC LIMIT $4";
+pub const EVENTS_BACKFILL_ONE: &str = "SELECT seq, object_type::text AS object_type, object_id, op, payload, prev_state, created_at \
+     FROM events WHERE seq > $1 AND seq <= $2 AND object_type = $3::object_type AND object_id = $4 ORDER BY seq ASC LIMIT $5";
+pub const EVENT_LAST_PAYLOAD: &str = "SELECT payload FROM events \
+     WHERE object_type = $1::object_type AND object_id = $2 AND seq < $3 AND payload IS NOT NULL \
+     ORDER BY seq DESC LIMIT 1";
+
+/// Non-terminal jobs depending on `$1` (delete guard). Repeats the GIN index predicate.
 pub const NONTERMINAL_DEPENDENTS: &str = concat!(
     "SELECT id FROM objects WHERE ",
     depends_on_index_predicate!(),
@@ -38,24 +67,24 @@ pub const BLOCKED_DEPENDENT_CLOSURE: &str = concat!(
     " AND o.payload->'state'->>'state' = 'blocked') SELECT id FROM c ORDER BY id LIMIT $2"
 );
 
-/// One non-terminal child of job `$1`, if any (D116). Uses the `objects_job_parent` index.
+/// One non-terminal child of job `$1`, if any. Uses the `objects_job_parent` index.
 pub const NONTERMINAL_CHILD: &str = "SELECT id FROM objects WHERE type = 'job' \
      AND (payload->>'parent')::bigint = $1 \
      AND payload->'state'->>'state' NOT IN ('succeeded', 'failed', 'cancelled', 'skipped') LIMIT 1";
 
-/// Children of job `$1` that ended failed or cancelled; [`Job::fails_parent`] decides (D117).
+/// Children of job `$1` that ended failed or cancelled; [`Job::fails_parent`] decides.
 ///
 /// [`Job::fails_parent`]: metor_ci_types::Job::fails_parent
 pub const UNSUCCESSFUL_CHILDREN: &str = "SELECT id FROM objects WHERE type = 'job' \
      AND (payload->>'parent')::bigint = $1 \
      AND payload->'state'->>'state' IN ('failed', 'cancelled') ORDER BY id";
 
-/// Queues holding an entry whose job's parent is `$1`: a child that doesn't exist yet (D116).
+/// Queues holding an entry whose job's parent is `$1`: a child that doesn't exist yet.
 pub const QUEUES_WITH_CHILD_ENTRY: &str = "SELECT id FROM objects WHERE type = 'queue' \
      AND payload->'entries' @> jsonb_build_array(jsonb_build_object('job', \
      jsonb_build_object('parent', $1::bigint))) ORDER BY id";
 
-/// The non-terminal descendants of job `$1`, for the cancel cascade (D118).
+/// The non-terminal descendants of job `$1`, for the cancel cascade.
 pub const NONTERMINAL_DESCENDANTS: &str = "WITH RECURSIVE d(id) AS (\
      SELECT id FROM objects WHERE type = 'job' AND (payload->>'parent')::bigint = $1 \
      UNION SELECT o.id FROM objects o JOIN d ON o.type = 'job' \
@@ -64,7 +93,7 @@ pub const NONTERMINAL_DESCENDANTS: &str = "WITH RECURSIVE d(id) AS (\
      WHERE o.payload->'state'->>'state' NOT IN ('succeeded', 'failed', 'cancelled', 'skipped') \
      ORDER BY o.id LIMIT $2";
 
-/// The family of job `$1` (D120, plan 13 §1), at most `$2` rows of `(id, down, root)`.
+/// The family of job `$1`, at most `$2` rows of `(id, down, root)`.
 ///
 /// `anc` walks `parent` up to the root: the ancestor whose parent is gone or absent. `down`
 /// walks children and dependents from the root, and `up` walks parents and dependencies from
@@ -95,25 +124,34 @@ pub const JOB_FAMILY: &str = "WITH RECURSIVE \
        f.id = (SELECT id FROM root) \
      FROM (SELECT id FROM up LIMIT $2) f";
 
-/// List filter: jobs depending directly on `$1`, in any state (D79). Uses the full
-/// `objects_job_depends_on_all` index, not the D54 one, which covers only non-terminal jobs.
+/// List filter: jobs depending directly on `$1`, in any state. Uses the full
+/// `objects_job_depends_on_all` index rather than the partial index covering only non-terminal jobs.
 pub const FILTER_DEPENDS_ON: &str = "payload->'depends_on' @> jsonb_build_array($1::bigint)";
 
-/// List filter: jobs whose current owner is `$1`. Finished jobs keep their `runner_id` (D78), so
+/// List filter: jobs whose current owner is `$1`. Finished jobs keep their `runner_id`, so
 /// the state is checked too.
 pub const FILTER_OWNER: &str = "(payload->'state'->>'runner_id')::bigint = $1 \
      AND payload->'state'->>'state' IN ('claimed', 'running', 'cancelling')";
 
-/// List filter: jobs whose current or last owner is `$1` (D78).
+/// List filter: jobs whose current or last owner is `$1`.
 pub const FILTER_RAN_BY: &str = "(payload->'state'->>'runner_id')::bigint = $1";
 
 /// List filter: jobs with parent `$1`.
 pub const FILTER_PARENT: &str = "(payload->>'parent')::bigint = $1";
 
-/// List filter: jobs in queue `$1` (D97). Uses the `objects_job_queue` index.
+/// List filter: jobs created by runs of spec `$1`. Uses `objects_job_spec_run`.
+pub const FILTER_SPEC: &str = "(payload->'spec_run'->>'spec')::bigint = $1";
+
+/// List filter: jobs created by run `$1` of the spec in `FILTER_SPEC`.
+pub const FILTER_SPEC_RUN: &str = "(payload->'spec_run'->>'number')::bigint = $1";
+/// Jobs whose metadata holds a filter's entries, as strings or as typed values (D156).
+pub const FILTER_JOB_METADATA: &str =
+    "(payload->'metadata' @> $1::jsonb OR payload->'metadata' @> $2::jsonb)";
+
+/// List filter: jobs in queue `$1`. Uses the `objects_job_queue` index.
 pub const FILTER_QUEUE: &str = "(payload->>'queue')::bigint = $1";
 
-/// Jobs a runner owns (runner delete guard, D44.1).
+/// Jobs a runner owns (runner delete guard).
 pub const RUNNER_ACTIVE_JOBS: &str = "SELECT id FROM objects WHERE type = 'job' \
      AND payload->'state'->>'state' IN ('claimed', 'running', 'cancelling') \
      AND (payload->'state'->>'runner_id')::bigint = $1 ORDER BY id LIMIT 20";
@@ -124,7 +162,7 @@ pub const PRUNE_KEY: i64 = 0x6d63_695f_7072_756e; // "mci_prun"
 pub const TRY_ADVISORY_LOCK: &str = "SELECT pg_try_advisory_lock($1)";
 pub const ADVISORY_UNLOCK: &str = "SELECT pg_advisory_unlock($1)";
 
-/// Active jobs whose runner is missing or not seen for `$1` seconds (plan 03 §10). The reaper
+/// Active jobs whose runner is missing or not seen for `$1` seconds. The reaper
 /// re-checks each one after locking it.
 pub const REAPER_VICTIMS: &str = "SELECT j.id FROM objects j LEFT JOIN objects r \
      ON r.type = 'runner' AND r.id = (j.payload->'state'->>'runner_id')::bigint \
@@ -141,11 +179,15 @@ pub const PRUNE_BATCH: &str = "WITH d AS (DELETE FROM events WHERE seq IN (SELEC
      WHERE EXISTS (SELECT 1 FROM d) RETURNING 1) \
      SELECT count(*) FROM d";
 
-/// Horizon statement A (plan 03 §7.1).
+/// Horizon statement A.
 pub const HORIZON_SEQ: &str = "SELECT coalesce(pg_sequence_last_value('metor_version_seq'), 0)";
-/// Horizon statement B: a freshly assigned xid and the snapshot's xmin (D61).
+/// Horizon statement B: a freshly assigned xid and the snapshot's xmin (used only when seq grew).
 pub const HORIZON_PROBE: &str = "SELECT pg_current_xact_id()::text::bigint, \
      pg_snapshot_xmin(pg_current_snapshot())::text::bigint";
+/// Read-only snapshot xmin, allocating no xid (used while draining pending horizon pairs).
+pub const HORIZON_XMIN: &str = "SELECT pg_snapshot_xmin(pg_current_snapshot())::text::bigint";
+/// Highest committed event seq, used as a startup fallback if the initial horizon is stalled.
+pub const EVENTS_MAX_SEQ: &str = "SELECT coalesce(max(seq), 0) FROM events";
 /// Backends holding an xid older than `$1` (an xid8 as bigint): the ones stalling the horizon.
 pub const HORIZON_BLOCKERS: &str = "SELECT pid, coalesce(state, ''), backend_xid::text, \
      coalesce(extract(epoch FROM now() - xact_start)::float8, 0), left(coalesce(query, ''), 200) \
@@ -156,7 +198,8 @@ pub const WATERMARK: &str = "SELECT pruned_through FROM event_watermark";
 /// Serializes appends per (job, task).
 pub const LOG_LOCK: &str =
     "SELECT pg_advisory_xact_lock(hashtextextended($1::bigint::text || ':' || $2, 0))";
-pub const LOG_JOB_PAYLOAD: &str = "SELECT payload FROM objects WHERE id = $1 AND type = 'job'";
+pub const LOG_JOB_PAYLOAD: &str =
+    "SELECT payload FROM objects WHERE id = $1 AND type = 'job' FOR SHARE";
 pub const LOG_MAX_SEQ: &str = "SELECT max(seq) FROM log_chunks WHERE job_id = $1 AND task_key = $2";
 pub const LOG_EXISTING: &str = "SELECT seq, stream, data FROM log_chunks \
      WHERE job_id = $1 AND task_key = $2 AND seq = ANY($3) ORDER BY seq";
@@ -166,10 +209,10 @@ pub const NOTIFY_LOGS: &str = "SELECT pg_notify('metor_logs', $1)";
 pub const LOG_READ: &str = "SELECT seq, stream, data, created_at FROM log_chunks \
      WHERE job_id = $1 AND task_key = $2 AND seq > $3 ORDER BY seq LIMIT $4";
 
-/// List filter: jobs created by webhook `$1`'s deliveries (D97). Uses `objects_job_webhook`.
+/// List filter: jobs created by webhook `$1`'s deliveries. Uses `objects_job_webhook`.
 pub const FILTER_WEBHOOK: &str = "(payload->'trigger'->>'webhook_id')::bigint = $1";
 
-// ---------- webhooks (plan 09 §2.3) ----------
+// ---------- webhooks ----------
 
 pub const SECRET_GET: &str = "SELECT secret FROM webhook_secrets WHERE webhook_id = $1";
 pub const SECRET_SET: &str = "INSERT INTO webhook_secrets (webhook_id, secret, set_at) VALUES ($1, $2, $3) \
@@ -177,21 +220,24 @@ pub const SECRET_SET: &str = "INSERT INTO webhook_secrets (webhook_id, secret, s
 pub const SECRET_DELETE: &str = "DELETE FROM webhook_secrets WHERE webhook_id = $1";
 pub const DELIVERY_NEXT_ID: &str = "SELECT nextval('webhook_delivery_seq')";
 pub const DELIVERY_INSERT: &str = "INSERT INTO webhook_deliveries \
-     (id, webhook_id, received_at, headers, body, outcome, job_id, entry_id) \
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)";
+     (id, webhook_id, received_at, headers, body, outcome, job_id, entry_id, run_number) \
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)";
 /// One page of a webhook's deliveries, newest first, without bodies: `$2` is the exclusive id
 /// cursor (or NULL), `$3` the limit.
 pub const DELIVERY_LIST: &str = "SELECT id, webhook_id, received_at, headers, NULL::bytea AS body, \
-     outcome, job_id, entry_id FROM webhook_deliveries \
+     outcome, job_id, entry_id, run_number FROM webhook_deliveries \
      WHERE webhook_id = $1 AND ($2::bigint IS NULL OR id < $2) ORDER BY id DESC LIMIT $3";
 pub const DELIVERY_GET: &str = "SELECT id, webhook_id, received_at, headers, body, outcome, job_id, \
-     entry_id FROM webhook_deliveries WHERE webhook_id = $1 AND id = $2";
+     entry_id, run_number FROM webhook_deliveries WHERE webhook_id = $1 AND id = $2";
+/// Webhooks that run spec `$1`, which keep it from being deleted.
+pub const SPEC_WEBHOOKS: &str = "SELECT id FROM objects WHERE type = 'webhook' \
+     AND (payload->>'spec')::bigint = $1 ORDER BY id LIMIT 20";
 /// One prune batch: deletes up to 10000 deliveries older than `$1` seconds and returns how many.
 pub const DELIVERY_PRUNE: &str = "WITH d AS (DELETE FROM webhook_deliveries WHERE id IN \
      (SELECT id FROM webhook_deliveries WHERE received_at < now() - make_interval(secs => $1::double precision) \
      ORDER BY id LIMIT 10000) RETURNING 1) SELECT count(*) FROM d";
 
-// ---------- sign-in (plan 10 §3–§5) ----------
+// ---------- sign-in ----------
 
 /// List filter: role bindings of provider `$1`. Uses `objects_binding_provider`.
 pub const FILTER_PROVIDER: &str = "(payload->>'provider')::bigint = $1";
@@ -253,3 +299,27 @@ pub const ATTEMPT_TAKE: &str = "WITH a AS (SELECT id, nonce, pkce_verifier, retu
 /// Records how attempt `$1` ended.
 pub const ATTEMPT_FINISH: &str = "UPDATE login_attempts SET outcome = $2, subject = $3, name = $4, \
      email = $5, groups = $6, session_id = $7 WHERE id = $1";
+
+/// Serializes the runs of one spec, so each takes the next number. Keyed by the spec's
+/// id, which no row lock could do without breaking the ascending lock order.
+pub const SPEC_RUN_LOCK: &str = "SELECT pg_advisory_xact_lock($1)";
+pub const NEXT_SPEC_RUN: &str =
+    "SELECT coalesce(max(number), 0) + 1 FROM job_spec_runs WHERE spec_id = $1";
+pub const INSERT_SPEC_RUN: &str = "INSERT INTO job_spec_runs \
+     (spec_id, number, revision, args, output, trigger, created_by, jobs, rerun_of, metadata) \
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING created_at";
+pub const SPEC_RUN: &str = "SELECT number, revision, args, output, trigger, created_by, created_at, jobs, \
+     rerun_of, metadata FROM job_spec_runs WHERE spec_id = $1 AND number = $2";
+/// Newest first, before `$2`, whose metadata holds `$4` or `$5` (`{}` for any, D156).
+pub const SPEC_RUNS: &str = "SELECT number, revision, args, output, trigger, created_by, created_at, jobs, \
+     rerun_of, metadata FROM job_spec_runs WHERE spec_id = $1 AND number < $2 \
+     AND (metadata @> $4 OR metadata @> $5) ORDER BY number DESC LIMIT $3";
+/// A run's metadata, locked for a merge (D155).
+pub const SPEC_RUN_METADATA_FOR_UPDATE: &str =
+    "SELECT metadata FROM job_spec_runs WHERE spec_id = $1 AND number = $2 FOR UPDATE";
+pub const SET_SPEC_RUN_METADATA: &str =
+    "UPDATE job_spec_runs SET metadata = $3, updated_at = now() WHERE spec_id = $1 AND number = $2";
+pub const INSERT_SPEC_REVISION: &str = "INSERT INTO job_spec_revisions (spec_id, revision, program, saved_by) \
+     VALUES ($1, $2, $3, $4)";
+pub const SPEC_REVISIONS: &str = "SELECT revision, program, saved_at, saved_by FROM job_spec_revisions \
+     WHERE spec_id = $1 ORDER BY revision DESC";

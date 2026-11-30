@@ -1,4 +1,4 @@
-//! The global error-code registry (D47).
+//! The global error-code registry.
 //!
 //! Every error in metor-ci carries a [`Code`] from this single list, so the CLI shows the same
 //! `MCI-NNNN` whether a failure was detected locally or reported by the server. Numbers are
@@ -73,7 +73,7 @@ macro_rules! codes {
 }
 
 codes! {
-    // 1000–1099: create validation (plan 01)
+    // 1000–1099: create validation
     BadTaskKey = 1001, "bad_task_key", 422, "task keys match [a-z0-9_-]{1,64}";
     DuplicateTaskKey = 1002, "duplicate_task_key", 422, "each task key must be unique within the job";
     UnknownTaskDependency = 1003, "unknown_task_dependency", 422, "depends_on must name a task in the same job";
@@ -97,14 +97,19 @@ codes! {
     UnknownQueue = 1021, "unknown_queue", 422, "queue must name an existing queue by id or name";
     QueueWithDependsOn = 1022, "queue_with_depends_on", 422, "a job in a queue can't have depends_on; enqueue it from a task of the upstream job instead";
     BadConcurrency = 1023, "bad_concurrency", 422, "concurrency is between 1 and 1024; pause the queue to stop it";
-    TemplateSyntax = 1024, "template_syntax", 422, "a webhook template or `when` expression doesn't parse; see the path";
+    TemplateSyntax = 1024, "template_syntax", 422, "a Starlark `when` or `args` expression doesn't parse; see the path";
     WebhookParent = 1025, "webhook_parent", 422, "webhook jobs are root jobs; remove `parent` from the template";
     BadHeaderName = 1026, "bad_header_name", 422, "verify headers are 1-64 characters of [A-Za-z0-9-]";
     BadRight = 1027, "bad_right", 422, "rights take an operation, a resource and an optional name glob of [A-Za-z0-9._*?-]; jobs and access objects take no name";
     BadSubject = 1028, "bad_subject", 422, "subjects name a user id, a verified email or a group id of 1-256 characters";
     BadProvider = 1029, "bad_provider", 422, "check the provider's URLs (https, or http on localhost), tenant, client id and scopes";
-    DependsOnAncestor = 1030, "depends_on_ancestor", 422, "a job can't depend on its parent or another ancestor, which waits for it (D116); depend on a sibling instead";
-    // 1100–1199: update / transition validation (plan 01)
+    DependsOnAncestor = 1030, "depends_on_ancestor", 422, "a job cannot depend on its parent or another ancestor, which waits for it; depend on a sibling instead";
+    SpecInvalid = 1031, "spec_invalid", 422, "the program must parse, define main(), and give every parameter of main an input default such as string(\"main\")";
+    BadArgs = 1032, "bad_args", 422, "the arguments don't pass the spec's inputs; see details for each one";
+    BadSpecOutput = 1033, "bad_spec_output", 422, "main must return job() values: each once, depending only on jobs it also returns or that already exist";
+    UnknownSpec = 1034, "unknown_spec", 422, "no spec by that name or id; create it with `metor-ci spec apply`";
+    BadMetadata = 1035, "bad_metadata", 422, "metadata keys are 1-64 characters of [a-z0-9_.-]; at most 64 keys and 16 KiB per object";
+    // 1100–1199: update / transition validation
     ImmutableField = 1100, "immutable_field", 422, "only state and task states may change after creation";
     IllegalTransition = 1101, "illegal_transition", 422, "this state change is not allowed; see the transition table";
     ServerOnlyTransition = 1102, "server_only_transition", 422, "this state is derived by the server";
@@ -132,7 +137,7 @@ codes! {
     SessionRevoked = 2013, "session_revoked", 401, "your session was signed out or revoked; sign in again";
     LoginFailed = 2014, "login_failed", 401, "sign-in didn't complete; start again from the sign-in page";
     LoginNoAccess = 2015, "login_no_access", 403, "you signed in, but no role binding grants you anything; ask an admin to add one";
-    // 3000–3094: API transport (plan 02)
+    // 3000–3094: API transport
     BadRequest = 3001, "bad_request", 400, "the request was malformed";
     IfMatchMismatch = 3002, "if_match_mismatch", 400, "If-Match must equal the body version";
     FilterNotWatchable = 3003, "filter_not_watchable", 400, "this filter is not supported on watch";
@@ -149,20 +154,23 @@ codes! {
     PayloadTooLarge = 3014, "payload_too_large", 413, "the request body is too large";
     PreconditionRequired = 3015, "precondition_required", 428, "PUT requires the current version in the body";
     QueueBusy = 3016, "queue_busy", 409, "remove the queue's entries and let its active jobs finish first";
-    WebhookRenderFailed = 3017, "webhook_render_failed", 422, "the delivery lacks a field the template uses; guard it with `when`, `default` or `is defined`";
+    WebhookRenderFailed = 3017, "webhook_render_failed", 422, "`when`, `args` or the spec's program failed for this delivery; guard optional fields with `getattr` or `in`";
     ProviderInUse = 3018, "provider_in_use", 409, "role bindings still reference this provider; delete them first";
     ProviderSecretMissing = 3019, "provider_secret_missing", 409, "the provider has no client secret; set one with `metor-ci identity-provider secret set`";
-    // 3020–3089: server (plan 03)
+    // 3020–3089: server
     MigrationFailed = 3020, "migration_failed", -, "check database connectivity and migration state";
     BindFailed = 3021, "bind_failed", -, "the listen address is in use or not permitted";
     ProviderUnreachable = 3022, "provider_unreachable", 502, "the identity provider didn't answer as expected; check its URLs and try again";
+    SpecFailed = 3023, "spec_failed", 422, "the spec's program raised an error; see the message for where";
+    SpecLimit = 3024, "spec_limit", 422, "the spec's program ran out of steps, memory or time";
+    SpecInUse = 3025, "spec_in_use", 409, "webhooks still run this spec; point them elsewhere or delete them first";
     Internal = 3090, "internal", 500, "an internal server error occurred; see the server logs";
     Unavailable = 3091, "unavailable", 503, "the server is temporarily unavailable; retry";
-    // 3095–3099: database (plan 01)
+    // 3095–3099: database
     DbWrongObjectType = 3095, "db_wrong_object_type", 500, "internal: row type mismatch";
     DbCorruptPayload = 3096, "db_corrupt_payload", 500, "internal: stored payload failed to decode";
     DbBadEventOp = 3097, "db_bad_event_op", 500, "internal: unknown event op";
-    // 4000–4999: runner (plan 05)
+    // 4000–4999: runner
     ExecutorPrepareFailed = 4001, "executor_prepare_failed", -, "the job environment could not be prepared";
     TaskSpawnFailed = 4002, "task_spawn_failed", -, "the task process could not be started";
     TaskWaitFailed = 4003, "task_wait_failed", -, "waiting on the task process failed";
@@ -172,7 +180,7 @@ codes! {
     WorkDirUnusable = 4007, "work_dir_unusable", -, "check work_dir exists and is writable";
     RecoveryFailed = 4008, "recovery_failed", -, "orphaned jobs could not be abandoned at startup";
     JobTokenMintFailed = 4009, "job_token_mint_failed", -, "the job-scoped token could not be derived";
-    // 5000–5099: client (plan 02)
+    // 5000–5099: client
     ClientConnect = 5001, "client_connect", -, "check api_url and that the server is running";
     ClientTimeout = 5002, "client_timeout", -, "the request timed out";
     ClientHttp = 5003, "client_http", -, "an HTTP-level error occurred";
@@ -183,7 +191,7 @@ codes! {
     ClientMissingEnv = 5008, "client_missing_env", -, "set METOR_CI_API_URL and METOR_CI_TOKEN or a config file";
     ClientAborted = 5009, "client_aborted", -, "the operation was aborted";
     ClientUnknownCode = 5010, "client_unknown_code", -, "the server sent an error code this client does not know; upgrade metor-ci";
-    // 5100–5199: CLI (plan 04)
+    // 5100–5199: CLI
     Usage = 5101, "usage", -, "see --help";
     JobFileParse = 5102, "job_file_parse", -, "the job file could not be parsed";
     JobFileFormat = 5103, "job_file_format", -, "job files must be .json or .toml (or pass --format)";
@@ -194,7 +202,7 @@ codes! {
     Interrupted = 5108, "interrupted", -, "interrupted; the job keeps running";
     Io = 5109, "io", -, "an I/O error occurred";
     LoginTimeout = 5110, "login_timeout", -, "the browser didn't finish signing in within five minutes; run `metor-ci auth login` again";
-    // 5200–5299: config (plan 04; shared by server and runner)
+    // 5200–5299: config (shared by CLI, server, and runner)
     ConfigNotFound = 5201, "config_not_found", -, "pass --config, set METOR_CI_CONFIG, or create $XDG_CONFIG_HOME/metor-ci/config.toml";
     ConfigParse = 5202, "config_parse", -, "the config file is not valid TOML";
     ConfigBlockMissing = 5203, "config_block_missing", -, "the config file lacks the block this role needs";
@@ -227,6 +235,19 @@ impl Code {
     /// The registered code with this wire name, such as `"task_cycle"`.
     pub fn by_name(name: &str) -> Option<Code> {
         REGISTRY.iter().copied().find(|c| c.name() == name)
+    }
+}
+
+/// Error returned when parsing a string that is not a registered [`Code`].
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("unknown error code {0:?}")]
+pub struct UnknownCode(pub String);
+
+impl core::str::FromStr for Code {
+    type Err = UnknownCode;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s).ok_or_else(|| UnknownCode(s.to_owned()))
     }
 }
 

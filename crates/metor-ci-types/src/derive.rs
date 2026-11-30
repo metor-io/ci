@@ -1,7 +1,7 @@
-//! Server-side state derivation: job readiness, the skip cascade and job results (D5, D17).
+//! Server-side state derivation: job readiness, the skip cascade and job results.
 //!
 //! Everything here is pure. The server calls these after a validated write, inside the same
-//! transaction, passing its own clock as `now` (D28).
+//! transaction, passing its own clock as `now`.
 
 use chrono::{DateTime, Utc};
 
@@ -84,7 +84,7 @@ impl Job {
     ///
     /// Failures not covered by `allow_failure` give `failed`: `runner_error` if every such failure
     /// is a runner error, else `task_failed`. Otherwise any cancelled task gives `cancelled`, and
-    /// anything else `succeeded`. The result carries the run history of the current state (D78).
+    /// anything else `succeeded`. The result carries the run history of the current state.
     pub fn derive_result(&self, now: DateTime<Utc>) -> Option<JobState> {
         let mut result = self.result_kind(now)?;
         result.inherit_run(&self.state);
@@ -143,7 +143,7 @@ impl Job {
         })
     }
 
-    /// Fails a job whose runner is gone (D7, D27): the job becomes `failed{runner_lost}`, running
+    /// Fails a job whose runner is gone: the job becomes `failed{runner_lost}`, running
     /// tasks fail with `runner_lost` and pending tasks are skipped.
     ///
     /// A job that is already `failed{runner_lost}` (a runner's abandon PUT) still has its tasks
@@ -220,7 +220,7 @@ impl Job {
     /// Whether a PUT carrying this spec would leave the job terminal once reconciled.
     ///
     /// The server asks before locking, so it can lock a queued job's queue first and keep the
-    /// ascending lock order (D87). Reconciling is deterministic and stamping doesn't change its
+    /// ascending lock order. Reconciling is deterministic and stamping doesn't change its
     /// outcome, so the answer matches what the server's own reconcile will report.
     pub fn would_finish(&self) -> bool {
         self.clone().reconcile(DateTime::UNIX_EPOCH).became_terminal

@@ -1,9 +1,9 @@
-//! The local executor (plan 05 §5.5): tasks run as `bash` process groups on this host.
+//! The local executor: tasks run as `bash` process groups on this host.
 //!
 //! ```text
 //! {work_dir}/jobs/{job_id}/                      workspace: cwd + METOR_CI_WORKDIR
 //! {work_dir}/meta/{job_id}/scripts/{task}.sh
-//! {work_dir}/meta/{job_id}/pids/{task}.pgid      crash recovery (§7.1)
+//! {work_dir}/meta/{job_id}/pids/{task}.pgid crash recovery
 //! ```
 
 use std::collections::BTreeMap;
@@ -30,7 +30,7 @@ use super::{
 };
 use crate::error::ExecError;
 
-/// How long readers keep waiting for output after the process group was killed (D39); only time
+/// How long readers keep waiting for output after the process group was killed; only time
 /// spent waiting on the pipe counts, not time blocked on log backpressure.
 const DRAIN_BUDGET: Duration = Duration::from_secs(5);
 const READ_BUF: usize = 64 * 1024;
@@ -40,7 +40,7 @@ const READ_BUF: usize = 64 * 1024;
 pub struct LocalExecutor {
     pub work_dir: PathBuf,
     pub bash_path: String,
-    /// Workspaces of unsuccessful jobs kept beyond this count are deleted, oldest first (D44.7).
+    /// Workspaces of unsuccessful jobs kept beyond this count are deleted, oldest first.
     pub max_kept_work_dirs: usize,
 }
 
@@ -93,7 +93,9 @@ impl Executor for LocalExecutor {
                 _ => {}
             }
         }
-        for d in [ws.clone(), meta.join("scripts"), meta.join("pids")] {
+        // Create `meta/{id}` before `jobs/{id}` so concurrent `gc_work_dirs` sees the job as
+        // active and cannot remove its workspace.
+        for d in [meta.join("scripts"), meta.join("pids"), ws.clone()] {
             tokio::fs::create_dir_all(&d)
                 .await
                 .map_err(|e| prep(&d, e))?;
@@ -130,6 +132,12 @@ impl JobEnv for LocalEnv {
     }
 
     async fn spawn(&self, spec: TaskSpec) -> Result<Self::Task, ExecError> {
+        if !metor_ci_types::TaskKey::is_valid(spec.key.as_str()) {
+            return Err(ExecError::Spawn(format!(
+                "invalid task key {:?}",
+                spec.key.as_str()
+            )));
+        }
         let spawn_err = |what: &str, e: io::Error| ExecError::Spawn(format!("{what}: {e}"));
         let script = self
             .meta
@@ -249,7 +257,7 @@ impl JobEnv for LocalEnv {
 }
 
 /// Forwards a pipe into the output channel in chunks of at most 64 KiB. A full channel blocks
-/// here (backpressure, D40); a closed one discards so the task never blocks on a dead pipe.
+/// here (backpressure); a closed one discards so the task never blocks on a dead pipe.
 async fn read_pipe(
     mut pipe: impl AsyncRead + Unpin,
     stream: OutputStream,
@@ -345,7 +353,7 @@ impl TaskHandle for LocalTask {
             }
         };
         if !self.killed {
-            // D39: nothing the task left behind may outlive it or hold the pipes open.
+            // Nothing the task left behind may outlive it or hold the pipes open.
             killpg_quiet(self.pgid, Signal::SIGKILL)?;
             self.killed = true;
             self.kill_tx.send_replace(true);
@@ -435,7 +443,7 @@ fn gc_work_dirs(work_dir: &Path, max_kept: usize) -> io::Result<usize> {
 }
 
 /// Whether a live process in group `pgid` carries `METOR_CI_JOB_ID=<job>`, so a recycled pgid
-/// is never killed (§7.1). The leader is checked first; it may already be gone after a crash
+/// is never killed. The leader is checked first; it may already be gone after a crash
 /// (PDEATHSIG) while its children remain.
 #[cfg(target_os = "linux")]
 fn group_belongs_to(pgid: i32, job: &str) -> bool {
@@ -475,13 +483,17 @@ fn group_belongs_to(_pgid: i32, _job: &str) -> bool {
     false
 }
 
-/// §7.1: kills every leftover task group whose pgid file still names a live process of its job,
+/// Kills every leftover task group whose pgid file still names a live process of its job,
 /// removes `meta/*` and applies workspace retention.
 fn recover_blocking(work_dir: &Path, max_kept: usize) -> io::Result<RecoveryReport> {
     let mut report = RecoveryReport::default();
     let meta = work_dir.join("meta");
-    let entries = match std::fs::read_dir(&meta) {
-        Ok(e) => e.collect::<Result<Vec<_>, _>>()?,
+    let entries: Vec<_> = match std::fs::read_dir(&meta) {
+        Ok(e) => e
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .collect(),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
         Err(e) => return Err(e),
     };

@@ -21,6 +21,7 @@ use crate::settings::{SIDEBAR_WIDTH, Settings, settings};
 use crate::store::{Links, Stores};
 use crate::views::access::{AccessPage, ProviderPage};
 use crate::views::common::link;
+use crate::views::home::HomePage;
 use crate::views::job::JobPage;
 use crate::views::jobs::JobsPage;
 use crate::views::login::LoginPage;
@@ -28,6 +29,7 @@ use crate::views::queues::{QueuePage, QueuesPage};
 use crate::views::runners::{RunnerPage, RunnersPage};
 use crate::views::settings::SettingsPage;
 use crate::views::sidebar::{sidebar, toggle_sidebar};
+use crate::views::specs::{RunPage, SpecPage, SpecsPage};
 use crate::views::webhooks::{WebhookPage, WebhooksPage};
 
 /// How a navigation changes the history.
@@ -65,12 +67,16 @@ impl Global for RootHandle {}
 /// The page being shown.
 enum Page {
     Login(Entity<LoginPage>),
+    Home(Entity<HomePage>),
+    Run(Entity<RunPage>),
     Jobs(Entity<JobsPage>),
     Job(Entity<JobPage>),
     Runners(Entity<RunnersPage>),
     Runner(Entity<RunnerPage>),
     Queues(Entity<QueuesPage>),
     Queue(Entity<QueuePage>),
+    Specs(Entity<SpecsPage>),
+    Spec(Entity<SpecPage>),
     Webhooks(Entity<WebhooksPage>),
     Webhook(Entity<WebhookPage>),
     Access(Entity<AccessPage>),
@@ -96,6 +102,7 @@ pub struct Root {
     sidebar_collapsed: bool,
     _subscriptions: Vec<Subscription>,
     _pops: Task<()>,
+    refresh_task: Option<Task<()>>,
 }
 
 impl Root {
@@ -135,6 +142,7 @@ impl Root {
             sidebar_collapsed: collapsed,
             _subscriptions: subscriptions,
             _pops: pops,
+            refresh_task: None,
         };
         root.show(route, cx);
         root.refresh_info(cx);
@@ -182,7 +190,37 @@ impl Root {
         }
     }
 
-    /// The queue page, if it is showing.
+    /// The home page, if it is showing.
+    pub fn home_page(&self) -> Option<&Entity<HomePage>> {
+        match &self.page {
+            Page::Home(page) => Some(page),
+            _ => None,
+        }
+    }
+
+    /// The run page, if it is showing.
+    pub fn run_page(&self) -> Option<&Entity<RunPage>> {
+        match &self.page {
+            Page::Run(page) => Some(page),
+            _ => None,
+        }
+    }
+
+    /// The specs page, if it is showing.
+    pub fn specs_page(&self) -> Option<&Entity<SpecsPage>> {
+        match &self.page {
+            Page::Specs(page) => Some(page),
+            _ => None,
+        }
+    }
+
+    pub fn spec_page(&self) -> Option<&Entity<SpecPage>> {
+        match &self.page {
+            Page::Spec(page) => Some(page),
+            _ => None,
+        }
+    }
+
     pub fn queue_page(&self) -> Option<&Entity<QueuePage>> {
         match &self.page {
             Page::Queue(page) => Some(page),
@@ -246,6 +284,12 @@ impl Root {
             return;
         }
         self.page = match (route, &self.page) {
+            (Route::Home, Page::Home(page)) => Page::Home(page.clone()),
+            (Route::Home, _) => Page::Home(cx.new(HomePage::new)),
+            (Route::SpecRun(name, n), Page::Run(page)) if page.read(cx).is(&name, n) => {
+                Page::Run(page.clone())
+            }
+            (Route::SpecRun(name, n), _) => Page::Run(cx.new(|cx| RunPage::new(name, n, cx))),
             (Route::Jobs(filter), Page::Jobs(page)) => {
                 page.update(cx, |page, cx| page.set_filter(filter, cx));
                 Page::Jobs(page.clone())
@@ -262,6 +306,12 @@ impl Root {
                 Page::Runner(page.clone())
             }
             (Route::Runner(name), _) => Page::Runner(cx.new(|cx| RunnerPage::new(name, cx))),
+            (Route::Specs, Page::Specs(page)) => Page::Specs(page.clone()),
+            (Route::Specs, _) => Page::Specs(cx.new(SpecsPage::new)),
+            (Route::Spec(name), Page::Spec(page)) if page.read(cx).name() == name => {
+                Page::Spec(page.clone())
+            }
+            (Route::Spec(name), _) => Page::Spec(cx.new(|cx| SpecPage::new(name, cx))),
             (Route::Queues, Page::Queues(page)) => Page::Queues(page.clone()),
             (Route::Queues, _) => Page::Queues(cx.new(QueuesPage::new)),
             (Route::Queue(name), Page::Queue(page)) if page.read(cx).name() == name => {
@@ -295,6 +345,7 @@ impl Root {
         let on_login = matches!(self.page, Page::Login(_));
         if signed_in == on_login {
             if !signed_in {
+                self.refresh_task = None;
                 Stores::clear(cx);
             }
             // Login and the page swap; the route the user asked for is kept.
@@ -310,16 +361,23 @@ impl Root {
     /// Re-reads `/info` for a saved token, and `/healthz`. A rejected token signs out; an
     /// unreachable server is retried.
     fn refresh_info(&mut self, cx: &mut Context<Self>) {
-        let Some(client) = session(cx).client().cloned() else {
+        let s = session(cx);
+        let generation = s.generation();
+        let Some(client) = s.client().cloned() else {
+            self.refresh_task = None;
             return;
         };
         Health::check(cx);
-        cx.spawn(async move |_, cx| {
+        self.refresh_task = Some(cx.spawn(async move |_, cx| {
             loop {
                 match client.info().await {
                     Ok(info) => {
                         cx.update(|cx| {
-                            cx.update_global::<Session, _>(|session, _| session.set_info(info));
+                            cx.update_global::<Session, _>(|session, _| {
+                                if session.generation() == generation {
+                                    session.set_info(info);
+                                }
+                            });
                         });
                         return;
                     }
@@ -327,13 +385,16 @@ impl Root {
                         cx.background_executor().timer(Duration::from_secs(5)).await;
                     }
                     Err(e) => {
-                        cx.update(|cx| Session::expire(&e, cx));
+                        cx.update(|cx| {
+                            if session(cx).generation() == generation {
+                                Session::expire(&e, cx);
+                            }
+                        });
                         return;
                     }
                 }
             }
-        })
-        .detach();
+        }));
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -347,9 +408,11 @@ impl Root {
         let key = event.keystroke.key.as_str();
         if std::mem::take(&mut self.chord) {
             let route = match key {
+                "h" => Route::Home,
                 "j" => Route::jobs(),
                 "r" => Route::Runners,
                 "q" => Route::Queues,
+                "p" => Route::Specs,
                 "w" => Route::Webhooks,
                 "a" => Route::Access(AccessTab::Providers),
                 "s" => Route::Settings,
@@ -360,9 +423,11 @@ impl Root {
         }
         let handled = match &self.page {
             Page::Jobs(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
+            Page::Home(page) => page.update(cx, |page, cx| page.key(key, cx)),
             Page::Job(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
             Page::Runner(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
             Page::Queue(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
+            Page::Spec(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
             Page::Webhook(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
             Page::Access(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
             Page::Provider(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
@@ -382,11 +447,15 @@ impl Root {
         match &self.page {
             Page::Login(page) => page.clone().into_any_element(),
             Page::Jobs(page) => page.clone().into_any_element(),
+            Page::Home(page) => page.clone().into_any_element(),
+            Page::Run(page) => page.clone().into_any_element(),
             Page::Job(page) => page.clone().into_any_element(),
             Page::Runners(page) => page.clone().into_any_element(),
             Page::Runner(page) => page.clone().into_any_element(),
             Page::Queues(page) => page.clone().into_any_element(),
             Page::Queue(page) => page.clone().into_any_element(),
+            Page::Specs(page) => page.clone().into_any_element(),
+            Page::Spec(page) => page.clone().into_any_element(),
             Page::Webhooks(page) => page.clone().into_any_element(),
             Page::Webhook(page) => page.clone().into_any_element(),
             Page::Access(page) => page.clone().into_any_element(),

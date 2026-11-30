@@ -1,4 +1,4 @@
-//! The job actor (plan 05 §5.1): the sole writer of one claimed job.
+//! The job actor: the sole writer of one claimed job.
 //!
 //! One actor runs per claimed job. It moves the job to `running`, prepares the executor's
 //! environment, starts tasks as their dependencies finish ([`schedule`]), reports every state
@@ -18,7 +18,7 @@ use futures_util::stream::FuturesUnordered;
 use futures_util::{FutureExt, StreamExt};
 use metor_ci_client::Error as ClientError;
 use metor_ci_types::{
-    Code, Coded, Job, JobId, JobState, JobStateKind, Object, RunnerId, TaskKey, TaskState,
+    Code, Coded, Job, JobId, JobState, JobStateKind, Metadata, Object, RunnerId, TaskKey, TaskState,
 };
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
@@ -26,7 +26,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
-use self::schedule::{KillReason, map_result, pending_roots, ready, runner_error};
+use self::schedule::{KillReason, map_result, ready, runner_error};
 use self::sync::{Applied, JobSync, Op};
 use crate::api::ControlPlane;
 use crate::config::RunnerConfig;
@@ -37,7 +37,7 @@ use crate::executor::{
 };
 use crate::logs::{LogConfig, TaskLog};
 
-/// Bound on log flushing and on the abandon PUT once aborting (§7.5).
+/// Bound on log flushing and on the abandon PUT once aborting.
 const ABORT_FLUSH: Duration = Duration::from_secs(5);
 
 /// Rejected PUTs in a row after which the actor stops retrying and fails the tasks they were
@@ -56,7 +56,7 @@ pub(crate) struct JobCtx<E, C> {
     /// The API URL tasks get, before the executor rewrites it.
     pub task_api_url: Url,
     pub cfg: Arc<RunnerConfig>,
-    /// The runner's abort signal (D40).
+    /// The runner's abort signal.
     pub abort: CancellationToken,
 }
 
@@ -100,7 +100,7 @@ pub(crate) async fn run_job<E: Executor, C: ControlPlane>(
 struct RunningTask {
     signals: mpsc::UnboundedSender<StopSignal>,
     log: TaskLog,
-    /// Set by the first stop request; decides the terminal state (§5.2).
+    /// Set by the first stop request; decides the terminal state.
     killed_for: Option<KillReason>,
     started: Instant,
     /// When `timeout_secs` runs out.
@@ -180,7 +180,7 @@ struct JobActor<E: Executor, C> {
     drivers: JoinSet<Exit>,
     /// Maps a driver that panicked back to its task.
     driver_keys: HashMap<tokio::task::Id, TaskKey>,
-    /// Finished tasks whose logs are still flushing (D41: the terminal PUT follows the last chunk).
+    /// Finished tasks whose logs are still flushing before the terminal PUT is sent.
     flushing: FuturesUnordered<BoxFuture<'static, (TaskKey, TaskState)>>,
     cancelling: bool,
     /// Set when aborting: give up on the job at this instant.
@@ -236,6 +236,15 @@ impl<E: Executor, C: ControlPlane> JobActor<E, C> {
         }
     }
 
+    /// Force-stops every running task, log pipeline, and driver so shutdown cannot deadlock on a
+    /// wedged child process or full log buffer.
+    fn abort_tasks(&mut self) {
+        self.kill_all();
+        self.running.clear();
+        self.flushing.clear();
+        self.drivers.abort_all();
+    }
+
     /// Returns the job's final state as the server shows it.
     async fn run(mut self) -> JobState {
         self.sync.push(Op::Run);
@@ -267,17 +276,18 @@ impl<E: Executor, C: ControlPlane> JobActor<E, C> {
                 Wake::Abort => self.begin_abort(),
                 Wake::AbortTimeout => {
                     tracing::warn!(job = %self.id(), "abort timed out; leaving the job to the reaper");
+                    self.abort_tasks();
                     break;
                 }
                 Wake::Put(Ok(applied)) => {
                     if self.on_put(applied).await.is_break() {
-                        self.kill_all();
+                        self.abort_tasks();
                         break;
                     }
                 }
                 Wake::Put(Err(e)) => {
                     tracing::error!(job = %self.id(), error = %e, "job update failed; giving up on the job");
-                    self.kill_all();
+                    self.abort_tasks();
                     break;
                 }
                 Wake::Event(obj) => {
@@ -296,8 +306,8 @@ impl<E: Executor, C: ControlPlane> JobActor<E, C> {
         while self.drivers.join_next().await.is_some() {}
         let state = self.job().spec.state.clone();
         if let Some(env) = self.env.take() {
-            // D44.7: the workspace is kept unless the job succeeded, or its tasks did and it
-            // waits for its children (D116).
+            // The workspace is kept unless the job succeeded, or its tasks did and it
+            // waits for its children.
             let keep = !matches!(
                 state,
                 JobState::Succeeded { .. } | JobState::Waiting { failure: None, .. }
@@ -378,14 +388,30 @@ impl<E: Executor, C: ControlPlane> JobActor<E, C> {
         }
     }
 
-    /// §7.3: every pending root task fails with `runner_error`, with the message in its log.
+    /// Fails every pending root task with `runner_error`, plus any downstream pending task whose
+    /// dependencies are all `allow_failure` (and would otherwise still become ready instead of
+    /// being skipped by the server).
     async fn fail_setup(&mut self, code: Code, message: String) {
         tracing::error!(job = %self.id(), code = code.as_str(), %message, "job setup failed");
-        let roots = pending_roots(&self.job().spec);
-        self.fail_tasks(roots, code, message).await;
+        let spec = &self.job().spec;
+        let allow_fail: HashSet<&TaskKey> = spec
+            .tasks
+            .iter()
+            .filter(|t| t.allow_failure)
+            .map(|t| &t.id)
+            .collect();
+        let keys: Vec<TaskKey> = spec
+            .tasks
+            .iter()
+            .filter(|t| {
+                t.state == TaskState::Pending && t.depends_on.iter().all(|d| allow_fail.contains(d))
+            })
+            .map(|t| t.id.clone())
+            .collect();
+        self.fail_tasks(keys, code, message).await;
     }
 
-    /// Fails `keys` with `runner_error{code, message}` (D27), with the message in each log.
+    /// Fails `keys` with `runner_error{code, message}`, with the message in each log.
     async fn fail_tasks(&mut self, keys: Vec<TaskKey>, code: Code, message: String) {
         let note = format!("[metor-ci] {}: {message}\n", code.as_str());
         let flushes = keys.iter().map(|k| {
@@ -419,16 +445,17 @@ impl<E: Executor, C: ControlPlane> JobActor<E, C> {
         self.sync.push(Op::Start(keys));
     }
 
-    /// Spawns exactly the tasks the PUT moved to `running` (§5.2). A key the server did not move,
+    /// Spawns exactly the tasks the PUT moved to `running`. A key the server did not move,
     /// because it skipped the task meanwhile or rejected the PUT, becomes schedulable again.
     ///
     /// After [`MAX_REJECTIONS`] rejected PUTs in a row the actor stops retrying and fails the
-    /// tasks those PUTs were about with `runner_error` (D27). Breaks if the server rejects that
+    /// tasks those PUTs were about with `runner_error`. Breaks if the server rejects that
     /// too: nothing the actor writes will be accepted.
     async fn on_put(&mut self, applied: Applied) -> ControlFlow<()> {
         let Applied { ops, rejection, .. } = applied;
         let rejected = rejection.is_some();
         let mut affected = Vec::new();
+        let mut requeue = Vec::new();
         let mut fail_rejected = false;
         for (op, changed) in ops {
             match op {
@@ -445,8 +472,17 @@ impl<E: Executor, C: ControlPlane> JobActor<E, C> {
                         self.spawn(k).await;
                     }
                 }
-                Op::Finish(key, _) if rejected => affected.push(key),
-                Op::Fail(..) if rejected => fail_rejected = true,
+                Op::Finish(key, state) if rejected => {
+                    affected.push(key.clone());
+                    requeue.push(Op::Finish(key, state));
+                }
+                Op::Fail(keys, reason) if rejected => {
+                    fail_rejected = true;
+                    requeue.push(Op::Fail(keys, reason));
+                }
+                op @ (Op::Run | Op::CancelPending | Op::Abandon) if rejected => {
+                    requeue.push(op);
+                }
                 _ => {}
             }
         }
@@ -456,6 +492,9 @@ impl<E: Executor, C: ControlPlane> JobActor<E, C> {
         };
         self.rejections += 1;
         if self.rejections < MAX_REJECTIONS {
+            for op in requeue {
+                self.sync.push(op);
+            }
             return ControlFlow::Continue(());
         }
         if fail_rejected {
@@ -481,12 +520,18 @@ impl<E: Executor, C: ControlPlane> JobActor<E, C> {
 
     /// Starts a task the server just moved to `running`.
     async fn spawn(&mut self, key: TaskKey) {
-        if self.cancelling || self.aborting.is_some() {
+        if self.cancelling {
             let cancelled = TaskState::Cancelled {
                 started_at: None,
                 finished_at: Default::default(),
             };
             self.sync.push(Op::Finish(key, cancelled));
+            return;
+        }
+        if self.aborting.is_some() {
+            // While aborting (without cancel), the job stays `running` until `Op::Abandon`, so
+            // emitting `Running -> Cancelled` would be rejected; leave the task unspawned so the
+            // job-level abandon finalizes it.
             return;
         }
         let (Some(env), Some(token), Some(task)) = (
@@ -503,6 +548,17 @@ impl<E: Executor, C: ControlPlane> JobActor<E, C> {
             self.ctx.log_config(),
         );
         let script = task.cmds.join("\n");
+        // The run's metadata, then the job's and the task's, later winning (D157). The run's
+        // is read now, so a task sees what earlier ones merged; failing that, it goes without.
+        let mut metadata = Metadata::default();
+        if let Some(run) = self.sync.job().spec.spec_run {
+            match self.ctx.cp.spec_run(run).await {
+                Ok(r) => metadata.merge(&r.metadata),
+                Err(e) => tracing::warn!(error = %e, "reading the run's metadata failed"),
+            }
+        }
+        metadata.merge(&self.sync.job().spec.metadata);
+        metadata.merge(&task.metadata);
         log.system(&format!(
             "[metor-ci] starting task {key}\n{}\n",
             shell_echo(&script)
@@ -515,9 +571,11 @@ impl<E: Executor, C: ControlPlane> JobActor<E, C> {
             workdir: env.workdir().to_string(),
             job_token: token.clone(),
             trigger: self.sync.job().spec.trigger,
+            metadata,
         };
         let vars = task_env(
-            std::env::vars(),
+            std::env::vars_os()
+                .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))),
             &self.ctx.cfg.env_strip,
             &self.ctx.cfg.env,
             &task.env_vars,
@@ -567,7 +625,7 @@ impl<E: Executor, C: ControlPlane> JobActor<E, C> {
     }
 
     /// Flushes the task's log, then wakes with [`Wake::Flushed`] so the terminal PUT follows the
-    /// last accepted chunk (D41). While aborting the flush is bounded.
+    /// last accepted chunk. While aborting the flush is bounded.
     fn finish_after_flush(&mut self, key: TaskKey, log: TaskLog, state: TaskState) {
         let bounded = self.aborting.is_some();
         self.flushing.push(
@@ -603,7 +661,7 @@ impl<E: Executor, C: ControlPlane> JobActor<E, C> {
         self.finish_after_flush(key, task.log, state);
     }
 
-    /// §6.2: SIGKILL tasks whose grace period ended, SIGTERM tasks that timed out.
+    /// SIGKILL tasks whose grace period ended, SIGTERM tasks that timed out.
     fn on_deadline(&mut self) {
         let now = Instant::now();
         let grace = self.ctx.cfg.kill_grace();
@@ -626,7 +684,7 @@ impl<E: Executor, C: ControlPlane> JobActor<E, C> {
         }
     }
 
-    /// §6.1: no new starts, cancel pending tasks, SIGTERM the running ones.
+    /// No new starts, cancel pending tasks, SIGTERM the running ones.
     fn begin_cancel(&mut self) {
         self.cancelling = true;
         self.sync.push(Op::CancelPending);
@@ -640,7 +698,7 @@ impl<E: Executor, C: ControlPlane> JobActor<E, C> {
         }
     }
 
-    /// §7.5: stop everything, then abandon the job.
+    /// Stop everything, then abandon the job.
     fn begin_abort(&mut self) {
         let grace = self.ctx.cfg.kill_grace();
         self.aborting = Some(Instant::now() + grace + ABORT_FLUSH * 2);

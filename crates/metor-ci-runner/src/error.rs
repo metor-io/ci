@@ -1,4 +1,4 @@
-//! The runner's error types and their `MCI-4xxx` codes (plan 05 §7.7, D47).
+//! The runner's error types and their `MCI-4xxx` codes.
 
 use metor_ci_types::coded_diagnostic;
 use metor_ci_types::codes::Code;
@@ -36,8 +36,6 @@ pub enum RunnerError {
     NameLiveElsewhere(String),
     #[error("this runner's object was deleted")]
     ObjectDeleted,
-    #[error("the server rejected a transition the runner expected to be valid: {0}")]
-    UnexpectedTransition(String),
     #[error("recovery at startup failed: {0}")]
     Recovery(String),
     #[error("could not derive the job token: {0}")]
@@ -53,7 +51,6 @@ pub enum RunnerError {
 coded_diagnostic!(RunnerError, |e| match e {
     RunnerError::NameLiveElsewhere(_) => Code::RunnerNameLiveElsewhere,
     RunnerError::ObjectDeleted => Code::RunnerObjectDeleted,
-    RunnerError::UnexpectedTransition(_) => Code::UnexpectedTransitionRejected,
     RunnerError::Recovery(_) => Code::RecoveryFailed,
     RunnerError::JobToken(_) => Code::JobTokenMintFailed,
     RunnerError::Config(_) => Code::ConfigInvalid,
@@ -77,7 +74,7 @@ mod tests {
             ExecError::Wait(String::new()).code(),
             RunnerError::NameLiveElsewhere(String::new()).code(),
             RunnerError::ObjectDeleted.code(),
-            RunnerError::UnexpectedTransition(String::new()).code(),
+            Code::UnexpectedTransitionRejected,
             ExecError::WorkDir(String::new()).code(),
             RunnerError::Recovery(String::new()).code(),
             RunnerError::JobToken(String::new()).code(),

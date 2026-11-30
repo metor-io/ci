@@ -1,4 +1,4 @@
-//! One queue (plan 09 §1.5): its config, the jobs holding its slots, the waiting entries in
+//! One queue: its config, the jobs holding its slots, the waiting entries in
 //! order, and recent jobs. Users may remove entries; admins may also reorder them, pause or
 //! resume the queue, change its concurrency and delete it.
 
@@ -18,12 +18,15 @@ use crate::route::{JobRoute, Route};
 use crate::session::{Session, session};
 use crate::store::{Scope, Status, Store, Stores};
 use crate::views::common::{
-    TimeStyle, button, card, error_message, field, heading, job_rows, link, message, muted,
+    TimeStyle, button, card, error_message, field, heading, link, message, muted,
 };
 use crate::views::jobs::ACTIVE;
+use crate::views::jobs::rows::Names;
 
 /// A queue's page.
 pub struct QueuePage {
+    /// Runner and spec names for the job rows.
+    names: Names,
     name: String,
     queues: Entity<Store<Queue>>,
     /// Jobs in the queue that are still going, and finished ones, once the queue's id is known.
@@ -39,6 +42,7 @@ impl QueuePage {
         let queues = Stores::open(Scope::All(QueueFilter::default()), cx);
         let subscriptions = vec![cx.observe(&queues, |this, _, cx| this.sync(cx))];
         let mut page = Self {
+            names: Names::open(cx),
             name,
             queues,
             active: None,
@@ -239,25 +243,35 @@ impl QueuePage {
                         }),
                     ),
                 )
-                .child(button("queue-less", "−", cx).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        if concurrency > 1 {
-                            this.edit(move |q| q.concurrency = concurrency - 1, cx);
-                        }
-                    },
-                )))
+                .child(
+                    button("queue-less", "−", cx).on_click(cx.listener(|this, _, _, cx| {
+                        this.edit(
+                            |q| {
+                                if q.concurrency > 1 {
+                                    q.concurrency -= 1;
+                                }
+                            },
+                            cx,
+                        );
+                    })),
+                )
                 .child(
                     div()
                         .text_color(muted(cx))
                         .child(format!("{concurrency} at a time")),
                 )
-                .child(button("queue-more", "+", cx).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        if concurrency < MAX_CONCURRENCY {
-                            this.edit(move |q| q.concurrency = concurrency + 1, cx);
-                        }
-                    },
-                )))
+                .child(
+                    button("queue-more", "+", cx).on_click(cx.listener(|this, _, _, cx| {
+                        this.edit(
+                            |q| {
+                                if q.concurrency < MAX_CONCURRENCY {
+                                    q.concurrency += 1;
+                                }
+                            },
+                            cx,
+                        );
+                    })),
+                )
                 .child(button("queue-delete", "Delete", cx).on_click(cx.listener(
                     |this, _, _, cx| {
                         this.confirm_delete = true;
@@ -337,7 +351,7 @@ impl QueuePage {
 
 impl Render for QueuePage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let now = session(cx).now();
+        let labels = self.names.labels(cx);
         let time = TimeStyle::from_settings(cx);
         let Some(q) = self.queue(cx).cloned() else {
             let status = self.queues.read(cx).status.clone();
@@ -349,33 +363,32 @@ impl Render for QueuePage {
         let admin = session(cx).is_admin();
         let (active, recent) = match (&self.active, &self.recent) {
             (Some(active), Some(recent)) => {
-                let active_rows = job_rows(
+                let active_rows = labels.job_rows(
                     "queue-active",
                     active.read(cx).items.iter(),
-                    now,
                     "Nothing running",
                     cx,
                 );
                 let recent_store = recent.read(cx);
                 let more = recent_store.has_more();
-                let recent_rows = job_rows(
-                    "queue-recent",
-                    recent_store.items.iter(),
-                    now,
-                    "No finished jobs",
-                    cx,
-                )
-                .when(more, |rows| {
-                    rows.child(div().pt(px(6.0)).child(
-                        button("queue-more-jobs", "Load more", cx).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                if let Some(recent) = &this.recent {
-                                    recent.update(cx, |s, cx| s.load_more(cx));
-                                }
-                            },
-                        )),
-                    ))
-                });
+                let recent_rows = labels
+                    .job_rows(
+                        "queue-recent",
+                        recent_store.items.iter(),
+                        "No finished jobs",
+                        cx,
+                    )
+                    .when(more, |rows| {
+                        rows.child(div().pt(px(6.0)).child(
+                            button("queue-more-jobs", "Load more", cx).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    if let Some(recent) = &this.recent {
+                                        recent.update(cx, |s, cx| s.load_more(cx));
+                                    }
+                                },
+                            )),
+                        ))
+                    });
                 (active_rows, recent_rows)
             }
             _ => (message("Loading…", cx), message("Loading…", cx)),

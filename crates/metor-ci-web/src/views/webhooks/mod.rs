@@ -1,4 +1,4 @@
-//! The webhooks pages (plan 09 §2.7): the list and one webhook's detail.
+//! The webhooks pages: the list and one webhook's detail.
 
 mod detail;
 mod list;
@@ -13,7 +13,7 @@ use metor_gpui::StateTone;
 use crate::views::common::tone_pill;
 
 /// The verify mode as a short label.
-fn verify_label(v: &Verify) -> String {
+pub(super) fn verify_label(v: &Verify) -> String {
     match v {
         Verify::None => "none".into(),
         Verify::Token { header } => format!("token · {header}"),

@@ -1,5 +1,5 @@
 //! The top-level clap tree: `serve`, `runner start` and every [`metor_ci_cli`] command, flattened
-//! into one binary (plan 04 §1, D42).
+//! into one binary.
 
 use std::ffi::OsString;
 use std::path::PathBuf;

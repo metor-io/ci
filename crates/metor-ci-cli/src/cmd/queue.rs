@@ -1,15 +1,14 @@
-//! `queue` commands (plan 09 §1.4).
+//! `queue` commands.
 
-use metor_ci_client::{Client, Mutate};
+use metor_ci_client::Mutate;
 use metor_ci_types::api::{CreateQueue, QueueFilter, Ref};
-use metor_ci_types::{Object, Queue, QueueEntryId, QueueId};
+use metor_ci_types::{Object, Queue, QueueEntryId};
 
-use super::{confirm, list_page, watch};
+use super::{list_page, watch};
 use crate::args::QueueCmd;
 use crate::ctx::Ctx;
 use crate::error::{CliError, Result};
 use crate::output::{QueueList, QueueView};
-use crate::style::OK;
 
 pub async fn run(ctx: &Ctx, cmd: QueueCmd) -> Result<u8> {
     match cmd {
@@ -146,27 +145,8 @@ async fn move_entry(
 
 async fn delete(ctx: &Ctx, refs: &[String], yes: bool) -> Result<u8> {
     let client = ctx.client()?;
-    for r in refs {
-        let q = client.queues().get(Ref::<Queue>::parse(r)).await?;
-        if !confirm(ctx, yes, &format!("delete queue {} (#{})?", q.name, q.id))? {
-            continue;
-        }
-        client.queues().delete_if(&q).await?;
-        let pretty = format!(
-            " {} deleted queue {} (#{})",
-            ctx.p.paint_out(OK, "✓"),
-            q.name,
-            q.id
-        );
-        ctx.p.object_line(&q, pretty, q.id)?;
-    }
-    Ok(0)
-}
-
-/// Resolves a queue reference to an id; digits are ids, anything else a name.
-pub(crate) async fn queue_id(client: &Client, r: &str) -> Result<QueueId> {
-    Ok(match Ref::<Queue>::parse(r) {
-        Ref::Id(id) => id,
-        name => client.queues().get(name).await?.id,
+    super::delete_named(ctx, &client.queues(), refs, yes, "queue", |q| {
+        format!("delete queue {} (#{})?", q.name, q.id)
     })
+    .await
 }

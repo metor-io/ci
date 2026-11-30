@@ -1,4 +1,4 @@
-//! `identity-provider`, `role-binding` and `session` commands (plan 10 §6).
+//! `identity-provider`, `role-binding` and `session` commands.
 
 use futures_util::TryStreamExt;
 use metor_ci_client::{Client, Mutate};
@@ -11,7 +11,7 @@ use metor_ci_types::{
     GrantResolution, Identity, IdentityProvider, IdentityProviderId, Object, RoleBinding, SessionId,
 };
 
-use super::{confirm, list_page};
+use super::list_page;
 use crate::args::{FileFormat, IdentityProviderCmd, ProviderSecretCmd, RoleBindingCmd, SessionCmd};
 use crate::ctx::Ctx;
 use crate::error::{CliError, Result};
@@ -105,25 +105,20 @@ pub async fn providers(ctx: &Ctx, cmd: IdentityProviderCmd) -> Result<u8> {
         }
         IdentityProviderCmd::Delete { providers, yes } => {
             let client = ctx.client()?;
-            for r in providers {
-                let p = client.identity_providers().get(Ref::parse(&r)).await?;
-                let prompt = format!(
-                    "delete identity provider {} (#{})? its sessions end now",
-                    p.name, p.id
-                );
-                if !confirm(ctx, yes, &prompt)? {
-                    continue;
-                }
-                client.identity_providers().delete_if(&p).await?;
-                let pretty = format!(
-                    " {} deleted identity provider {} (#{})",
-                    ctx.p.paint_out(OK, "✓"),
-                    p.name,
-                    p.id
-                );
-                ctx.p.object_line(&p, pretty, p.id)?;
-            }
-            Ok(0)
+            super::delete_named(
+                ctx,
+                &client.identity_providers(),
+                &providers,
+                yes,
+                "identity provider",
+                |p| {
+                    format!(
+                        "delete identity provider {} (#{})? its sessions end now",
+                        p.name, p.id
+                    )
+                },
+            )
+            .await
         }
         IdentityProviderCmd::Secret(ProviderSecretCmd::Set { provider, stdin }) => {
             let secret = if stdin {
@@ -213,7 +208,7 @@ pub async fn bindings(ctx: &Ctx, cmd: RoleBindingCmd) -> Result<u8> {
         RoleBindingCmd::List { provider, paging } => {
             let client = ctx.client()?;
             let provider = match provider {
-                Some(r) => Some(client.identity_providers().get(Ref::parse(&r)).await?.id),
+                Some(r) => Some(super::resolve_id(&client.identity_providers(), &r).await?),
                 None => None,
             };
             let filter = RoleBindingFilter {
@@ -271,22 +266,15 @@ pub async fn bindings(ctx: &Ctx, cmd: RoleBindingCmd) -> Result<u8> {
         }
         RoleBindingCmd::Delete { bindings, yes } => {
             let client = ctx.client()?;
-            for r in bindings {
-                let b = client.role_bindings().get(Ref::parse(&r)).await?;
-                let prompt = format!("delete role binding {} (#{})?", b.name, b.id);
-                if !confirm(ctx, yes, &prompt)? {
-                    continue;
-                }
-                client.role_bindings().delete_if(&b).await?;
-                let pretty = format!(
-                    " {} deleted role binding {} (#{})",
-                    ctx.p.paint_out(OK, "✓"),
-                    b.name,
-                    b.id
-                );
-                ctx.p.object_line(&b, pretty, b.id)?;
-            }
-            Ok(0)
+            super::delete_named(
+                ctx,
+                &client.role_bindings(),
+                &bindings,
+                yes,
+                "role binding",
+                |b| format!("delete role binding {} (#{})?", b.name, b.id),
+            )
+            .await
         }
         RoleBindingCmd::Test {
             provider,
@@ -303,7 +291,7 @@ async fn show_binding(ctx: &Ctx, client: &Client, binding: Object<RoleBinding>) 
 }
 
 /// Resolves the grant an identity would get, with the server's bindings and the same code the
-/// server runs (§4.3).
+/// server runs.
 async fn test(ctx: &Ctx, provider: &str, file: Option<&str>, attempt: Option<i64>) -> Result<u8> {
     let client = ctx.client()?;
     let p = client
@@ -353,7 +341,12 @@ async fn test(ctx: &Ctx, provider: &str, file: Option<&str>, attempt: Option<i64
         .list_all(filter, Order::Asc)
         .try_collect()
         .await?;
-    let resolution = GrantResolution::resolve(&p, &bindings, &identity);
+    let resolution = GrantResolution::resolve(
+        &p,
+        &bindings,
+        &identity,
+        metor_ci_starlark::eval_identity_when,
+    );
     let empty = resolution.grant.is_empty();
     ctx.p.print(&ResolutionOut(resolution))?;
     Ok(if empty { 1 } else { 0 })
@@ -371,7 +364,7 @@ pub async fn sessions(ctx: &Ctx, cmd: SessionCmd) -> Result<u8> {
             limit,
         } => {
             let provider = match provider {
-                Some(r) => Some(client.identity_providers().get(Ref::parse(&r)).await?.id),
+                Some(r) => Some(super::resolve_id(&client.identity_providers(), &r).await?),
                 None => None,
             };
             let f = SessionFilter {

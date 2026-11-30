@@ -8,10 +8,9 @@ use common::*;
 use metor_ci_server::db::{ObjectQueries, Tx};
 use metor_ci_server::model;
 use metor_ci_types::*;
-use sea_orm::DatabaseConnection;
 use sqlx::PgPool;
 
-async fn child_of(db: &DatabaseConnection, parent: JobId, depends_on: &[JobId]) -> Object<Job> {
+async fn child_of(db: &PgPool, parent: JobId, depends_on: &[JobId]) -> Object<Job> {
     let mut req = create_job(&[("a", &[])], depends_on);
     req.parent = Some(parent);
     model::job::create(Tx::begin(db).await.unwrap(), &Actor::Admin, req)
@@ -21,7 +20,7 @@ async fn child_of(db: &DatabaseConnection, parent: JobId, depends_on: &[JobId]) 
         .unwrap()
 }
 
-async fn get(db: &DatabaseConnection, id: JobId) -> Object<Job> {
+async fn get(db: &PgPool, id: JobId) -> Object<Job> {
     db.find::<Job>(id).await.unwrap().unwrap()
 }
 
@@ -31,12 +30,12 @@ fn kind(j: &Object<Job>) -> JobStateKind {
 
 fn failure(j: &Object<Job>) -> Option<JobFailure> {
     match &j.spec.state {
-        JobState::Failed { reason, .. } => Some(reason.clone()),
+        JobState::Failed { reason, .. } => Some(*reason),
         _ => None,
     }
 }
 
-async fn start(db: &DatabaseConnection, job: &Object<Job>, r: RunnerId) -> Object<Job> {
+async fn start(db: &PgPool, job: &Object<Job>, r: RunnerId) -> Object<Job> {
     update_job(db, Actor::Runner(r), job, |j| {
         j.state = JobState::Running {
             runner_id: r,
@@ -72,13 +71,9 @@ async fn db_parent_waits_for_its_child_then_succeeds(pool: PgPool) {
     );
     assert_eq!(parent.spec.state.owner(), None, "the runner's slot is free");
     assert_eq!(kind(&get(&db, dependent.id).await), JobStateKind::Blocked);
-    let reaped = model::job::reap(
-        Tx::begin(&db).await.unwrap(),
-        parent.id,
-        TimeDelta::zero(),
-    )
-    .await
-    .unwrap();
+    let reaped = model::job::reap(Tx::begin(&db).await.unwrap(), parent.id, TimeDelta::zero())
+        .await
+        .unwrap();
     assert!(!reaped, "the reaper ignores waiting jobs");
 
     run_job(&db, &child, r, succeeded()).await;
@@ -180,7 +175,10 @@ async fn db_cancel_cascades_to_the_subtree(pool: PgPool) {
     .unwrap();
     assert_eq!(kind(&get(&db, pending.id).await), JobStateKind::Cancelled);
     assert_eq!(kind(&get(&db, running.id).await), JobStateKind::Cancelling);
-    assert_eq!(kind(&get(&db, grandchild.id).await), JobStateKind::Cancelled);
+    assert_eq!(
+        kind(&get(&db, grandchild.id).await),
+        JobStateKind::Cancelled
+    );
 
     // A waiting parent ends cancelled at once.
     let parent = new_job(&db, &[]).await;
@@ -249,7 +247,11 @@ async fn db_depending_on_an_ancestor_is_refused(pool: PgPool) {
     let root = new_job(&db, &[]).await;
     let child = child_of(&db, root.id, &[]).await;
     let sibling = child_of(&db, root.id, &[child.id]).await;
-    assert_eq!(sibling.spec.depends_on, [child.id], "siblings may depend on each other");
+    assert_eq!(
+        sibling.spec.depends_on,
+        [child.id],
+        "siblings may depend on each other"
+    );
     for ancestor in [child.id, root.id] {
         let mut req = create_job(&[("a", &[])], &[ancestor]);
         req.parent = Some(child.id);

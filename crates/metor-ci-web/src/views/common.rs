@@ -5,13 +5,13 @@ use std::rc::Rc;
 
 use chrono::{DateTime, FixedOffset, TimeDelta, Utc};
 use gpui::{App, Div, ElementId, Hsla, IntoElement, SharedString, Stateful, div, prelude::*, px};
-use metor_ci_types::{Job, JobState, Object};
+use metor_ci_types::{Job, JobState};
 use metor_gpui::row::accent_pill;
 use metor_gpui::{CONTROL_HEIGHT, CONTROL_RADIUS, StateTone, Switch, Theme, theme};
 
 use crate::app::navigate;
 use crate::platform;
-use crate::route::{JobRoute, Route};
+use crate::route::Route;
 use crate::settings::settings;
 use crate::tone::Tone;
 
@@ -84,9 +84,59 @@ fn button_frame(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
         .hover(move |s| s.bg(hover))
 }
 
-/// A choice between a few named options, drawn as the panel's sliding switch.
-///
-/// `pick` is called with the option clicked; the caller stores it and redraws with it chosen.
+/// Formats a run's arguments as name/value pairs: bare strings, comma-joined string lists, and
+/// JSON for all other values.
+pub fn arg_pairs(
+    args: &serde_json::Map<String, serde_json::Value>,
+) -> Vec<(SharedString, SharedString)> {
+    use serde_json::Value;
+    args.iter()
+        .map(|(k, v)| {
+            let value = match v {
+                Value::String(s) => s.clone(),
+                Value::Array(items) if items.iter().all(Value::is_string) => items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                v => v.to_string(),
+            };
+            (k.clone().into(), value.into())
+        })
+        .collect()
+}
+
+/// A run's arguments as wrapping pills, or "none".
+pub fn arg_pills(args: &serde_json::Map<String, serde_json::Value>, cx: &App) -> Div {
+    let theme = theme(cx);
+    if args.is_empty() {
+        return div().text_color(muted(cx)).child("none");
+    }
+    arg_pairs(args).into_iter().fold(
+        div().flex().flex_row().flex_wrap().gap(px(4.0)),
+        |row, (k, v)| row.child(metor_gpui::arg_pill(k, v, &theme)),
+    )
+}
+
+/// The List/Table switch of a list page, saved per page.
+pub fn view_selector(page: &'static str, cx: &App) -> Stateful<Div> {
+    let chosen = crate::settings::settings(cx).view(page);
+    selector(
+        (page, 0usize),
+        &[
+            ("List", crate::settings::ListView::List),
+            ("Table", crate::settings::ListView::Table),
+        ],
+        chosen,
+        move |view, cx| {
+            crate::settings::Settings::update(cx, |s| {
+                s.views.insert(page.to_string(), view);
+            })
+        },
+        cx,
+    )
+}
+
 pub fn selector<T: Copy + PartialEq + 'static>(
     id: impl Into<ElementId>,
     options: &'static [(&'static str, T)],
@@ -250,11 +300,16 @@ impl TimeStyle {
         }
     }
 
-    /// `at` as "3m ago" or as a date and time, against `now`.
+    /// `at` as "3m ago", "in 2h", or as a date and time, against `now`.
     pub fn format(self, at: DateTime<Utc>, now: DateTime<Utc>) -> String {
         if self.relative {
             let ago = now - at;
-            if ago < TimeDelta::seconds(5) {
+            if ago <= TimeDelta::seconds(-5) {
+                format!(
+                    "in {}",
+                    format_duration(-ago).split(' ').next().unwrap_or("")
+                )
+            } else if ago < TimeDelta::seconds(5) {
                 "just now".to_string()
             } else {
                 format!(
@@ -287,52 +342,6 @@ pub fn job_duration(job: &Job, now: DateTime<Utc>) -> Option<TimeDelta> {
         state => state.finished_at()?,
     };
     Some(end - started)
-}
-
-/// Jobs as compact rows: state, id, name and duration, each opening the job.
-pub fn job_rows<'a>(
-    id_prefix: &'static str,
-    jobs: impl Iterator<Item = &'a Object<Job>>,
-    now: DateTime<Utc>,
-    empty: &str,
-    cx: &App,
-) -> Div {
-    let theme = theme(cx);
-    let mut list = div().flex().flex_col().gap(px(2.0));
-    let mut any = false;
-    for job in jobs {
-        any = true;
-        let id = job.id;
-        list = list.child(
-            div()
-                .id((id_prefix, id.0 as usize))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(10.0))
-                .h(px(28.0))
-                .px(px(8.0))
-                .rounded(px(CONTROL_RADIUS))
-                .cursor_pointer()
-                .hover(|s| s.bg(theme.selection_bg))
-                .child(pill(job.spec.state.kind(), cx))
-                .child(div().text_color(muted(cx)).child(format!("#{id}")))
-                .child(
-                    div()
-                        .flex_1()
-                        .truncate()
-                        .text_color(theme.text_primary)
-                        .child(job.name.clone()),
-                )
-                .child(job_duration(&job.spec, now).map_or("—".to_string(), format_duration))
-                .on_click(move |_, _, cx| navigate(Route::Job(JobRoute::new(id)), cx)),
-        );
-    }
-    if any {
-        list
-    } else {
-        div().text_color(muted(cx)).child(empty.to_string())
-    }
 }
 
 #[cfg(test)]
@@ -368,6 +377,12 @@ mod tests {
             "5m ago"
         );
         assert_eq!(relative.format(now - TimeDelta::hours(26), now), "1d ago");
+        assert_eq!(
+            relative.format(now + TimeDelta::seconds(2), now),
+            "just now"
+        );
+        assert_eq!(relative.format(now + TimeDelta::seconds(300), now), "in 5m");
+        assert_eq!(relative.format(now + TimeDelta::hours(26), now), "in 1d");
         let utc = TimeStyle {
             relative: false,
             offset: None,

@@ -1,4 +1,4 @@
-//! The runners list (D80): online state, name, last seen, metadata and active jobs.
+//! The runners list: online state, name, last seen, metadata and active jobs.
 
 use std::collections::BTreeMap;
 
@@ -13,8 +13,11 @@ use metor_gpui::{Column, ColumnSort, StateTone, Table, TableDelegate, row::tag_p
 
 use crate::route::{JobRoute, Route};
 use crate::session::session;
+use crate::settings::{ListView, settings};
 use crate::store::{Scope, Status, Store, Stores};
+use crate::views::common::view_selector;
 use crate::views::common::{TimeStyle, dot, link, message, muted};
+use crate::views::items::{Item, Items, Line};
 use crate::views::runners::{metadata_summary, owned_jobs, refresh_every};
 
 struct RunnerRow {
@@ -158,6 +161,7 @@ pub struct RunnersPage {
     runners: Entity<Store<Runner>>,
     jobs: Entity<Store<Job>>,
     table: Entity<Table<RunnerRows>>,
+    list: Entity<metor_gpui::List<Items>>,
     _subscriptions: Vec<Subscription>,
     _refresh: Task<()>,
 }
@@ -197,7 +201,10 @@ impl RunnersPage {
                 }
             }
         });
+        let list =
+            cx.new(|cx| metor_gpui::List::new(Items::new("No runners have registered yet."), cx));
         let mut page = Self {
+            list,
             runners,
             jobs,
             table,
@@ -236,6 +243,57 @@ impl RunnersPage {
                 runner: runner.clone(),
             })
             .collect();
+        let jobs = self.jobs.read(cx);
+        let now = session(cx).now();
+        let time = TimeStyle::from_settings(cx);
+        let items: Vec<Item> = rows
+            .iter()
+            .map(|row| {
+                let r = &row.runner;
+                let tone = if r.derived.online {
+                    StateTone::Success
+                } else {
+                    StateTone::Idle
+                };
+                let tags = metadata_summary(&r.spec.metadata);
+                Item {
+                    key: r.name.clone().into(),
+                    route: Route::Runner(r.name.clone()),
+                    lines: row
+                        .jobs
+                        .iter()
+                        .map(|id| {
+                            let name = jobs
+                                .items
+                                .iter()
+                                .find(|j| j.id == *id)
+                                .map(|j| j.name.clone());
+                            Line::new(format!("#{id} {}", name.unwrap_or_default()))
+                                .with_tone(StateTone::Active)
+                                .with_route(Route::Job(JobRoute::new(*id)))
+                        })
+                        .collect(),
+                    row: metor_gpui::ListRow {
+                        state: Some(tone),
+                        badge: Some(if r.derived.online { "online" } else { "stale" }.into()),
+                        subtitle: (!tags.is_empty()).then(|| tags.join(" · ").into()),
+                        meta: vec![
+                            match row.jobs.len() {
+                                0 => "idle".into(),
+                                1 => "1 job".into(),
+                                n => format!("{n} jobs").into(),
+                            },
+                            format!("seen {}", time.format(r.spec.last_seen, now)).into(),
+                        ],
+                        ..metor_gpui::ListRow::new(r.name.clone())
+                    },
+                }
+            })
+            .collect();
+        self.list.update(cx, |list, cx| {
+            list.delegate_mut().set_items(items);
+            cx.notify();
+        });
         self.table.update(cx, |table, cx| {
             table.delegate_mut().set_rows(rows);
             cx.notify();
@@ -256,7 +314,10 @@ impl Render for RunnersPage {
             _ if store.items.is_empty() => {
                 message("No runners have registered yet.", cx).into_any_element()
             }
-            _ => self.table.clone().into_any_element(),
+            _ if settings(cx).view("runners") == ListView::Table => {
+                self.table.clone().into_any_element()
+            }
+            _ => self.list.clone().into_any_element(),
         };
         div()
             .size_full()
@@ -272,7 +333,9 @@ impl Render for RunnersPage {
                     .border_color(theme.border_primary)
                     .text_size(px(15.0))
                     .text_color(theme.text_primary)
-                    .child("Runners"),
+                    .gap(px(6.0))
+                    .child(div().flex_1().child("Runners"))
+                    .child(view_selector("runners", cx)),
             )
             .child(div().flex_1().min_h_0().child(body))
     }

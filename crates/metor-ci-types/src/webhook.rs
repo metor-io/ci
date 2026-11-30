@@ -1,35 +1,39 @@
-//! The webhook object: turns requests from services that can't send tokens into jobs (D91–D99).
+//! The webhook object: turns requests from services that can't send tokens into jobs.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::api::CreateJob;
+use crate::api::Ref;
 use crate::ids::WebhookId;
 use crate::object::{DeriveCtx, ObjectType, Spec};
+use crate::spec::JobSpec;
 
-/// A job template and how to accept deliveries for it.
+/// A trigger for a spec, and how to accept deliveries for it.
 ///
-/// Senders POST to `/hooks/{name}`. The server verifies the request, evaluates `when`, renders
-/// the template's string leaves with the delivery as context, and creates the job (D96).
+/// Senders POST to `/hooks/{name}`. The server verifies the request, evaluates `when`, then
+/// `args`, and runs the spec with them.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Webhook {
-    /// The job to create. Every string leaf is a minijinja template except task ids, task
-    /// `depends_on` and env var names, which stay literal (D91).
-    pub job: CreateJob,
-    /// A minijinja expression; a delivery for which it is false creates no job (D92).
+    /// The spec a delivery runs; stored by id.
+    pub spec: Ref<JobSpec>,
+    /// A Starlark expression over the delivery giving the spec's arguments as a dict, such as
+    /// `{"ref": body.ref, "sha": body.after}`. Without one, the spec runs with its defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args: Option<String>,
+    /// A Starlark expression; a delivery for which it is false runs nothing.
     #[serde(default)]
     pub when: Option<String>,
-    /// How the sender proves itself (D93).
+    /// How the sender proves itself.
     #[serde(default)]
     pub verify: Verify,
     #[serde(default)]
     pub body_format: BodyFormat,
-    /// When the secret was last set; `None` if there is none. Server-owned (D94).
+    /// When the secret was last set; `None` if there is none. Server-owned.
     #[serde(default)]
     pub secret_set_at: Option<DateTime<Utc>>,
 }
 
-/// How a delivery is authenticated (D93).
+/// How a delivery is authenticated.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Verify {
@@ -88,7 +92,7 @@ impl Verify {
     }
 }
 
-/// How a delivery's body becomes the template's `body` (D98).
+/// How a delivery's body becomes the template's `body`.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum BodyFormat {
@@ -115,7 +119,7 @@ impl Spec for Webhook {
     }
 }
 
-/// Server-computed webhook fields (D36).
+/// Server-computed webhook fields.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct WebhookDerived {
     /// A secret is stored. A webhook whose `verify` needs one rejects deliveries until it is.

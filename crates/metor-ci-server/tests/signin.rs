@@ -21,14 +21,29 @@ fn http() -> reqwest::Client {
         .unwrap()
 }
 
-async fn location(url: &str) -> (u16, String) {
-    let r = http().get(url).send().await.unwrap();
+async fn location_with_cookie(url: &str, cookie: Option<&str>) -> (u16, String, Option<String>) {
+    let mut req = http().get(url);
+    if let Some(c) = cookie {
+        req = req.header("cookie", c);
+    }
+    let r = req.send().await.unwrap();
     let loc = r
         .headers()
         .get("location")
         .map(|v| v.to_str().unwrap().to_string())
         .unwrap_or_default();
-    (r.status().as_u16(), loc)
+    let set_cookie = r
+        .headers()
+        .get("set-cookie")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(';').next())
+        .map(str::to_owned);
+    (r.status().as_u16(), loc, set_cookie)
+}
+
+async fn location(url: &str) -> (u16, String) {
+    let (status, loc, _) = location_with_cookie(url, None).await;
+    (status, loc)
 }
 
 /// The fragment of `url` as pairs.
@@ -44,14 +59,14 @@ async fn sign_in(server: &TestServer, provider: &str, return_to: &str) -> String
         server.url,
         form_urlencoded::byte_serialize(return_to.as_bytes()).collect::<String>()
     );
-    let (status, to_idp) = location(&start).await;
+    let (status, to_idp, cookie) = location_with_cookie(&start, None).await;
     assert_eq!(status, 303, "{to_idp}");
     if to_idp.starts_with(return_to) {
         return to_idp;
     }
     let (_, callback) = location(&to_idp).await;
     assert!(callback.contains("/callback?"), "{callback}");
-    let (status, done) = location(&callback).await;
+    let (status, done, _) = location_with_cookie(&callback, cookie.as_deref()).await;
     assert_eq!(status, 303, "{done}");
     done
 }
@@ -320,17 +335,17 @@ async fn bad_starts_and_replays_are_refused(pool: PgPool) {
     )
     .await;
     let start = format!("{}/auth/corp/login", server.url);
-    let (_, to_idp) = location(&start).await;
+    let (_, to_idp, cookie) = location_with_cookie(&start, None).await;
     let (_, callback) = location(&to_idp).await;
-    let (status, done) = location(&callback).await;
+    let (status, done, _) = location_with_cookie(&callback, cookie.as_deref()).await;
     assert_eq!(status, 303);
     assert!(fragment(&done).contains_key("token"));
-    let (status, _) = location(&callback).await;
+    let (status, _, _) = location_with_cookie(&callback, cookie.as_deref()).await;
     assert_eq!(status, 400);
 
     // A provider that declines is reported.
     let state = callback.split("state=").nth(1).unwrap().to_string();
-    let (_, to_idp) = location(&start).await;
+    let (_, to_idp, cookie2) = location_with_cookie(&start, None).await;
     let state2: String = url::Url::parse(&to_idp)
         .unwrap()
         .query_pairs()
@@ -339,10 +354,13 @@ async fn bad_starts_and_replays_are_refused(pool: PgPool) {
         .1
         .into_owned();
     assert_ne!(state, state2);
-    let (status, done) = location(&format!(
-        "{}/auth/corp/callback?state={state2}&error=access_denied&error_description=nope",
-        server.url
-    ))
+    let (status, done, _) = location_with_cookie(
+        &format!(
+            "{}/auth/corp/callback?state={state2}&error=access_denied&error_description=nope",
+            server.url
+        ),
+        cookie2.as_deref(),
+    )
     .await;
     assert_eq!(status, 303);
     assert_eq!(fragment(&done)["error"], "MCI-2014");

@@ -1,6 +1,6 @@
-//! Log shipping (plan 05 §5.6): one [`TaskLog`] per running task cuts the task's output into
+//! Log shipping: one [`TaskLog`] per running task cuts the task's output into
 //! chunks, assigns seqs and ships them in order, retrying forever and blocking the task when the
-//! buffer is full (D40, D41).
+//! buffer is full.
 
 use std::collections::VecDeque;
 use std::future::Future;
@@ -60,13 +60,24 @@ pub(crate) enum FlushOutcome {
 
 /// Capacity of the channel from the executor's output readers into the pipeline.
 pub(crate) const OUTPUT_CHANNEL_CAPACITY: usize = 64;
-/// Retry policy for appends (§5.6): 250 ms to 10 s.
+/// Retry policy for appends: 250 ms to 10 s.
 const BACKOFF: Backoff = Backoff::new(Duration::from_millis(250), Duration::from_secs(10));
 
 /// The log pipeline of one task.
+///
+/// Dropping a `TaskLog` without awaiting [`flush`](Self::flush) to completion aborts its
+/// background shipping task so an unreachable API cannot leak or deadlock shutdown.
 pub(crate) struct TaskLog {
-    system: mpsc::UnboundedSender<String>,
-    task: JoinHandle<FlushOutcome>,
+    system: Option<mpsc::UnboundedSender<String>>,
+    task: Option<JoinHandle<FlushOutcome>>,
+}
+
+impl Drop for TaskLog {
+    fn drop(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+    }
 }
 
 impl TaskLog {
@@ -83,8 +94,8 @@ impl TaskLog {
         let task = tokio::spawn(pipeline.run(out_rx, sys_rx));
         (
             TaskLog {
-                system: sys_tx,
-                task,
+                system: Some(sys_tx),
+                task: Some(task),
             },
             out_tx,
         )
@@ -97,13 +108,20 @@ impl TaskLog {
     /// returned follows all of the task's output.
     pub(crate) fn system(&self, line: &str) {
         // Fails only after the pipeline ended, when nothing can be shipped anyway.
-        let _ = self.system.send(line.to_owned());
+        if let Some(sys) = &self.system {
+            let _ = sys.send(line.to_owned());
+        }
     }
 
-    /// Closes the input and waits until every chunk is acked, retrying forever (D40, D41).
-    pub(crate) async fn flush(self) -> FlushOutcome {
-        drop(self.system);
-        self.task.await.unwrap_or_else(|e| {
+    /// Closes the input and waits until every chunk is acked, retrying forever.
+    pub(crate) async fn flush(mut self) -> FlushOutcome {
+        self.system.take();
+        let res = match self.task.as_mut() {
+            Some(task) => task.await,
+            None => return FlushOutcome::Complete,
+        };
+        self.task = None;
+        res.unwrap_or_else(|e| {
             tracing::error!(error = %e, "log pipeline task failed");
             FlushOutcome::Complete
         })
@@ -139,21 +157,21 @@ impl StreamBuf {
         max: usize,
         out: &mut Vec<(LogStream, String)>,
     ) {
-        let raw: Vec<u8> = self.data.drain(..end).collect();
+        out.extend(
+            split_capped(decode(&self.data[..end]), max)
+                .into_iter()
+                .map(|s| (stream, s)),
+        );
+        self.data.drain(..end);
         self.first_at = if self.data.is_empty() {
             None
         } else {
             Some(now)
         };
-        out.extend(
-            split_capped(decode(&raw), max)
-                .into_iter()
-                .map(|s| (stream, s)),
-        );
     }
 }
 
-/// Splits raw stream bytes into UTF-8 chunk payloads of at most `max` bytes (§5.6).
+/// Splits raw stream bytes into UTF-8 chunk payloads of at most `max` bytes.
 struct Chunker {
     max: usize,
     flush_after: Duration,
@@ -307,7 +325,7 @@ struct Pipeline<S> {
     cfg: LogConfig,
     chunker: Chunker,
     next_seq: i32,
-    /// Chunks not yet acked, in seq order. A failed append re-sends the same chunks (D41).
+    /// Chunks not yet acked, in seq order. A failed append re-sends the same chunks.
     queue: VecDeque<LogChunkIn>,
     queued_bytes: usize,
     /// The in-flight append and how many queue entries it carries.

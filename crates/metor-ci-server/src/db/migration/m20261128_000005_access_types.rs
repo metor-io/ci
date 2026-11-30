@@ -1,4 +1,4 @@
-//! The `identity_provider` and `role_binding` object types (plan 10 §3).
+//! The `identity_provider` and `role_binding` object types.
 
 use sea_orm_migration::prelude::*;
 

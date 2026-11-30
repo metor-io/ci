@@ -51,6 +51,7 @@ impl Running {
 
 fn t(id: &str, cmds: &[&str], deps: &[&str]) -> CreateTask {
     CreateTask {
+        metadata: Default::default(),
         id: TaskKey::new(id).unwrap(),
         name: None,
         env_vars: BTreeMap::new(),
@@ -64,6 +65,7 @@ fn t(id: &str, cmds: &[&str], deps: &[&str]) -> CreateTask {
 
 fn job(tasks: Vec<CreateTask>) -> CreateJob {
     CreateJob {
+        metadata: Default::default(),
         name: None,
         tasks,
         depends_on: vec![],
@@ -1009,8 +1011,73 @@ async fn db_e2e_waiting_parent_frees_its_slot(pool: PgPool) {
         .await;
     assert_eq!(waiting.spec.state.owner(), None);
     let child = env.terminal(child.id).await;
-    assert_eq!(child.spec.state.kind(), metor_ci_types::JobStateKind::Succeeded);
+    assert_eq!(
+        child.spec.state.kind(),
+        metor_ci_types::JobStateKind::Succeeded
+    );
     let parent = env.terminal(parent.id).await;
-    assert_eq!(parent.spec.state.kind(), metor_ci_types::JobStateKind::Succeeded);
+    assert_eq!(
+        parent.spec.state.kind(),
+        metor_ci_types::JobStateKind::Succeeded
+    );
+    r.drain().await.unwrap();
+}
+
+/// A task records metadata on its run with `metor-ci meta`; a later task sees it, with the
+/// job's and the run's, as `METOR_CI_META_*` (D155, D157).
+#[sqlx::test(migrations = false)]
+async fn db_e2e_tasks_record_and_read_metadata(pool: PgPool) {
+    let bin = tokio::task::spawn_blocking(metor_ci_bin).await.unwrap();
+    let env = Env::new(pool).await;
+    let home = TempDir::new().unwrap();
+    let mut cfg = env.cfg("meta-1");
+    cfg.env
+        .insert("MCI".into(), bin.to_string_lossy().into_owned());
+    cfg.env.insert(
+        "XDG_CONFIG_HOME".into(),
+        home.path().to_string_lossy().into_owned(),
+    );
+    cfg.env.insert("NO_COLOR".into(), "1".into());
+    let r = env.runner(cfg, true);
+    let program = r#"
+def main():
+    record = task("record", ['"$MCI" meta set --run git.commit=abc123 -o raw'])
+    read = task("read", [
+        'test "$METOR_CI_META_GIT_COMMIT" = abc123',
+        'test "$METOR_CI_META_GIT_BRANCH" = main',
+        'test "$METOR_CI_META_TEAM" = ci',
+        'echo "$METOR_CI_META_STEP"',
+    ], depends_on = ["record"], metadata = {"step": "read"})
+    return run([job("j", [record, read], metadata = {"team": "ci"})],
+               metadata = {"git.branch": "main"})
+"#;
+    let specs = env.admin.job_specs();
+    specs
+        .create(&metor_ci_types::api::CreateJobSpec {
+            name: "meta".into(),
+            description: None,
+            program: program.into(),
+        })
+        .await
+        .unwrap();
+    let created = specs.run("meta", Default::default()).await.unwrap();
+    let id = created.first_job().unwrap();
+    let done = env.terminal(id).await;
+    let out = env.log_text(id, "read", LogStream::Stdout).await;
+    let err = format!(
+        "{}{}",
+        env.log_text(id, "record", LogStream::Stderr).await,
+        env.log_text(id, "read", LogStream::Stderr).await
+    );
+    assert!(
+        matches!(done.spec.state, JobState::Succeeded { .. }),
+        "{done:#?}\n{out}\n{err}"
+    );
+    assert_eq!(out, "read\n");
+    let run = specs.spec_run("meta", 1).await.unwrap();
+    assert_eq!(
+        run.metadata.get("git.commit"),
+        Some(&serde_json::json!("abc123"))
+    );
     r.drain().await.unwrap();
 }

@@ -1,4 +1,4 @@
-//! Per-browser preferences (D77): appearance, layout choices and log viewer toggles, kept in
+//! Per-browser preferences: appearance, layout choices and log viewer toggles, kept in
 //! `localStorage` as one JSON value.
 
 use gpui::{App, Global};
@@ -9,7 +9,7 @@ use crate::platform;
 
 const KEY: &str = "metor-ci.settings";
 
-/// The sidebar's width range in pixels (plan 08 §3).
+/// The sidebar's width range in pixels.
 pub const SIDEBAR_WIDTH: std::ops::RangeInclusive<f32> = 140.0..=420.0;
 
 /// Preferences, held as a [`Global`]. Change them with [`Settings::update`], which saves and
@@ -28,7 +28,8 @@ pub struct Settings {
     pub sidebar_width: f32,
     /// Show the sidebar as a rail of icons.
     pub sidebar_collapsed: bool,
-    pub jobs_view: JobsView,
+    /// Each list page's view, by page; pages not in it show the list.
+    pub views: std::collections::BTreeMap<String, ListView>,
     /// The log viewer's per-chunk timestamp column.
     pub log_timestamps: bool,
     /// Wrap long log lines.
@@ -45,7 +46,7 @@ impl Default for Settings {
             motion: Motion::Full,
             sidebar_width: 200.0,
             sidebar_collapsed: false,
-            jobs_view: JobsView::Table,
+            views: std::collections::BTreeMap::new(),
             log_timestamps: false,
             log_wrap: false,
         }
@@ -90,15 +91,23 @@ impl From<Motion> for MotionPreference {
     }
 }
 
-/// How the jobs list shows its jobs (D71).
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+/// How a list page shows its objects.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
-pub enum JobsView {
+pub enum ListView {
+    /// Two-line row cards.
+    #[default]
+    #[serde(alias = "cards")]
+    List,
     Table,
-    Cards,
 }
 
 impl Settings {
+    /// The view `page` shows.
+    pub fn view(&self, page: &str) -> ListView {
+        self.views.get(page).copied().unwrap_or_default()
+    }
+
     /// The saved settings, or the defaults when there are none or they don't parse.
     pub fn load() -> Self {
         platform::load(KEY)

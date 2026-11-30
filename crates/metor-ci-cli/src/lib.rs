@@ -1,4 +1,4 @@
-//! The metor-ci CLI: every command except `serve` and `runner start` (plan 04).
+//! The metor-ci CLI: every command except `serve` and `runner start`.
 //!
 //! The binary parses the command tree ([`args`]) and the config file ([`config`]), then calls
 //! [`run`]. Commands resolve settings through a [`Ctx`], print through [`output::Printer`] and
@@ -27,7 +27,7 @@ pub use config::{CliConfig, ConfigError};
 pub use ctx::Ctx;
 pub use error::{CliError, Result};
 
-/// How results are printed (D43): `pretty` for people, `raw` for shell pipelines, `json` for
+/// How results are printed: `pretty` for people, `raw` for shell pipelines, `json` for
 /// the exact API objects.
 #[derive(ValueEnum, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -114,6 +114,7 @@ impl GlobalOpts {
 }
 
 /// What to run: a top-level CLI command or a `runner` management command.
+#[derive(Debug)]
 pub enum Invocation {
     Cmd(Command),
     Runner(RunnerManageCmd),

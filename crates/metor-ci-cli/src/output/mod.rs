@@ -1,4 +1,4 @@
-//! The output layer: format resolution, [`Printer`] and [`Render`] (plan 04 §2, §7).
+//! The output layer: format resolution, [`Printer`] and [`Render`].
 //!
 //! Every result type implements [`Render`] once for all three formats; the submodules hold
 //! those impls. [`Printer`] owns the resolved format and color decisions and does the writing.
@@ -7,8 +7,10 @@ mod access;
 mod auth;
 mod job;
 mod logs;
+mod meta;
 mod queue;
 mod runner;
+mod spec;
 mod version;
 mod webhook;
 
@@ -28,10 +30,14 @@ pub use access::{
 pub use auth::{DelegateOut, KeygenOut, MintOut, TokenOut};
 pub use job::{JobCreated, JobList, JobView};
 pub use logs::LogPrinter;
+pub use meta::MetaOut;
 pub use queue::{JobEnqueued, QueueList, QueueView};
 pub use runner::{RunnerList, RunnerView};
+pub use spec::{RevisionsOut, RunOut, RunsOut, SpecCheckOut, SpecList, SpecView};
 pub use version::VersionOut;
-pub use webhook::{DeliveryListOut, DeliveryView, HookPreview, HookSent, WebhookList, WebhookView};
+pub use webhook::{
+    DeliveryListOut, DeliveryView, HookPreview, HookRun, HookSent, WebhookList, WebhookView,
+};
 
 use crate::style;
 use crate::{ColorChoice, OutputFormat};
@@ -60,8 +66,19 @@ pub struct Printer {
     pub tty_err: bool,
 }
 
+/// A spinner handle that finishes and clears its progress bar on drop, cancelling any pending
+/// delayed display.
+#[derive(Debug)]
+pub struct Spinner(ProgressBar);
+
+impl Drop for Spinner {
+    fn drop(&mut self) {
+        self.0.finish_and_clear();
+    }
+}
+
 impl Printer {
-    /// Resolves the format (D43) and per-stream color for this process.
+    /// Resolves the format and per-stream color for this process.
     pub fn detect(explicit: Option<OutputFormat>, color: ColorChoice) -> Self {
         let (out_tty, err_tty) = (io::stdout().is_terminal(), io::stderr().is_terminal());
         let fmt = resolve_format(explicit, out_tty);
@@ -164,13 +181,28 @@ impl Printer {
         style::paint(self.color_err, s, t)
     }
 
+    /// Writes a labeled detail row (`  <key>  <value>`) with the key padded to `width`.
+    pub(crate) fn field(
+        &self,
+        w: &mut dyn Write,
+        width: usize,
+        key: &str,
+        value: impl Display,
+    ) -> io::Result<()> {
+        writeln!(
+            w,
+            "  {}  {value}",
+            self.paint_out(style::MUTED, format!("{key:<width$}"))
+        )
+    }
+
     /// Styles `t` for stdout, if stdout is colored.
     pub fn paint_out(&self, s: owo_colors::Style, t: impl Display) -> String {
         style::paint(self.color_out, s, t)
     }
 
     /// A spinner on stderr (pretty and a TTY only), shown after 150 ms.
-    pub fn spinner(&self, msg: &str) -> Option<ProgressBar> {
+    pub fn spinner(&self, msg: &str) -> Option<Spinner> {
         if !self.is_pretty() || !self.tty_err {
             return None;
         }
@@ -185,7 +217,7 @@ impl Printer {
                 shown.enable_steady_tick(Duration::from_millis(100));
             }
         });
-        Some(pb)
+        Some(Spinner(pb))
     }
 
     /// A table in the house style, sized to the printer width.
@@ -200,7 +232,7 @@ impl Printer {
     }
 }
 
-/// Explicit format wins; otherwise pretty on a TTY and raw when piped (D43).
+/// Explicit format wins; otherwise pretty on a TTY and raw when piped.
 pub fn resolve_format(explicit: Option<OutputFormat>, stdout_tty: bool) -> OutputFormat {
     explicit.unwrap_or(if stdout_tty {
         OutputFormat::Pretty
@@ -254,10 +286,7 @@ mod snapshots {
         };
         insta::assert_snapshot!("job_list_120", all_formats(&list, 120));
         insta::assert_snapshot!("job_list_80", all_formats(&list, 80));
-        assert_eq!(
-            list.summary(),
-            "13 jobs · 1 running · 1 waiting · 4 failed"
-        );
+        assert_eq!(list.summary(), "13 jobs · 1 running · 1 waiting · 4 failed");
         let back: Vec<Object<Job>> =
             serde_json::from_value(serde_json::to_value(list.json()).unwrap()).unwrap();
         assert_eq!(back, list.jobs);
@@ -329,7 +358,8 @@ mod snapshots {
             "id": 15, "name": "github-push", "version": 120,
             "created_at": "2026-11-17T11:06:40Z", "updated_at": "2026-11-18T11:00:00Z",
             "derived": {"secret_set": true},
-            "job": {"name": "build {{ body.ref }}", "tasks": [{"id": "build", "cmds": ["make {{ body.after | sh }}"]}]},
+            "spec": 4,
+            "args": "{'ref': body.ref, 'sha': body.after}",
             "when": "headers['x-github-event'] == 'push'",
             "verify": {"kind": "github"},
             "body_format": "auto",
@@ -359,7 +389,7 @@ mod snapshots {
             {"id": 2, "webhook_id": 15, "received_at": "2026-11-18T11:05:00Z", "headers": {},
              "outcome": {"kind": "skipped"}, "job_id": null, "entry_id": null},
             {"id": 1, "webhook_id": 15, "received_at": "2026-11-18T11:00:00Z", "headers": {},
-             "outcome": {"kind": "created"}, "job_id": 43, "entry_id": null}
+             "outcome": {"kind": "created"}, "run": 142, "job_id": 43, "entry_id": null}
         ]))
         .unwrap();
         insta::assert_snapshot!(

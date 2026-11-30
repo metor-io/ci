@@ -1,0 +1,23 @@
+[package]
+name = "metor-ci-starlark"
+description = "Starlark evaluation for metor-ci: spec programs, webhook args and when expressions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+metor-ci-types.workspace = true
+starlark.workspace = true
+anyhow.workspace = true
+allocative.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+toml.workspace = true

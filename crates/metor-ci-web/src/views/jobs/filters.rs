@@ -1,4 +1,4 @@
-//! The jobs filter inspector (plan 08 §5.1): states, name, runner and parent, in a popover
+//! The jobs filter inspector: states, name, runner and parent, in a popover
 //! opened from the Filter button or a right click on a value. The filters live in the URL query;
 //! the inspector edits them and the page follows the URL.
 
@@ -25,7 +25,18 @@ pub struct FilterBar {
     name: Entity<Input>,
     runner: Entity<Input>,
     parent: Entity<Input>,
+    /// `key=value` pairs, space separated (D156).
+    meta: Entity<Input>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// `key=value key2=value2` as metadata filter entries; words without `=` are ignored.
+pub fn parse_meta(text: &str) -> std::collections::BTreeMap<String, String> {
+    text.split_whitespace()
+        .filter_map(|w| w.split_once('='))
+        .filter(|(k, _)| !k.is_empty())
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect()
 }
 
 impl FilterBar {
@@ -33,6 +44,7 @@ impl FilterBar {
         let name = cx.new(|cx| Input::new("Name (exact)", cx));
         let runner = cx.new(|cx| Input::new("Runner", cx));
         let parent = cx.new(|cx| Input::new("Parent #", cx));
+        let meta = cx.new(|cx| Input::new("git.branch=main team=ci", cx));
         let on_input =
             |this: &mut Self, _: Entity<Input>, event: &InputEvent, cx: &mut Context<Self>| {
                 if matches!(event, InputEvent::Submitted | InputEvent::ShiftSubmitted) {
@@ -43,12 +55,14 @@ impl FilterBar {
             cx.subscribe(&name, on_input),
             cx.subscribe(&runner, on_input),
             cx.subscribe(&parent, on_input),
+            cx.subscribe(&meta, on_input),
         ];
         let mut bar = Self {
             filter: JobsFilter::default(),
             name,
             runner,
             parent,
+            meta,
             _subscriptions: subscriptions,
         };
         bar.set_filter(filter, cx);
@@ -68,6 +82,13 @@ impl FilterBar {
         self.parent.update(cx, |i, cx| {
             i.set_text(text(filter.parent.map(|p| p.to_string())), cx)
         });
+        let pairs: Vec<String> = filter
+            .meta
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect();
+        self.meta
+            .update(cx, |i, cx| i.set_text(pairs.join(" "), cx));
         self.filter = filter;
         cx.notify();
     }
@@ -88,6 +109,7 @@ impl FilterBar {
         filter.parent = read(&self.parent, cx)
             .and_then(|p| p.trim_start_matches('#').parse::<i64>().ok())
             .map(metor_ci_types::JobId);
+        filter.meta = parse_meta(self.meta.read(cx).text());
         self.emit(filter, cx);
     }
 
@@ -176,6 +198,8 @@ impl Render for FilterBar {
             .child(input(&self.runner))
             .child(menu_heading("Parent", cx))
             .child(input(&self.parent))
+            .child(menu_heading("Metadata", cx))
+            .child(input(&self.meta))
             .child(
                 div()
                     .flex()
@@ -262,6 +286,11 @@ pub fn active_filters(filter: &JobsFilter) -> Vec<(String, JobsFilter)> {
                 ..filter.clone()
             },
         ));
+    }
+    for (k, v) in &filter.meta {
+        let mut rest = filter.clone();
+        rest.meta.remove(k);
+        chips.push((format!("{k}: {v}"), rest));
     }
     chips
 }

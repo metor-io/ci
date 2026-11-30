@@ -4,10 +4,10 @@ use sea_orm_migration::prelude::*;
 pub struct Migration;
 
 const UP: &[&str] = &[
-    // CACHE 1: the hub's horizon relies on it (plan 03 §7.1).
+    // CACHE 1: the hub's horizon relies on it.
     "CREATE SEQUENCE metor_version_seq AS bigint CACHE 1",
     "CREATE TYPE object_type AS ENUM ('job', 'runner', 'webhook', 'queue')",
-    // version has NO default (D52): only commit() assigns it.
+    // version has NO default: only commit() assigns it.
     "CREATE TABLE objects (
        id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, type object_type NOT NULL, name text NOT NULL,
        version bigint NOT NULL, payload jsonb NOT NULL,
@@ -16,7 +16,7 @@ const UP: &[&str] = &[
     "CREATE INDEX objects_job_state ON objects ((payload->'state'->>'state')) WHERE type = 'job'",
     "CREATE INDEX objects_job_parent ON objects (((payload->>'parent')::bigint)) WHERE type = 'job'",
     "CREATE INDEX objects_job_runner ON objects (((payload->'state'->>'runner_id')::bigint)) WHERE type = 'job'",
-    // D54: covers all non-terminal jobs. Dependents queries must repeat DEPENDS_ON_INDEX_PREDICATE.
+    // Covers all non-terminal jobs. Dependents queries must repeat DEPENDS_ON_INDEX_PREDICATE.
     concat!(
         "CREATE INDEX objects_job_depends_on ON objects USING gin ((payload->'depends_on') jsonb_path_ops) WHERE ",
         depends_on_index_predicate!()

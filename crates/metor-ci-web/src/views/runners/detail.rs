@@ -1,4 +1,4 @@
-//! One runner (D80): its header and metadata, active and recent jobs, and admin delete.
+//! One runner: its header and metadata, active and recent jobs, and admin delete.
 
 use std::sync::Arc;
 
@@ -15,11 +15,14 @@ use crate::route::Route;
 use crate::session::{Session, session};
 use crate::store::{Scope, Status, Store, Stores};
 use crate::views::common::{
-    TimeStyle, button, card, dot, error_message, field, heading, job_rows, message, muted,
+    TimeStyle, button, card, dot, error_message, field, heading, message, muted,
 };
+use crate::views::jobs::rows::Names;
 
 /// A runner's page.
 pub struct RunnerPage {
+    /// Runner and spec names for the job rows.
+    names: Names,
     name: String,
     runners: Entity<Store<Runner>>,
     /// Jobs it owns now, and finished jobs it ran, once the runner's id is known.
@@ -36,6 +39,7 @@ impl RunnerPage {
         let runners = Stores::open(Scope::All(RunnerFilter::default()), cx);
         let subscriptions = vec![cx.observe(&runners, |this, _, cx| this.sync(cx))];
         let mut page = Self {
+            names: Names::open(cx),
             name,
             runners,
             active: None,
@@ -149,6 +153,7 @@ impl Render for RunnerPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme(cx);
         let now = session(cx).now();
+        let labels = self.names.labels(cx);
         let time = TimeStyle::from_settings(cx);
         let Some(runner) = self.runner(cx).cloned() else {
             let status = self.runners.read(cx).status.clone();
@@ -190,33 +195,32 @@ impl Render for RunnerPage {
             });
         let (active, recent) = match (&self.active, &self.recent) {
             (Some(active), Some(recent)) => {
-                let active_rows = job_rows(
+                let active_rows = labels.job_rows(
                     "runner-active",
                     active.read(cx).items.iter(),
-                    now,
                     "No active jobs",
                     cx,
                 );
                 let recent_store = recent.read(cx);
                 let more = recent_store.has_more();
-                let recent_rows = job_rows(
-                    "runner-recent",
-                    recent_store.items.iter(),
-                    now,
-                    "No finished jobs",
-                    cx,
-                )
-                .when(more, |rows| {
-                    rows.child(div().pt(px(6.0)).child(
-                        button("runner-more", "Load more", cx).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                if let Some(recent) = &this.recent {
-                                    recent.update(cx, |s, cx| s.load_more(cx));
-                                }
-                            },
-                        )),
-                    ))
-                });
+                let recent_rows = labels
+                    .job_rows(
+                        "runner-recent",
+                        recent_store.items.iter(),
+                        "No finished jobs",
+                        cx,
+                    )
+                    .when(more, |rows| {
+                        rows.child(div().pt(px(6.0)).child(
+                            button("runner-more", "Load more", cx).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    if let Some(recent) = &this.recent {
+                                        recent.update(cx, |s, cx| s.load_more(cx));
+                                    }
+                                },
+                            )),
+                        ))
+                    });
                 (active_rows, recent_rows)
             }
             _ => (message("Loading…", cx), message("Loading…", cx)),

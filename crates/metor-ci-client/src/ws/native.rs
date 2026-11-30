@@ -1,5 +1,7 @@
 //! The native transport: tokio-tungstenite, with the token in `Authorization`.
 
+use std::time::Duration;
+
 use futures_util::StreamExt;
 use futures_util::stream::Map;
 use reqwest::StatusCode;
@@ -12,6 +14,8 @@ use url::Url;
 
 use super::{Frame, close_reason};
 use crate::{Error, Result};
+
+const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
 type Raw = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -27,7 +31,15 @@ pub(super) async fn connect(url: Url, token: Option<&str>) -> Result<Socket> {
             .map_err(|e| ws_error(tungstenite::Error::HttpFormat(e.into())))?;
         req.headers_mut().insert("authorization", value);
     }
-    match tokio_tungstenite::connect_async(req).await {
+    let connected = tokio::time::timeout(WS_CONNECT_TIMEOUT, tokio_tungstenite::connect_async(req))
+        .await
+        .map_err(|_| {
+            ws_error(tungstenite::Error::Io(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "websocket connect timed out",
+            )))
+        })?;
+    match connected {
         Ok((socket, _)) => Ok(socket.map(frame as fn(_) -> _)),
         Err(tungstenite::Error::Http(resp)) => {
             let status = StatusCode::from_u16(resp.status().as_u16())

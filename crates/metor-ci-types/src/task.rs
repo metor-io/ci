@@ -1,4 +1,4 @@
-//! Tasks: the scripts inside a job (D1, D11).
+//! Tasks: the scripts inside a job.
 
 use std::collections::BTreeMap;
 
@@ -18,22 +18,25 @@ pub struct Task {
     pub name: Option<String>,
     #[serde(default)]
     pub env_vars: BTreeMap<String, String>,
-    /// Joined into one script and run with `bash -eo pipefail` (D11).
+    /// Joined into one script and run with `bash -eo pipefail`.
     pub cmds: Vec<String>,
     /// Keys of tasks in the same job that must succeed first.
     #[serde(default)]
     pub depends_on: Vec<TaskKey>,
-    /// Enforced by the runner; `None` for no limit (D18).
+    /// Enforced by the runner; `None` for no limit.
     #[serde(default)]
     pub timeout_secs: Option<u64>,
-    /// A failure counts as success for dependents and the job result (D5).
+    /// A failure counts as success for dependents and the job result.
     #[serde(default)]
     pub allow_failure: bool,
     #[serde(default)]
     pub state: TaskState,
+    /// Labels such as a commit or a link (plan 16, D150).
+    #[serde(default, skip_serializing_if = "crate::metadata::Metadata::is_empty")]
+    pub metadata: crate::metadata::Metadata,
 }
 
-/// The task lifecycle. Every timestamp is server-stamped (D28, D62) and defaults to the epoch, so
+/// The task lifecycle. Every timestamp is server-stamped and defaults to the epoch, so
 /// clients may omit it.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(tag = "state", rename_all = "snake_case")]

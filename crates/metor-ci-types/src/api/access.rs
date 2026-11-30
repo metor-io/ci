@@ -1,4 +1,4 @@
-//! Sign-in and access bodies (plan 10): provider and binding creates, the sign-in page's provider
+//! Sign-in and access bodies: provider and binding creates, the sign-in page's provider
 //! list, sessions and sign-in attempts.
 
 use chrono::{DateTime, Utc};
@@ -111,7 +111,7 @@ pub struct ProviderButton {
     pub kind: String,
 }
 
-/// A sign-in session, from the `sessions` table (D109).
+/// A sign-in session, from the `sessions` table.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Session {
     pub id: SessionId,
@@ -145,15 +145,9 @@ pub struct SessionFilter {
 }
 
 /// A page of sessions, newest first.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct SessionList {
-    pub items: Vec<Session>,
-    /// Pass as `after` for the next page; `None` on the last.
-    #[serde(default)]
-    pub next_after: Option<i64>,
-}
+pub type SessionList = super::CursorPage<Session>;
 
-/// One sign-in attempt that got as far as an identity, or failed trying (§4.1).
+/// One sign-in attempt that got as far as an identity, or failed trying.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct LoginAttempt {
     pub id: LoginAttemptId,
@@ -189,9 +183,4 @@ pub enum LoginOutcome {
 }
 
 /// A page of sign-in attempts, newest first.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct LoginAttemptList {
-    pub items: Vec<LoginAttempt>,
-    #[serde(default)]
-    pub next_after: Option<i64>,
-}
+pub type LoginAttemptList = super::CursorPage<LoginAttempt>;

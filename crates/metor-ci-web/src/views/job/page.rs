@@ -1,4 +1,4 @@
-//! The job page (D72, D123): a header, then the Graph (the job's family, the default), Tasks
+//! The job page: a header, then the Graph (the job's family, the default), Tasks
 //! and Timeline tabs.
 
 use std::time::Duration;
@@ -31,6 +31,8 @@ pub struct JobPage {
     pub(super) route: JobRoute,
     pub(super) store: Entity<Store<Job>>,
     pub(super) runners: Entity<Store<Runner>>,
+    /// Specs, to name the run a job came from.
+    pub(super) specs: Entity<Store<metor_ci_types::spec::JobSpec>>,
     /// The Tasks tab's expanded log.
     pub(super) log: Option<Entity<LogView>>,
     /// How far the expanded log has slid open.
@@ -57,6 +59,8 @@ pub struct JobPage {
     /// Whether the job was already finished at the last update, so the first failed task opens
     /// once per finish.
     auto_opened: bool,
+    log_sub: Option<Subscription>,
+    panel_sub: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
     _tick: Task<()>,
 }
@@ -65,6 +69,10 @@ impl JobPage {
     pub fn new(route: JobRoute, cx: &mut Context<Self>) -> Self {
         let store = Stores::open(Scope::One(route.id), cx);
         let runners = Stores::open(Scope::All(RunnerFilter::default()), cx);
+        let specs = Stores::open(
+            Scope::All(metor_ci_types::api::JobSpecFilter::default()),
+            cx,
+        );
         let subscriptions = vec![
             cx.observe(&store, |this, _, cx| this.job_changed(cx)),
             cx.observe(&runners, |_, _, cx| cx.notify()),
@@ -86,6 +94,7 @@ impl JobPage {
             route: route.clone(),
             store,
             runners,
+            specs,
             log: None,
             log_reveal: Reveal::closed(),
             closing_log: None,
@@ -102,6 +111,8 @@ impl JobPage {
             confirm_cancel: false,
             error: None,
             auto_opened: false,
+            log_sub: None,
+            panel_sub: None,
             _subscriptions: subscriptions,
             _tick: tick,
         };
@@ -194,13 +205,14 @@ impl JobPage {
                 navigate_with(Route::Job(route), History::Replace, cx);
             }
         });
-        self._subscriptions.push(subscription);
+        self.log_sub = Some(subscription);
         self.log = Some(log);
         self.log_reveal = Reveal::opening();
     }
 
     /// Starts the expanded log sliding shut.
     fn close_log(&mut self, cx: &gpui::App) {
+        self.log_sub = None;
         let Some(log) = self.log.take() else {
             return;
         };
@@ -211,6 +223,7 @@ impl JobPage {
 
     /// Starts the side panel sliding out. Returns whether one was open.
     fn close_panel(&mut self) -> bool {
+        self.panel_sub = None;
         let Some(panel) = self.panel.take() else {
             return false;
         };
@@ -236,7 +249,7 @@ impl JobPage {
                 cx.notify();
             }
         });
-        self._subscriptions.push(subscription);
+        self.panel_sub = Some(subscription);
         self.panel = Some(panel);
         self.closing_panel = None;
         self.panel_open.enter(SECTION_SLIDE);
@@ -367,8 +380,14 @@ impl JobPage {
         cx.notify();
     }
 
-    pub(super) fn rerun(&mut self, cx: &mut Context<Self>) {
-        let task = actions::rerun(self.route.id, cx);
+    /// Re-runs the job: a job from a spec run replays the whole run, or with `latest`
+    /// re-evaluates the newest revision; any other job is copied.
+    pub(super) fn rerun(&mut self, latest: bool, cx: &mut Context<Self>) {
+        let run = self.job(cx).and_then(|j| j.spec.spec_run);
+        let task = match run {
+            Some(r) => actions::rerun_spec(r.spec, r.number, latest, cx),
+            None => actions::rerun(self.route.id, cx),
+        };
         cx.spawn(async move |this, cx| {
             if let Err(e) = task.await {
                 this.update(cx, |this, cx| {

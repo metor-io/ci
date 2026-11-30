@@ -1,4 +1,4 @@
-//! Find in a log: which lines match, and stepping through them (D75).
+//! Find in a log: which lines match, and stepping through them.
 //!
 //! Matches are kept as line numbers rather than positions, so they survive the viewer dropping
 //! its oldest lines.
@@ -73,19 +73,23 @@ impl Search {
             return;
         }
         let first = self.searched_to + 1;
-        let start = index.position(first).unwrap_or(0);
-        for ix in start..index.len() {
-            let Some(line) = index.line(ix) else {
-                break;
-            };
-            if line.number < first {
-                continue;
+        if let Some(last) = index.len().checked_sub(1).and_then(|i| index.line(i))
+            && last.number >= first
+        {
+            let start = index.position(first).unwrap_or(0);
+            for ix in start..index.len() {
+                let Some(line) = index.line(ix) else {
+                    break;
+                };
+                if line.number < first {
+                    continue;
+                }
+                let (styled, _) = ansi::parse(index.text(line), Style::default());
+                if matches(&styled.text, &self.query) {
+                    self.hits.push(line.number);
+                }
+                self.searched_to = line.number;
             }
-            let (styled, _) = ansi::parse(index.text(line), Style::default());
-            if matches(&styled.text, &self.query) {
-                self.hits.push(line.number);
-            }
-            self.searched_to = line.number;
         }
         // Forget hits on lines that were dropped.
         if let Some(first_kept) = index.line(0).map(|l| l.number) {

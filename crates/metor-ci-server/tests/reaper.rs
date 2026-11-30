@@ -14,12 +14,11 @@ use metor_ci_server::tasks::prune::prune_once;
 use metor_ci_server::tasks::reaper::reap_once;
 use metor_ci_server::testing::spawn_test_server_with;
 use metor_ci_types::*;
-use sea_orm::DatabaseConnection;
 use sqlx::PgPool;
 
 const STALE: TimeDelta = TimeDelta::seconds(60);
 
-async fn running_job(db: &DatabaseConnection, r: RunnerId, deps: &[JobId]) -> Object<Job> {
+async fn running_job(db: &PgPool, r: RunnerId, deps: &[JobId]) -> Object<Job> {
     let job = new_job(db, deps).await;
     update_job(db, Actor::Runner(r), &job, |j| {
         j.state = JobState::Running {

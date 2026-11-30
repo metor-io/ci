@@ -140,22 +140,21 @@ impl Render for ProviderView {
             p.paint_out(ACCENT, format!("#{}", x.id)),
             x.name
         )?;
-        let field = |w: &mut dyn Write, k: &str, v: String| {
-            writeln!(w, "  {}  {v}", p.paint_out(MUTED, format!("{k:<14}")))
-        };
-        field(w, "kind", kind_detail(&x.spec.kind))?;
-        field(w, "button", x.spec.display_name.clone())?;
-        field(w, "client id", x.spec.client_id.clone())?;
-        field(
+        p.field(w, 14, "kind", kind_detail(&x.spec.kind))?;
+        p.field(w, 14, "button", &x.spec.display_name)?;
+        p.field(w, 14, "client id", &x.spec.client_id)?;
+        p.field(
             w,
+            14,
             "secret",
             match x.spec.secret_set_at {
                 Some(t) => format!("set {} ago", style::age(p.now, t)),
                 None => p.paint_out(ERR, "not set"),
             },
         )?;
-        field(
+        p.field(
             w,
+            14,
             "enabled",
             if x.spec.enabled {
                 "yes".into()
@@ -163,8 +162,9 @@ impl Render for ProviderView {
                 p.paint_out(WARN, "no")
             },
         )?;
-        field(
+        p.field(
             w,
+            14,
             "default grant",
             x.spec
                 .default_grant
@@ -172,16 +172,17 @@ impl Render for ProviderView {
                 .map_or("—".into(), grant_summary),
         )?;
         if !x.spec.extra_scopes.is_empty() {
-            field(w, "extra scopes", x.spec.extra_scopes.join(" "))?;
+            p.field(w, 14, "extra scopes", x.spec.extra_scopes.join(" "))?;
         }
-        field(
+        p.field(
             w,
+            14,
             "callback url",
             self.callback_url
                 .clone()
                 .unwrap_or_else(|| p.paint_out(WARN, "set [server] public_url first")),
         )?;
-        field(w, "version", x.version.to_string())
+        p.field(w, 14, "version", x.version)
     }
 
     fn raw(&self, w: &mut dyn Write) -> io::Result<()> {
@@ -251,17 +252,14 @@ impl Render for BindingView {
             p.paint_out(ACCENT, format!("#{}", b.id)),
             b.name
         )?;
-        let field = |w: &mut dyn Write, k: &str, v: String| {
-            writeln!(w, "  {}  {v}", p.paint_out(MUTED, format!("{k:<10}")))
-        };
-        field(w, "provider", provider_name(&self.providers, &b.spec))?;
-        field(w, "subject", subject_label(&b.spec.subject))?;
-        field(w, "when", b.spec.when.clone().unwrap_or_else(|| "—".into()))?;
-        field(w, "grants", grant_summary(&b.spec.grant))?;
+        p.field(w, 10, "provider", provider_name(&self.providers, &b.spec))?;
+        p.field(w, 10, "subject", subject_label(&b.spec.subject))?;
+        p.field(w, 10, "when", b.spec.when.as_deref().unwrap_or("—"))?;
+        p.field(w, 10, "grants", grant_summary(&b.spec.grant))?;
         if let Some(d) = &b.spec.description {
-            field(w, "about", d.clone())?;
+            p.field(w, 10, "about", d)?;
         }
-        field(w, "version", b.version.to_string())
+        p.field(w, 10, "version", b.version)
     }
 
     fn raw(&self, w: &mut dyn Write) -> io::Result<()> {

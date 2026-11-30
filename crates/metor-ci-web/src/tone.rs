@@ -1,6 +1,6 @@
 //! How job and task states look: their [`StateTone`] and label.
 //!
-//! Colors come from the theme's state tokens (D77), so every palette shows states the same way.
+//! Colors come from the theme's state tokens, so every palette shows states the same way.
 
 use metor_ci_types::{JobStateKind, TaskStateKind};
 use metor_gpui::StateTone;
@@ -18,7 +18,7 @@ impl Tone for JobStateKind {
         match self {
             Self::Blocked => StateTone::Idle,
             Self::Pending => StateTone::Queued,
-            // A waiting parent's work is still running, in its children (D116).
+            // A waiting parent's work is still running, in its children.
             Self::Claimed | Self::Running | Self::Waiting => StateTone::Active,
             // A cancel in progress already reads as cancelled; the label tells them apart.
             Self::Cancelling | Self::Cancelled => StateTone::Cancelled,

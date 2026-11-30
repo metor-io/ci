@@ -10,8 +10,11 @@ use metor_gpui::{Column, ColumnSort, Table, TableDelegate, theme};
 
 use super::verify_pill;
 use crate::route::Route;
+use crate::settings::{ListView, settings};
 use crate::store::{Scope, Status, Store, Stores};
+use crate::views::common::view_selector;
 use crate::views::common::{link, message, muted};
+use crate::views::items::{Item, Items};
 
 /// The [`TableDelegate`] of the webhooks table.
 pub struct WebhookRows {
@@ -101,6 +104,7 @@ impl TableDelegate for WebhookRows {
 pub struct WebhooksPage {
     hooks: Entity<Store<Webhook>>,
     table: Entity<Table<WebhookRows>>,
+    list: Entity<metor_gpui::List<Items>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -115,7 +119,9 @@ impl WebhooksPage {
             })
         });
         let subscriptions = vec![cx.observe(&hooks, |this, _, cx| this.sync(cx))];
+        let list = cx.new(|cx| metor_gpui::List::new(Items::new("No webhooks yet."), cx));
         let mut page = Self {
+            list,
             hooks,
             table,
             _subscriptions: subscriptions,
@@ -141,6 +147,33 @@ impl WebhooksPage {
             table.delegate_mut().set_rows(rows);
             cx.notify();
         });
+        let items: Vec<Item> = self
+            .hooks
+            .read(cx)
+            .items
+            .iter()
+            .map(|h| Item {
+                key: h.name.clone().into(),
+                route: Route::Webhook(h.name.clone()),
+                lines: Vec::new(),
+                row: metor_gpui::ListRow {
+                    badge: Some(match (&h.spec.verify, h.spec.secret_set_at) {
+                        (metor_ci_types::Verify::None, _) => "open to anyone".into(),
+                        (v, None) => format!("{} · no secret", super::verify_label(v)).into(),
+                        (v, Some(_)) => super::verify_label(v).into(),
+                    }),
+                    subtitle: Some(match &h.spec.when {
+                        Some(when) => format!("when {when}").into(),
+                        None => "runs on every delivery".into(),
+                    }),
+                    ..metor_gpui::ListRow::new(h.name.clone())
+                },
+            })
+            .collect();
+        self.list.update(cx, |list, cx| {
+            list.delegate_mut().set_items(items);
+            cx.notify();
+        });
         cx.notify();
     }
 }
@@ -159,7 +192,10 @@ impl Render for WebhooksPage {
                 cx,
             )
             .into_any_element(),
-            _ => self.table.clone().into_any_element(),
+            _ if settings(cx).view("webhooks") == ListView::Table => {
+                self.table.clone().into_any_element()
+            }
+            _ => self.list.clone().into_any_element(),
         };
         div()
             .size_full()
@@ -175,7 +211,9 @@ impl Render for WebhooksPage {
                     .border_color(theme.border_primary)
                     .text_size(px(15.0))
                     .text_color(theme.text_primary)
-                    .child("Webhooks"),
+                    .gap(px(6.0))
+                    .child(div().flex_1().child("Webhooks"))
+                    .child(view_selector("webhooks", cx)),
             )
             .child(div().flex_1().min_h_0().child(body))
     }

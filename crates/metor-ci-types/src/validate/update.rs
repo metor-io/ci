@@ -1,5 +1,4 @@
-use serde_json::Value;
-
+use super::create::metadata_violation;
 use super::{ValidationError, Violation};
 use crate::actor::Actor;
 use crate::codes::Code;
@@ -8,38 +7,29 @@ use crate::job::{Job, JobFailure, JobState};
 use crate::object::Object;
 use crate::queue::Queue;
 use crate::runner::Runner;
-use crate::task::{TaskFailure, TaskState};
+use crate::task::{Task, TaskFailure, TaskState};
 
-/// What a valid job PUT amounts to.
+/// What a valid object PUT amounts to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum JobUpdate {
-    /// Write the new object, bump the version and emit an event.
+pub enum UpdateOutcome {
+    /// Write the new object, bump the version, and emit an event.
     Change,
-    /// Nothing changed after stamping: return the current object and write nothing (D58).
+    /// Nothing changed: return the current object and write nothing.
     NoOp,
 }
 
 /// What a valid runner PUT amounts to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunnerUpdate {
-    /// Only `last_seen` changed: update the row, but no version bump and no event (D35).
+    /// Only `last_seen` changed: update the row, but no version bump and no event.
     Touch,
     /// Write the new object, bump the version and emit an event.
     Change,
-    /// Nothing changed: write nothing (D58).
+    /// Nothing changed: write nothing.
     NoOp,
 }
 
-/// What a valid queue PUT amounts to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum QueueUpdate {
-    /// Write the new object; the server then pops into any freed slots.
-    Change,
-    /// Nothing changed: write nothing (D58).
-    NoOp,
-}
-
-/// Validates a queue PUT (D86).
+/// Validates a queue PUT.
 ///
 /// Nobody adds entries or edits them through PUT, and `active` belongs to the server. Users may
 /// remove entries, and job tokens only entries whose `parent` is their job. Admins may also
@@ -49,7 +39,7 @@ pub fn validate_queue_update(
     new_name: &str,
     new: &Queue,
     actor: &Actor,
-) -> Result<QueueUpdate, ValidationError> {
+) -> Result<UpdateOutcome, ValidationError> {
     match actor {
         Actor::Admin | Actor::User | Actor::Job(_) | Actor::Server => {}
         Actor::Runner(_) | Actor::Webhook(_) => {
@@ -67,10 +57,10 @@ pub fn validate_queue_update(
         );
     }
     if old.spec == *new {
-        return Ok(QueueUpdate::NoOp);
+        return Ok(UpdateOutcome::NoOp);
     }
     if *actor == Actor::Server {
-        return Ok(QueueUpdate::Change);
+        return Ok(UpdateOutcome::Change);
     }
     let mut v = Vec::new();
     if old.spec.active != new.active {
@@ -91,7 +81,7 @@ pub fn validate_queue_update(
             "only admins may change concurrency or paused",
         ));
     }
-    ValidationError::check(v).map(|()| QueueUpdate::Change)
+    ValidationError::check(v).map(|()| UpdateOutcome::Change)
 }
 
 /// Entries may only be kept unchanged or removed; non-admins also keep their order, and job
@@ -150,21 +140,21 @@ pub fn validate_job_update(
     new_name: &str,
     new: &Job,
     actor: &Actor,
-) -> Result<JobUpdate, ValidationError> {
+) -> Result<UpdateOutcome, ValidationError> {
     if let Some(v) = authorize(old, actor) {
         return Err(v.into());
     }
     let mut v = immutable_violations(old, new_name, new);
     if v.is_empty() {
         if old.name == new_name && old.spec == *new {
-            return Ok(JobUpdate::NoOp);
+            return Ok(UpdateOutcome::NoOp);
         }
         if old.spec.state != new.state {
             v.extend(job_transition(old, &new.state, actor));
         }
         v.extend(task_transitions(&old.spec, new, actor));
     }
-    ValidationError::check(v).map(|()| JobUpdate::Change)
+    ValidationError::check(v).map(|()| UpdateOutcome::Change)
 }
 
 /// Validates a runner PUT: only the runner itself (or the server) may change it, and only its
@@ -197,6 +187,9 @@ pub fn validate_runner_update(
         return Err(
             Violation::new("/name", Code::ImmutableField, "runner names cannot change").into(),
         );
+    }
+    if let Some(v) = metadata_violation(&new.metadata) {
+        return Err(v.into());
     }
     Ok(if old.spec == *new {
         RunnerUpdate::NoOp
@@ -247,46 +240,116 @@ fn immutable_violations(old: &Object<Job>, new_name: &str, new: &Job) -> Vec<Vio
             "job names cannot change",
         ));
     }
-    let (a, b) = (strip_mutable(&old.spec), strip_mutable(new));
-    if a == b {
-        return v;
+    let Job {
+        tasks: old_tasks,
+        state: _,
+        depends_on: old_depends_on,
+        parent: old_parent,
+        queue: old_queue,
+        queue_entry: old_queue_entry,
+        enqueued_at: old_enqueued_at,
+        trigger: old_trigger,
+        created_by: old_created_by,
+        spec_run: old_spec_run,
+        runner_selector: old_runner_selector,
+        allow_failure: old_allow_failure,
+        metadata: old_metadata,
+    } = &old.spec;
+    let Job {
+        tasks: new_tasks,
+        state: _,
+        depends_on: new_depends_on,
+        parent: new_parent,
+        queue: new_queue,
+        queue_entry: new_queue_entry,
+        enqueued_at: new_enqueued_at,
+        trigger: new_trigger,
+        created_by: new_created_by,
+        spec_run: new_spec_run,
+        runner_selector: new_runner_selector,
+        allow_failure: new_allow_failure,
+        metadata: new_metadata,
+    } = new;
+    if old_metadata != new_metadata {
+        v.push(Violation::new(
+            "/metadata",
+            Code::ImmutableField,
+            "metadata changes by merge: PATCH /jobs/{id}/metadata",
+        ));
     }
-    let (Value::Object(a), Value::Object(b)) = (a, b) else {
-        return v;
-    };
-    for (key, av) in &a {
-        if b.get(key) == Some(av) {
-            continue;
-        }
-        match (key.as_str(), av, b.get(key)) {
-            ("tasks", Value::Array(at), Some(Value::Array(bt))) if at.len() == bt.len() => {
-                for (i, (x, y)) in at.iter().zip(bt).enumerate() {
-                    if x != y {
-                        v.push(Violation::new(
-                            format!("/tasks/{i}"),
-                            Code::ImmutableField,
-                            "only a task's state may change",
-                        ));
-                    }
-                }
+    if old_tasks.len() != new_tasks.len() {
+        v.push(Violation::new(
+            "/tasks",
+            Code::ImmutableField,
+            "tasks cannot change after creation",
+        ));
+    } else {
+        for (i, (a, b)) in old_tasks.iter().zip(new_tasks).enumerate() {
+            if !task_immutable_eq(a, b) {
+                v.push(Violation::new(
+                    format!("/tasks/{i}"),
+                    Code::ImmutableField,
+                    "only a task's state may change",
+                ));
             }
-            _ => v.push(Violation::new(
+        }
+    }
+    let mut check = |eq: bool, key: &str| {
+        if !eq {
+            v.push(Violation::new(
                 format!("/{key}"),
                 Code::ImmutableField,
                 format!("{key} cannot change after creation"),
-            )),
+            ));
         }
-    }
+    };
+    check(old_depends_on == new_depends_on, "depends_on");
+    check(old_parent == new_parent, "parent");
+    check(old_queue == new_queue, "queue");
+    check(old_queue_entry == new_queue_entry, "queue_entry");
+    check(old_enqueued_at == new_enqueued_at, "enqueued_at");
+    check(old_trigger == new_trigger, "trigger");
+    check(old_created_by == new_created_by, "created_by");
+    check(old_spec_run == new_spec_run, "spec_run");
+    check(
+        old_runner_selector == new_runner_selector,
+        "runner_selector",
+    );
+    check(old_allow_failure == new_allow_failure, "allow_failure");
     v
 }
 
-fn strip_mutable(job: &Job) -> Value {
-    let mut j = job.clone();
-    j.state = JobState::Pending;
-    for t in &mut j.tasks {
-        t.state = TaskState::Pending;
-    }
-    serde_json::to_value(j).unwrap_or(Value::Null)
+fn task_immutable_eq(a: &Task, b: &Task) -> bool {
+    let Task {
+        id: a_id,
+        name: a_name,
+        env_vars: a_env,
+        cmds: a_cmds,
+        depends_on: a_deps,
+        timeout_secs: a_timeout,
+        allow_failure: a_allow,
+        metadata: a_metadata,
+        state: _,
+    } = a;
+    let Task {
+        id: b_id,
+        name: b_name,
+        env_vars: b_env,
+        cmds: b_cmds,
+        depends_on: b_deps,
+        timeout_secs: b_timeout,
+        allow_failure: b_allow,
+        metadata: b_metadata,
+        state: _,
+    } = b;
+    a_id == b_id
+        && a_name == b_name
+        && a_env == b_env
+        && a_cmds == b_cmds
+        && a_deps == b_deps
+        && a_timeout == b_timeout
+        && a_allow == b_allow
+        && a_metadata == b_metadata
 }
 
 /// Transitions only the server performs (as side effects), never a client.
@@ -311,7 +374,7 @@ fn server_row(o: &JobState, n: &JobState) -> bool {
                     ..
                 }
             )
-            // Tasks done, children not (D116), and settling once they are (D117).
+            // Tasks done, children not, and settling once they are.
             | (
                 S::Claimed { .. } | S::Running { .. } | S::Cancelling { .. },
                 S::Waiting { .. }
@@ -406,8 +469,10 @@ fn user_row(o: &JobState, n: &JobState) -> bool {
     use JobState as S;
     matches!(
         (o, n),
-        (S::Blocked | S::Pending | S::Waiting { .. }, S::Cancelled { .. })
-            | (S::Claimed { .. } | S::Running { .. }, S::Cancelling { .. })
+        (
+            S::Blocked | S::Pending | S::Waiting { .. },
+            S::Cancelled { .. }
+        ) | (S::Claimed { .. } | S::Running { .. }, S::Cancelling { .. })
     )
 }
 

@@ -1,5 +1,4 @@
-//! Job create, update, delete and reap (plan 03 §5), including queue admission and slot release
-//! (plan 09 §1.2).
+//! Job create, update, delete, and reap operations, including queue admission and slot release.
 
 use chrono::TimeDelta;
 use metor_ci_types::api::{ApiError, CreateJob, Enqueued, Put, Ref};
@@ -7,18 +6,16 @@ use metor_ci_types::codes::Code;
 use metor_ci_types::derive::Readiness;
 use metor_ci_types::stamp::stamp_job_update;
 use metor_ci_types::validate::{
-    JobUpdate, validate_job_create, validate_job_delete, validate_job_update,
+    UpdateOutcome, validate_job_create, validate_job_delete, validate_job_update,
 };
 use metor_ci_types::{
-    Actor, Job, JobId, JobState, Object, Principal, Queue, QueueEntry, QueueEntryId, Runner,
-    Trigger,
-    ValidationError, Violation,
+    Actor, Job, JobId, JobState, Metadata, Object, Principal, Queue, QueueEntry, QueueEntryId,
+    Runner, TaskKey, Trigger, ValidationError, Violation,
 };
-use sea_orm::sea_query::LockType;
 use serde_json::json;
 
 use super::{children, queue};
-use crate::db::{ObjectQueries, Tx, sql};
+use crate::db::{LockMode, ObjectQueries, Tx, sql};
 use crate::error::{Result, ServerError};
 
 /// What a `POST /jobs` produced.
@@ -26,7 +23,7 @@ use crate::error::{Result, ServerError};
 pub enum Created {
     /// The job exists: it had no queue, took a free slot, or shares its parent's slot.
     Job(Box<Object<Job>>),
-    /// The job waits in its queue as an entry (D85).
+    /// The job waits in its queue as an entry.
     Enqueued(Enqueued),
 }
 
@@ -43,14 +40,16 @@ impl Created {
 /// Where a job came from, recorded on it or on its queue entry. Server-set.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Origin {
-    /// The controller that created it (D97).
+    /// The controller that created it.
     pub trigger: Option<Trigger>,
-    /// The caller that created it (D110).
+    /// The caller that created it.
     pub created_by: Option<Principal>,
+    /// The spec run that created it.
+    pub spec_run: Option<metor_ci_types::spec::SpecRunRef>,
 }
 
 /// `POST /jobs`: validates, then inserts the job with its initial state from dependencies, or,
-/// for a job with a queue, admits it to a free slot or enqueues it (D85, D88).
+/// for a job with a queue, admits it to a free slot or enqueues it.
 pub async fn create(tx: Tx, actor: &Actor, req: CreateJob) -> Result<Created> {
     create_with(tx, actor, req, Origin::default()).await
 }
@@ -74,7 +73,7 @@ pub async fn create_in(
     mut req: CreateJob,
     origin: Origin,
 ) -> Result<Created> {
-    // A job token's parent defaults to its own job, before validation (D59).
+    // A job token's parent defaults to its own job, before validation.
     if let (Actor::Job(n), None) = (actor, req.parent) {
         req.parent = Some(*n);
     }
@@ -92,10 +91,11 @@ pub async fn create_in(
     let (name, mut job) = req.clone().into_parts();
     job.trigger = origin.trigger;
     job.created_by = origin.created_by.clone();
+    job.spec_run = origin.spec_run;
     validate_job_create(&name, &job, actor)?;
 
     // Referenced jobs are locked FOR SHARE and the queue FOR NO KEY UPDATE, all in ascending
-    // id order (plan 03 §4.3).
+    // id order.
     let mut refs: Vec<i64> = job
         .depends_on
         .iter()
@@ -107,12 +107,12 @@ pub async fn create_in(
     let split = job
         .queue
         .map_or(refs.len(), |q| refs.partition_point(|&r| r < q.0));
-    let mut jobs = tx.lock_many::<Job>(&refs[..split], LockType::Share).await?;
+    let mut jobs = tx.lock_many::<Job>(&refs[..split], LockMode::Share).await?;
     let locked_queue = match job.queue {
-        Some(q) => Some(tx.lock::<Queue>(q, LockType::NoKeyUpdate, None).await?),
+        Some(q) => Some(tx.lock::<Queue>(q, LockMode::NoKeyUpdate, None).await?),
         None => None,
     };
-    jobs.extend(tx.lock_many::<Job>(&refs[split..], LockType::Share).await?);
+    jobs.extend(tx.lock_many::<Job>(&refs[split..], LockMode::Share).await?);
     let mut missing = Vec::new();
     for (i, d) in job.depends_on.iter().enumerate() {
         if !jobs.iter().any(|j| j.id == *d) {
@@ -146,7 +146,7 @@ pub async fn create_in(
         return Ok(Created::Job(Box::new(job)));
     };
 
-    // A child of a job in the same queue runs under its ancestor's slot (D88).
+    // A child of a job in the same queue runs under its ancestor's slot.
     let inherits = matches!(actor, Actor::Job(n) if jobs.iter().any(|j| {
         j.id == *n && j.spec.queue == Some(q.id) && !j.spec.state.is_terminal()
     }));
@@ -170,6 +170,7 @@ pub async fn create_in(
                 job: req,
                 trigger: origin.trigger,
                 created_by: origin.created_by,
+                spec_run: origin.spec_run,
                 enqueued_at: now,
             });
             spec
@@ -189,25 +190,21 @@ pub async fn create_in(
 
 /// `PUT /jobs/{id}`: version check, stamp, validate, reconcile, propagate.
 pub async fn update(mut tx: Tx, actor: &Actor, id: JobId, put: Put<Job>) -> Result<Object<Job>> {
-    let expected = put.version.ok_or_else(|| {
-        ServerError::api(
-            Code::PreconditionRequired,
-            "PUT requires the current version",
-        )
-    })?;
-    // A write that finishes a job in a queue frees its slot, so the queue is locked before the
-    // job (D87). `queue` is immutable, so the body's value is the job's or validation fails.
+    let expected = super::precondition(&put)?;
+    // A write that finishes a job in a queue frees its slot, so lock the queue before the job
+    // when it preserves ascending id order. `queue` is immutable, so either this matches the job's
+    // queue or validation fails; any out-of-order queue is locked late in `release_slot`.
     let locked_queue = match put.spec.queue {
-        Some(q) if put.spec.would_finish() => queue::lock(&mut tx, q).await?,
+        Some(q) if put.spec.would_finish() && q.0 < id.0 => queue::lock(&mut tx, q).await?,
         _ => None,
     };
     let old = tx
-        .lock::<Job>(id, LockType::NoKeyUpdate, Some(expected))
+        .lock::<Job>(id, LockMode::NoKeyUpdate, Some(expected))
         .await?;
     let name = put.name.unwrap_or_else(|| old.name.clone());
     let mut spec = put.spec;
     stamp_job_update(&old.spec, &mut spec, tx.now);
-    if validate_job_update(&old, &name, &spec, actor)? == JobUpdate::NoOp {
+    if validate_job_update(&old, &name, &spec, actor)? == UpdateOutcome::NoOp {
         return Ok(old);
     }
     let cancelled_now = !matches!(
@@ -227,18 +224,58 @@ pub async fn update(mut tx: Tx, actor: &Actor, id: JobId, put: Put<Job>) -> Resu
         children::cancel_subtree(&mut tx, id).await?;
     }
     if new.spec.state.is_terminal() {
+        // `cancel_subtree` may have updated the same queue (dropping child entries or releasing
+        // cancelled children's slots), so discard the pre-cancel snapshot and re-read it.
+        let locked_queue = if cancelled_now { None } else { locked_queue };
         children::finished(&mut tx, new.clone(), locked_queue).await?;
     }
     tx.commit().await?;
     Ok(new)
 }
 
-/// `DELETE /jobs/{id}`: only terminal jobs without unfinished dependents (D44.2).
+/// `PATCH /jobs/{id}/metadata` and `PATCH /jobs/{id}/tasks/{key}/metadata`: merges `patch`
+/// into the job's or one task's metadata. A merge bumps the version and emits the job's
+/// event like any write; it doesn't change state, so it is allowed in every state.
+pub async fn merge_metadata(
+    mut tx: Tx,
+    id: JobId,
+    task: Option<&TaskKey>,
+    patch: &Metadata,
+) -> Result<Object<Job>> {
+    let old = tx.lock::<Job>(id, LockMode::NoKeyUpdate, None).await?;
+    let mut spec = old.spec.clone();
+    let (target, path) = match task {
+        None => (&mut spec.metadata, "/metadata".to_owned()),
+        Some(key) => {
+            let ix = spec
+                .tasks
+                .iter()
+                .position(|t| &t.id == key)
+                .ok_or_else(|| ServerError::not_found(format!("task {key}")))?;
+            (
+                &mut spec.tasks[ix].metadata,
+                format!("/tasks/{ix}/metadata"),
+            )
+        }
+    };
+    target.merge(patch);
+    if let Some(problem) = target.problem() {
+        return Err(ValidationError::from(Violation::new(path, Code::BadMetadata, problem)).into());
+    }
+    if spec == old.spec {
+        return Ok(old);
+    }
+    let new = tx.update(&old, old.name.clone(), &spec).await?;
+    tx.commit().await?;
+    Ok(new)
+}
+
+/// `DELETE /jobs/{id}`: only terminal jobs without unfinished dependents.
 pub async fn delete(mut tx: Tx, id: JobId, expected: Option<i64>) -> Result<()> {
-    let old = tx.lock::<Job>(id, LockType::Update, expected).await?;
-    let dependents: Vec<JobId> = tx
-        .conn()
-        .ids(sql::NONTERMINAL_DEPENDENTS, vec![id.0.into()])
+    let old = tx.lock::<Job>(id, LockMode::Update, expected).await?;
+    let dependents: Vec<JobId> = sqlx::query_scalar::<_, i64>(sql::NONTERMINAL_DEPENDENTS)
+        .bind(id.0)
+        .fetch_all(tx.conn())
         .await?
         .into_iter()
         .map(JobId)
@@ -264,7 +301,7 @@ pub async fn reap(mut tx: Tx, id: JobId, stale_after: TimeDelta) -> Result<bool>
         Some(q) => queue::lock(&mut tx, q).await?,
         None => None,
     };
-    let old = tx.lock::<Job>(id, LockType::NoKeyUpdate, None).await?;
+    let old = tx.lock::<Job>(id, LockMode::NoKeyUpdate, None).await?;
     let Some(owner) = old.spec.state.owner() else {
         return Ok(false);
     };
@@ -295,7 +332,7 @@ pub async fn reap(mut tx: Tx, id: JobId, stale_after: TimeDelta) -> Result<bool>
 /// How many parents up [`check_no_ancestor_dependency`] looks.
 const MAX_ANCESTORS: usize = 1000;
 
-/// Refuses a job that depends on one of its ancestors: the ancestor waits for it (D116), so
+/// Refuses a job that depends on one of its ancestors: the ancestor waits for it, so
 /// neither would ever finish.
 async fn check_no_ancestor_dependency(tx: &mut Tx, job: &Job) -> Result<()> {
     let Some(mut next) = job.parent.filter(|_| !job.depends_on.is_empty()) else {
@@ -311,7 +348,12 @@ async fn check_no_ancestor_dependency(tx: &mut Tx, job: &Job) -> Result<()> {
             ));
         }
         // `parent` is immutable, so the chain can be read without locks.
-        match tx.conn().find::<Job>(next).await?.and_then(|j| j.spec.parent) {
+        match tx
+            .conn()
+            .find::<Job>(next)
+            .await?
+            .and_then(|j| j.spec.parent)
+        {
             Some(p) => next = p,
             None => break,
         }

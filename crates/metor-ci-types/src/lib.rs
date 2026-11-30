@@ -18,11 +18,13 @@ pub mod identity;
 pub mod ids;
 pub mod job;
 pub mod log;
+pub mod metadata;
 pub mod object;
 pub mod principal;
 pub mod queue;
 pub mod runner;
 pub mod selector;
+pub mod spec;
 pub mod stamp;
 pub mod task;
 #[cfg(feature = "template")]
@@ -40,11 +42,12 @@ pub use identity::{
     MatchOutcome, ProviderKind, RoleBinding, Subject,
 };
 pub use ids::{
-    DeliveryId, IdentityProviderId, JobId, LoginAttemptId, QueueEntryId, QueueId, RoleBindingId,
-    RunnerId, SessionId, TaskKey, WebhookId,
+    DeliveryId, IdentityProviderId, JobId, JobSpecId, LoginAttemptId, QueueEntryId, QueueId,
+    RoleBindingId, RunnerId, SessionId, TaskKey, WebhookId,
 };
 pub use job::{Job, JobDerived, JobFailure, JobState, JobStateKind, TaskCounts, UnknownJobState};
 pub use log::{LogStream, UnknownLogStream};
+pub use metadata::Metadata;
 pub use object::{DeriveCtx, Object, ObjectType, Spec};
 pub use principal::Principal;
 pub use queue::{Queue, QueueDerived, QueueEntry};

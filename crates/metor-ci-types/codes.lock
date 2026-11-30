@@ -29,6 +29,11 @@
 1028 bad_subject
 1029 bad_provider
 1030 depends_on_ancestor
+1031 spec_invalid
+1032 bad_args
+1033 bad_spec_output
+1034 unknown_spec
+1035 bad_metadata
 1100 immutable_field
 1101 illegal_transition
 1102 server_only_transition
@@ -77,6 +82,9 @@
 3020 migration_failed
 3021 bind_failed
 3022 provider_unreachable
+3023 spec_failed
+3024 spec_limit
+3025 spec_in_use
 3090 internal
 3091 unavailable
 3095 db_wrong_object_type

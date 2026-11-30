@@ -1,4 +1,4 @@
-//! Heartbeat (plan 05 §4.1, D35): the runner PUTs its own object every `heartbeat_secs`, which
+//! Heartbeat: the runner PUTs its own object every `heartbeat_secs`, which
 //! the server treats as a touch of `last_seen`.
 //!
 //! A successful touch leaves `version` alone, so the cached object stays valid until someone

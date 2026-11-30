@@ -1,9 +1,9 @@
-//! The job page header: state, id and name, runner, times, relatives and actions (D72).
+//! The job page header: state, id and name, runner, times, relatives and actions.
 
 use gpui::{Context, IntoElement, Window, div, prelude::*, px};
+use metor_ci_types::{JobFailure, JobState};
 use metor_gpui::row::PILL_RADIUS;
 use metor_gpui::{Banner, SelectableText, StateTone, theme};
-use metor_ci_types::{JobFailure, JobState};
 
 use crate::actions;
 use crate::route::{JobRoute, JobsFilter, Route};
@@ -27,11 +27,10 @@ impl JobPage {
         };
         let state = &job.spec.state;
         let runner = state.ran_by().map(|id| {
-            self.runners
-                .read(cx)
-                .items
-                .get(id)
-                .map_or_else(|| format!("#{id}"), |r| r.name.clone())
+            self.runners.read(cx).items.get(id).map_or_else(
+                || (format!("#{id}"), id.to_string()),
+                |r| (r.name.clone(), r.name.clone()),
+            )
         });
         let stamp = |at: Option<chrono::DateTime<chrono::Utc>>| {
             at.map_or("—".to_string(), |at| {
@@ -70,12 +69,18 @@ impl JobPage {
             })
             .child(
                 button("job-rerun", "Re-run", cx)
-                    .on_click(cx.listener(|this, _, _, cx| this.rerun(cx))),
-            );
+                    .on_click(cx.listener(|this, _, _, cx| this.rerun(false, cx))),
+            )
+            .when(job.spec.spec_run.is_some(), |row| {
+                row.child(
+                    button("job-rerun-latest", "Re-run with latest", cx)
+                        .on_click(cx.listener(|this, _, _, cx| this.rerun(true, cx))),
+                )
+            });
 
         let runner_value = match runner {
-            Some(name) => {
-                link("header-runner", name.clone(), Route::Runner(name), cx).into_any_element()
+            Some((label, target)) => {
+                link("header-runner", label, Route::Runner(target), cx).into_any_element()
             }
             None => div().text_color(muted(cx)).child("—").into_any_element(),
         };
@@ -114,6 +119,29 @@ impl JobPage {
                 col.child(field(
                     "Created by",
                     SelectableText::new("job-created-by", label),
+                    cx,
+                ))
+            })
+            .when_some(job.spec.spec_run, |col, run| {
+                // The spec page takes an id too, for a spec whose name isn't loaded yet.
+                let (label, target) = self
+                    .specs
+                    .read(cx)
+                    .items
+                    .iter()
+                    .find(|s| s.id == run.spec)
+                    .map_or_else(
+                        || (format!("spec #{}", run.spec), run.spec.to_string()),
+                        |s| (s.name.clone(), s.name.clone()),
+                    );
+                col.child(field(
+                    "Run",
+                    link(
+                        "header-spec-run",
+                        format!("{label} #{}", run.number),
+                        Route::SpecRun(target, run.number),
+                        cx,
+                    ),
                     cx,
                 ))
             })
@@ -245,10 +273,25 @@ impl JobPage {
                     .child(left)
                     .child(right),
             )
+            .children({
+                // Links use the job's own repository, else its spec's (D151).
+                let spec_meta = job.spec.spec_run.and_then(|run| {
+                    let specs = self.specs.read(cx);
+                    specs
+                        .items
+                        .iter()
+                        .find(|s| s.id == run.spec)
+                        .map(|s| s.spec.metadata.clone())
+                });
+                let repo = crate::views::metadata::nearest_repo(
+                    std::iter::once(&job.spec.metadata).chain(spec_meta.as_ref()),
+                );
+                crate::views::metadata::section("job-meta", &job.spec.metadata, repo.as_deref(), cx)
+            })
     }
 }
 
-/// A note next to the state pill where the state alone doesn't say why (D116, D117).
+/// A note next to the state pill where the state alone doesn't say why.
 fn state_note(state: &JobState) -> Option<&'static str> {
     match state {
         JobState::Waiting { failure: None, .. } => Some("tasks done, waiting for child jobs"),

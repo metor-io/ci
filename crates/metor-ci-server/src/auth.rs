@@ -1,4 +1,4 @@
-//! Request authentication (plan 03 §9.3): the [`Authed`] extractor, policy checks and the
+//! Request authentication: the [`Authed`] extractor, policy checks and the
 //! mapping from token to [`Actor`].
 
 use std::time::SystemTime;
@@ -12,9 +12,7 @@ use metor_ci_auth::{AuthError, Operation, RequestFacts, ResourceKind, Role, Veri
 use metor_ci_types::api::headers::{WS_PROTOCOL, token_from_protocol};
 use metor_ci_types::api::{ApiError, CallerInfo, Ref, Session};
 use metor_ci_types::codes::Code;
-use metor_ci_types::{
-    Actor, Job, JobId, Object, Principal, Runner, RunnerCreator, RunnerId, SessionId,
-};
+use metor_ci_types::{Actor, Job, JobId, Object, Principal, RunnerCreator, RunnerId, SessionId};
 use serde_json::json;
 
 use crate::AppState;
@@ -23,18 +21,19 @@ use crate::error::ServerError;
 use crate::model;
 
 /// A verified caller.
+#[derive(Debug)]
 pub struct Authed {
     token: VerifiedToken,
     /// The runner's id, once it has registered.
     pub runner_id: Option<RunnerId>,
-    /// Set only when a job token's scope was checked against job ownership (D31).
+    /// Set only when a job token's scope was checked against job ownership.
     pub job_scope: Option<JobId>,
-    /// The live session behind a session token (D109).
+    /// The live session behind a session token.
     pub session: Option<Session>,
 }
 
 /// Facts about the target object, for the policy.
-#[derive(Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Target {
     pub object_id: Option<i64>,
     pub object_name: Option<String>,
@@ -51,11 +50,11 @@ impl Target {
         }
     }
 
-    /// A runner, by id and name: runner tokens may only act on their own.
-    pub fn runner(r: &Object<Runner>) -> Self {
+    /// A target known by id and name.
+    pub fn named<T: metor_ci_types::Spec>(o: &Object<T>) -> Self {
         Self {
-            object_id: Some(r.id.0),
-            object_name: Some(r.name.clone()),
+            object_id: Some(o.id.into()),
+            object_name: Some(o.name.clone()),
             ..Self::default()
         }
     }
@@ -72,7 +71,7 @@ impl FromRequestParts<AppState> for Authed {
         })?;
         let runner_id = match (&token.role, &token.runner_name) {
             (Some(Role::Runner), Some(name)) => {
-                model::runner::find(&state.db, &Ref::Name(name.clone()))
+                model::runner::find(&state.pool, &Ref::Name(name.clone()))
                     .await?
                     .map(|r| r.id)
             }
@@ -81,7 +80,7 @@ impl FromRequestParts<AppState> for Authed {
         let job_scope = match token.job_scope_hint {
             None => None,
             Some(n) => {
-                let job = state.db.find::<Job>(JobId(n)).await?;
+                let job = state.pool.find::<Job>(JobId(n)).await?;
                 let owned =
                     job.is_some_and(|j| runner_id.is_some() && j.spec.state.owner() == runner_id);
                 if !owned {
@@ -93,6 +92,8 @@ impl FromRequestParts<AppState> for Authed {
                 Some(JobId(n))
             }
         };
+        // Check expiry and token scope before touching `sessions.last_seen_at` in the DB.
+        check_token_live(&token, job_scope)?;
         let session = match &token.session {
             None => None,
             Some(claims) => {
@@ -106,21 +107,19 @@ impl FromRequestParts<AppState> for Authed {
                 Some(session)
             }
         };
-        let authed = Self {
+        Ok(Self {
             token,
             runner_id,
             job_scope,
             session,
-        };
-        authed.check_live()?;
-        Ok(authed)
+        })
     }
 }
 
 /// The caller's token.
 ///
 /// It comes from `Authorization: Bearer <token>`, or, on WebSocket upgrades only, from a
-/// `Sec-WebSocket-Protocol` entry `bearer.<token>` offered next to [`WS_PROTOCOL`] (D67). The
+/// `Sec-WebSocket-Protocol` entry `bearer.<token>` offered next to [`WS_PROTOCOL`]. The
 /// header wins when both are present. The upgrade response echoes only [`WS_PROTOCOL`], never the
 /// bearer entry.
 fn bearer_token(headers: &HeaderMap) -> Result<String, AuthError> {
@@ -161,6 +160,26 @@ fn bearer_token(headers: &HeaderMap) -> Result<String, AuthError> {
     Err(unauth("missing Authorization header"))
 }
 
+/// Rejects an expired token on every route, including ones such as `/info` that
+/// authorize no specific operation, and before handlers load their target or touch
+/// `sessions.last_seen_at`.
+fn check_token_live(token: &VerifiedToken, job_scope: Option<JobId>) -> Result<(), ServerError> {
+    let facts = RequestFacts {
+        op: Operation::Read,
+        resource: ResourceKind::Job,
+        object_id: None,
+        object_name: None,
+        object_parent: None,
+        request_parent: None,
+        job_scope: job_scope.map(|j| j.0),
+        now: SystemTime::now(),
+    };
+    match token.authorize(&facts) {
+        Err(e @ (AuthError::TokenExpired | AuthError::TokenScopeInvalid(_))) => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
 impl Authed {
     /// The token's role. A session token with rights only counts as a user here; the policy
     /// decides what its rights allow.
@@ -170,7 +189,7 @@ impl Authed {
 
     /// The actor for a validator judging `op` on a `resource` named `name`. A session whose
     /// rights cover the operation acts as an admin for that one object, so a right like
-    /// `update queue bench-*` can change those queues' config, not just remove entries (D105).
+    /// `update queue bench-*` can change those queues' config, not just remove entries.
     /// Rights never reach identity providers or role bindings.
     pub fn actor_for(
         &self,
@@ -186,7 +205,7 @@ impl Authed {
         self.actor()
     }
 
-    /// Who is creating something, for `created_by` (D110).
+    /// Who is creating something, for `created_by`.
     pub fn principal(&self) -> Principal {
         if let Some(s) = &self.session {
             return Principal::Session {
@@ -201,26 +220,6 @@ impl Authed {
             (role, ..) => Principal::Token {
                 role: role.as_str().to_string(),
             },
-        }
-    }
-
-    /// Rejects an expired token (D32, D31) on every route, including ones such as `/info` that
-    /// authorize no specific operation, and before handlers load their target. Runs the token's
-    /// checks against a plain read; a policy denial there is left to the handler's own check.
-    fn check_live(&self) -> Result<(), ServerError> {
-        let facts = RequestFacts {
-            op: Operation::Read,
-            resource: ResourceKind::Job,
-            object_id: None,
-            object_name: None,
-            object_parent: None,
-            request_parent: None,
-            job_scope: self.job_scope.map(|j| j.0),
-            now: SystemTime::now(),
-        };
-        match self.token.authorize(&facts) {
-            Err(e @ (AuthError::TokenExpired | AuthError::TokenScopeInvalid(_))) => Err(e.into()),
-            _ => Ok(()),
         }
     }
 
@@ -257,7 +256,14 @@ impl Authed {
             })
     }
 
-    /// The actor for plan 01's validators.
+    /// Runs the token's attenuation and expiry checks for a self-service session operation.
+    pub fn check_session_op(&self, op: Operation) -> Result<(), ServerError> {
+        self.token
+            .check_session_op(op, SystemTime::now())
+            .map_err(Into::into)
+    }
+
+    /// Returns the actor passed to domain validators.
     pub fn actor(&self) -> Result<Actor, ServerError> {
         Ok(match (self.role(), self.job_scope, self.runner_id) {
             (Role::Admin, ..) => Actor::Admin,

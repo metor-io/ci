@@ -12,8 +12,8 @@ use metor_ci_types::api::{
     list, routes,
 };
 use metor_ci_types::{
-    Code, DeliveryId, Event, IdentityProvider, Job, JobId, JobState, Object, Queue, QueueEntryId,
-    QueueId, Runner, Webhook,
+    Code, DeliveryId, Event, IdentityProvider, Job, JobId, JobState, Metadata, Object, Queue,
+    QueueEntryId, QueueId, Runner, TaskKey, Webhook,
 };
 use reqwest::Method;
 use serde_json::Value;
@@ -48,7 +48,9 @@ impl<R: Resource> Clone for Api<R> {
 
 impl<R: Resource> std::fmt::Debug for Api<R> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Api").field("path", &R::PATH).finish()
+        f.debug_struct("Api")
+            .field("path", &R::TYPE.url_segment())
+            .finish()
     }
 }
 
@@ -70,7 +72,8 @@ impl<R: Resource> Api<R> {
             .client
             .request(Method::GET, &routes::collection::<R>())
             .query(page)
-            .query(filter);
+            .query(filter)
+            .query(&R::extra_query(filter));
         self.client.send(req).await
     }
 
@@ -141,7 +144,7 @@ impl<R: Resource> Api<R> {
         self.client.send(req).await
     }
 
-    /// `PUT /{type}/{id}` with the body `version` and a matching `If-Match` (D33).
+    /// `PUT /{type}/{id}` with the body `version` and a matching `If-Match`.
     pub async fn update(&self, obj: &Object<R>) -> Result<Object<R>> {
         let req = self
             .client
@@ -215,7 +218,7 @@ impl<R: Resource> Api<R> {
     }
 }
 
-/// What a `POST /jobs` produced (D85).
+/// What a `POST /jobs` produced.
 #[derive(Clone, Debug, PartialEq)]
 pub enum CreateJobOutcome {
     /// 201: the job exists.
@@ -234,7 +237,33 @@ pub enum EntryOutcome {
 }
 
 impl Api<Job> {
-    /// `GET /jobs/{id}/family`: the job's whole family (D122), with the `as_of` to watch it
+    /// `PATCH /jobs/{id}/metadata`: merges `patch` into the job's metadata; `null` removes a
+    /// key.
+    pub async fn merge_metadata(&self, id: JobId, patch: &Metadata) -> Result<Object<Job>> {
+        let path = format!("{}/metadata", routes::item_path(&Ref::<Job>::Id(id)));
+        self.client
+            .send(self.client.request(Method::PATCH, &path).json(patch))
+            .await
+    }
+
+    /// `PATCH /jobs/{id}/tasks/{key}/metadata`: merges `patch` into one task's metadata.
+    pub async fn merge_task_metadata(
+        &self,
+        id: JobId,
+        task: &TaskKey,
+        patch: &Metadata,
+    ) -> Result<Object<Job>> {
+        let path = format!(
+            "{}/tasks/{}/metadata",
+            routes::item_path(&Ref::<Job>::Id(id)),
+            task.as_str()
+        );
+        self.client
+            .send(self.client.request(Method::PATCH, &path).json(patch))
+            .await
+    }
+
+    /// `GET /jobs/{id}/family`: the job's whole family, with the `as_of` to watch it
     /// from.
     pub async fn family(&self, id: JobId) -> Result<JobFamily> {
         let path = format!("{}/family", routes::item_path(&Ref::<Job>::Id(id)));
@@ -280,19 +309,19 @@ impl Api<Job> {
         Ok(None)
     }
 
-    /// Cancels a job using the right form for its state (D51), retrying on conflict.
+    /// Cancels a job using the right form for its state, retrying on conflict.
     ///
     /// `blocked`, `pending` and `waiting` become `cancelled`; `claimed`/`running` become
     /// `cancelling` with the current runner. Cancelling or terminal jobs are returned unchanged.
-    /// The server cancels the job's child jobs too (D118). The timestamps sent
+    /// The server cancels the job's child jobs too. The timestamps sent
     /// are placeholders; the server stamps the transition.
     pub async fn cancel(&self, id: JobId) -> Result<Object<Job>> {
         self.retry_on_conflict(id, |job| {
             let next = match &job.spec.state {
                 JobState::Blocked | JobState::Pending | JobState::Waiting { .. } => {
                     JobState::Cancelled {
-                    runner_id: None,
-                    started_at: None,
+                        runner_id: None,
+                        started_at: None,
                         finished_at: DateTime::<Utc>::default(),
                     }
                 }
@@ -313,7 +342,7 @@ impl Api<Job> {
 }
 
 impl Api<Queue> {
-    /// Removes waiting entries (D86), retrying on conflict. Entries already gone are ignored.
+    /// Removes waiting entries, retrying on conflict. Entries already gone are ignored.
     pub async fn remove_entries(
         &self,
         r: impl Into<Ref<Queue>>,
@@ -337,28 +366,39 @@ impl Api<Queue> {
     /// shows the entry gone, its job (if any) is visible too.
     pub async fn await_entry(&self, queue: QueueId, entry: QueueEntryId) -> Result<EntryOutcome> {
         let jobs = self.client.jobs();
-        let current = match self.get(queue).await {
-            Ok(q) => q,
-            Err(e) if e.is_not_found() => return popped_or_removed(&jobs, queue, entry).await,
-            Err(e) => return Err(e),
-        };
-        if current.spec.position(entry).is_none() {
-            return popped_or_removed(&jobs, queue, entry).await;
-        }
-        let events = self.watch_one(queue, Some(current.version));
-        pin_mut!(events);
-        while let Some(ev) = events.try_next().await? {
-            let gone = match ev {
-                Event::Create { object, .. } | Event::Update { object, .. } => {
-                    object.spec.position(entry).is_none()
-                }
-                Event::Delete { .. } => true,
+        loop {
+            let current = match self.get(queue).await {
+                Ok(q) => q,
+                Err(e) if e.is_not_found() => return popped_or_removed(&jobs, queue, entry).await,
+                Err(e) => return Err(e),
             };
-            if gone {
+            if current.spec.position(entry).is_none() {
                 return popped_or_removed(&jobs, queue, entry).await;
             }
+            let events = self.watch_one(queue, Some(current.version));
+            pin_mut!(events);
+            loop {
+                match events.try_next().await {
+                    Ok(Some(ev)) => {
+                        let gone = match ev {
+                            Event::Create { object, .. } | Event::Update { object, .. } => {
+                                object.spec.position(entry).is_none()
+                            }
+                            Event::Delete { .. } => true,
+                        };
+                        if gone {
+                            return popped_or_removed(&jobs, queue, entry).await;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(crate::Error::ResyncRequired { .. }) => break,
+                    Err(e) if e.is_not_found() => {
+                        return popped_or_removed(&jobs, queue, entry).await;
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
         }
-        Err(crate::Error::WebSocket("the queue watch ended".into()))
     }
 }
 
@@ -373,34 +413,40 @@ async fn popped_or_removed(
     })
 }
 
+impl<R: Resource> Api<R> {
+    async fn put_secret(&self, r: Ref<R>, secret: &str) -> Result<Object<R>> {
+        let body = SetSecret {
+            secret: secret.into(),
+        };
+        let req = self
+            .client
+            .request(Method::PUT, &format!("{}/secret", routes::item_path(&r)))
+            .json(&body);
+        self.client.send(req).await
+    }
+
+    async fn delete_secret(&self, r: Ref<R>) -> Result<Object<R>> {
+        let req = self
+            .client
+            .request(Method::DELETE, &format!("{}/secret", routes::item_path(&r)));
+        self.client.send(req).await
+    }
+}
+
 impl Api<Webhook> {
-    /// `PUT /webhooks/{ref}/secret`: sets or rotates the secret (D94). Answers with the webhook,
+    /// `PUT /webhooks/{ref}/secret`: sets or rotates the secret. Answers with the webhook,
     /// whose `secret_set_at` moves; the secret itself is never readable.
     pub async fn set_secret(
         &self,
         r: impl Into<Ref<Webhook>>,
         secret: &str,
     ) -> Result<Object<Webhook>> {
-        let body = SetSecret {
-            secret: secret.into(),
-        };
-        let req = self
-            .client
-            .request(
-                Method::PUT,
-                &format!("{}/secret", routes::item_path(&r.into())),
-            )
-            .json(&body);
-        self.client.send(req).await
+        self.put_secret(r.into(), secret).await
     }
 
     /// `DELETE /webhooks/{ref}/secret`.
     pub async fn clear_secret(&self, r: impl Into<Ref<Webhook>>) -> Result<Object<Webhook>> {
-        let req = self.client.request(
-            Method::DELETE,
-            &format!("{}/secret", routes::item_path(&r.into())),
-        );
-        self.client.send(req).await
+        self.delete_secret(r.into()).await
     }
 
     /// One page of the webhook's deliveries, newest first, without bodies.
@@ -456,17 +502,7 @@ impl Api<IdentityProvider> {
         r: impl Into<Ref<IdentityProvider>>,
         secret: &str,
     ) -> Result<Object<IdentityProvider>> {
-        let body = SetSecret {
-            secret: secret.into(),
-        };
-        let req = self
-            .client
-            .request(
-                Method::PUT,
-                &format!("{}/secret", routes::item_path(&r.into())),
-            )
-            .json(&body);
-        self.client.send(req).await
+        self.put_secret(r.into(), secret).await
     }
 
     /// `DELETE /identity_providers/{ref}/secret`.
@@ -474,11 +510,7 @@ impl Api<IdentityProvider> {
         &self,
         r: impl Into<Ref<IdentityProvider>>,
     ) -> Result<Object<IdentityProvider>> {
-        let req = self.client.request(
-            Method::DELETE,
-            &format!("{}/secret", routes::item_path(&r.into())),
-        );
-        self.client.send(req).await
+        self.delete_secret(r.into()).await
     }
 
     /// One page of the provider's sign-in attempts, newest first. Admins only.
@@ -499,7 +531,7 @@ impl Api<IdentityProvider> {
 }
 
 impl Api<Runner> {
-    /// Registers this runner (D34): creates it, or replaces the existing object's metadata.
+    /// Registers this runner: creates it, or replaces the existing object's metadata.
     ///
     /// GET by name; on 404 POST, and if that races with another registration (409
     /// `already_exists`) GET again. An existing runner's `metadata` is replaced via
@@ -531,7 +563,7 @@ impl Api<Runner> {
         .await
     }
 
-    /// Heartbeat (D35): PUTs the cached object, which only restamps `last_seen` and keeps the
+    /// Heartbeat: PUTs the cached object, which only restamps `last_seen` and keeps the
     /// version. On `version_conflict` it adopts the server's current object and retries once.
     pub async fn touch(&self, me: &Object<Runner>) -> Result<Object<Runner>> {
         match self.update(me).await {
@@ -544,5 +576,114 @@ impl Api<Runner> {
             }
             res => res,
         }
+    }
+}
+
+impl Api<metor_ci_types::spec::JobSpec> {
+    fn spec_path(r: &Ref<metor_ci_types::spec::JobSpec>, rest: &str) -> String {
+        format!("{}{rest}", routes::item_path(r))
+    }
+
+    /// `POST /job_specs/{ref}/runs`: runs the spec with `args`, creating its jobs.
+    pub async fn run(
+        &self,
+        r: impl Into<Ref<metor_ci_types::spec::JobSpec>>,
+        args: serde_json::Map<String, Value>,
+    ) -> Result<metor_ci_types::api::RunCreated> {
+        let path = Self::spec_path(&r.into(), "/runs");
+        let body = metor_ci_types::api::RunSpec { args };
+        self.client
+            .send(self.client.request(Method::POST, &path).json(&body))
+            .await
+    }
+
+    /// `POST /job_specs/{ref}/runs/{n}/rerun`: replays run `n`, or with `latest` evaluates the
+    /// newest revision with its arguments.
+    pub async fn rerun(
+        &self,
+        r: impl Into<Ref<metor_ci_types::spec::JobSpec>>,
+        number: u64,
+        latest: bool,
+    ) -> Result<metor_ci_types::api::RunCreated> {
+        let path = Self::spec_path(&r.into(), &format!("/runs/{number}/rerun"));
+        let req = self
+            .client
+            .request(Method::POST, &path)
+            .query(&metor_ci_types::api::RerunParams { latest });
+        self.client.send(req).await
+    }
+
+    /// `GET /job_specs/{ref}/runs`: newest first.
+    pub async fn runs(
+        &self,
+        r: impl Into<Ref<metor_ci_types::spec::JobSpec>>,
+        page: &metor_ci_types::api::RunPage,
+    ) -> Result<metor_ci_types::api::SpecRunList> {
+        let path = Self::spec_path(&r.into(), "/runs");
+        let req = self
+            .client
+            .request(Method::GET, &path)
+            .query(page)
+            .query(&page.meta.pairs());
+        self.client.send(req).await
+    }
+
+    /// `GET /job_specs/{ref}/runs/{n}`.
+    pub async fn spec_run(
+        &self,
+        r: impl Into<Ref<metor_ci_types::spec::JobSpec>>,
+        number: u64,
+    ) -> Result<metor_ci_types::spec::SpecRun> {
+        let path = Self::spec_path(&r.into(), &format!("/runs/{number}"));
+        self.client
+            .send(self.client.request(Method::GET, &path))
+            .await
+    }
+
+    /// `PATCH /job_specs/{ref}/runs/{n}/metadata`: merges `patch` into the run's metadata.
+    pub async fn merge_run_metadata(
+        &self,
+        r: impl Into<Ref<metor_ci_types::spec::JobSpec>>,
+        number: u64,
+        patch: &Metadata,
+    ) -> Result<metor_ci_types::spec::SpecRun> {
+        let path = Self::spec_path(&r.into(), &format!("/runs/{number}/metadata"));
+        self.client
+            .send(self.client.request(Method::PATCH, &path).json(patch))
+            .await
+    }
+
+    /// `GET /job_specs/{ref}/revisions`: every saved program, newest first.
+    pub async fn revisions(
+        &self,
+        r: impl Into<Ref<metor_ci_types::spec::JobSpec>>,
+    ) -> Result<metor_ci_types::api::SpecRevisionList> {
+        let path = Self::spec_path(&r.into(), "/revisions");
+        self.client
+            .send(self.client.request(Method::GET, &path))
+            .await
+    }
+
+    /// `POST /job_specs/check`: evaluates a program without saving it.
+    pub async fn check(
+        &self,
+        program: &str,
+        args: serde_json::Map<String, Value>,
+    ) -> Result<metor_ci_types::api::SpecChecked> {
+        let body = metor_ci_types::api::CheckSpec {
+            program: program.into(),
+            args,
+        };
+        let req = self
+            .client
+            .request(
+                Method::POST,
+                &format!(
+                    "{}/check",
+                    routes::collection::<metor_ci_types::spec::JobSpec>()
+                ),
+            )
+            .json(&body);
+        self.client.send(req).await
     }
 }

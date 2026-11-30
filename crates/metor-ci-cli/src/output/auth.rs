@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 
 use super::{Printer, Render, dash};
-use crate::style::{ACCENT, MUTED, OK};
+use crate::style::{ACCENT, OK};
 
 /// The result of `auth keygen`.
 #[derive(Serialize)]
@@ -98,37 +98,36 @@ impl Render for TokenOut {
         self
     }
     fn pretty(&self, p: &Printer, w: &mut dyn Write) -> io::Result<()> {
-        let field = |w: &mut dyn Write, k: &str, v: String| {
-            writeln!(w, "  {}  {v}", p.paint_out(MUTED, format!("{k:<10}")))
-        };
         if let Some((key, max_role)) = &self.delegation {
             writeln!(w, "{}", p.paint_out(ACCENT, "session certificate"))?;
-            field(w, "key", key.clone())?;
-            field(w, "max role", max_role.clone())?;
+            p.field(w, 10, "key", key)?;
+            p.field(w, 10, "max role", max_role)?;
         } else if let Some((id, provider, subject)) = &self.session {
             writeln!(w, "{}", p.paint_out(ACCENT, "session token"))?;
-            field(w, "session", id.to_string())?;
-            field(w, "identity", format!("{provider} · {subject}"))?;
-            field(w, "role", self.role.unwrap_or("—").into())?;
+            p.field(w, 10, "session", id)?;
+            p.field(w, 10, "identity", format!("{provider} · {subject}"))?;
+            p.field(w, 10, "role", self.role.unwrap_or("—"))?;
             for r in &self.rights {
-                field(w, "right", r.clone())?;
+                p.field(w, 10, "right", r)?;
             }
         } else {
             writeln!(w, "{}", p.paint_out(ACCENT, "token"))?;
-            field(w, "role", self.role.unwrap_or("—").into())?;
-            field(w, "runner", self.runner_name.clone().unwrap_or("—".into()))?;
+            p.field(w, 10, "role", self.role.unwrap_or("—"))?;
+            p.field(w, 10, "runner", self.runner_name.as_deref().unwrap_or("—"))?;
         }
         if let Some(j) = self.job_scope {
-            field(w, "scope", format!("job_scope({j}) · metor-ci:job:{j}"))?;
+            p.field(w, 10, "scope", format!("job_scope({j}) · metor-ci:job:{j}"))?;
         }
-        field(
+        p.field(
             w,
+            10,
             "expires",
             self.expires_at.map_or("never".into(), crate::style::ts),
         )?;
-        field(w, "blocks", self.blocks.to_string())?;
-        field(
+        p.field(w, 10, "blocks", self.blocks)?;
+        p.field(
             w,
+            10,
             "signature",
             if self.verified {
                 p.paint_out(OK, "verified")

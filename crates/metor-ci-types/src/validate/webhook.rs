@@ -1,25 +1,16 @@
-//! Webhook create and update validation (D91, D93, D99).
+//! Webhook create and update validation. Whether `when` and `args` parse is
+//! checked by the server with the Starlark evaluator, and the spec by resolving it.
 
 use super::names::validate_addressable_name;
-use super::{ValidationError, Violation, validate_job_spec};
+use super::{UpdateOutcome, ValidationError, Violation};
 use crate::actor::Actor;
 use crate::codes::Code;
 use crate::object::Object;
-use crate::template::WebhookTemplate;
 use crate::webhook::{Verify, Webhook};
 
 const MAX_HEADER: usize = 64;
 
-/// What a valid webhook PUT amounts to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WebhookUpdate {
-    Change,
-    /// Nothing changed: write nothing (D58).
-    NoOp,
-}
-
-/// Checks a new webhook: its name, verify header, template syntax and template shape, and that
-/// no secret is claimed.
+/// Checks a new webhook: its name and verify header, and that no secret is claimed.
 pub fn validate_webhook_create(name: &str, hook: &Webhook) -> Result<(), ValidationError> {
     let mut v = Vec::new();
     v.extend(validate_addressable_name(name));
@@ -41,7 +32,7 @@ pub fn validate_webhook_update(
     new_name: &str,
     new: &Webhook,
     actor: &Actor,
-) -> Result<WebhookUpdate, ValidationError> {
+) -> Result<UpdateOutcome, ValidationError> {
     if !matches!(actor, Actor::Admin | Actor::Server) {
         return Err(Violation::new("", Code::RoleNotAllowed, "only admins change webhooks").into());
     }
@@ -51,7 +42,7 @@ pub fn validate_webhook_update(
         );
     }
     if old.spec == *new {
-        return Ok(WebhookUpdate::NoOp);
+        return Ok(UpdateOutcome::NoOp);
     }
     let mut v = Vec::new();
     if *actor != Actor::Server && old.spec.secret_set_at != new.secret_set_at {
@@ -62,7 +53,7 @@ pub fn validate_webhook_update(
         ));
     }
     v.extend(spec_violations(new));
-    ValidationError::check(v).map(|()| WebhookUpdate::Change)
+    ValidationError::check(v).map(|()| UpdateOutcome::Change)
 }
 
 fn spec_violations(hook: &Webhook) -> Vec<Violation> {
@@ -75,25 +66,6 @@ fn spec_violations(hook: &Webhook) -> Vec<Violation> {
             Code::BadHeaderName,
             format!("invalid header name {header:?}"),
         ));
-    }
-    if hook.job.parent.is_some() {
-        v.push(Violation::new(
-            "/job/parent",
-            Code::WebhookParent,
-            "webhook jobs are root jobs",
-        ));
-    }
-    if let Err(e) = WebhookTemplate::new(hook) {
-        v.extend(e.violations);
-    }
-    // The template's strings are checked as they are; rendering may change them, so the
-    // rendered job is validated again for every delivery.
-    let (name, job) = hook.job.clone().into_parts();
-    if let Err(e) = validate_job_spec(&name, &job) {
-        v.extend(e.violations.into_iter().map(|mut x| {
-            x.path = format!("/job{}", x.path);
-            x
-        }));
     }
     v
 }

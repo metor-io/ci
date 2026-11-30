@@ -1,6 +1,6 @@
 //! WebSocket plumbing shared by watches and log tails.
 //!
-//! The transport is chosen by target (D68): tokio-tungstenite natively, the browser's
+//! The transport is chosen by target: tokio-tungstenite natively, the browser's
 //! `WebSocket` on wasm. Both backends turn a socket into a stream of [`Frame`]s; reading,
 //! silence detection and the reconnect policy live here and are shared.
 
@@ -11,7 +11,7 @@ mod native;
 
 use std::time::Duration;
 
-use futures_util::StreamExt;
+use futures_util::{Stream, StreamExt};
 use metor_ci_types::Code;
 use metor_ci_types::api::watch::CLIENT_SILENCE_SECS;
 use url::Url;
@@ -37,9 +37,103 @@ pub(crate) enum Frame {
     Other,
 }
 
-/// Reconnect backoff: 250 ms to 30 s with jitter.
-pub(crate) fn backoff() -> Backoff {
-    Backoff::new(Duration::from_millis(250), Duration::from_secs(30))
+/// What a stream handler asks [`drive`] to do after reading a text frame.
+pub(crate) enum Step<T> {
+    /// Keep reading from the current socket.
+    Continue,
+    /// Reset reconnect backoff and keep reading.
+    Reset,
+    /// Yield an item and keep reading.
+    Yield(T),
+    /// Reset reconnect backoff, yield an item, and keep reading.
+    YieldReset(T),
+    /// Drop the current socket and reconnect with the given reason.
+    Reconnect(String),
+    /// End the stream cleanly.
+    Stop,
+    /// Yield a terminal error and end the stream.
+    Fail(Error),
+}
+
+/// Protocol hooks for [`drive`], shared by watches and log tails.
+pub(crate) trait Handler {
+    type Item;
+
+    fn url(&mut self) -> Result<Url>;
+
+    fn map_connect_err(&mut self, e: Error) -> Error {
+        e
+    }
+
+    fn on_text(&mut self, text: &str) -> Step<Self::Item>;
+
+    fn on_lost(&mut self, _reason: String) -> Option<Self::Item> {
+        None
+    }
+}
+
+/// Drives a reconnecting WebSocket stream with exponential backoff, silence detection, and
+/// browser upgrade-rejection probing.
+pub(crate) fn drive<H: Handler>(
+    client: Client,
+    kind: &'static str,
+    mut handler: H,
+) -> impl Stream<Item = Result<H::Item>> {
+    async_stream::stream! {
+        let mut backoff = Backoff::default();
+        loop {
+            let mut socket = match connect(&client, handler.url()).await {
+                Ok(s) => s,
+                Err(e) => {
+                    let e = handler.map_connect_err(e);
+                    if is_terminal(&e) {
+                        yield Err(e);
+                        return;
+                    }
+                    tracing::warn!(kind, error = %e, "stream connect failed; retrying");
+                    if let Some(item) = handler.on_lost(e.to_string()) {
+                        yield Ok(item);
+                    }
+                    backoff.sleep().await;
+                    continue;
+                }
+            };
+            let mut heard = false;
+            let reason = loop {
+                let text = match read(&mut socket).await {
+                    Read::Text(t) => {
+                        heard = true;
+                        t
+                    }
+                    Read::Lost(reason) => break reason,
+                };
+                match handler.on_text(&text) {
+                    Step::Continue => {}
+                    Step::Reset => backoff.reset(),
+                    Step::Yield(item) => yield Ok(item),
+                    Step::YieldReset(item) => {
+                        backoff.reset();
+                        yield Ok(item);
+                    }
+                    Step::Reconnect(reason) => break reason,
+                    Step::Stop => return,
+                    Step::Fail(e) => {
+                        yield Err(e);
+                        return;
+                    }
+                }
+            };
+            if !heard && let Some(e) = rejected(&client).await {
+                yield Err(e);
+                return;
+            }
+            tracing::warn!(kind, %reason, "stream disconnected; reconnecting");
+            if let Some(item) = handler.on_lost(reason) {
+                yield Ok(item);
+            }
+            backoff.sleep().await;
+        }
+    }
 }
 
 /// Opens a socket to `url` (an `http(s)` URL, or an error from building one), authenticating with

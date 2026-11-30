@@ -1,4 +1,4 @@
-//! The REST collections and how one object is addressed in a path (D19).
+//! The REST collections and how one object is addressed in a path.
 
 use core::fmt::{self, Debug};
 
@@ -19,12 +19,11 @@ use crate::job::Job;
 use crate::object::Spec;
 use crate::queue::Queue;
 use crate::runner::Runner;
+use crate::spec::JobSpec;
 use crate::webhook::Webhook;
 
 /// An object type exposed as a REST collection.
 pub trait Resource: Spec {
-    /// The collection path segment: `"jobs"`, `"runners"`.
-    const PATH: &'static str;
     /// The `POST` body.
     type Create: Serialize + DeserializeOwned + Debug + Clone + Send + Sync;
     /// The list and watch filter query parameters.
@@ -34,23 +33,30 @@ pub trait Resource: Spec {
     fn check_watch_filter(_: &Self::Filter) -> Result<(), ApiError> {
         Ok(())
     }
+
+    /// Query pairs a filter carries outside serde, such as a job filter's `meta.*` (D156).
+    fn extra_query(_: &Self::Filter) -> Vec<(String, String)> {
+        Vec::new()
+    }
 }
 
-/// Resources whose objects can be addressed by name as well as by id (D19).
+/// Resources whose objects can be addressed by name as well as by id.
 pub trait NameAddressable: Resource {}
 
 impl Resource for Job {
-    const PATH: &'static str = "jobs";
     type Create = CreateJob;
     type Filter = JobFilter;
 
     fn check_watch_filter(f: &JobFilter) -> Result<(), ApiError> {
         f.check()
     }
+
+    fn extra_query(f: &JobFilter) -> Vec<(String, String)> {
+        f.meta.pairs()
+    }
 }
 
 impl Resource for Runner {
-    const PATH: &'static str = "runners";
     type Create = CreateRunner;
     type Filter = RunnerFilter;
 
@@ -69,7 +75,6 @@ impl Resource for Runner {
 impl NameAddressable for Runner {}
 
 impl Resource for Queue {
-    const PATH: &'static str = "queues";
     type Create = CreateQueue;
     type Filter = QueueFilter;
 }
@@ -77,15 +82,20 @@ impl Resource for Queue {
 impl NameAddressable for Queue {}
 
 impl Resource for Webhook {
-    const PATH: &'static str = "webhooks";
     type Create = CreateWebhook;
     type Filter = WebhookFilter;
 }
 
 impl NameAddressable for Webhook {}
 
+impl Resource for JobSpec {
+    type Create = super::CreateJobSpec;
+    type Filter = super::list::JobSpecFilter;
+}
+
+impl NameAddressable for JobSpec {}
+
 impl Resource for IdentityProvider {
-    const PATH: &'static str = "identity_providers";
     type Create = CreateIdentityProvider;
     type Filter = IdentityProviderFilter;
 }
@@ -93,7 +103,6 @@ impl Resource for IdentityProvider {
 impl NameAddressable for IdentityProvider {}
 
 impl Resource for RoleBinding {
-    const PATH: &'static str = "role_bindings";
     type Create = CreateRoleBinding;
     type Filter = RoleBindingFilter;
 }
@@ -111,7 +120,7 @@ pub enum Ref<R: Resource> {
 
 impl<R: Resource> Ref<R> {
     /// Parses a path segment: all digits is an id, anything else a name. Names can't be all
-    /// digits (D34), so this is unambiguous.
+    /// digits, so this is unambiguous.
     pub fn parse(segment: &str) -> Self {
         match segment.parse::<i64>() {
             Ok(n) if segment.bytes().all(|b| b.is_ascii_digit()) => Self::Id(n.into()),
@@ -144,6 +153,18 @@ impl<R: Resource> PartialEq for Ref<R> {
             (Self::Id(a), Self::Id(b)) => a == b,
             (Self::Name(a), Self::Name(b)) => a == b,
             _ => false,
+        }
+    }
+}
+
+impl<R: Resource> Eq for Ref<R> {}
+
+impl<R: Resource> std::hash::Hash for Ref<R> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::mem::discriminant(self).hash(state);
+        match self {
+            Self::Id(id) => id.hash(state),
+            Self::Name(n) => n.hash(state),
         }
     }
 }
@@ -208,6 +229,18 @@ impl<'de, R: Resource> Deserialize<'de> for Ref<R> {
     }
 }
 
+impl<R: NameAddressable> From<&str> for Ref<R> {
+    fn from(s: &str) -> Self {
+        Self::parse(s)
+    }
+}
+
+impl<R: NameAddressable> From<String> for Ref<R> {
+    fn from(s: String) -> Self {
+        Self::parse(&s)
+    }
+}
+
 impl From<JobId> for Ref<Job> {
     fn from(id: JobId) -> Self {
         Self::Id(id)
@@ -220,33 +253,9 @@ impl From<RunnerId> for Ref<Runner> {
     }
 }
 
-impl From<&str> for Ref<Runner> {
-    fn from(s: &str) -> Self {
-        Self::parse(s)
-    }
-}
-
-impl From<String> for Ref<Runner> {
-    fn from(s: String) -> Self {
-        Self::parse(&s)
-    }
-}
-
 impl From<QueueId> for Ref<Queue> {
     fn from(id: QueueId) -> Self {
         Self::Id(id)
-    }
-}
-
-impl From<&str> for Ref<Queue> {
-    fn from(s: &str) -> Self {
-        Self::parse(s)
-    }
-}
-
-impl From<String> for Ref<Queue> {
-    fn from(s: String) -> Self {
-        Self::parse(&s)
     }
 }
 
@@ -256,33 +265,9 @@ impl From<WebhookId> for Ref<Webhook> {
     }
 }
 
-impl From<&str> for Ref<Webhook> {
-    fn from(s: &str) -> Self {
-        Self::parse(s)
-    }
-}
-
-impl From<String> for Ref<Webhook> {
-    fn from(s: String) -> Self {
-        Self::parse(&s)
-    }
-}
-
 impl From<IdentityProviderId> for Ref<IdentityProvider> {
     fn from(id: IdentityProviderId) -> Self {
         Self::Id(id)
-    }
-}
-
-impl From<&str> for Ref<IdentityProvider> {
-    fn from(s: &str) -> Self {
-        Self::parse(s)
-    }
-}
-
-impl From<String> for Ref<IdentityProvider> {
-    fn from(s: String) -> Self {
-        Self::parse(&s)
     }
 }
 
@@ -292,14 +277,8 @@ impl From<RoleBindingId> for Ref<RoleBinding> {
     }
 }
 
-impl From<&str> for Ref<RoleBinding> {
-    fn from(s: &str) -> Self {
-        Self::parse(s)
-    }
-}
-
-impl From<String> for Ref<RoleBinding> {
-    fn from(s: String) -> Self {
-        Self::parse(&s)
+impl From<crate::ids::JobSpecId> for Ref<JobSpec> {
+    fn from(id: crate::ids::JobSpecId) -> Self {
+        Self::Id(id)
     }
 }

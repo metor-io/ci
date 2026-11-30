@@ -1,4 +1,4 @@
-//! The two write actions of v1 (D76): cancel and re-run.
+//! Write actions shared across views: cancelling jobs, rerunning jobs, and rerunning specs.
 
 use gpui::{App, SharedString, Task};
 use metor_ci_types::api::{CreateJob, CreateTask};
@@ -8,8 +8,8 @@ use crate::app::navigate;
 use crate::route::{JobRoute, Route};
 use crate::session::{Session, session};
 
-/// What cancelling a job in `state` does, for the confirm dialog (D51). Its child jobs are
-/// cancelled too (D118).
+/// What cancelling a job in `state` does, for the confirm dialog. Its child jobs are
+/// cancelled too.
 pub fn cancel_effect(state: JobStateKind) -> &'static str {
     match state {
         JobStateKind::Blocked | JobStateKind::Pending => {
@@ -42,16 +42,18 @@ pub fn cancel(id: JobId, cx: &mut App) -> Task<Result<(), SharedString>> {
     })
 }
 
-/// The create request that re-runs `job`: the same name, tasks, runner selector and
-/// `allow_failure`, without `depends_on` or `parent` (D76).
+/// The create request that re-runs `job`: the same name, tasks, runner selector,
+/// `allow_failure` and metadata, without `depends_on` or `parent`.
 pub fn rerun_request(job: &Object<Job>) -> CreateJob {
     CreateJob {
+        metadata: job.spec.metadata.clone(),
         name: Some(job.name.clone()),
         tasks: job
             .spec
             .tasks
             .iter()
             .map(|task| CreateTask {
+                metadata: task.metadata.clone(),
                 id: task.id.clone(),
                 name: task.name.clone(),
                 env_vars: task.env_vars.clone(),
@@ -69,6 +71,33 @@ pub fn rerun_request(job: &Object<Job>) -> CreateJob {
         queue: None,
         state: None,
     }
+}
+
+/// Runs run `number` of spec `spec` again: its exact jobs, or with `latest` the newest
+/// revision with its arguments. Opens the new run's first job.
+pub fn rerun_spec(
+    spec: metor_ci_types::JobSpecId,
+    number: u64,
+    latest: bool,
+    cx: &mut App,
+) -> Task<Result<(), SharedString>> {
+    let Some(client) = session(cx).client().cloned() else {
+        return Task::ready(Err("not signed in".into()));
+    };
+    cx.spawn(
+        async move |cx| match client.job_specs().rerun(spec, number, latest).await {
+            Ok(created) => {
+                if let Some(first) = created.first_job() {
+                    cx.update(|cx| navigate(Route::Job(JobRoute::new(first)), cx));
+                }
+                Ok(())
+            }
+            Err(e) => {
+                cx.update(|cx| Session::expire(&e, cx));
+                Err(e.to_string().into())
+            }
+        },
+    )
 }
 
 /// Re-runs job `id` and opens the new job. Resolves to the error message on failure.
@@ -117,7 +146,9 @@ mod tests {
             updated_at: DateTime::default(),
             derived: Default::default(),
             spec: Job {
+                metadata: Default::default(),
                 tasks: vec![Task {
+                    metadata: Default::default(),
                     id: TaskKey::new("build").unwrap(),
                     name: Some("Build".into()),
                     env_vars: [("A".to_string(), "1".to_string())].into(),
@@ -140,6 +171,7 @@ mod tests {
                 enqueued_at: None,
                 trigger: None,
                 created_by: None,
+                spec_run: None,
                 runner_selector: Default::default(),
                 allow_failure: true,
             },

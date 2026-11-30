@@ -13,6 +13,7 @@ use serde_json::json;
 use crate::error::ServerError;
 
 /// `Json<T>` whose rejections are `bad_request` or `payload_too_large`.
+#[derive(Debug)]
 pub struct ApiJson<T>(pub T);
 
 impl<S: Send + Sync, T: DeserializeOwned> FromRequest<S> for ApiJson<T> {
@@ -34,6 +35,7 @@ fn json_rejection(e: JsonRejection) -> ServerError {
 }
 
 /// `Query<T>` whose rejections are `bad_request`.
+#[derive(Debug)]
 pub struct ApiQuery<T>(pub T);
 
 impl<S: Send + Sync, T: DeserializeOwned> FromRequestParts<S> for ApiQuery<T> {

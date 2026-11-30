@@ -146,7 +146,7 @@ impl Ctx {
         Ok(b.build()?)
     }
 
-    /// The job this process runs inside (D8): `$METOR_CI_JOB_ID`, else a job token's scope.
+    /// The job this process runs inside: `$METOR_CI_JOB_ID`, else a job token's scope.
     pub fn ambient_job(&self) -> Option<JobId> {
         if let Some(id) = std::env::var(ENV_JOB_ID).ok().and_then(|v| v.parse().ok()) {
             return Some(id);

@@ -1,7 +1,7 @@
-//! The pruner (plan 03 §10): deletes events past retention in short batches and advances
-//! `event_watermark.pruned_through` in the same transaction (D44.10), then webhook deliveries past
-//! theirs (D95), then ended sessions and old sign-in attempts (plan 10 §5). Logs are never pruned
-//! by age (D41).
+//! The pruner: deletes events past retention in short batches and advances
+//! `event_watermark.pruned_through` in the same transaction, then webhook deliveries past
+//! theirs, then ended sessions and old sign-in attempts. Logs are never pruned
+//! by age.
 
 use std::time::Duration;
 

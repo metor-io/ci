@@ -419,8 +419,10 @@ async fn github_user_bindings_take_a_login(pool: PgPool) {
             Method::POST,
             "/api/v1/role_bindings",
             admin,
-            Some(json!({"name": name, "provider": provider, "subject": subject,
-                        "grant": {"role": "admin"}})),
+            Some(
+                json!({"name": name, "provider": provider, "subject": subject,
+                        "grant": {"role": "admin"}}),
+            ),
         )
     };
     let r = call(
@@ -428,8 +430,10 @@ async fn github_user_bindings_take_a_login(pool: PgPool) {
         Method::POST,
         "/api/v1/identity_providers",
         admin,
-        Some(json!({"name": "github", "kind": "github", "display_name": "GitHub",
-                    "client_id": "c", "api_url": format!("{}/api/v3", idp.url)})),
+        Some(
+            json!({"name": "github", "kind": "github", "display_name": "GitHub",
+                    "client_id": "c", "api_url": format!("{}/api/v3", idp.url)}),
+        ),
     )
     .await;
     assert_eq!(r.status, 201, "{}", r.body);
@@ -454,8 +458,10 @@ async fn github_user_bindings_take_a_login(pool: PgPool) {
         Method::POST,
         "/api/v1/identity_providers",
         admin,
-        Some(json!({"name": "corp", "kind": "oidc", "display_name": "Corp",
-                    "client_id": "c", "issuer": idp.url})),
+        Some(
+            json!({"name": "corp", "kind": "oidc", "display_name": "Corp",
+                    "client_id": "c", "issuer": idp.url}),
+        ),
     )
     .await;
     assert_eq!(r.status, 201, "{}", r.body);

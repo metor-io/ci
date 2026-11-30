@@ -1,19 +1,15 @@
 #![allow(dead_code)]
 
-use metor_ci_server::db::Migrator;
-use metor_ci_server::db::{Tx, with_retry};
+use metor_ci_server::db::{Tx, migrate, with_retry};
 use metor_ci_server::model;
 use metor_ci_types::api::{CreateJob, CreateRunner, Put};
 use metor_ci_types::*;
-use sea_orm::{DatabaseConnection, SqlxPostgresConnector};
-use sea_orm_migration::MigratorTrait;
 use serde_json::json;
 use sqlx::PgPool;
 
-pub async fn db(pool: PgPool) -> DatabaseConnection {
-    let db = SqlxPostgresConnector::from_sqlx_postgres_pool(pool);
-    Migrator::up(&db, None).await.unwrap();
-    db
+pub async fn db(pool: PgPool) -> PgPool {
+    migrate(&pool).await.unwrap();
+    pool
 }
 
 pub fn create_job(tasks: &[(&str, &[&str])], depends_on: &[JobId]) -> CreateJob {
@@ -24,7 +20,7 @@ pub fn create_job(tasks: &[(&str, &[&str])], depends_on: &[JobId]) -> CreateJob 
     serde_json::from_value(json!({"name": "ci", "tasks": tasks, "depends_on": depends_on})).unwrap()
 }
 
-pub async fn new_job(db: &DatabaseConnection, depends_on: &[JobId]) -> Object<Job> {
+pub async fn new_job(db: &PgPool, depends_on: &[JobId]) -> Object<Job> {
     let req = create_job(&[("a", &[]), ("b", &["a"])], depends_on);
     model::job::create(Tx::begin(db).await.unwrap(), &Actor::Admin, req)
         .await
@@ -33,7 +29,7 @@ pub async fn new_job(db: &DatabaseConnection, depends_on: &[JobId]) -> Object<Jo
         .unwrap()
 }
 
-pub async fn new_runner(db: &DatabaseConnection, name: &str) -> Object<Runner> {
+pub async fn new_runner(db: &PgPool, name: &str) -> Object<Runner> {
     let req = CreateRunner {
         name: name.into(),
         metadata: Default::default(),
@@ -48,7 +44,7 @@ pub fn put<T: Spec>(o: &Object<T>) -> Put<T> {
 }
 
 pub async fn update_job(
-    db: &DatabaseConnection,
+    db: &PgPool,
     actor: Actor,
     job: &Object<Job>,
     f: impl Fn(&mut Job),
@@ -65,7 +61,7 @@ pub async fn update_job(
 
 /// Claims, starts and runs every task of `job` to completion with `outcome`.
 pub async fn run_job(
-    db: &DatabaseConnection,
+    db: &PgPool,
     job: &Object<Job>,
     r: RunnerId,
     outcome: TaskState,

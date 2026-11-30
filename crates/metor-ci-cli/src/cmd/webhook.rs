@@ -1,4 +1,4 @@
-//! `webhook` commands (plan 09 §2.6).
+//! `webhook` commands.
 
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -6,18 +6,19 @@ use std::io::Read;
 use chrono::Utc;
 use hmac::{Hmac, Mac};
 use metor_ci_client::{Client, Mutate};
-use metor_ci_types::api::{CreateJob, CreateWebhook, PageParams, Ref, WebhookFilter};
-use metor_ci_types::template::{DeliveryInfo, HookContext, HookInfo, WebhookTemplate};
+use metor_ci_types::api::{CreateWebhook, PageParams, Ref, WebhookFilter};
+use metor_ci_types::template::{DeliveryInfo, HookContext, HookInfo};
 use metor_ci_types::validate::validate_webhook_create;
 use metor_ci_types::webhook::Scheme;
 use metor_ci_types::{DeliveryId, Object, Verify, Webhook, WebhookId};
 use sha2::Sha256;
 
-use super::{confirm, list_page, watch};
+use super::{list_page, watch};
 use crate::args::{SecretCmd, WebhookCmd};
 use crate::ctx::Ctx;
 use crate::error::{CliError, Result};
 use crate::input::{self, parse_kv};
+use crate::output::HookRun;
 use crate::output::{
     DeliveryListOut, DeliveryView, HookPreview, HookSent, WebhookList, WebhookView,
 };
@@ -128,31 +129,10 @@ fn check_local(ctx: &Ctx, body: &CreateWebhook) -> Result<()> {
         ctx.p
             .warn("verify is none: anyone who can reach the URL can trigger this webhook");
     }
-    for cmd in unquoted(&hook.job) {
-        ctx.p.warn(format!(
-            "{cmd:?} interpolates without `| sh`; a payload value can reach the shell"
-        ));
+    for expr in [&hook.when, &hook.args].into_iter().flatten() {
+        metor_ci_starlark::check_expr(expr)?;
     }
     Ok(())
-}
-
-/// Commands with a `{{ … }}` that doesn't end in the `sh` or `shell_quote` filter.
-fn unquoted(job: &CreateJob) -> Vec<String> {
-    let quoted = |expr: &str| {
-        let last = expr.rsplit('|').next().unwrap_or("").trim();
-        expr.contains('|') && (last == "sh" || last == "shell_quote")
-    };
-    job.tasks
-        .iter()
-        .flat_map(|t| &t.cmds)
-        .filter(|cmd| {
-            cmd.split("{{")
-                .skip(1)
-                .filter_map(|rest| rest.split_once("}}").map(|(expr, _)| expr))
-                .any(|expr| !quoted(expr))
-        })
-        .cloned()
-        .collect()
 }
 
 async fn update(
@@ -191,25 +171,13 @@ async fn update(
 
 async fn delete(ctx: &Ctx, refs: &[String], yes: bool) -> Result<u8> {
     let client = ctx.client()?;
-    for r in refs {
-        let hook = client.webhooks().get(Ref::<Webhook>::parse(r)).await?;
-        let prompt = format!(
+    super::delete_named(ctx, &client.webhooks(), refs, yes, "webhook", |h| {
+        format!(
             "delete webhook {} (#{}) with its secret and deliveries?",
-            hook.name, hook.id
-        );
-        if !confirm(ctx, yes, &prompt)? {
-            continue;
-        }
-        client.webhooks().delete_if(&hook).await?;
-        let pretty = format!(
-            " {} deleted webhook {} (#{})",
-            ctx.p.paint_out(OK, "✓"),
-            hook.name,
-            hook.id
-        );
-        ctx.p.object_line(&hook, pretty, hook.id)?;
-    }
-    Ok(0)
+            h.name, h.id
+        )
+    })
+    .await
 }
 
 async fn set_secret(ctx: &Ctx, webhook: &str, generate: bool, stdin: bool) -> Result<u8> {
@@ -300,11 +268,36 @@ async fn test(
             received_at: Utc::now(),
         },
     };
-    let rendered = WebhookTemplate::new(&hook.spec)?.render(&ctx_value)?;
-    if let Some(job) = &rendered {
-        input::validate_local(job)?;
+    let vars = match serde_json::to_value(&ctx_value) {
+        Ok(serde_json::Value::Object(vars)) => vars,
+        _ => serde_json::Map::new(),
+    };
+    if let Some(when) = &hook.spec.when
+        && !metor_ci_starlark::eval_when(when, &vars)?
+    {
+        ctx.p.print(&HookPreview(None))?;
+        return Ok(0);
     }
-    ctx.p.print(&HookPreview(rendered))?;
+    let args = match &hook.spec.args {
+        Some(a) => metor_ci_starlark::eval_args(a, &vars)?,
+        None => serde_json::Map::new(),
+    };
+    // The spec runs here as it would on the server, with a placeholder run number.
+    let spec = client
+        .api::<metor_ci_types::spec::JobSpec>()
+        .get(hook.spec.spec.clone())
+        .await?;
+    let run_ctx = serde_json::json!({
+        "spec": {"name": spec.name, "revision": spec.spec.revision},
+        "run": {"number": 0},
+        "trigger": {"kind": "webhook", "webhook_id": hook.id, "delivery_id": 0},
+    });
+    let run = metor_ci_starlark::run(&spec.spec.program, &args, &run_ctx)?;
+    ctx.p.print(&HookPreview(Some(HookRun {
+        spec: spec.name,
+        args: run.args,
+        output: run.output,
+    })))?;
     Ok(0)
 }
 
@@ -325,16 +318,6 @@ fn sign(scheme: &Scheme, secret: &str, body: &[u8]) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn unquoted_interpolation_is_flagged() {
-        let job: CreateJob = serde_json::from_value(serde_json::json!({"tasks": [
-            {"id": "a", "cmds": ["git checkout {{ body.sha | sh }}", "echo {{ body.ref }}"]},
-            {"id": "b", "cmds": ["echo {{ body.x | upper | shell_quote }} {{ body.y|sh }}", "true"]}
-        ]}))
-        .unwrap();
-        assert_eq!(unquoted(&job), ["echo {{ body.ref }}"]);
-    }
 
     #[test]
     fn signs_like_github() {

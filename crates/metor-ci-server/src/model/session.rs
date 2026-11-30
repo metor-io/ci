@@ -1,5 +1,5 @@
-//! Sign-in sessions (plan 10 §5, D109): the `sessions` table behind every session token, and the
-//! delegated key that signs them (D104).
+//! Sign-in sessions: the `sessions` table behind every session token, and the
+//! delegated key that signs them.
 
 use std::time::{Duration, SystemTime};
 
@@ -44,8 +44,10 @@ impl SessionSigner {
             .is_none_or(|t| t >= self.delegation.expires_at)
     }
 
-    /// Creates a session for `identity` with `grant` and mints its token. The row is written
-    /// first, so the token never names a session that doesn't exist.
+    /// Creates a session for `identity` with `grant` and mints its token.
+    ///
+    /// The `sessions` row is persisted before the token is returned, so callers never receive a
+    /// token whose session row does not exist.
     pub async fn start(
         &self,
         pool: &PgPool,
@@ -149,23 +151,16 @@ pub async fn list(
         Some((p, s)) => (Some(p), Some(s)),
         None => (f.provider, f.subject.as_deref()),
     };
-    let limit = i64::from(page.limit());
+    let limit = page.limit();
     let rows: Vec<SessionRow> = sqlx::query_as(sql::SESSION_LIST)
         .bind(provider.map(|p| p.0))
         .bind(subject)
         .bind(f.all)
         .bind(page.after)
-        .bind(limit + 1)
+        .bind(i64::from(limit) + 1)
         .fetch_all(pool)
         .await?;
-    let more = rows.len() as i64 > limit;
-    let items: Vec<Session> = rows
-        .into_iter()
-        .take(limit as usize)
-        .map(SessionRow::into_session)
-        .collect::<Result<_>>()?;
-    let next_after = more.then(|| items.last().map(|s| s.id.0)).flatten();
-    Ok(SessionList { items, next_after })
+    super::cursor_page(rows, limit, SessionRow::into_session, |s| s.id.0)
 }
 
 /// Revokes session `id`; returns whether it was live.

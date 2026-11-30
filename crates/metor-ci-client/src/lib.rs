@@ -1,4 +1,4 @@
-//! Typed client for the metor-ci HTTP and WebSocket API (plan 02 §9).
+//! Typed client for the metor-ci HTTP and WebSocket API.
 //!
 //! Wire types live in [`metor_ci_types::api`]; this crate only moves them. A [`Client`] is a
 //! cheap handle to one server; [`Client::jobs`] and [`Client::runners`] give typed collection
@@ -65,7 +65,6 @@ impl std::fmt::Debug for Client {
 }
 
 /// Configures a [`Client`]; see [`Client::builder`].
-#[derive(Debug)]
 pub struct ClientBuilder {
     base_url: String,
     token: Option<String>,
@@ -74,26 +73,42 @@ pub struct ClientBuilder {
     http: Option<reqwest::Client>,
 }
 
+impl std::fmt::Debug for ClientBuilder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClientBuilder")
+            .field("base_url", &self.base_url)
+            .field("has_token", &self.token.is_some())
+            .field("timeout", &self.timeout)
+            .field("user_agent", &self.user_agent)
+            .finish_non_exhaustive()
+    }
+}
+
 impl ClientBuilder {
-    /// The bearer token (a base64 biscuit) sent on every request and WebSocket upgrade.
+    /// Sets the bearer token (a base64 biscuit) sent on every request and WebSocket upgrade.
+    #[must_use]
     pub fn token(mut self, token: impl Into<String>) -> Self {
         self.token = Some(token.into());
         self
     }
 
-    /// Per-request timeout for plain HTTP calls (default 30 s). Ignored with [`Self::http_client`].
+    /// Sets the per-request timeout for plain HTTP calls (default 30 s). Ignored with
+    /// [`Self::http_client`].
+    #[must_use]
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
     }
 
-    /// The `User-Agent` header. Ignored with [`Self::http_client`].
+    /// Sets the `User-Agent` header. Ignored with [`Self::http_client`].
+    #[must_use]
     pub fn user_agent(mut self, ua: impl Into<String>) -> Self {
         self.user_agent = ua.into();
         self
     }
 
     /// Uses a preconfigured reqwest client instead of building one.
+    #[must_use]
     pub fn http_client(mut self, http: reqwest::Client) -> Self {
         self.http = Some(http);
         self
@@ -101,6 +116,8 @@ impl ClientBuilder {
 
     /// Validates the URL and builds the client.
     pub fn build(self) -> Result<Client> {
+        #[cfg(not(target_family = "wasm"))]
+        install_crypto_provider();
         let mut url = Url::parse(&self.base_url)?;
         url.set_query(None);
         url.set_fragment(None);
@@ -200,12 +217,17 @@ impl Client {
         self.api()
     }
 
-    /// The identity providers collection (plan 10).
+    /// The JobSpecs collection.
+    pub fn job_specs(&self) -> Api<metor_ci_types::spec::JobSpec> {
+        self.api()
+    }
+
+    /// The identity providers collection.
     pub fn identity_providers(&self) -> Api<IdentityProvider> {
         self.api()
     }
 
-    /// The role bindings collection (plan 10).
+    /// The role bindings collection.
     pub fn role_bindings(&self) -> Api<RoleBinding> {
         self.api()
     }
@@ -218,7 +240,7 @@ impl Client {
             .unwrap_or(&self.inner.base)
     }
 
-    /// The URL outside services post deliveries to: `/hooks/{name}` at the server root (D96).
+    /// The URL outside services post deliveries to: `/hooks/{name}` at the server root.
     pub fn hook_url(&self, name: &str) -> String {
         format!(
             "{}/hooks/{}",
@@ -227,8 +249,8 @@ impl Client {
         )
     }
 
-    /// Where a browser starts signing in through `provider`, coming back to `return_to`
-    /// (plan 10 §4.1).
+    /// Returns the URL where a browser starts signing in through `provider`, returning to
+    /// `return_to`.
     pub fn login_url(&self, provider: &str, return_to: &str) -> String {
         let mut url = format!(
             "{}/auth/{}/login",

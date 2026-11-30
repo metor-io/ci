@@ -160,6 +160,25 @@ through the browser. `metor-ci role-binding test github --attempt <id>` shows wh
 recorded sign-in matched, and `metor-ci session list` and `session revoke` manage who is signed
 in. **Sign out** in the GUI's Settings ends the session on the server too.
 
+## 7. Specs
+
+A **spec** is a named Starlark program that builds jobs (plan 14). Its `main` declares inputs,
+and every run gets a number per spec, such as `release #3`.
+
+```sh
+metor-ci spec apply -f example/specs/release.star
+metor-ci spec get release                        # its inputs
+metor-ci spec run release -a ref=main --wait      # asks for missing inputs in a terminal
+metor-ci spec runs release
+metor-ci spec rerun release 1                     # the same jobs again, as a new run
+metor-ci spec check -f example/specs/release.star -a dry_run=true   # evaluate locally
+```
+
+In the GUI, the **Specs** page lists them, and a spec's **Run** button opens a dialog built
+from its inputs. Webhooks run specs too: a webhook names a spec, and a Starlark `args` turns
+the delivery into its arguments. [`docs/starlark.md`](../docs/starlark.md) lists the
+builtins.
+
 ## Notes
 
 - **A parent waits for its children.** When a job's tasks finish while child jobs it created are

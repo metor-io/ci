@@ -1,4 +1,4 @@
-//! The `metor-ci` binary: server, runner and CLI in one (D42).
+//! The `metor-ci` binary: server, runner and CLI in one.
 //!
 //! `serve` and `runner start` are daemons that read their own config block and report through
 //! miette; every other command is handed to [`metor_ci_cli`] with the `[cli]` block.
@@ -32,9 +32,11 @@ struct RunnerOnly {
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::try_parse_args(std::env::args_os()).unwrap_or_else(|e| e.exit());
+    let early_json = cli.global.output == Some(OutputFormat::Json);
+    install_hook(cli.global.color.unwrap_or_default());
     let path = match config::locate(cli.config.as_deref()) {
         Ok(p) => p,
-        Err(e) => return fail(e.into(), false),
+        Err(e) => return fail(e.into(), early_json),
     };
     let daemon = matches!(cli.cmd, Top::Serve(_) | Top::Runner(RunnerCmd::Start(_)));
     init_tracing(cli.verbose, daemon);
@@ -90,7 +92,7 @@ async fn cli_main(
 ) -> ExitCode {
     let cfg = match config::load::<CliOnly>(path.as_deref()) {
         Ok(c) => c.cli,
-        Err(e) => return fail(e.into(), false),
+        Err(e) => return fail(e.into(), global.output == Some(OutputFormat::Json)),
     };
     install_hook(global.color_choice(&cfg));
     let json = global.explicit_format(&cfg) == Some(OutputFormat::Json);

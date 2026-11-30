@@ -1,13 +1,13 @@
-//! Webhook bodies: create, secret, the delivery history and the `/hooks/{name}` response
-//! (plan 09 §2.4, D94–D96).
+//! Webhook bodies: creation, secret rotation, delivery history, and `/hooks/{name}` responses.
 
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use super::CreateJob;
+use super::Ref;
 use crate::ids::{DeliveryId, JobId, QueueEntryId, WebhookId};
+use crate::spec::JobSpec;
 use crate::validate::Violation;
 use crate::webhook::{BodyFormat, Verify, Webhook};
 
@@ -16,7 +16,10 @@ use crate::webhook::{BodyFormat, Verify, Webhook};
 #[serde(deny_unknown_fields)]
 pub struct CreateWebhook {
     pub name: String,
-    pub job: CreateJob,
+    /// The spec to run, by id or name.
+    pub spec: Ref<JobSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when: Option<String>,
     #[serde(default)]
@@ -29,7 +32,8 @@ impl CreateWebhook {
     /// Splits the body into the webhook name and spec, with no secret yet.
     pub fn into_parts(self) -> (String, Webhook) {
         let hook = Webhook {
-            job: self.job,
+            spec: self.spec,
+            args: self.args,
             when: self.when,
             verify: self.verify,
             body_format: self.body_format,
@@ -47,7 +51,7 @@ pub struct WebhookFilter {
     pub name: Option<String>,
 }
 
-/// `PUT /webhooks/{ref}/secret`: sets or rotates the secret. It is never readable (D94).
+/// `PUT /webhooks/{ref}/secret`: sets or rotates the secret. It is never readable.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct SetSecret {
@@ -61,7 +65,7 @@ impl std::fmt::Debug for SetSecret {
     }
 }
 
-/// One received request, as `GET /webhooks/{ref}/deliveries[/{id}]` reports it (D95).
+/// One received request, as `GET /webhooks/{ref}/deliveries[/{id}]` reports it.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Delivery {
     pub id: DeliveryId,
@@ -75,7 +79,10 @@ pub struct Delivery {
     #[serde(default)]
     pub body_encoding: BodyEncoding,
     pub outcome: DeliveryOutcome,
-    /// The job created, if one was.
+    /// The spec run it started, if one was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<u64>,
+    /// The run's first job, if it created one.
     #[serde(default)]
     pub job_id: Option<JobId>,
     /// The queue entry created, if the job was enqueued.
@@ -97,7 +104,7 @@ pub enum BodyEncoding {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DeliveryOutcome {
-    /// A job was created (`job_id`).
+    /// The spec ran (`run`) and created its jobs (`job_id` is the first).
     Created,
     /// The job was enqueued (`entry_id`).
     Enqueued,
@@ -105,25 +112,22 @@ pub enum DeliveryOutcome {
     Skipped,
     /// Verification or body parsing failed; `code` is the registry id answered.
     Rejected { code: String },
-    /// A template failed to render.
+    /// `when` or `args` failed to evaluate, or the spec's program failed.
     RenderFailed { message: String },
-    /// The rendered job failed validation.
+    /// The arguments or the jobs the spec returned failed validation.
     Invalid { violations: Vec<Violation> },
 }
 
 /// A page of deliveries, newest first.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct DeliveryList {
-    pub items: Vec<Delivery>,
-    /// Pass as `after` for the next page; `None` on the last.
-    #[serde(default)]
-    pub next_after: Option<i64>,
-}
+pub type DeliveryList = super::CursorPage<Delivery>;
 
 /// The body of a successful `POST /hooks/{name}`.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HookResponse {
     pub delivery_id: DeliveryId,
+    /// The spec run the delivery started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_id: Option<JobId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

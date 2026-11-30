@@ -1,4 +1,4 @@
-//! Biscuit tokens for metor-ci (D29): the datalog vocabulary, root key files, minting, job-token
+//! Biscuit tokens for metor-ci: the datalog vocabulary, root key files, minting, job-token
 //! attenuation, verification and the authorization policy.
 //!
 //! The server, the CLI and the runner all use this crate; nothing else in the workspace depends on
@@ -10,7 +10,7 @@
 //!    ([`VerifiedToken::verify`]) and runs [`POLICY`] against each request
 //!    ([`VerifiedToken::authorize`]).
 //!
-//! Session tokens (D104) take another path: the root key signs a [`Delegation`] certificate for
+//! Session tokens take another path: the root key signs a [`Delegation`] certificate for
 //! the server's session key, the server mints [`SessionSpec`] tokens with it after a sign-in, and
 //! [`TrustedKeys`] lets verification accept both.
 //!

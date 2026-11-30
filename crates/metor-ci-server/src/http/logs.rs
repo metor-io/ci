@@ -1,4 +1,4 @@
-//! Task logs (plan 03 §8, D41): append, read, tail.
+//! Task logs: append, read, tail.
 
 use std::collections::HashMap;
 
@@ -39,7 +39,7 @@ pub struct TailParams {
 
 /// The task's state, or 404 if the job or task doesn't exist.
 async fn task_state(s: &AppState, job: i64, key: &str) -> Result<TaskState> {
-    let job = s.db.get::<Job>(JobId(job)).await?;
+    let job = s.pool.get::<Job>(JobId(job)).await?;
     job.spec
         .task(key)
         .map(|t| t.state.clone())

@@ -33,10 +33,10 @@ pub enum AuthError {
     /// [`write_root`](crate::write_root) would overwrite an existing key.
     #[error("key file already exists: {}", .0.display())]
     KeyExists(PathBuf),
-    /// A delegation certificate failed to verify, expired, or names another key (D104).
+    /// A delegation certificate failed to verify, expired, or names another key.
     #[error("invalid session certificate: {0}")]
     DelegationInvalid(String),
-    /// A session token, or a grant about to be minted, exceeds the delegation's cap (D114).
+    /// A session token, or a grant about to be minted, exceeds the delegation's cap.
     #[error("the session exceeds its delegation: {0}")]
     GrantExceedsDelegation(String),
 }

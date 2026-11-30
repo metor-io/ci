@@ -1,4 +1,4 @@
-//! `GET /info` (D36, D55).
+//! `GET /info`.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -22,7 +22,7 @@ pub struct ServerInfo {
     /// When the caller's token expires: its earliest time check, or `None` if it has none.
     #[serde(default)]
     pub token_expires_at: Option<DateTime<Utc>>,
-    /// The server's public URL, which providers redirect back to; `None` when unset (D108).
+    /// The server's public URL, which providers redirect back to; `None` when unset.
     #[serde(default)]
     pub public_url: Option<String>,
 }
@@ -40,7 +40,7 @@ pub enum CallerInfo {
         /// Set for job-scoped tokens.
         job_scope: Option<JobId>,
     },
-    /// Someone signed in through an identity provider (D109, D110).
+    /// Someone signed in through an identity provider.
     Session {
         session_id: SessionId,
         /// The provider's name.

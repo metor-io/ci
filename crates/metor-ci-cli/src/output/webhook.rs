@@ -2,7 +2,7 @@
 
 use std::io::{self, Write};
 
-use metor_ci_types::api::{CreateJob, Delivery, DeliveryOutcome, HookResponse};
+use metor_ci_types::api::{Delivery, DeliveryOutcome, HookResponse};
 use metor_ci_types::{Object, Verify, Webhook};
 
 use super::{Printer, Render, dash, write_table};
@@ -21,7 +21,15 @@ pub struct DeliveryListOut(pub Vec<Delivery>);
 pub struct DeliveryView(pub Delivery);
 /// The result of a local `webhook test`: the job it would create, or `None` when `when` is
 /// false.
-pub struct HookPreview(pub Option<CreateJob>);
+pub struct HookPreview(pub Option<HookRun>);
+
+/// What a delivery would run: the spec, its checked arguments, and the jobs it would create.
+#[derive(serde::Serialize)]
+pub struct HookRun {
+    pub spec: String,
+    pub args: serde_json::Map<String, serde_json::Value>,
+    pub output: metor_ci_types::spec::SpecOutput,
+}
 /// The result of `webhook test --send`.
 pub struct HookSent(pub HookResponse);
 
@@ -96,28 +104,25 @@ impl Render for WebhookView {
             p.paint_out(ACCENT, format!("#{}", h.id)),
             h.name
         )?;
-        let field = |w: &mut dyn Write, k: &str, v: String| {
-            writeln!(w, "  {}  {v}", p.paint_out(MUTED, format!("{k:<12}")))
-        };
-        field(w, "url", self.url.clone())?;
-        field(w, "verify", verify_painted(p, h))?;
-        field(
+        p.field(w, 12, "url", &self.url)?;
+        p.field(w, 12, "verify", verify_painted(p, h))?;
+        p.field(
             w,
+            12,
             "secret set",
             h.spec
                 .secret_set_at
                 .map_or("—".into(), |t| format!("{} ago", style::age(p.now, t))),
         )?;
-        field(
-            w,
-            "when",
-            h.spec.when.clone().unwrap_or_else(|| "always".into()),
-        )?;
-        field(w, "version", h.version.to_string())?;
-        writeln!(w, "\n  {}", p.paint_out(MUTED, "job template"))?;
-        let job = serde_json::to_string_pretty(&h.spec.job).unwrap_or_default();
-        for line in job.lines() {
-            writeln!(w, "  {line}")?;
+        p.field(w, 12, "when", h.spec.when.as_deref().unwrap_or("always"))?;
+        p.field(w, 12, "version", h.version)?;
+        writeln!(w, "\n  {}", p.paint_out(MUTED, "runs spec"))?;
+        writeln!(w, "  {}", h.spec.spec)?;
+        if let Some(args) = &h.spec.args {
+            writeln!(w, "\n  {}", p.paint_out(MUTED, "args"))?;
+            for line in args.lines() {
+                writeln!(w, "  {line}")?;
+            }
         }
         Ok(())
     }
@@ -232,7 +237,7 @@ impl Render for DeliveryView {
 }
 
 impl Render for HookPreview {
-    type Json = Option<CreateJob>;
+    type Json = Option<HookRun>;
     fn json(&self) -> &Self::Json {
         &self.0
     }
@@ -240,13 +245,11 @@ impl Render for HookPreview {
     fn pretty(&self, p: &Printer, w: &mut dyn Write) -> io::Result<()> {
         match &self.0 {
             None => writeln!(w, " {} skipped: `when` is false", p.paint_out(DIM, "○")),
-            Some(job) => {
-                writeln!(w, " {} would create:", p.paint_out(OK, "✓"))?;
-                let text = serde_json::to_string_pretty(job).unwrap_or_default();
-                for line in text.lines() {
-                    writeln!(w, "  {line}")?;
-                }
-                Ok(())
+            Some(run) => {
+                writeln!(w, " {} would run spec {}", p.paint_out(OK, "✓"), run.spec)?;
+                let args = serde_json::to_string(&run.args).unwrap_or_default();
+                writeln!(w, "  args  {args}")?;
+                super::spec::write_spec_tree(p, w, &run.output.jobs, 0, false)
             }
         }
     }
@@ -254,7 +257,7 @@ impl Render for HookPreview {
     fn raw(&self, w: &mut dyn Write) -> io::Result<()> {
         match &self.0 {
             None => writeln!(w, "skipped"),
-            Some(job) => writeln!(w, "{}", serde_json::to_string(job).unwrap_or_default()),
+            Some(run) => writeln!(w, "{}", serde_json::to_string(run).unwrap_or_default()),
         }
     }
 }

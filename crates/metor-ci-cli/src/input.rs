@@ -1,4 +1,4 @@
-//! Job files, `job run` flags, selectors and parent auto-set (plan 04 §4.2–4.3).
+//! Job files, `job run` flags, selectors and parent auto-set.
 
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -40,7 +40,7 @@ pub fn parse_doc<T: DeserializeOwned>(
         (None, Some("toml")) => FileFormat::Toml,
         (None, _) if name == "-" => {
             let json = parse_as(name, &text, FileFormat::Json);
-            if json.is_ok() || text.trim_start().starts_with(['{', '[']) {
+            if json.is_ok() || text.trim_start().starts_with('{') {
                 return json;
             }
             return parse_as(name, &text, FileFormat::Toml).map_err(|e| match e {
@@ -92,7 +92,7 @@ pub fn validate_local(spec: &CreateJob) -> Result<()> {
     Ok(validate_job_spec(&name, &job)?)
 }
 
-/// Sets `parent` to the ambient job unless the spec has one or `--no-parent` (D8). Returns the
+/// Sets `parent` to the ambient job unless the spec has one or `--no-parent`. Returns the
 /// parent it set.
 pub fn auto_parent(spec: &mut CreateJob, no_parent: bool, ambient: Option<JobId>) -> Option<JobId> {
     if no_parent || spec.parent.is_some() {
@@ -117,13 +117,18 @@ pub fn parse_env(s: &str) -> Result<(String, String)> {
     }
     match std::env::var(s) {
         Ok(v) if !s.is_empty() => Ok((s.into(), v)),
-        _ => Err(CliError::Usage(format!("--env {s}: not set in the environment"))),
+        _ => Err(CliError::Usage(format!(
+            "--env {s}: not set in the environment"
+        ))),
     }
 }
 
 /// Adds `--env` values to every task's `env_vars`, replacing values from the job file.
 pub fn apply_env(spec: &mut CreateJob, env: &[String]) -> Result<()> {
-    let env = env.iter().map(|s| parse_env(s)).collect::<Result<Vec<_>>>()?;
+    let env = env
+        .iter()
+        .map(|s| parse_env(s))
+        .collect::<Result<Vec<_>>>()?;
     for task in &mut spec.tasks {
         task.env_vars.extend(env.iter().cloned());
     }
@@ -160,6 +165,7 @@ impl TryFrom<&JobRunArgs> for CreateJob {
         let timeout_secs = a.timeout.map(|d| d.as_secs_f64().ceil().max(1.0) as u64);
         let key = |k: &str| TaskKey::new(k).map_err(|e| CliError::Usage(e.to_string()));
         let task = |id: TaskKey, cmds: Vec<String>| CreateTask {
+            metadata: Default::default(),
             id,
             name: None,
             env_vars: env.clone(),
@@ -202,6 +208,7 @@ impl TryFrom<&JobRunArgs> for CreateJob {
             _ => RunnerSelector::all(sels),
         };
         Ok(CreateJob {
+            metadata: Default::default(),
             name: a.name.clone(),
             tasks,
             depends_on: a.depends_on.clone(),
@@ -249,8 +256,14 @@ timeout_secs = 1800
         let path = std::env::var("PATH").unwrap();
         apply_env(&mut spec, &["RUSTFLAGS=".into(), "PATH".into()]).unwrap();
         for task in &spec.tasks {
-            assert_eq!(task.env_vars["RUSTFLAGS"], "", "the flag replaces the file's value");
-            assert_eq!(task.env_vars["PATH"], path, "a bare key comes from the environment");
+            assert_eq!(
+                task.env_vars["RUSTFLAGS"], "",
+                "the flag replaces the file's value"
+            );
+            assert_eq!(
+                task.env_vars["PATH"], path,
+                "a bare key comes from the environment"
+            );
         }
         let unset = "PARSE_ENV_TEST_SURELY_UNSET_VARIABLE";
         assert!(matches!(parse_env(unset), Err(CliError::Usage(_))));

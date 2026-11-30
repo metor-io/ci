@@ -18,7 +18,9 @@ fn sample_job() -> Object<Job> {
         updated_at: t("2026-11-26T10:05:00Z"),
         derived: JobDerived::default(),
         spec: Job {
+            metadata: Default::default(),
             tasks: vec![Task {
+                metadata: Default::default(),
                 id: TaskKey::new("build").unwrap(),
                 name: None,
                 env_vars: [("RUST_LOG".to_string(), "info".to_string())].into(),
@@ -41,6 +43,7 @@ fn sample_job() -> Object<Job> {
             enqueued_at: None,
             trigger: None,
             created_by: None,
+            spec_run: None,
             runner_selector: RunnerSelector::contains("tags", "gpu"),
             allow_failure: false,
         },

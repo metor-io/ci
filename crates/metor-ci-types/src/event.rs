@@ -1,4 +1,4 @@
-//! Change events, as stored in the `events` table and delivered to watchers (D4).
+//! Change events, as stored in the `events` table and delivered to watchers.
 
 use serde::{Deserialize, Serialize};
 

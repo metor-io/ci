@@ -70,7 +70,7 @@ pub fn micros(at: DateTime<Utc>) -> i64 {
 }
 
 /// One lane per task in topological order: a faint queued bar from the job's start to the
-/// task's, then the task's run (D62), open-ended while it runs.
+/// task's, then the task's run, open-ended while it runs.
 pub fn gantt_model(job: &Job, show_links: bool) -> GanttModel {
     let job_start = job.state.started_at();
     let order = task_order(job);
@@ -136,6 +136,7 @@ mod tests {
 
     fn task(key: &str, deps: &[&str], state: TaskState) -> Task {
         Task {
+            metadata: Default::default(),
             id: TaskKey::new(key).unwrap(),
             name: None,
             env_vars: Default::default(),
@@ -153,6 +154,7 @@ mod tests {
 
     fn job() -> Job {
         Job {
+            metadata: Default::default(),
             tasks: vec![
                 task("test", &["build"], TaskState::Pending),
                 task("build", &[], TaskState::Running { started_at: at(10) }),
@@ -177,6 +179,7 @@ mod tests {
             enqueued_at: None,
             trigger: None,
             created_by: None,
+            spec_run: None,
             runner_selector: Default::default(),
             allow_failure: false,
         }

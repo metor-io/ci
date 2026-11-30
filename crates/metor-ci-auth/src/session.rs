@@ -1,13 +1,13 @@
-//! Session tokens: what the server mints after a sign-in (D104, D105, D109).
+//! Session tokens: what the server mints after a sign-in.
 
-use std::collections::HashMap;
 use std::time::{Duration, SystemTime};
 
-use biscuit_auth::builder::{date, fact, int, string};
+use biscuit_auth::builder::{fact, int, string};
 use biscuit_auth::{Biscuit, KeyPair};
 use metor_ci_types::Grant;
 use metor_ci_types::validate::validate_grant;
 
+use crate::mint::with_expiry;
 use crate::{AuthError, Delegation, SESSION_KEY_ID};
 
 /// What goes into a session token's authority block.
@@ -43,6 +43,11 @@ impl SessionSpec {
         now: SystemTime,
     ) -> Result<String, AuthError> {
         delegation.check_key(key)?;
+        if now >= delegation.expires_at {
+            return Err(AuthError::DelegationInvalid(
+                "the certificate has expired".into(),
+            ));
+        }
         if self.grant.is_empty() {
             return Err(AuthError::MintInvalid("the grant is empty".into()));
         }
@@ -84,8 +89,7 @@ impl SessionSpec {
             ];
             b = b.fact(fact("right", &terms)).map_err(invalid)?;
         }
-        let params = HashMap::from([("exp".to_owned(), date(&exp))]);
-        b.code_with_params("check if time($t), $t <= {exp};", params, HashMap::new())
+        with_expiry(b, exp)
             .and_then(|b| b.build(key))
             .and_then(|t| t.to_base64())
             .map_err(invalid)

@@ -1,4 +1,4 @@
-//! The settings page (D77): connection and token, server info, and appearance.
+//! The settings page: connection and token, server info, and appearance.
 
 use gpui::{
     App, Context, Entity, IntoElement, Render, SharedString, Subscription, Window, div, prelude::*,
@@ -109,11 +109,15 @@ impl SettingsPage {
     /// Signs out. A provider session is ended on the server first, so the token stops working
     /// everywhere; a pasted token is only forgotten here, since it outlives any sign-out.
     fn sign_out(&mut self, cx: &mut Context<Self>) {
+        if self.signing_out {
+            return;
+        }
         let forget = |cx: &mut App| {
             crate::store::Stores::clear(cx);
             cx.update_global::<Session, _>(|s, _| s.sign_out());
         };
         let s = session(cx);
+        let generation = s.generation();
         let Some(client) = s.client().cloned().filter(|_| s.is_session()) else {
             forget(cx);
             return;
@@ -122,8 +126,14 @@ impl SettingsPage {
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = client.sign_out().await;
-            this.update(cx, |this, cx| {
+            let _ = this.update(cx, |this, cx| {
                 this.signing_out = false;
+                cx.notify();
+            });
+            cx.update(|cx| {
+                if session(cx).generation() != generation {
+                    return;
+                }
                 // A 401 means the session had already ended, which is what was asked for. The
                 // notice goes first: the sign-in page reads it when it opens.
                 if let Err(e) = result
@@ -136,8 +146,7 @@ impl SettingsPage {
                     });
                 }
                 forget(cx);
-            })
-            .ok();
+            });
         })
         .detach();
     }

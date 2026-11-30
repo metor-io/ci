@@ -7,7 +7,7 @@ use metor_ci_types::api::{
 use metor_ci_types::{JobId, TaskKey};
 use reqwest::Method;
 
-use crate::ws::{self, Read};
+use crate::ws::{self, Handler, Step};
 use crate::{Client, Error, Result};
 
 /// Logs of one task: `/jobs/{id}/tasks/{key}/logs`.
@@ -30,7 +30,7 @@ impl LogsApi {
         Self { client, job, task }
     }
 
-    /// Appends chunks (owning runner only). Re-sending an identical seq is a no-op (D41).
+    /// Appends chunks (owning runner only). Re-sending an identical seq is a no-op.
     pub async fn append(&self, chunks: &[LogChunkIn]) -> Result<AppendLogsResponse> {
         let body = AppendLogs {
             chunks: chunks.to_vec(),
@@ -54,66 +54,55 @@ impl LogsApi {
     /// Streams chunks with `seq > after`, then new ones as they arrive. Ends at `Eof` (the task
     /// finished); on disconnect it reconnects from the last seq it yielded.
     pub fn tail(&self, after: Option<i32>) -> impl Stream<Item = Result<LogChunk>> + 'static {
-        let client = self.client.clone();
-        let path = routes::logs_watch_path(self.job, &self.task);
-        async_stream::stream! {
-            let mut last = after;
-            let mut backoff = ws::backoff();
-            loop {
-                let url = client.url_with_query(&path, &[&TailParams { after: last }]);
-                let mut socket = match ws::connect(&client, url).await {
-                    Ok(s) => s,
-                    Err(e) if ws::is_terminal(&e) => {
-                        yield Err(e);
-                        return;
+        struct TailHandler {
+            client: Client,
+            path: String,
+            last: Option<i32>,
+        }
+
+        impl Handler for TailHandler {
+            type Item = LogChunk;
+
+            fn url(&mut self) -> Result<url::Url> {
+                self.client
+                    .url_with_query(&self.path, &[&TailParams { after: self.last }])
+            }
+
+            fn on_text(&mut self, text: &str) -> Step<LogChunk> {
+                match serde_json::from_str::<LogFrame>(text) {
+                    Ok(LogFrame::Chunk(c)) => {
+                        if self.last.is_some_and(|l| c.seq <= l) {
+                            return Step::Reset;
+                        }
+                        self.last = Some(c.seq);
+                        Step::YieldReset(c)
                     }
-                    Err(e) => {
-                        tracing::warn!(error = %e, ?last, "log tail connect failed; retrying");
-                        backoff.sleep().await;
-                        continue;
-                    }
-                };
-                let mut heard = false;
-                let reason = loop {
-                    let text = match ws::read(&mut socket).await {
-                        Read::Text(t) => {
-                            heard = true;
-                            t
-                        }
-                        Read::Lost(reason) => break reason,
-                    };
-                    match serde_json::from_str::<LogFrame>(&text) {
-                        Ok(LogFrame::Chunk(c)) => {
-                            backoff.reset();
-                            if last.is_some_and(|l| c.seq <= l) {
-                                continue;
-                            }
-                            last = Some(c.seq);
-                            yield Ok(c);
-                        }
-                        Ok(LogFrame::Heartbeat) => backoff.reset(),
-                        Ok(LogFrame::Eof { .. }) => return,
-                        Ok(LogFrame::Error { error }) => {
-                            let e = Error::Api { status: error.http_status(), error };
-                            if ws::is_terminal(&e) {
-                                yield Err(e);
-                                return;
-                            }
-                            break e.to_string();
-                        }
-                        Err(e) => {
-                            yield Err(e.into());
-                            return;
+                    Ok(LogFrame::Heartbeat) => Step::Reset,
+                    Ok(LogFrame::Eof { .. }) => Step::Stop,
+                    Ok(LogFrame::Error { error }) => {
+                        let e = Error::Api {
+                            status: error.http_status(),
+                            error,
+                        };
+                        if ws::is_terminal(&e) {
+                            Step::Fail(e)
+                        } else {
+                            Step::Reconnect(e.to_string())
                         }
                     }
-                };
-                if !heard && let Some(e) = ws::rejected(&client).await {
-                    yield Err(e);
-                    return;
+                    Err(e) => Step::Fail(e.into()),
                 }
-                tracing::warn!(%reason, ?last, "log tail disconnected; reconnecting");
-                backoff.sleep().await;
             }
         }
+
+        ws::drive(
+            self.client.clone(),
+            "log tail",
+            TailHandler {
+                client: self.client.clone(),
+                path: routes::logs_watch_path(self.job, &self.task),
+                last: after,
+            },
+        )
     }
 }

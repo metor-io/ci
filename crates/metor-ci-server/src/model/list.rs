@@ -1,237 +1,297 @@
-//! Paged, filtered reads (plan 03 §6).
+//! Paged, filtered reads over `objects`.
 
 use metor_ci_types::api::{
-    IdentityProviderFilter, JobFilter, ListResponse, Order, PageParams, QueueFilter,
+    IdentityProviderFilter, JobFilter, JobSpecFilter, ListResponse, Order, PageParams, QueueFilter,
     RoleBindingFilter, RunnerFilter, WebhookFilter,
 };
+use metor_ci_types::spec::JobSpec;
 use metor_ci_types::{
     IdentityProvider, Job, Object, ObjectType, Queue, RoleBinding, Runner, Spec, Webhook,
 };
-use sea_orm::sea_query::{Condition, Expr};
-use sea_orm::{
-    ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, QuerySelect, Select,
-};
+use sqlx::{PgPool, Postgres, QueryBuilder};
 
-use crate::db::entities::{DbObjectType, objects};
+use crate::db::ObjectRow;
 use crate::db::sql;
 use crate::error::Result;
 
-/// `GET /jobs`: one page of jobs matching `f`.
+/// `GET /jobs`: returns one page of jobs matching `f`.
 pub async fn jobs(
-    db: &DatabaseConnection,
+    pool: &PgPool,
     f: &JobFilter,
     page: &PageParams,
     as_of: i64,
 ) -> Result<ListResponse<Object<Job>>> {
-    run(db, job_query(f), page, as_of).await
+    run(pool, job_query(f), page, as_of).await
 }
 
-/// `GET /runners`: one page of runners matching `f`. `online` is judged against
-/// `stale_after_secs` in SQL, so the page and the filter agree.
+/// `GET /runners`: returns one page of runners matching `f`.
+///
+/// `online` is evaluated against `stale_after_secs` in SQL so the page and filter agree.
 pub async fn runners(
-    db: &DatabaseConnection,
+    pool: &PgPool,
     f: &RunnerFilter,
     page: &PageParams,
     as_of: i64,
     stale_after_secs: u64,
 ) -> Result<ListResponse<Object<Runner>>> {
-    run(db, runner_query(f, stale_after_secs), page, as_of).await
+    run(pool, runner_query(f, stale_after_secs), page, as_of).await
 }
 
-/// `GET /queues`: one page of queues matching `f`.
+/// `GET /queues`: returns one page of queues matching `f`.
 pub async fn queues(
-    db: &DatabaseConnection,
+    pool: &PgPool,
     f: &QueueFilter,
     page: &PageParams,
     as_of: i64,
 ) -> Result<ListResponse<Object<Queue>>> {
-    run(db, queue_query(f), page, as_of).await
+    run(pool, queue_query(f), page, as_of).await
 }
 
-/// `GET /webhooks`: one page of webhooks matching `f`.
+/// `GET /webhooks`: returns one page of webhooks matching `f`.
 pub async fn webhooks(
-    db: &DatabaseConnection,
+    pool: &PgPool,
     f: &WebhookFilter,
     page: &PageParams,
     as_of: i64,
 ) -> Result<ListResponse<Object<Webhook>>> {
-    run(db, webhook_query(f), page, as_of).await
+    run(pool, webhook_query(f), page, as_of).await
 }
 
-/// `GET /identity_providers`: one page of providers matching `f`.
+/// `GET /identity_providers`: returns one page of providers matching `f`.
 pub async fn identity_providers(
-    db: &DatabaseConnection,
+    pool: &PgPool,
     f: &IdentityProviderFilter,
     page: &PageParams,
     as_of: i64,
 ) -> Result<ListResponse<Object<IdentityProvider>>> {
-    run(db, identity_provider_query(f), page, as_of).await
+    run(pool, identity_provider_query(f), page, as_of).await
 }
 
-/// `GET /role_bindings`: one page of bindings matching `f`.
+/// `GET /role_bindings`: returns one page of bindings matching `f`.
 pub async fn role_bindings(
-    db: &DatabaseConnection,
+    pool: &PgPool,
     f: &RoleBindingFilter,
     page: &PageParams,
     as_of: i64,
 ) -> Result<ListResponse<Object<RoleBinding>>> {
-    run(db, role_binding_query(f), page, as_of).await
+    run(pool, role_binding_query(f), page, as_of).await
 }
 
-/// The ids of every object `q` selects, unpaged.
-pub async fn ids(db: &DatabaseConnection, q: Select<objects::Entity>) -> Result<Vec<i64>> {
-    Ok(q.select_only()
-        .column(objects::Column::Id)
-        .into_tuple()
-        .all(db)
-        .await?)
+/// `GET /job_specs`: returns one page of specs matching `f`.
+pub async fn job_specs(
+    pool: &PgPool,
+    f: &JobSpecFilter,
+    page: &PageParams,
+    as_of: i64,
+) -> Result<ListResponse<Object<JobSpec>>> {
+    run(pool, job_spec_query(f), page, as_of).await
 }
 
-/// The jobs matching `f`.
-pub fn job_query(f: &JobFilter) -> Select<objects::Entity> {
-    let mut q = base(ObjectType::Job);
+/// Returns the ids of every object selected by `qb`, unpaged.
+pub async fn ids(pool: &PgPool, mut qb: QueryBuilder<Postgres>) -> Result<Vec<i64>> {
+    Ok(qb.build_query_scalar::<i64>().fetch_all(pool).await?)
+}
+
+/// Builds a query selecting jobs matching `f`.
+pub fn job_query(f: &JobFilter) -> QueryBuilder<Postgres> {
+    let mut qb = select_objects(ObjectType::Job);
+    push_job_where(&mut qb, f);
+    qb
+}
+
+/// Builds a query selecting specs matching `f`.
+pub fn job_spec_query(f: &JobSpecFilter) -> QueryBuilder<Postgres> {
+    let mut qb = select_objects(ObjectType::JobSpec);
+    push_name_where(&mut qb, f.name.as_deref());
+    qb
+}
+
+/// Builds a query selecting webhooks matching `f`.
+pub fn webhook_query(f: &WebhookFilter) -> QueryBuilder<Postgres> {
+    let mut qb = select_objects(ObjectType::Webhook);
+    push_name_where(&mut qb, f.name.as_deref());
+    qb
+}
+
+/// Builds a query selecting identity providers matching `f`.
+pub fn identity_provider_query(f: &IdentityProviderFilter) -> QueryBuilder<Postgres> {
+    let mut qb = select_objects(ObjectType::IdentityProvider);
+    push_name_where(&mut qb, f.name.as_deref());
+    qb
+}
+
+/// Builds a query selecting role bindings matching `f`.
+pub fn role_binding_query(f: &RoleBindingFilter) -> QueryBuilder<Postgres> {
+    let mut qb = select_objects(ObjectType::RoleBinding);
+    push_role_binding_where(&mut qb, f);
+    qb
+}
+
+/// Builds a query selecting queues matching `f`.
+pub fn queue_query(f: &QueueFilter) -> QueryBuilder<Postgres> {
+    let mut qb = select_objects(ObjectType::Queue);
+    push_name_where(&mut qb, f.name.as_deref());
+    qb
+}
+
+/// Builds a query selecting runners matching `f`.
+pub fn runner_query(f: &RunnerFilter, stale_after_secs: u64) -> QueryBuilder<Postgres> {
+    let mut qb = select_objects(ObjectType::Runner);
+    push_runner_where(&mut qb, f, stale_after_secs);
+    qb
+}
+
+pub(crate) fn select_ids(ty: ObjectType) -> QueryBuilder<Postgres> {
+    let mut qb = QueryBuilder::new("SELECT id FROM objects WHERE type = ");
+    push_type(&mut qb, ty);
+    qb
+}
+
+fn select_objects(ty: ObjectType) -> QueryBuilder<Postgres> {
+    let mut qb = QueryBuilder::new("SELECT ");
+    qb.push(sql::OBJECT_COLUMNS)
+        .push(" FROM objects WHERE type = ");
+    push_type(&mut qb, ty);
+    qb
+}
+
+/// Pushes `ty` as a literal rather than a bind. The planner can't fold a bound text-to-enum
+/// cast, so a bind would keep it from matching the partial indexes on `type = 'job'`.
+/// `as_str` returns one of a fixed set of identifiers, so the literal needs no escaping.
+fn push_type(qb: &mut QueryBuilder<Postgres>, ty: ObjectType) {
+    qb.push("'").push(ty.as_str()).push("'::object_type");
+}
+
+pub(crate) fn push_name_where(qb: &mut QueryBuilder<Postgres>, name: Option<&str>) {
+    if let Some(n) = name {
+        qb.push(" AND name = ").push_bind(n.to_owned());
+    }
+}
+
+pub(crate) fn push_job_where(qb: &mut QueryBuilder<Postgres>, f: &JobFilter) {
     if let Some(states) = &f.state {
-        let any = states.iter().fold(Condition::any(), |c, s| {
-            c.add(Expr::cust_with_values(
-                "payload->'state'->>'state' = $1",
-                [s.as_str()],
-            ))
-        });
-        q = q.filter(any);
+        if states.is_empty() {
+            qb.push(" AND false");
+        } else {
+            let list: Vec<String> = states.iter().map(|s| s.as_str().to_owned()).collect();
+            qb.push(" AND payload->'state'->>'state' = ANY(")
+                .push_bind(list)
+                .push(")");
+        }
     }
     if let Some(p) = f.parent {
-        q = q.filter(Expr::cust_with_values(sql::FILTER_PARENT, [p.0]));
+        qb.push(" AND (payload->>'parent')::bigint = ")
+            .push_bind(p.0);
     }
     if let Some(root) = f.root {
         // `->>` turns JSON null into SQL NULL, and the parent index covers the cast.
         let op = if root { "IS NULL" } else { "IS NOT NULL" };
-        q = q.filter(Expr::cust(format!("(payload->>'parent')::bigint {op}")));
+        qb.push(" AND (payload->>'parent')::bigint ").push(op);
     }
     if let Some(d) = f.depends_on {
-        q = q.filter(Expr::cust_with_values(sql::FILTER_DEPENDS_ON, [d.0]));
+        qb.push(" AND payload->'depends_on' @> jsonb_build_array(")
+            .push_bind(d.0)
+            .push("::bigint)");
     }
     if let Some(r) = f.runner_id {
-        q = q.filter(Expr::cust_with_values(sql::FILTER_OWNER, [r.0]));
+        qb.push(" AND (payload->'state'->>'runner_id')::bigint = ")
+            .push_bind(r.0)
+            .push(" AND payload->'state'->>'state' IN ('claimed', 'running', 'cancelling')");
     }
     if let Some(r) = f.ran_by {
-        q = q.filter(Expr::cust_with_values(sql::FILTER_RAN_BY, [r.0]));
+        qb.push(" AND (payload->'state'->>'runner_id')::bigint = ")
+            .push_bind(r.0);
     }
-    if let Some(n) = &f.name {
-        q = q.filter(objects::Column::Name.eq(n.as_str()));
-    }
+    push_name_where(qb, f.name.as_deref());
     if let Some(queue) = f.queue {
-        q = q.filter(Expr::cust_with_values(sql::FILTER_QUEUE, [queue.0]));
+        qb.push(" AND (payload->>'queue')::bigint = ")
+            .push_bind(queue.0);
     }
     if let Some(hook) = f.webhook {
-        q = q.filter(Expr::cust_with_values(sql::FILTER_WEBHOOK, [hook.0]));
+        qb.push(" AND (payload->'trigger'->>'webhook_id')::bigint = ")
+            .push_bind(hook.0);
     }
     if let Some(ids) = &f.ids {
-        q = q.filter(objects::Column::Id.is_in(ids.iter().map(|i| i.0)));
+        let raw: Vec<i64> = ids.iter().map(|i| i.0).collect();
+        qb.push(" AND id = ANY(").push_bind(raw).push(")");
     }
     if let Some(ids) = &f.linked_to {
-        q = q.filter(linked_to(ids));
+        if ids.is_empty() {
+            qb.push(" AND false");
+        } else {
+            let raw: Vec<i64> = ids.iter().map(|i| i.0).collect();
+            qb.push(" AND ((payload->>'parent')::bigint = ANY(")
+                .push_bind(raw.clone())
+                .push(") OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(payload->'depends_on') d WHERE d::bigint = ANY(")
+                .push_bind(raw)
+                .push(")))");
+        }
     }
-    q
+    if let Some(spec) = f.spec {
+        qb.push(" AND (payload->'spec_run'->>'spec')::bigint = ")
+            .push_bind(spec.0);
+    }
+    if let Some(n) = f.spec_run {
+        let n = i64::try_from(n).unwrap_or(i64::MAX);
+        qb.push(" AND (payload->'spec_run'->>'number')::bigint = ")
+            .push_bind(n);
+    }
+    if let Some([strings, typed]) = f.meta.containment() {
+        qb.push(" AND (payload->'metadata' @> ")
+            .push_bind(strings)
+            .push("::jsonb OR payload->'metadata' @> ")
+            .push_bind(typed)
+            .push("::jsonb)");
+    }
 }
 
-/// Jobs whose parent, or one of whose dependencies, is in `ids` (D122). The ids are integers,
-/// so writing them into the SQL is safe.
-fn linked_to(ids: &[metor_ci_types::JobId]) -> Condition {
-    if ids.is_empty() {
-        return Condition::all().add(Expr::cust("false"));
-    }
-    let list = ids
-        .iter()
-        .map(|i| i.0.to_string())
-        .collect::<Vec<_>>()
-        .join(",");
-    Condition::any()
-        .add(Expr::cust(format!(
-            "(payload->>'parent')::bigint IN ({list})"
-        )))
-        .add(Expr::cust(format!(
-            "EXISTS (SELECT 1 FROM jsonb_array_elements_text(payload->'depends_on') d \
-             WHERE d::bigint IN ({list}))"
-        )))
-}
-
-/// The webhooks matching `f`.
-pub fn webhook_query(f: &WebhookFilter) -> Select<objects::Entity> {
-    let mut q = base(ObjectType::Webhook);
-    if let Some(n) = &f.name {
-        q = q.filter(objects::Column::Name.eq(n.as_str()));
-    }
-    q
-}
-
-/// The identity providers matching `f`.
-pub fn identity_provider_query(f: &IdentityProviderFilter) -> Select<objects::Entity> {
-    let mut q = base(ObjectType::IdentityProvider);
-    if let Some(n) = &f.name {
-        q = q.filter(objects::Column::Name.eq(n.as_str()));
-    }
-    q
-}
-
-/// The role bindings matching `f`.
-pub fn role_binding_query(f: &RoleBindingFilter) -> Select<objects::Entity> {
-    let mut q = base(ObjectType::RoleBinding);
-    if let Some(n) = &f.name {
-        q = q.filter(objects::Column::Name.eq(n.as_str()));
-    }
+pub(crate) fn push_role_binding_where(qb: &mut QueryBuilder<Postgres>, f: &RoleBindingFilter) {
+    push_name_where(qb, f.name.as_deref());
     if let Some(p) = f.provider {
-        q = q.filter(Expr::cust_with_values(sql::FILTER_PROVIDER, [p.0]));
+        qb.push(" AND (payload->>'provider')::bigint = ")
+            .push_bind(p.0);
     }
-    q
 }
 
-/// The queues matching `f`.
-pub fn queue_query(f: &QueueFilter) -> Select<objects::Entity> {
-    let mut q = base(ObjectType::Queue);
-    if let Some(n) = &f.name {
-        q = q.filter(objects::Column::Name.eq(n.as_str()));
-    }
-    q
-}
-
-/// The runners matching `f`; see [`runners`] for `stale_after_secs`.
-pub fn runner_query(f: &RunnerFilter, stale_after_secs: u64) -> Select<objects::Entity> {
-    let mut q = base(ObjectType::Runner);
-    if let Some(n) = &f.name {
-        q = q.filter(objects::Column::Name.eq(n.as_str()));
-    }
+pub(crate) fn push_runner_where(
+    qb: &mut QueryBuilder<Postgres>,
+    f: &RunnerFilter,
+    stale_after_secs: u64,
+) {
+    push_name_where(qb, f.name.as_deref());
     if let Some(online) = f.online {
         let op = if online { ">" } else { "<=" };
-        let sql = format!(
-            "(payload->>'last_seen')::timestamptz {op} now() - make_interval(secs => $1::double precision)"
-        );
-        q = q.filter(Expr::cust_with_values(sql, [stale_after_secs as f64]));
+        qb.push(" AND (payload->>'last_seen')::timestamptz ")
+            .push(op)
+            .push(" now() - make_interval(secs => ")
+            .push_bind(stale_after_secs as f64)
+            .push("::double precision)");
     }
-    q
-}
-
-fn base(ty: ObjectType) -> Select<objects::Entity> {
-    objects::Entity::find().filter(objects::Column::Type.eq(DbObjectType::from(ty)))
 }
 
 async fn run<T: Spec>(
-    db: &DatabaseConnection,
-    mut q: Select<objects::Entity>,
+    pool: &PgPool,
+    mut qb: QueryBuilder<Postgres>,
     page: &PageParams,
     as_of: i64,
 ) -> Result<ListResponse<Object<T>>> {
     let limit = page.limit();
-    q = match (page.order(), page.after) {
-        (Order::Desc, Some(a)) => q
-            .filter(objects::Column::Id.lt(a))
-            .order_by_desc(objects::Column::Id),
-        (Order::Desc, None) => q.order_by_desc(objects::Column::Id),
-        (Order::Asc, Some(a)) => q
-            .filter(objects::Column::Id.gt(a))
-            .order_by_asc(objects::Column::Id),
-        (Order::Asc, None) => q.order_by_asc(objects::Column::Id),
-    };
-    let mut rows = q.limit(u64::from(limit) + 1).all(db).await?;
+    match (page.order(), page.after) {
+        (Order::Desc, Some(a)) => {
+            qb.push(" AND id < ").push_bind(a).push(" ORDER BY id DESC");
+        }
+        (Order::Desc, None) => {
+            qb.push(" ORDER BY id DESC");
+        }
+        (Order::Asc, Some(a)) => {
+            qb.push(" AND id > ").push_bind(a).push(" ORDER BY id ASC");
+        }
+        (Order::Asc, None) => {
+            qb.push(" ORDER BY id ASC");
+        }
+    }
+    qb.push(" LIMIT ").push_bind(i64::from(limit) + 1);
+    let mut rows = qb.build_query_as::<ObjectRow>().fetch_all(pool).await?;
     let more = rows.len() > limit as usize;
     rows.truncate(limit as usize);
     let next_after = if more {

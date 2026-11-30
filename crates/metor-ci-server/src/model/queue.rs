@@ -1,49 +1,27 @@
-//! Queue CRUD and the slot bookkeeping that job writes call into (plan 09 §1.2, D83–D90).
+//! Queue CRUD and the slot bookkeeping that job writes call into.
 //!
 //! A queue row is always locked before the rows of its jobs. Queue ids are smaller than the ids
 //! of jobs that name them, and jobs in a queue have no dependencies, so dependency propagation
-//! never reaches them (D87). Callers that may release a slot therefore lock the queue first.
+//! never reaches them. Callers that may release a slot therefore lock the queue first.
 
-use metor_ci_types::api::{ApiError, CreateQueue, Put, Ref};
+use metor_ci_types::api::{ApiError, CreateQueue, Put};
 use metor_ci_types::codes::Code;
-use metor_ci_types::validate::{QueueUpdate, validate_queue_create, validate_queue_update};
+use metor_ci_types::validate::{UpdateOutcome, validate_queue_create, validate_queue_update};
 use metor_ci_types::{Actor, Job, JobId, Object, Queue, QueueId};
-use sea_orm::sea_query::LockType;
 use serde_json::json;
 
-use crate::db::{ObjectQueries, Tx};
-use crate::error::{Result, ServerError};
+use super::{insert_named, precondition};
+use crate::db::{LockMode, Tx};
+use crate::error::Result;
 
 /// `POST /queues`: 409 `already_exists` if the name is taken.
-pub async fn create(mut tx: Tx, req: CreateQueue) -> Result<Object<Queue>> {
+pub async fn create(tx: Tx, req: CreateQueue) -> Result<Object<Queue>> {
     let (name, queue) = req.into_parts();
     validate_queue_create(&name, &queue)?;
-    if let Some(existing) = tx
-        .conn()
-        .find_ref(&Ref::<Queue>::Name(name.clone()))
-        .await?
-    {
-        return Err(already_exists(&name, Some(existing.id)));
-    }
-    let queue = match tx.insert(name.clone(), &queue).await {
-        Ok(q) => q,
-        Err(e) if e.is_unique_violation() => return Err(already_exists(&name, None)),
-        Err(e) => return Err(e),
-    };
-    tx.commit().await?;
-    Ok(queue)
+    insert_named(tx, "queue", name, &queue).await
 }
 
-fn already_exists(name: &str, id: Option<QueueId>) -> ServerError {
-    ApiError::new(
-        Code::AlreadyExists,
-        format!("queue {name:?} already exists"),
-    )
-    .with_details(json!({ "id": id }))
-    .into()
-}
-
-/// `PUT /queues/{ref}`: entry removal, reordering and config changes (D86), then pops into any
+/// `PUT /queues/{ref}`: entry removal, reordering and config changes, then pops into any
 /// slots the change freed.
 pub async fn update(
     mut tx: Tx,
@@ -51,20 +29,15 @@ pub async fn update(
     id: QueueId,
     put: Put<Queue>,
 ) -> Result<Object<Queue>> {
-    let expected = put.version.ok_or_else(|| {
-        ServerError::api(
-            Code::PreconditionRequired,
-            "PUT requires the current version",
-        )
-    })?;
+    let expected = precondition(&put)?;
     let old = tx
-        .lock::<Queue>(id, LockType::NoKeyUpdate, Some(expected))
+        .lock::<Queue>(id, LockMode::NoKeyUpdate, Some(expected))
         .await?;
     let name = put.name.unwrap_or_else(|| old.name.clone());
-    if validate_queue_update(&old, &name, &put.spec, actor)? == QueueUpdate::NoOp {
+    if validate_queue_update(&old, &name, &put.spec, actor)? == UpdateOutcome::NoOp {
         return Ok(old);
     }
-    // A removed entry may have been the last unfinished child of a waiting parent (D116).
+    // A removed entry may have been the last unfinished child of a waiting parent.
     let parents: Vec<JobId> = old
         .spec
         .entries
@@ -72,19 +45,25 @@ pub async fn update(
         .filter(|e| !put.spec.entries.iter().any(|n| n.id == e.id))
         .filter_map(|e| e.job.parent)
         .collect();
-    let new = settle(&mut tx, &old, put.spec).await?;
+    let mut new = settle(&mut tx, &old, put.spec).await?;
+    let mut parent_settled = false;
     for parent in parents {
         if let Some(settled) = super::children::settle(&mut tx, parent).await? {
             super::children::finished_late(&mut tx, settled).await?;
+            parent_settled = true;
         }
+    }
+    if parent_settled {
+        use crate::db::ObjectQueries;
+        new = tx.conn().get::<Queue>(id).await?;
     }
     tx.commit().await?;
     Ok(new)
 }
 
-/// `DELETE /queues/{ref}`: 409 `queue_busy` unless the queue is empty and idle (D90).
+/// `DELETE /queues/{ref}`: 409 `queue_busy` unless the queue is empty and idle.
 pub async fn delete(mut tx: Tx, id: QueueId, expected: Option<i64>) -> Result<()> {
-    let old = tx.lock::<Queue>(id, LockType::Update, expected).await?;
+    let old = tx.lock::<Queue>(id, LockMode::Update, expected).await?;
     if !old.spec.is_idle() {
         let msg = format!(
             "queue {} has {} entries and {} active jobs",
@@ -104,10 +83,10 @@ pub async fn delete(mut tx: Tx, id: QueueId, expected: Option<i64>) -> Result<()
 }
 
 /// Locks queue `id` if it still exists. A job's queue may have been deleted while an inheriting
-/// child still runs (D88), so a missing queue is not an error.
+/// child still runs, so a missing queue is not an error.
 pub(crate) async fn lock(tx: &mut Tx, id: QueueId) -> Result<Option<Object<Queue>>> {
     Ok(tx
-        .lock_many::<Queue>(&[id.0], LockType::NoKeyUpdate)
+        .lock_many::<Queue>(&[id.0], LockMode::NoKeyUpdate)
         .await?
         .pop())
 }
@@ -116,12 +95,12 @@ pub(crate) async fn lock(tx: &mut Tx, id: QueueId) -> Result<Option<Object<Queue
 /// expect to, after locking the job. A deadlock is retried by `with_retry`.
 pub(crate) async fn lock_late(tx: &mut Tx, id: QueueId) -> Result<Option<Object<Queue>>> {
     Ok(tx
-        .lock_many_unordered::<Queue>(&[id.0], LockType::NoKeyUpdate)
+        .lock_many_unordered::<Queue>(&[id.0], LockMode::NoKeyUpdate)
         .await?
         .pop())
 }
 
-/// Frees `job`'s slot, if it holds one, and pops into it (D89). `queue` must be locked.
+/// Frees `job`'s slot, if it holds one, and pops into it. `queue` must be locked.
 pub(crate) async fn release(tx: &mut Tx, queue: &Object<Queue>, job: JobId) -> Result<()> {
     if !queue.spec.active.contains(&job) {
         return Ok(());
@@ -147,6 +126,7 @@ pub(crate) async fn settle(
         job.enqueued_at = Some(entry.enqueued_at);
         job.trigger = entry.trigger;
         job.created_by = entry.created_by;
+        job.spec_run = entry.spec_run;
         let job = tx.insert::<Job>(name, &job).await?;
         spec.active.push(job.id);
     }

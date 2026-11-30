@@ -1,5 +1,5 @@
-//! The runner: startup (plan 05 §3.1), the long-lived control-loop tasks (§2) and two-stage
-//! shutdown (§7.5).
+//! The runner: startup, the long-lived control-loop tasks and two-stage
+//! shutdown.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -23,7 +23,7 @@ use crate::own_jobs::Router;
 use crate::registration::{duplicate_guard, wait_for_api};
 use crate::{heartbeat, own_jobs, recovery};
 
-/// Two-stage shutdown (D40): [`drain`](Self::drain) stops claiming and lets running jobs finish;
+/// Two-stage shutdown: [`drain`](Self::drain) stops claiming and lets running jobs finish;
 /// [`abort`](Self::abort) kills their tasks and abandons them.
 #[derive(Clone, Debug, Default)]
 pub struct Shutdown {
@@ -68,7 +68,7 @@ pub struct Runner<E: Executor, C: ControlPlane = Client> {
 
 impl<E: Executor, C: ControlPlane> Runner<E, C> {
     /// `cfg` must be [finalized](RunnerConfig::finalize). `token` is the runner token, from which
-    /// job tokens are derived. `takeover` skips the duplicate-instance guard (D48).
+    /// job tokens are derived. `takeover` skips the duplicate-instance guard.
     pub fn new(
         cp: C,
         executor: E,
@@ -120,6 +120,14 @@ impl<E: Executor, C: ControlPlane> Runner<E, C> {
         tracing::info!(%id, name, "registered");
         let as_of = recovery::abandon_orphans(&self.cp, id).await?;
 
+        let task_api_url = Url::parse(
+            cfg.task_api_url
+                .as_deref()
+                .filter(|u| !u.is_empty())
+                .unwrap_or(&cfg.api_url),
+        )
+        .map_err(|e| RunnerError::Config(format!("api url: {e}")))?;
+
         // The heartbeat and the own-jobs watch outlive the drain and stop once every job is done.
         let stop = CancellationToken::new();
         let beat = tokio::spawn({
@@ -170,19 +178,13 @@ impl<E: Executor, C: ControlPlane> Runner<E, C> {
                 }
             });
         }
-        let task_api_url = cfg
-            .task_api_url
-            .as_deref()
-            .filter(|u| !u.is_empty())
-            .unwrap_or(&cfg.api_url);
         let ctx = JobCtx {
             cp: self.cp.clone(),
             executor: self.executor.clone(),
             me: id,
             runner_name: name.into(),
             runner_token: self.token.clone(),
-            task_api_url: Url::parse(task_api_url)
-                .map_err(|e| RunnerError::Config(format!("api url: {e}")))?,
+            task_api_url,
             cfg: self.cfg.clone(),
             abort: shutdown.abort.clone(),
         };
@@ -280,28 +282,32 @@ fn runner_token(path: Option<&Path>) -> Result<String, RunnerError> {
     Ok(t.trim().to_string())
 }
 
-/// The first SIGINT/SIGTERM drains, the second aborts (D40).
+/// The first SIGINT/SIGTERM drains, the second aborts.
 async fn signals(shutdown: Shutdown) {
-    if !next_signal().await {
+    let Ok(mut int) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
+    else {
+        return;
+    };
+    let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+    else {
+        return;
+    };
+    let next = async |int: &mut tokio::signal::unix::Signal,
+                      term: &mut tokio::signal::unix::Signal|
+           -> bool {
+        tokio::select! {
+            r = int.recv() => r.is_some(),
+            r = term.recv() => r.is_some(),
+        }
+    };
+    if !next(&mut int, &mut term).await {
         return;
     }
     tracing::warn!("shutting down: draining (send again to abort)");
     shutdown.drain();
-    if !next_signal().await {
+    if !next(&mut int, &mut term).await {
         return;
     }
     tracing::warn!("aborting running jobs");
     shutdown.abort();
-}
-
-/// Waits for SIGINT or SIGTERM; false if signal handling is unavailable.
-async fn next_signal() -> bool {
-    let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-    else {
-        return false;
-    };
-    tokio::select! {
-        r = tokio::signal::ctrl_c() => r.is_ok(),
-        r = term.recv() => r.is_some(),
-    }
 }

@@ -1,4 +1,4 @@
-//! Live API state (D69): one store entity per open query, fed by a list and then a watch.
+//! Live API state: one store entity per open query, fed by a list and then a watch.
 //!
 //! [`Stores::open`] hands every view asking for the same query the same entity. The registry
 //! only holds weak handles, so once the last view drops its handle the store is released, and
@@ -9,14 +9,13 @@ pub mod logs;
 pub mod reduce;
 
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
 
 use futures_util::StreamExt;
 use gpui::{
     AnyWeakEntity, App, AppContext, AsyncApp, BorrowAppContext, Context, Entity, EntityId, Global,
     SharedString, Task, WeakEntity,
 };
-use metor_ci_client::{Client, Error, WatchUpdate};
+use metor_ci_client::{Backoff, Client, Error, WatchUpdate};
 use metor_ci_types::api::{Order, PageParams, Ref, Resource};
 use metor_ci_types::{Event, Object};
 
@@ -25,9 +24,6 @@ use crate::session::{Health, Session, session};
 
 /// Objects per page of a paged store.
 pub const PAGE_SIZE: u32 = 50;
-
-/// Retry delay after a failed list.
-const RETRY: Duration = Duration::from_secs(2);
 
 /// What a store holds: the matches of a filter, a page of them at a time, or one object.
 #[derive(Clone, Debug)]
@@ -43,17 +39,19 @@ pub enum Scope<R: Resource> {
 impl<R: Resource> Scope<R> {
     /// The registry key: the collection, the scope kind and the filter's query string.
     fn key(&self) -> String {
+        // The pairs a filter carries outside serde, such as `meta.*`, tell stores apart too.
         let filter = |kind: &str, filter: &R::Filter| {
             format!(
-                "{}:{kind}:{}",
-                R::PATH,
-                serde_json::to_string(filter).unwrap_or_default()
+                "{}:{kind}:{}:{:?}",
+                R::TYPE.url_segment(),
+                serde_json::to_string(filter).unwrap_or_default(),
+                R::extra_query(filter)
             )
         };
         match self {
             Self::All(f) => filter("all", f),
             Self::Paged(f) => filter("paged", f),
-            Self::One(id) => format!("{}:one:{id}", R::PATH),
+            Self::One(id) => format!("{}:one:{id}", R::TYPE.url_segment()),
         }
     }
 
@@ -188,7 +186,7 @@ where
     }
 
     /// Lists an [`Scope::All`] store again, for changes that emit no event: runner heartbeats
-    /// (D35) only restamp `last_seen`.
+    ///  only restamp `last_seen`.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let Scope::All(filter) = &self.scope else {
             return;
@@ -272,6 +270,7 @@ async fn feed<R: Resource>(
     R::Filter: Matches<R>,
 {
     let api = client.api::<R>();
+    let mut backoff = Backoff::default();
     loop {
         let (items, next, as_of) = match first_list(&client, &scope).await {
             Ok(list) => list,
@@ -280,7 +279,7 @@ async fn feed<R: Resource>(
                 if alive.is_err() {
                     return;
                 }
-                cx.background_executor().timer(RETRY).await;
+                cx.background_executor().timer(backoff.next_delay()).await;
                 continue;
             }
             Err(e) => {
@@ -301,23 +300,50 @@ async fn feed<R: Resource>(
             Scope::One(id) => api.watch_one(Ref::Id(*id), Some(as_of)),
         };
         let mut watch = Box::pin(watch.with_status());
+        let mut resync = false;
+        let mut saw_event = false;
         while let Some(update) = watch.next().await {
-            let resync = matches!(update, Err(Error::ResyncRequired { .. }));
-            if resync {
+            if matches!(update, Err(Error::ResyncRequired { .. })) {
+                resync = true;
                 break;
             }
-            let alive = this.update(cx, |store, cx| match update {
-                Ok(WatchUpdate::Event(event)) => apply(store, event, cx),
-                Ok(WatchUpdate::Lost(_)) => {
-                    store.set_status(Status::Reconnecting, cx);
-                    Health::check(cx);
+            match update {
+                Ok(WatchUpdate::Event(event)) => {
+                    saw_event = true;
+                    backoff.reset();
+                    let alive = this.update(cx, |store, cx| apply(store, event, cx));
+                    if alive.is_err() {
+                        return;
+                    }
                 }
-                Ok(WatchUpdate::Restored) => store.set_status(Status::Live, cx),
-                Err(e) => fail(store, &e, cx),
-            });
+                Ok(WatchUpdate::Lost(_)) => {
+                    let alive = this.update(cx, |store, cx| {
+                        store.set_status(Status::Reconnecting, cx);
+                        Health::check(cx);
+                    });
+                    if alive.is_err() {
+                        return;
+                    }
+                }
+                Ok(WatchUpdate::Restored) => {
+                    backoff.reset();
+                    let alive = this.update(cx, |store, cx| store.set_status(Status::Live, cx));
+                    if alive.is_err() {
+                        return;
+                    }
+                }
+                Err(e) => {
+                    this.update(cx, |store, cx| fail(store, &e, cx)).ok();
+                    return;
+                }
+            }
+        }
+        if !resync || !saw_event {
+            let alive = this.update(cx, |store, cx| store.set_status(Status::Reconnecting, cx));
             if alive.is_err() {
                 return;
             }
+            cx.background_executor().timer(backoff.next_delay()).await;
         }
     }
 }
@@ -368,7 +394,7 @@ impl Stores {
     }
 }
 
-/// Which stores are reconnecting, for the banner (plan 08 §3).
+/// Which stores are reconnecting, for the banner.
 #[derive(Default)]
 pub struct Links {
     reconnecting: HashSet<EntityId>,

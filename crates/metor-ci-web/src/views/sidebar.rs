@@ -1,4 +1,4 @@
-//! The sidebar (D70): Jobs, Runners, Webhooks, Queues, Access and Settings as metor-gpui side tabs. Collapsed, it is a rail of icons.
+//! The sidebar: Home, Jobs, Specs, Runners, Webhooks, Queues, Access, and Settings as metor-gpui side tabs. Collapsed, it is a rail of icons.
 
 use gpui::{App, IntoElement, div, prelude::*, px};
 use metor_gpui::{CONTROL_HEIGHT, CONTROL_RADIUS, Icon, TooltipText, side_tab, side_tabs, theme};
@@ -64,7 +64,9 @@ pub fn sidebar(active: Section, compact: bool, cx: &App) -> impl IntoElement {
                 })
                 .child(toggle),
         )
+        .child(page("Home", Icon::Dashboard, Section::Home, Route::Home))
         .child(page("Jobs", Icon::Job, Section::Jobs, Route::jobs()))
+        .child(page("Specs", Icon::Play, Section::Specs, Route::Specs))
         .child(page(
             "Runners",
             Icon::Runner,

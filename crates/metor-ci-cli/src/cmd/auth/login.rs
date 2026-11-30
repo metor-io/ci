@@ -1,4 +1,4 @@
-//! `auth login` and `auth logout` (plan 10 §6, D112): sign in through the browser with a
+//! `auth login` and `auth logout`: sign in through the browser with a
 //! loopback redirect, and keep the session token in the state directory.
 
 use std::collections::HashMap;
@@ -21,19 +21,25 @@ const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
 /// The largest request the loopback listener reads.
 const MAX_REQUEST: usize = 64 * 1024;
 
-/// The page the server redirects the browser to. The token is in the fragment, which only the
-/// page can read; it posts it back to the listener and clears it from the address bar.
-const DONE_PAGE: &str = r#"<!doctype html><meta charset=utf-8><title>metor-ci</title>
+/// Maximum time spent reading a single loopback HTTP request (prevents browser preconnect stalls).
+const READ_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Renders the loopback landing page with a per-invocation CSRF nonce embedded in the POST header.
+fn done_page(nonce: &str) -> String {
+    format!(
+        r#"<!doctype html><meta charset=utf-8><title>metor-ci</title>
 <body style="font-family:sans-serif;margin:3em"><p id=m>Finishing sign-in…</p><script>
 const h = location.hash.slice(1);
 history.replaceState(null, "", location.pathname);
-fetch("/result", {method: "POST", body: h}).then(() => {
+fetch("/result", {{method: "POST", headers: {{"x-metor-nonce": "{nonce}"}}, body: h}}).then(() => {{
   const p = new URLSearchParams(h);
   document.getElementById("m").textContent = p.has("token")
     ? "Signed in. You can close this tab and go back to the terminal."
     : "Sign-in failed: " + (p.get("message") || p.get("error"));
-});
-</script>"#;
+}});
+</script>"#
+    )
+}
 
 pub async fn login(ctx: &Ctx, provider: Option<String>, no_browser: bool) -> Result<u8> {
     let p = &ctx.p;
@@ -70,7 +76,9 @@ pub async fn login(ctx: &Ctx, provider: Option<String>, no_browser: bool) -> Res
 
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let port = listener.local_addr()?.port();
-    let url = client.login_url(&name, &format!("http://127.0.0.1:{port}/done"));
+    let nonce = hex::encode(rand::random::<[u8; 16]>());
+    let origin = format!("http://127.0.0.1:{port}");
+    let url = client.login_url(&name, &format!("{origin}/done"));
     // Always on stderr, whatever the output format: without it there is no way to sign in.
     eprintln!(
         "{} open this URL to sign in:\n  {url}",
@@ -81,20 +89,21 @@ pub async fn login(ctx: &Ctx, provider: Option<String>, no_browser: bool) -> Res
             "couldn't open a browser ({e}); open the URL yourself"
         ));
     }
-    let pairs = tokio::time::timeout(LOGIN_TIMEOUT, receive(&listener))
+    let pairs = tokio::time::timeout(LOGIN_TIMEOUT, receive(&listener, &nonce, &origin))
         .await
         .map_err(|_| CliError::LoginTimeout)??;
     let Some(token) = pairs.get("token") else {
         return Err(refused(&pairs));
     };
 
-    let path = session_token_path();
-    write_secret(&path, token)?;
+    // Verify the token before overwriting the saved session file on disk.
     let me = Client::builder(ctx.api_url().0.as_str())
         .token(token.clone())
         .build()?
         .info()
         .await?;
+    let path = session_token_path();
+    write_secret(&path, token)?;
     let who = match &me.caller {
         CallerInfo::Session { name, provider, .. } => format!("{name} with {provider}"),
         _ => "a non-session token".into(),
@@ -155,31 +164,64 @@ fn refused(pairs: &HashMap<String, String>) -> CliError {
 }
 
 /// Serves the loopback redirect until the page posts the outcome back.
-async fn receive(listener: &TcpListener) -> Result<HashMap<String, String>> {
+async fn receive(
+    listener: &TcpListener,
+    nonce: &str,
+    expected_origin: &str,
+) -> Result<HashMap<String, String>> {
+    let page = done_page(nonce);
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<HashMap<String, String>>(1);
     loop {
-        let (mut conn, _) = listener.accept().await?;
-        let Ok((head, body)) = read_request(&mut conn).await else {
-            continue;
-        };
-        let line = head.lines().next().unwrap_or_default();
-        if line.starts_with("GET /done") {
-            respond(&mut conn, "200 OK", "text/html; charset=utf-8", DONE_PAGE).await;
-        } else if line.starts_with("POST /result") {
-            respond(&mut conn, "204 No Content", "text/plain", "").await;
-            let pairs: HashMap<String, String> = url::form_urlencoded::parse(body.as_bytes())
-                .into_owned()
-                .collect();
-            if pairs.contains_key("token") || pairs.contains_key("error") {
-                return Ok(pairs);
+        tokio::select! {
+            Some(pairs) = rx.recv() => return Ok(pairs),
+            accepted = listener.accept() => {
+                let (mut conn, _) = accepted?;
+                let page = page.clone();
+                let nonce = nonce.to_owned();
+                let origin = expected_origin.to_owned();
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    let Ok(Ok((head, body))) =
+                        tokio::time::timeout(READ_TIMEOUT, read_request(&mut conn)).await
+                    else {
+                        return;
+                    };
+                    let line = head.lines().next().unwrap_or_default();
+                    if line.starts_with("GET /done") {
+                        respond(&mut conn, "200 OK", "text/html; charset=utf-8", &page).await;
+                    } else if line.starts_with("POST /result") {
+                        let req_nonce = header_value(&head, "x-metor-nonce");
+                        let req_origin = header_value(&head, "origin");
+                        if req_nonce != Some(nonce.as_str())
+                            || req_origin.is_some_and(|o| o != origin)
+                        {
+                            respond(&mut conn, "403 Forbidden", "text/plain", "forbidden").await;
+                            return;
+                        }
+                        respond(&mut conn, "204 No Content", "text/plain", "").await;
+                        let pairs: HashMap<String, String> =
+                            url::form_urlencoded::parse(&body).into_owned().collect();
+                        if pairs.contains_key("token") || pairs.contains_key("error") {
+                            let _ = tx.send(pairs).await;
+                        }
+                    } else {
+                        respond(&mut conn, "404 Not Found", "text/plain", "not found").await;
+                    }
+                });
             }
-        } else {
-            respond(&mut conn, "404 Not Found", "text/plain", "not found").await;
         }
     }
 }
 
-/// The request head and body, the body read to its `Content-Length`.
-async fn read_request(conn: &mut TcpStream) -> std::io::Result<(String, String)> {
+fn header_value<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+    head.lines().skip(1).find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        k.eq_ignore_ascii_case(name).then(|| v.trim())
+    })
+}
+
+/// The request head and raw body bytes, read to `Content-Length`.
+async fn read_request(conn: &mut TcpStream) -> std::io::Result<(String, Vec<u8>)> {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
     loop {
@@ -188,18 +230,17 @@ async fn read_request(conn: &mut TcpStream) -> std::io::Result<(String, String)>
             break;
         }
         buf.extend_from_slice(&chunk[..n]);
-        let text = String::from_utf8_lossy(&buf);
-        if let Some((head, body)) = text.split_once("\r\n\r\n") {
-            let len = head
-                .lines()
-                .find_map(|l| {
-                    let (k, v) = l.split_once(':')?;
-                    k.eq_ignore_ascii_case("content-length")
-                        .then(|| v.trim().parse::<usize>().ok())?
-                })
+        if let Some(sep) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&buf[..sep]).into_owned();
+            let len = header_value(&head, "content-length")
+                .and_then(|v| v.parse::<usize>().ok())
                 .unwrap_or(0);
-            if body.len() >= len {
-                return Ok((head.to_string(), body[..len].to_string()));
+            let body_start = sep + 4;
+            if len > MAX_REQUEST || body_start.saturating_add(len) > MAX_REQUEST {
+                return Err(std::io::Error::other("request too large"));
+            }
+            if buf.len() >= body_start + len {
+                return Ok((head, buf[body_start..body_start + len].to_vec()));
             }
         }
     }

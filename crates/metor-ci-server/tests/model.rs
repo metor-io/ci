@@ -583,7 +583,7 @@ async fn db_list_order_filters_pagination(pool: PgPool) {
     assert_eq!(first.items[0].id, max);
     let next = metor_ci_types::api::PageParams {
         after: first.next_after,
-        ..page.clone()
+        ..page
     };
     let second = model::list::jobs(&db, &Default::default(), &next, 7)
         .await
@@ -704,16 +704,14 @@ async fn db_list_root_and_depends_on(pool: PgPool) {
 #[sqlx::test(migrations = false)]
 async fn db_depends_on_filter_uses_full_index(pool: PgPool) {
     use metor_ci_types::api::JobFilter;
-    use sea_orm::{DbBackend, QueryTrait};
 
     db(pool.clone()).await;
     let f = JobFilter {
         depends_on: Some(JobId(7)),
         ..Default::default()
     };
-    let query = model::list::job_query(&f)
-        .build(DbBackend::Postgres)
-        .to_string();
+    let query = model::list::job_query(&f);
+    let explain = format!("EXPLAIN {}", query.sql().as_str());
     let mut tx = pool.begin().await.unwrap();
     // Enough finished jobs, each with its own dependency, that the GIN index is the selective
     // choice once analyzed.
@@ -726,7 +724,8 @@ async fn db_depends_on_filter_uses_full_index(pool: PgPool) {
     ] {
         sqlx::query(stmt).execute(&mut *tx).await.unwrap();
     }
-    let plan: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("EXPLAIN {query}")))
+    let plan: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(explain))
+        .bind(7i64)
         .fetch_all(&mut *tx)
         .await
         .unwrap();

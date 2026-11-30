@@ -1,5 +1,5 @@
-//! Sign-in through identity providers (plan 10): the provider and role-binding objects, and the
-//! normalized identity a sign-in produces (D103, D106–D108).
+//! Sign-in through identity providers: the provider and role-binding objects, and the
+//! normalized identity a sign-in produces.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -23,14 +23,14 @@ pub struct IdentityProvider {
     /// sessions are unaffected.
     #[serde(default = "yes")]
     pub enabled: bool,
-    /// Granted to everyone the provider authenticates, joined with matching bindings (D108).
+    /// Granted to everyone the provider authenticates, joined with matching bindings.
     #[serde(default)]
     pub default_grant: Option<Grant>,
     /// Scopes requested on top of the kind's own, such as Entra's `GroupMember.Read.All`.
     #[serde(default)]
     pub extra_scopes: Vec<String>,
     /// When the client secret was last set; `None` if there is none. Server-owned, as with
-    /// webhooks (D94).
+    /// webhooks.
     #[serde(default)]
     pub secret_set_at: Option<DateTime<Utc>>,
 }
@@ -39,7 +39,7 @@ fn yes() -> bool {
     true
 }
 
-/// The protocol and presets a provider uses (D103).
+/// The protocol and presets a provider uses.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ProviderKind {
@@ -51,7 +51,7 @@ pub enum ProviderKind {
         #[serde(default)]
         groups_claim: Option<String>,
     },
-    /// Microsoft Entra ID, one tenant. Users are keyed by `oid`, groups by object id (D111).
+    /// Microsoft Entra ID, one tenant. Users are keyed by `oid`, groups by object id.
     Entra {
         /// The tenant id, a GUID.
         tenant: String,
@@ -96,7 +96,7 @@ impl Spec for IdentityProvider {
     }
 }
 
-/// Server-computed provider fields (D36).
+/// Server-computed provider fields.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct IdentityProviderDerived {
     pub secret_set: bool,
@@ -110,13 +110,13 @@ impl IdentityProvider {
     }
 }
 
-/// A rule granting a provider's user or group a role and rights (D105, D107).
+/// A rule granting a provider's user or group a role and rights.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct RoleBinding {
     /// Stored as the id.
     pub provider: Ref<IdentityProvider>,
     pub subject: Subject,
-    /// A minijinja expression over the [`Identity`]; it can only narrow the subject match.
+    /// A Starlark expression over the [`Identity`]; it can only narrow the subject match.
     #[serde(default)]
     pub when: Option<String>,
     pub grant: Grant,
@@ -132,7 +132,7 @@ impl Spec for RoleBinding {
     fn derive(&self, _ctx: &DeriveCtx) {}
 }
 
-/// Who a role binding applies to (D107).
+/// Who a role binding applies to.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Subject {
@@ -185,7 +185,7 @@ pub struct Identity {
     pub claims: serde_json::Value,
 }
 
-/// How a sign-in's grant came about (§4.3): the provider's default, joined with every matching
+/// How a sign-in's grant came about: the provider's default, joined with every matching
 /// binding. Also what `role-binding test` prints.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct GrantResolution {
@@ -193,7 +193,7 @@ pub struct GrantResolution {
     pub default_applied: bool,
     /// Every binding of the provider, in id order, and whether it applied.
     pub matches: Vec<BindingMatch>,
-    /// The joined grant; empty means the sign-in is refused (D108).
+    /// The joined grant; empty means the sign-in is refused.
     pub grant: Grant,
 }
 

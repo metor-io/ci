@@ -9,8 +9,11 @@ use metor_ci_types::{Object, Queue};
 use metor_gpui::{Column, ColumnSort, StateTone, Table, TableDelegate, theme};
 
 use crate::route::Route;
+use crate::settings::{ListView, settings};
 use crate::store::{Scope, Status, Store, Stores};
+use crate::views::common::view_selector;
 use crate::views::common::{link, message, muted, tone_pill};
+use crate::views::items::{Item, Items, Line};
 
 /// The [`TableDelegate`] of the queues table.
 pub struct QueueRows {
@@ -123,6 +126,7 @@ pub(super) fn state_pill(q: &Object<Queue>, cx: &gpui::App) -> gpui::Div {
 pub struct QueuesPage {
     queues: Entity<Store<Queue>>,
     table: Entity<Table<QueueRows>>,
+    list: Entity<metor_gpui::List<Items>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -137,7 +141,9 @@ impl QueuesPage {
             })
         });
         let subscriptions = vec![cx.observe(&queues, |this, _, cx| this.sync(cx))];
+        let list = cx.new(|cx| metor_gpui::List::new(Items::new("No queues yet."), cx));
         let mut page = Self {
+            list,
             queues,
             table,
             _subscriptions: subscriptions,
@@ -163,6 +169,60 @@ impl QueuesPage {
             table.delegate_mut().set_rows(rows);
             cx.notify();
         });
+        let items: Vec<Item> = self
+            .queues
+            .read(cx)
+            .items
+            .iter()
+            .map(|q| {
+                let tone = if q.spec.paused {
+                    metor_gpui::StateTone::Queued
+                } else if q.spec.active.is_empty() {
+                    metor_gpui::StateTone::Idle
+                } else {
+                    metor_gpui::StateTone::Active
+                };
+                Item {
+                    key: q.name.clone().into(),
+                    route: Route::Queue(q.name.clone()),
+                    lines: q
+                        .spec
+                        .entries
+                        .iter()
+                        .enumerate()
+                        .map(|(n, e)| {
+                            Line::new(
+                                e.job
+                                    .name
+                                    .clone()
+                                    .unwrap_or_else(|| format!("entry {}", e.id)),
+                            )
+                            .with_tone(metor_gpui::StateTone::Queued)
+                            .with_note(format!("waiting · position {}", n + 1))
+                            .with_route(Route::Queue(q.name.clone()))
+                        })
+                        .collect(),
+                    row: metor_gpui::ListRow {
+                        state: Some(tone),
+                        badge: q.spec.paused.then(|| "paused".into()),
+                        subtitle: Some(
+                            format!(
+                                "{}/{} active · {} waiting",
+                                q.spec.active.len(),
+                                q.spec.concurrency,
+                                q.spec.entries.len()
+                            )
+                            .into(),
+                        ),
+                        ..metor_gpui::ListRow::new(q.name.clone())
+                    },
+                }
+            })
+            .collect();
+        self.list.update(cx, |list, cx| {
+            list.delegate_mut().set_items(items);
+            cx.notify();
+        });
         cx.notify();
     }
 }
@@ -181,7 +241,10 @@ impl Render for QueuesPage {
                 cx,
             )
             .into_any_element(),
-            _ => self.table.clone().into_any_element(),
+            _ if settings(cx).view("queues") == ListView::Table => {
+                self.table.clone().into_any_element()
+            }
+            _ => self.list.clone().into_any_element(),
         };
         div()
             .size_full()
@@ -197,7 +260,9 @@ impl Render for QueuesPage {
                     .border_color(theme.border_primary)
                     .text_size(px(15.0))
                     .text_color(theme.text_primary)
-                    .child("Queues"),
+                    .gap(px(6.0))
+                    .child(div().flex_1().child("Queues"))
+                    .child(view_selector("queues", cx)),
             )
             .child(div().flex_1().min_h_0().child(body))
     }

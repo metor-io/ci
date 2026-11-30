@@ -1,4 +1,4 @@
-//! The clap command tree (plan 04 §3).
+//! The clap command tree.
 //!
 //! Doc comments on the clap items below are `--help` text, so they are terse and deliberately
 //! absent where the flag name says it all.
@@ -22,6 +22,13 @@ pub enum Command {
     /// Create webhooks, set their secrets, read and test deliveries
     #[command(subcommand)]
     Webhook(WebhookCmd),
+    /// JobSpecs: Starlark programs that build jobs, and their numbered runs
+    #[command(subcommand)]
+    Spec(SpecCmd),
+    /// Read and merge metadata on a job, a task or a spec run (plan 16). Inside a task these
+    /// default to the task's job
+    #[command(subcommand)]
+    Meta(MetaCmd),
     /// Identity providers people sign in through (admin only to change)
     #[command(subcommand, name = "identity-provider")]
     IdentityProvider(IdentityProviderCmd),
@@ -39,6 +46,45 @@ pub enum Command {
     Config(ConfigCmd),
     /// Client and server versions
     Version,
+}
+
+/// Which object a `meta` command reads or changes: the current job by default.
+#[derive(clap::Args, Debug, Clone, Default)]
+pub struct MetaTarget {
+    /// The job, by id; defaults to $METOR_CI_JOB_ID or a job token's job
+    #[arg(long)]
+    pub job: Option<i64>,
+    /// A task of the job instead: --task for $METOR_CI_TASK_KEY, --task=KEY for another
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "")]
+    pub task: Option<String>,
+    /// The spec run that created the job instead
+    #[arg(long, conflicts_with = "task")]
+    pub run: bool,
+}
+
+/// `meta` commands (D155).
+#[derive(Subcommand, Debug)]
+pub enum MetaCmd {
+    /// Show the metadata
+    Get {
+        #[command(flatten)]
+        target: MetaTarget,
+    },
+    /// Merge entries: values parse as JSON when they can, and are strings otherwise
+    Set {
+        /// KEY=VALUE, such as git.commit=$SHA or coverage='{"value":87,"unit":"%"}'
+        #[arg(required = true)]
+        entries: Vec<String>,
+        #[command(flatten)]
+        target: MetaTarget,
+    },
+    /// Remove keys
+    Rm {
+        #[arg(required = true)]
+        keys: Vec<String>,
+        #[command(flatten)]
+        target: MetaTarget,
+    },
 }
 
 /// `runner` commands other than `start`.
@@ -68,7 +114,7 @@ pub enum RunnerManageCmd {
     },
 }
 
-// Paging flags shared by `job list` and `runner list`.
+/// Paging flags shared by list commands.
 #[derive(Args, Debug, Default)]
 pub struct Paging {
     /// Maximum number of items
@@ -89,7 +135,7 @@ impl Paging {
     }
 }
 
-/// `queue` commands (plan 09 §1.4).
+/// `queue` commands.
 #[derive(Subcommand, Debug)]
 pub enum QueueCmd {
     /// List queues
@@ -156,7 +202,96 @@ pub enum QueueCmd {
     },
 }
 
-/// `webhook` commands (plan 09 §2.6).
+/// `spec` commands.
+#[derive(Subcommand, Debug)]
+pub enum SpecCmd {
+    /// List specs
+    List {
+        /// Exact name
+        #[arg(long)]
+        name: Option<String>,
+        #[command(flatten)]
+        paging: Paging,
+    },
+    /// Show one spec: its inputs, revision and program
+    Get {
+        /// Spec id or name
+        spec: String,
+        /// Print the program too
+        #[arg(long)]
+        program: bool,
+    },
+    /// Create a spec from a Starlark file, or update the one with its name (admin only)
+    Apply {
+        /// The program, a .star file, or - for stdin
+        #[arg(short = 'f', long = "file")]
+        file: String,
+        /// The spec's name; defaults to the file's name without its extension
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        description: Option<String>,
+    },
+    /// Delete specs (admin only); refused while webhooks run them
+    Delete {
+        #[arg(required = true)]
+        specs: Vec<String>,
+        /// Don't ask for confirmation
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Run a spec. Missing required inputs are asked for when stdin is a terminal
+    Run {
+        spec: String,
+        /// An input, NAME=VALUE; choices take a comma-separated list
+        #[arg(short = 'a', long = "arg")]
+        args: Vec<String>,
+        #[command(flatten)]
+        follow: FollowOpts,
+    },
+    /// Run a past run again: its exact jobs, or with --latest the newest program
+    Rerun {
+        spec: String,
+        /// The run's number
+        run: u64,
+        /// Evaluate the newest revision with the run's arguments instead of replaying it
+        #[arg(long)]
+        latest: bool,
+        #[command(flatten)]
+        follow: FollowOpts,
+    },
+    /// A spec's runs, newest first
+    Runs {
+        spec: String,
+        /// Maximum number of runs
+        #[arg(long, default_value_t = 20)]
+        limit: u32,
+        /// Runs numbered below this one
+        #[arg(long)]
+        before: Option<u64>,
+        /// Metadata KEY=VALUE the run must hold (repeatable)
+        #[arg(short = 'm', long = "meta", value_name = "KEY=VALUE", value_parser = parse_meta)]
+        meta: Vec<(String, String)>,
+    },
+    /// A spec's saved programs, newest first
+    Revisions {
+        spec: String,
+        /// Print revision N's program
+        #[arg(long)]
+        show: Option<u32>,
+    },
+    /// Evaluate a program locally: its inputs and the jobs it would create
+    Check {
+        /// The program, a .star file, or - for stdin
+        #[arg(short = 'f', long = "file")]
+        file: String,
+        /// An input, NAME=VALUE
+        #[arg(short = 'a', long = "arg")]
+        args: Vec<String>,
+    },
+}
+
+/// `webhook` commands.
 #[derive(Subcommand, Debug)]
 pub enum WebhookCmd {
     /// List webhooks
@@ -167,7 +302,7 @@ pub enum WebhookCmd {
         #[command(flatten)]
         paging: Paging,
     },
-    /// Show one webhook: its URL, verify mode, `when` and job template
+    /// Show one webhook: its URL, verify mode, `when`, spec and args
     Get {
         /// Webhook id or name
         webhook: String,
@@ -180,7 +315,7 @@ pub enum WebhookCmd {
         #[arg(long, value_enum)]
         format: Option<FileFormat>,
     },
-    /// Replace a webhook's template, `when`, verify mode and body format from a file (admin only)
+    /// Replace a webhook's `spec`, `args`, `when`, verify mode, and body format from a file (admin only)
     Update {
         webhook: String,
         /// The same file format as `create`; its name must match or be the webhook's
@@ -473,8 +608,18 @@ pub struct JobListArgs {
     /// Webhook id or name whose deliveries created the job
     #[arg(long)]
     pub webhook: Option<String>,
+    /// Metadata KEY=VALUE the job must hold (repeatable), such as -m git.branch=main
+    #[arg(short = 'm', long = "meta", value_name = "KEY=VALUE", value_parser = parse_meta)]
+    pub meta: Vec<(String, String)>,
     #[command(flatten)]
     pub paging: Paging,
+}
+
+/// The clap value parser for a `-m KEY=VALUE` metadata filter.
+pub fn parse_meta(s: &str) -> Result<(String, String), String> {
+    s.split_once('=')
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .ok_or_else(|| format!("{s:?} isn't KEY=VALUE"))
 }
 
 /// A `--state` value: one state, or the group `active` or `done`.

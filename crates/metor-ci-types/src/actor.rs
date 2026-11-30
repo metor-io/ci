@@ -1,4 +1,4 @@
-//! Who is making a change. The server resolves this from the caller's token (D30, D31).
+//! Who is making a change. The server resolves this from the caller's token.
 
 use crate::ids::{JobId, RunnerId, WebhookId};
 
@@ -12,13 +12,13 @@ pub enum Actor {
     /// A job-scoped token: a runner token attenuated to one job. Never also treated as the
     /// runner, so it can't claim or advance jobs.
     Job(JobId),
-    /// A webhook delivery creating its job (D99): root jobs only, otherwise like a user.
+    /// A webhook delivery creating its job: root jobs only, otherwise like a user.
     Webhook(WebhookId),
     /// The server's own side effects: derivations, the reaper.
     Server,
 }
 
-/// Who is registering a runner. The runner has no id yet, so [`Actor`] can't name it (D34).
+/// Who is registering a runner. The runner has no id yet, so [`Actor`] can't name it.
 #[derive(Clone, Copy, Debug)]
 pub enum RunnerCreator<'a> {
     Admin,

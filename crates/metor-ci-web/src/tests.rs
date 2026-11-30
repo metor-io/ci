@@ -1,4 +1,4 @@
-//! App tests against an in-process server (D81).
+//! App tests against an in-process server.
 //!
 //! The server runs on the test's tokio runtime. The gpui app runs on a blocking thread with that
 //! runtime entered, so the client's sockets work while gpui's test scheduler polls the app's
@@ -14,7 +14,8 @@ use metor_ci_client::Mutate;
 use metor_ci_server::testing::{TestServer, spawn_test_server};
 use metor_ci_types::api::{CreateJob, CreateTask, LogChunkIn};
 use metor_ci_types::{
-    Job, JobId, JobState, JobStateKind, LogStream, Object, RunnerId, TaskFailure, TaskKey, TaskState,
+    Job, JobId, JobState, JobStateKind, LogStream, Object, RunnerId, TaskFailure, TaskKey,
+    TaskState,
 };
 use sqlx::PgPool;
 use tokio::runtime::Handle;
@@ -117,8 +118,10 @@ impl Harness {
 /// A one-task job named `name`.
 fn spec(name: &str, depends_on: &[JobId], parent: Option<JobId>) -> CreateJob {
     CreateJob {
+        metadata: Default::default(),
         name: Some(name.to_string()),
         tasks: vec![CreateTask {
+            metadata: Default::default(),
             id: TaskKey::new("main").unwrap(),
             name: None,
             env_vars: Default::default(),
@@ -272,6 +275,7 @@ fn job_ids(root: &WindowHandle<Root>, cx: &mut TestAppContext) -> Vec<JobId> {
 async fn the_jobs_table_updates_a_cancelled_job_in_place(pool: PgPool) {
     Harness::run(pool, None, |h| {
         let id = h.create_job("first");
+        crate::platform::replace("/jobs");
         let root = h.open();
         let state = |root: &WindowHandle<Root>, cx: &mut TestAppContext| {
             root.update(cx, |root, _, cx| {
@@ -302,6 +306,7 @@ async fn a_waiting_parent_stays_active_until_its_child_finishes(pool: PgPool) {
     Harness::run(pool, None, |h| {
         let parent = h.create_job("parent");
         let child = h.create(spec("child", &[], Some(parent)));
+        crate::platform::replace("/jobs");
         let root = h.open();
         let state = |root: &WindowHandle<Root>, cx: &mut TestAppContext| {
             root.update(cx, |root, _, cx| {
@@ -332,6 +337,112 @@ async fn a_waiting_parent_stays_active_until_its_child_finishes(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn specs_run_from_a_dialog_built_from_their_inputs(pool: PgPool) {
+    Harness::run(pool, None, |h| {
+        let spec = metor_ci_types::api::CreateJobSpec {
+            name: "release".into(),
+            description: Some("Builds and deploys".into()),
+            program: "def main(\n\
+                      env = choice(['staging', 'prod'], default = 'staging'),\n\
+                      shards = integer(2, min = 1, max = 4),\n\
+                      ref = string(None, description = 'Branch'),\n\
+                      ctx = None):\n    \
+                      return job('deploy-' + env, [task('go', 'echo ' + shell_quote(ref))])"
+                .into(),
+        };
+        h.block(h.client.job_specs().create(&spec))
+            .expect("create spec");
+        let root = h.open();
+        go(&mut h.cx, "/specs");
+        h.wait("the spec listed", |cx| {
+            root.update(cx, |root, _, cx| {
+                root.specs_page()
+                    .map(|p| p.read(cx).names(cx))
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default()
+                == ["release"]
+        });
+
+        go(&mut h.cx, "/specs/release");
+        h.wait("the spec's page", |cx| {
+            root.update(cx, |root, _, cx| {
+                root.spec_page()
+                    .is_some_and(|p| p.read(cx).spec(cx).is_some())
+            })
+            .unwrap_or(false)
+        });
+        let dialog = root
+            .update(&mut h.cx, |root, _, cx| {
+                let page = root.spec_page().unwrap().clone();
+                page.update(cx, |p, cx| p.open_run(cx));
+                page.read(cx).dialog().cloned()
+            })
+            .unwrap()
+            .expect("the dialog opens");
+        // Running with a required input empty and a number out of range marks both fields.
+        h.cx.update(|cx| {
+            dialog.update(cx, |d, cx| {
+                d.set_text("shards", "9", cx);
+                d.run(cx);
+            })
+        });
+        let problems = h.cx.read(|cx| dialog.read(cx).problems());
+        let names: Vec<&str> = problems.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["shards", "ref"], "{problems:?}");
+        h.cx.update(|cx| {
+            dialog.update(cx, |d, cx| {
+                d.set_text("shards", "3", cx);
+                d.set_text("ref", "main", cx);
+                d.pick("env", "prod", cx);
+                d.run(cx);
+            })
+        });
+        // The run opens on its own page, listing its job.
+        h.wait("the run's page", |cx| {
+            root.update(cx, |root, _, cx| {
+                root.run_page().is_some_and(|p| {
+                    let p = p.read(cx);
+                    p.is("release", 1)
+                        && p.list()
+                            .read(cx)
+                            .delegate()
+                            .items()
+                            .iter()
+                            .map(|i| i.row.title.to_string())
+                            .collect::<Vec<_>>()
+                            == ["deploy-prod"]
+                })
+            })
+            .unwrap_or(false)
+        });
+        let jobs = h
+            .block(h.client.jobs().list(
+                &metor_ci_types::api::JobFilter::default(),
+                &Default::default(),
+            ))
+            .expect("list jobs")
+            .items;
+        let job = &jobs[0];
+        assert_eq!(job.name, "deploy-prod");
+        assert_eq!(job.spec.spec_run.map(|r| r.number), Some(1));
+        assert_eq!(job.spec.tasks[0].cmds, ["echo 'main'"]);
+
+        go(&mut h.cx, "/specs/release");
+        h.wait("the run listed", |cx| {
+            root.update(cx, |root, _, cx| {
+                root.spec_page()
+                    .map(|p| p.read(cx).run_numbers())
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default()
+                == [1]
+        });
+    })
+    .await;
+}
+
+#[sqlx::test]
 async fn a_rejected_token_returns_to_login(pool: PgPool) {
     Harness::run(pool, Some("bm90LWEtdG9rZW4"), |h| {
         let root = h.open();
@@ -344,7 +455,7 @@ async fn a_rejected_token_returns_to_login(pool: PgPool) {
         });
         // The route asked for survives the detour through login.
         let route = root.read_with(&h.cx, |root, _| root.route().clone());
-        assert_eq!(route.ok(), Some(crate::route::Route::jobs()));
+        assert_eq!(route.ok(), Some(crate::route::Route::Home));
     })
     .await;
 }
@@ -367,7 +478,15 @@ async fn filters_come_from_the_url_and_children_expand(pool: PgPool) {
         let parent = h.create_job("parent");
         let child = h.create(spec("child", &[], Some(parent)));
         let other = h.create_job("other");
+        crate::platform::replace("/jobs");
         let root = h.open();
+        // This test reads the table's rows, which it only lays out while it shows.
+        h.cx.update(|cx| {
+            crate::settings::Settings::update(cx, |s| {
+                s.views
+                    .insert("jobs".into(), crate::settings::ListView::Table);
+            })
+        });
         // Children never show at the top level.
         h.wait("root jobs", |cx| job_ids(&root, cx) == [other, parent]);
 
@@ -382,7 +501,7 @@ async fn filters_come_from_the_url_and_children_expand(pool: PgPool) {
         h.wait("the child under its parent", |cx| {
             tree(&root, cx) == [(parent, 0), (child, 1)]
         });
-        // The expanded parent lists its task before its child (D125).
+        // The expanded parent lists its task before its child.
         let rows = |root: &WindowHandle<Root>, cx: &mut TestAppContext| {
             root.update(cx, |root, _, cx| {
                 let table = root.jobs_page()?.read(cx).table().clone();
@@ -419,7 +538,7 @@ async fn the_graph_tab_shows_the_whole_family_live(pool: PgPool) {
         let child = h.create(spec("child", &[], Some(anchor)));
         let far = h.create(spec("far", &[dependent], None));
         let unrelated = h.create_job("unrelated");
-        // A finished member, so its box starts collapsed (D124).
+        // A finished member, so its box starts collapsed.
         h.start(upstream);
         h.succeed(upstream);
 
@@ -448,14 +567,18 @@ async fn the_graph_tab_shows_the_whole_family_live(pool: PgPool) {
 
         // A new child of a member joins without a refresh.
         let late = h.create(spec("late", &[], Some(child)));
-        h.wait("the new grandchild", |cx| members(&root, cx).contains(&late));
+        h.wait("the new grandchild", |cx| {
+            members(&root, cx).contains(&late)
+        });
 
         // A task in another job's box opens that job's log in the side panel.
         root.update(&mut h.cx, |root, _, cx| {
             let family = root.job_page().unwrap().read(cx).family().unwrap().clone();
             let graph = family.read(cx).graph().unwrap().clone();
             graph.update(cx, |_, cx| {
-                cx.emit(metor_gpui::graph::GraphEvent::NodeClicked(task_id(child, 0)))
+                cx.emit(metor_gpui::graph::GraphEvent::NodeClicked(task_id(
+                    child, 0,
+                )))
             });
         })
         .unwrap();
@@ -567,10 +690,24 @@ async fn the_webhook_pages_show_deliveries(pool: PgPool) {
     use metor_ci_types::api::CreateWebhook;
 
     Harness::run(pool, None, |h| {
+        let spec = metor_ci_types::api::CreateJobSpec {
+            name: "echo".into(),
+            description: None,
+            program: "def main(ref = string(None)):\n    \
+                      return job('echo', [task('a', 'echo ' + shell_quote(ref))])"
+                .into(),
+        };
+        h.block(
+            h.client
+                .api::<metor_ci_types::spec::JobSpec>()
+                .create(&spec),
+        )
+        .expect("create spec");
         let body: CreateWebhook = serde_json::from_value(serde_json::json!({
             "name": "gh",
-            "job": {"tasks": [{"id": "a", "cmds": ["echo {{ body.ref | sh }}"]}]},
-            "when": "body.ref is defined",
+            "spec": "echo",
+            "args": "{'ref': body.ref}",
+            "when": "'ref' in body",
         }))
         .unwrap();
         h.block(h.client.webhooks().create(&body))
@@ -759,6 +896,98 @@ async fn role_bindings_are_made_on_the_access_page(pool: PgPool) {
             .block(h.client.role_bindings().get("staff"))
             .expect("the binding exists");
         assert_eq!(b.spec.grant.rights, [right]);
+    })
+    .await;
+}
+
+#[sqlx::test]
+async fn home_shows_a_spec_run_as_one_row_beside_loose_jobs(pool: PgPool) {
+    Harness::run(pool, None, |h| {
+        let spec = metor_ci_types::api::CreateJobSpec {
+            name: "release".into(),
+            description: None,
+            program: "def main():\n    \
+                      return [job('a', [task('go', 'true')]), job('b', [task('go', 'true')])]"
+                .into(),
+        };
+        h.block(h.client.job_specs().create(&spec))
+            .expect("create spec");
+        h.block(h.client.job_specs().run("release", Default::default()))
+            .expect("run spec");
+        h.create_job("loose");
+        let root = h.open();
+        let titles = |root: &WindowHandle<Root>, cx: &mut TestAppContext| {
+            root.update(cx, |root, _, cx| {
+                let Some(page) = root.home_page() else {
+                    return Vec::new();
+                };
+                let list = page.read(cx).list().clone();
+                list.read(cx)
+                    .delegate()
+                    .items()
+                    .iter()
+                    .map(|i| (i.row.title.to_string(), i.lines.len()))
+                    .collect()
+            })
+            .unwrap_or_default()
+        };
+        // The run's two jobs are one row, its jobs behind the chevron; the loose job is newest.
+        h.wait("the run and the loose job", |cx| {
+            titles(&root, cx) == [("loose".to_string(), 1), ("release #1".to_string(), 2)]
+        });
+    })
+    .await;
+}
+
+#[sqlx::test]
+async fn metadata_shows_as_pills_and_filters_the_jobs_list(pool: PgPool) {
+    Harness::run(pool, None, |h| {
+        let spec = metor_ci_types::api::CreateJobSpec {
+            name: "release".into(),
+            description: None,
+            program: "METADATA = {'git.repo': 'https://github.com/metor-io/ci'}\n\
+                      def main():\n    \
+                      return run([job('a', [task('go', 'true')], metadata = {'team': 'ci'})],\n               \
+                      metadata = {'git.commit': '53ccffd9a1', 'git.branch': 'main'})"
+                .into(),
+        };
+        h.block(h.client.job_specs().create(&spec)).expect("create spec");
+        h.block(h.client.job_specs().run("release", Default::default()))
+            .expect("run spec");
+        let other = h.create_job("other");
+        let root = h.open();
+        // The run's row carries its commit and branch, the commit linked through the spec's repo.
+        h.wait("the run's pills", |cx| {
+            root.update(cx, |root, _, cx| {
+                let Some(page) = root.home_page() else {
+                    return false;
+                };
+                let list = page.read(cx).list().clone();
+                let items = list.read(cx).delegate().items().to_vec();
+                items.iter().any(|i| {
+                    let tags: Vec<(String, Option<String>)> = i
+                        .row
+                        .tags
+                        .iter()
+                        .map(|t| (t.text.to_string(), t.href.as_ref().map(|h| h.to_string())))
+                        .collect();
+                    tags == [
+                        ("main".to_string(), Some("https://github.com/metor-io/ci/tree/main".into())),
+                        (
+                            "53ccffd".to_string(),
+                            Some("https://github.com/metor-io/ci/commit/53ccffd9a1".into()),
+                        ),
+                    ]
+                })
+            })
+            .unwrap_or(false)
+        });
+
+        go(&mut h.cx, "/jobs?meta.team=ci");
+        h.wait("only the labelled job", |cx| {
+            let ids = job_ids(&root, cx);
+            ids.len() == 1 && !ids.contains(&other)
+        });
     })
     .await;
 }

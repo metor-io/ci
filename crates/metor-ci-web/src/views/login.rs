@@ -1,13 +1,13 @@
-//! The login page: sign in through an identity provider (plan 10 §7), or paste a token, checked
-//! with `GET /info` (D67).
+//! The login page: sign in through an identity provider, or paste a token, checked
+//! with `GET /info`.
 //!
 //! A provider sign-in leaves the app and comes back with the outcome in the URL fragment:
 //! `#token=…` signs in, `#error=MCI-…&message=…` shows why it didn't. The fragment is cleared at
 //! once, so the token never stays in the address bar or the history.
 
 use gpui::{
-    App, Context, Div, Entity, Focusable, IntoElement, Render, SharedString, Stateful, Subscription,
-    Window, div, prelude::*, px,
+    App, Context, Div, Entity, Focusable, IntoElement, Render, SharedString, Stateful,
+    Subscription, Window, div, prelude::*, px,
 };
 use metor_ci_client::Client;
 use metor_ci_types::api::ProviderButton;
@@ -300,12 +300,12 @@ impl LoginPage {
             .child(heading("Sign in with", cx))
             .child(buttons)
             .child(
-                link("login-advanced", "Use a token or another server", cx).on_click(
-                    cx.listener(|this, _, window, cx| {
+                link("login-advanced", "Use a token or another server", cx).on_click(cx.listener(
+                    |this, _, window, cx| {
                         this.set_advanced(true, cx);
                         window.focus(&this.token.focus_handle(cx), cx);
-                    }),
-                ),
+                    },
+                )),
             )
     }
 

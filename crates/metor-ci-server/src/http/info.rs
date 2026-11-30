@@ -6,13 +6,12 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use chrono::Utc;
 use metor_ci_types::api::{API_VERSION, ServerInfo};
-use sea_orm::ConnectionTrait;
 use serde_json::json;
 
 use crate::AppState;
 use crate::auth::Authed;
 
-/// `GET /api/v1/info`: any valid token (D36).
+/// `GET /api/v1/info`: any valid token.
 pub async fn info(State(s): State<AppState>, authed: Authed) -> Json<ServerInfo> {
     Json(ServerInfo {
         api_version: API_VERSION,
@@ -30,10 +29,10 @@ pub async fn info(State(s): State<AppState>, authed: Authed) -> Json<ServerInfo>
 const DELEGATION_WARN: std::time::Duration = std::time::Duration::from_secs(14 * 24 * 3600);
 
 /// `GET /healthz`: unauthenticated. 503 if the DB or the event listener is down; 200 with
-/// `degraded` while watch delivery is stalled (D50) or the session certificate expires within
-/// 14 days (D104).
+/// `degraded` while watch delivery is stalled or the session certificate expires within
+/// 14 days.
 pub async fn healthz(State(s): State<AppState>) -> impl IntoResponse {
-    let db = s.db.execute_unprepared("SELECT 1").await.is_ok();
+    let db = sqlx::query("SELECT 1").execute(&s.pool).await.is_ok();
     let listener = s.hub.listener_ok();
     let stalled = s.hub.stalled();
     let expiring = s

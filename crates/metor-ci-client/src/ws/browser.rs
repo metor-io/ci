@@ -1,4 +1,4 @@
-//! The browser transport: `web_sys::WebSocket`, with the token in the subprotocol list (D67).
+//! The browser transport: `web_sys::WebSocket`, with the token in the subprotocol list.
 //!
 //! Browsers can't set `Authorization` on a WebSocket, so the socket offers
 //! `["metor-ci.v1", "bearer.<token>"]`. A rejected upgrade is only a failed connection here, not

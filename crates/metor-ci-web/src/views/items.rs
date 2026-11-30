@@ -1,0 +1,196 @@
+//! A list of prepared rows: the [`ListDelegate`] of every list page whose rows are
+//! plain data, such as specs, webhooks, queues, runners and Home.
+
+use std::collections::HashSet;
+use std::rc::Rc;
+
+use gpui::{AnyElement, App, Context, IntoElement, SharedString, Window, div, prelude::*, px};
+use metor_gpui::{CONTROL_RADIUS, List, ListDelegate, ListRow, StateTone, state_badge, theme};
+
+use crate::app::navigate;
+use crate::route::Route;
+use crate::views::common::{button, muted};
+
+/// One line of an expanded row, such as a run's job or a queue's entry.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Line {
+    pub tone: Option<StateTone>,
+    pub text: SharedString,
+    /// Muted text after `text`, such as a duration.
+    pub note: Option<SharedString>,
+    /// Where clicking the line goes.
+    pub route: Option<Route>,
+}
+
+impl Line {
+    pub fn new(text: impl Into<SharedString>) -> Self {
+        Self {
+            tone: None,
+            text: text.into(),
+            note: None,
+            route: None,
+        }
+    }
+
+    pub fn with_tone(mut self, tone: StateTone) -> Self {
+        self.tone = Some(tone);
+        self
+    }
+
+    pub fn with_note(mut self, note: impl Into<SharedString>) -> Self {
+        self.note = Some(note.into());
+        self
+    }
+
+    pub fn with_route(mut self, route: Route) -> Self {
+        self.route = Some(route);
+        self
+    }
+}
+
+/// One row: what it shows, where it leads and what it expands to.
+#[derive(Clone, Debug)]
+pub struct Item {
+    /// Identifies the row across updates, so it stays expanded while its data changes.
+    pub key: SharedString,
+    pub row: ListRow,
+    pub route: Route,
+    /// The expanded row's lines; a row without lines has no chevron.
+    pub lines: Vec<Line>,
+}
+
+/// A "Load more" button under the last row.
+#[derive(Clone)]
+pub struct More {
+    /// A page is loading.
+    pub busy: bool,
+    pub load: Rc<dyn Fn(&mut App)>,
+}
+
+/// The [`ListDelegate`] of a list of [`Item`]s.
+#[derive(Default)]
+pub struct Items {
+    items: Vec<Item>,
+    expanded: HashSet<SharedString>,
+    empty: SharedString,
+    more: Option<More>,
+}
+
+impl Items {
+    pub fn new(empty: impl Into<SharedString>) -> Self {
+        Self {
+            empty: empty.into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn set_items(&mut self, items: Vec<Item>) {
+        self.items = items;
+    }
+
+    pub fn set_more(&mut self, more: Option<More>) {
+        self.more = more;
+    }
+
+    pub fn items(&self) -> &[Item] {
+        &self.items
+    }
+
+    /// Opens row `ix`'s page, as `enter` does.
+    pub fn open_row(&self, ix: usize, cx: &mut App) {
+        if let Some(item) = self.items.get(ix) {
+            navigate(item.route.clone(), cx);
+        }
+    }
+
+    /// Expands or collapses the row with `key`, as its chevron does.
+    pub fn toggle_key(&mut self, key: &str) {
+        if !self.expanded.remove(key) {
+            self.expanded.insert(SharedString::from(key.to_owned()));
+        }
+    }
+}
+
+impl ListDelegate for Items {
+    fn rows_count(&self) -> usize {
+        self.items.len()
+    }
+
+    fn row(&self, ix: usize, _cx: &App) -> ListRow {
+        let item = &self.items[ix];
+        ListRow {
+            expanded: (!item.lines.is_empty()).then(|| self.expanded.contains(&item.key)),
+            ..item.row.clone()
+        }
+    }
+
+    fn detail(
+        &mut self,
+        ix: usize,
+        _window: &mut Window,
+        cx: &mut Context<List<Self>>,
+    ) -> Option<AnyElement> {
+        let theme = theme(cx);
+        let lines = self.items[ix].lines.iter().enumerate().map(|(n, line)| {
+            let route = line.route.clone();
+            div()
+                .id(SharedString::from(format!(
+                    "{}-line-{n}",
+                    self.items[ix].key
+                )))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .h(px(24.0))
+                .px(px(6.0))
+                .rounded(px(CONTROL_RADIUS))
+                .when(route.is_some(), |d| {
+                    d.cursor_pointer().hover(|s| s.bg(theme.selection_bg))
+                })
+                .children(line.tone.map(|t| state_badge(t, 16.0, &theme)))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme.text_primary)
+                        .child(line.text.clone()),
+                )
+                .children(
+                    line.note
+                        .clone()
+                        .map(|n| div().text_color(muted(cx)).child(n)),
+                )
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    if let Some(route) = &route {
+                        navigate(route.clone(), cx);
+                    }
+                })
+        });
+        Some(div().flex().flex_col().children(lines).into_any_element())
+    }
+
+    fn open(&mut self, ix: usize, _window: &mut Window, cx: &mut Context<List<Self>>) {
+        self.open_row(ix, cx);
+    }
+
+    fn toggle(&mut self, ix: usize, _cx: &mut Context<List<Self>>) {
+        let key = self.items[ix].key.clone();
+        self.toggle_key(&key);
+    }
+
+    fn empty(&self) -> Option<SharedString> {
+        Some(self.empty.clone())
+    }
+
+    fn footer(&mut self, _window: &mut Window, cx: &mut Context<List<Self>>) -> Option<AnyElement> {
+        let more = self.more.clone()?;
+        let label = if more.busy { "Loading…" } else { "Load more" };
+        Some(
+            div()
+                .child(button("items-more", label, cx).on_click(move |_, _, cx| (more.load)(cx)))
+                .into_any_element(),
+        )
+    }
+}

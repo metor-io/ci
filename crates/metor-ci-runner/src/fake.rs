@@ -12,7 +12,7 @@ use metor_ci_client::Error as ClientError;
 use metor_ci_types::api::CallerInfo;
 use metor_ci_types::api::{ApiError, AppendLogsResponse, JobFilter, LogChunkIn, Ref, ServerInfo};
 use metor_ci_types::stamp::stamp_job_update;
-use metor_ci_types::validate::{JobUpdate, validate_job_update};
+use metor_ci_types::validate::{UpdateOutcome, validate_job_update};
 use metor_ci_types::{
     Actor, Code, Event, Job, JobId, JobState, LogStream, Object, Runner, RunnerId, Task, TaskKey,
     TaskState,
@@ -96,6 +96,7 @@ impl Default for FakeCp {
 
 pub(crate) fn task(id: &str, deps: &[&str]) -> Task {
     Task {
+        metadata: Default::default(),
         id: TaskKey::new(id).unwrap(),
         name: None,
         env_vars: BTreeMap::new(),
@@ -109,6 +110,7 @@ pub(crate) fn task(id: &str, deps: &[&str]) -> Task {
 
 pub(crate) fn job_spec(tasks: Vec<Task>) -> Job {
     Job {
+        metadata: Default::default(),
         tasks,
         state: JobState::Pending,
         depends_on: vec![],
@@ -118,6 +120,7 @@ pub(crate) fn job_spec(tasks: Vec<Task>) -> Job {
         enqueued_at: None,
         trigger: None,
         created_by: None,
+        spec_run: None,
         runner_selector: Default::default(),
         allow_failure: false,
     }
@@ -231,8 +234,8 @@ impl FakeCp {
                     error,
                 });
             }
-            Ok(JobUpdate::NoOp) => return Ok(old),
-            Ok(JobUpdate::Change) => {}
+            Ok(UpdateOutcome::NoOp) => return Ok(old),
+            Ok(UpdateOutcome::Change) => {}
         }
         new.reconcile(now);
         st.seq += 1;
@@ -447,6 +450,19 @@ impl ControlPlane for FakeCp {
                 async move { out }
             })
             .boxed()
+    }
+
+    async fn spec_run(
+        &self,
+        run: metor_ci_types::spec::SpecRunRef,
+    ) -> Result<metor_ci_types::spec::SpecRun, ClientError> {
+        Err(ClientError::Api {
+            status: 404,
+            error: metor_ci_types::api::ApiError::new(
+                metor_ci_types::Code::NotFound,
+                format!("run {}", run.number),
+            ),
+        })
     }
 
     async fn job(&self, id: JobId) -> Result<Object<Job>, ClientError> {

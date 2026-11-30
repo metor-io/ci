@@ -1,10 +1,10 @@
 use super::Violation;
 use crate::codes::Code;
 
-/// Names that collide with API path segments (D60).
+/// Names that collide with API path segments.
 pub const RESERVED_NAMES: &[&str] = &["watch"];
 
-/// Job names are display labels: 1–256 characters, none of them control characters (D19).
+/// Job names are display labels: 1–256 characters, none of them control characters.
 pub fn validate_job_name(name: &str) -> Option<Violation> {
     let len = name.chars().count();
     if len == 0 || len > 256 || name.chars().any(char::is_control) {
@@ -18,7 +18,7 @@ pub fn validate_job_name(name: &str) -> Option<Violation> {
 }
 
 /// Names of objects addressed by name in paths (runners; later webhooks and queues): they match
-/// `[a-z0-9][a-z0-9_.-]{0,62}`, are not all digits (D34) and are not reserved (D60).
+/// `[a-z0-9][a-z0-9_.-]{0,62}`, are not all digits and are not reserved.
 pub fn validate_addressable_name(name: &str) -> Option<Violation> {
     let b = name.as_bytes();
     let first_ok = b

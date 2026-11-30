@@ -12,9 +12,10 @@ use sea_orm::DbErr;
 
 use crate::db::convert::ConvertError;
 
+/// Convenience result alias defaulting to [`ServerError`].
 pub type Result<T, E = ServerError> = std::result::Result<T, E>;
 
-/// Every error the server produces. Its code comes from the registry (D47).
+/// Every error the server produces.
 #[derive(Debug, thiserror::Error)]
 pub enum ServerError {
     /// A wire error with a code, message and details.
@@ -26,10 +27,7 @@ pub enum ServerError {
     Convert(#[from] ConvertError),
     #[error(transparent)]
     Auth(#[from] metor_ci_auth::AuthError),
-    /// A SeaORM error; classified by SQLSTATE.
-    #[error("database error: {0}")]
-    Db(#[from] DbErr),
-    /// A raw sqlx error; classified by SQLSTATE.
+    /// A database error from sqlx; classified by SQLSTATE.
     #[error("database error: {0}")]
     Sqlx(#[from] sqlx::Error),
     #[error("invalid config: {0}")]
@@ -46,25 +44,33 @@ pub enum ServerError {
 coded_diagnostic!(ServerError, |e| e.code());
 
 impl ServerError {
-    /// A wire error with `code` and `message` and no details.
+    /// Creates a wire error with `code` and `message` and no details.
     pub fn api(code: Code, message: impl Into<String>) -> Self {
         Self::Api(ApiError::new(code, message))
     }
 
-    /// 404 `not_found` for `what`, e.g. `job 7`.
+    /// Creates a 404 `not_found` error for `what`, such as `job 7`.
     pub fn not_found(what: impl std::fmt::Display) -> Self {
         Self::api(Code::NotFound, format!("{what} not found"))
     }
 
+    /// Returns the registered error code for this error.
     pub fn code(&self) -> Code {
         match self {
             Self::Api(e) => e.code,
             Self::Validation(e) => e.code(),
             Self::Convert(e) => e.code(),
             Self::Auth(e) => Coded::code(e),
-            Self::Db(_) | Self::Sqlx(_) => match self.sqlstate().as_deref() {
+            Self::Sqlx(err) => match self.sqlstate().as_deref() {
                 Some("23505") => Code::AlreadyExists,
                 Some("40P01" | "40001" | "55P03" | "57P01" | "08006" | "08001") => {
+                    Code::Unavailable
+                }
+                _ if matches!(
+                    err,
+                    sqlx::Error::PoolTimedOut | sqlx::Error::PoolClosed | sqlx::Error::Io(_)
+                ) =>
+                {
                     Code::Unavailable
                 }
                 _ => Code::Internal,
@@ -75,7 +81,8 @@ impl ServerError {
         }
     }
 
-    /// Serialization failures, deadlocks and lock timeouts: the whole transaction can be retried.
+    /// Returns `true` for serialization failures, deadlocks, and lock timeouts where the whole
+    /// transaction can be retried.
     pub fn is_retryable(&self) -> bool {
         matches!(
             self.sqlstate().as_deref(),
@@ -83,31 +90,21 @@ impl ServerError {
         )
     }
 
-    /// A unique-constraint violation (`23505`), whether it came through SeaORM or raw sqlx.
+    /// Returns `true` if this error is a Postgres unique-constraint violation (`23505`).
     pub fn is_unique_violation(&self) -> bool {
         self.sqlstate().as_deref() == Some("23505")
     }
 
-    /// The SQLSTATE of a database error, if any.
+    /// Returns the SQLSTATE of a database error, if present.
     fn sqlstate(&self) -> Option<Cow<'_, str>> {
-        use sea_orm::RuntimeErr;
-        let sqlx: &sqlx::Error = match self {
-            Self::Db(
-                DbErr::Exec(RuntimeErr::SqlxError(e))
-                | DbErr::Query(RuntimeErr::SqlxError(e))
-                | DbErr::Conn(RuntimeErr::SqlxError(e)),
-            ) => e,
-            Self::Sqlx(e) => e,
-            _ => return None,
-        };
-        match sqlx {
-            sqlx::Error::Database(d) => d.code(),
+        match self {
+            Self::Sqlx(sqlx::Error::Database(d)) => d.code(),
             _ => None,
         }
     }
 
-    /// Fills `derived` on the `current` object of a `version_conflict` (D36), which is raised
-    /// where the derive inputs aren't available.
+    /// Populates `derived` on the `current` object of a `version_conflict` error, which is raised
+    /// where the derive inputs are not available.
     pub fn with_derived_current<T: Spec>(self, ctx: &DeriveCtx) -> Self {
         match self {
             Self::Api(mut e) if e.code == Code::VersionConflict => {
@@ -123,11 +120,21 @@ impl ServerError {
         }
     }
 
-    /// The wire form. Errors with a 5xx code are reported as a bare `internal error`.
+    /// Converts this error into its wire form. Errors with a 5xx code are reported as a bare
+    /// `internal error`, and raw database details are never exposed.
     pub(crate) fn to_api(&self) -> ApiError {
         match self {
             Self::Api(e) => e.clone(),
             Self::Validation(e) => ApiError::from(e),
+            Self::Sqlx(_) => {
+                let code = self.code();
+                let msg = match code {
+                    Code::AlreadyExists => "already exists",
+                    Code::Unavailable => "database unavailable; retry",
+                    _ => "internal error",
+                };
+                ApiError::new(code, msg)
+            }
             other => {
                 let code = other.code();
                 if code.http_status() >= 500 {
@@ -163,7 +170,6 @@ mod tests {
     use std::borrow::Cow;
     use std::error::Error as StdError;
 
-    use sea_orm::RuntimeErr;
     use sqlx::error::{DatabaseError, ErrorKind};
 
     use super::*;
@@ -206,17 +212,21 @@ mod tests {
     }
 
     #[test]
-    fn unique_violation_from_sea_orm_and_sqlx() {
-        let via_sea_orm =
-            ServerError::Db(DbErr::Exec(RuntimeErr::SqlxError(sqlx_err("23505").into())));
-        let via_sqlx = ServerError::Sqlx(sqlx_err("23505"));
-        for e in [&via_sea_orm, &via_sqlx] {
-            assert!(e.is_unique_violation(), "{e:?}");
-            assert_eq!(e.code(), Code::AlreadyExists);
-        }
+    fn unique_violation_and_retryable_sqlstates() {
+        let unique = ServerError::Sqlx(sqlx_err("23505"));
+        assert!(unique.is_unique_violation(), "{unique:?}");
+        assert_eq!(unique.code(), Code::AlreadyExists);
+        assert_eq!(unique.to_api().message, "already exists");
+
         let deadlock = ServerError::Sqlx(sqlx_err("40P01"));
         assert!(!deadlock.is_unique_violation());
         assert!(deadlock.is_retryable());
+        assert_eq!(deadlock.code(), Code::Unavailable);
+
+        assert_eq!(
+            ServerError::Sqlx(sqlx::Error::PoolTimedOut).code(),
+            Code::Unavailable
+        );
         assert!(!ServerError::Config("x".into()).is_unique_violation());
     }
 }

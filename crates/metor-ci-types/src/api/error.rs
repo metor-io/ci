@@ -1,4 +1,3 @@
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
@@ -41,11 +40,6 @@ impl ApiError {
     /// The registry status of `code`; unknown codes map to 500.
     pub fn http_status(&self) -> u16 {
         self.code.http_status()
-    }
-
-    /// Decodes `details` as `D`; `None` if it doesn't fit.
-    pub fn details_as<D: DeserializeOwned>(&self) -> Option<D> {
-        serde_json::from_value(self.details.clone()).ok()
     }
 }
 

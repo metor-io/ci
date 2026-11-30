@@ -1,4 +1,4 @@
-//! The watch hub (plan 03 §7): delivers committed events to watchers in seq order, gap-free.
+//! The watch hub: delivers committed events to watchers in seq order, gap-free.
 //!
 //! `horizon` decides which seqs are final, `listener` broadcasts them, and `subscribe` backfills
 //! from the table and then follows the broadcast. [`LogHub`] carries the lighter wakeups for log
@@ -22,7 +22,6 @@ use metor_ci_types::codes::Code;
 use metor_ci_types::{
     DeriveCtx, Event, IdentityProvider, Job, ObjectType, Queue, RoleBinding, Runner, Spec, Webhook,
 };
-use sea_orm::DatabaseConnection;
 use sqlx::PgPool;
 use tokio::sync::{Notify, broadcast, watch};
 use tokio_util::sync::CancellationToken;
@@ -34,8 +33,7 @@ pub use subscribe::Subscription;
 
 use crate::config::ServerConfig;
 use crate::db::convert::ConvertError;
-use crate::db::entities::events;
-use crate::db::sql;
+use crate::db::{EventRow, sql};
 use crate::error::ServerError;
 
 /// What a watch or tail producer hands to the WebSocket pump.
@@ -50,20 +48,21 @@ pub enum Out {
 /// One committed event, shared by every watcher. The frame is serialized once, at first send.
 #[derive(Debug)]
 pub struct EventRecord {
-    pub row: events::Model,
+    pub row: EventRow,
     frame: OnceLock<Option<Utf8Bytes>>,
 }
 
 impl EventRecord {
-    pub fn new(row: events::Model) -> Self {
+    pub fn new(row: EventRow) -> Self {
         Self {
             row,
             frame: OnceLock::new(),
         }
     }
 
-    /// The `event` frame with `derived` stamped; `None` if the row can't be converted. `derived`
-    /// is computed once, at first send, so every watcher sees the same values.
+    /// Returns the `event` frame with `derived` stamped, or `None` if the row cannot be converted.
+    ///
+    /// `derived` is computed once at first send so every watcher sees the same values.
     pub fn frame(&self, ctx: &DeriveCtx) -> Option<Utf8Bytes> {
         self.frame
             .get_or_init(|| match event_frame(&self.row, ctx) {
@@ -77,8 +76,8 @@ impl EventRecord {
     }
 }
 
-fn event_frame(row: &events::Model, ctx: &DeriveCtx) -> Result<Utf8Bytes, ConvertError> {
-    fn typed<T: Spec>(row: &events::Model, ctx: &DeriveCtx) -> Result<String, ConvertError> {
+fn event_frame(row: &EventRow, ctx: &DeriveCtx) -> Result<Utf8Bytes, ConvertError> {
+    fn typed<T: Spec>(row: &EventRow, ctx: &DeriveCtx) -> Result<String, ConvertError> {
         let event = match Event::<T>::try_from(row.clone())? {
             Event::Create { seq, object } => Event::Create {
                 seq,
@@ -92,13 +91,14 @@ fn event_frame(row: &events::Model, ctx: &DeriveCtx) -> Result<Utf8Bytes, Conver
         };
         Ok(serde_json::to_string(&WatchFrame::Event { event })?)
     }
-    let text = match ObjectType::from(row.object_type) {
+    let text = match row.parsed_type()? {
         ObjectType::Job => typed::<Job>(row, ctx)?,
         ObjectType::Runner => typed::<Runner>(row, ctx)?,
         ObjectType::Queue => typed::<Queue>(row, ctx)?,
         ObjectType::Webhook => typed::<Webhook>(row, ctx)?,
         ObjectType::IdentityProvider => typed::<IdentityProvider>(row, ctx)?,
         ObjectType::RoleBinding => typed::<RoleBinding>(row, ctx)?,
+        ObjectType::JobSpec => typed::<metor_ci_types::spec::JobSpec>(row, ctx)?,
     };
     Ok(text.into())
 }
@@ -120,7 +120,6 @@ pub(crate) struct Inner {
     listener_ok: AtomicBool,
     stalled: AtomicBool,
     wake: Notify,
-    db: DatabaseConnection,
     pool: PgPool,
     stale_after: TimeDelta,
     stall_warn: Duration,
@@ -153,10 +152,20 @@ pub struct Hub {
     heartbeat: Duration,
 }
 
+impl std::fmt::Debug for Hub {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Hub")
+            .field("head", &self.head())
+            .field("listener_ok", &self.listener_ok())
+            .field("stalled", &self.stalled())
+            .field("heartbeat", &self.heartbeat)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Hub {
-    /// A hub over `db`. It delivers nothing until [`Hub::start`].
-    pub fn new(db: DatabaseConnection, cfg: &ServerConfig) -> Self {
-        let pool = db.get_postgres_connection_pool().clone();
+    /// Creates a hub over `pool`. It delivers nothing until [`Hub::start`] is called.
+    pub fn new(pool: PgPool, cfg: &ServerConfig) -> Self {
         let (tx, _) = broadcast::channel(cfg.watch_buffer.max(1));
         Self {
             inner: Arc::new(Inner {
@@ -167,7 +176,6 @@ impl Hub {
                 listener_ok: AtomicBool::new(false),
                 stalled: AtomicBool::new(false),
                 wake: Notify::new(),
-                db,
                 pool,
                 stale_after: cfg.stale_after(),
                 stall_warn: Duration::from_secs(cfg.watch_stall_warn_secs),
@@ -204,7 +212,7 @@ impl Hub {
         self.inner.listener_ok.load(Ordering::Acquire)
     }
 
-    /// Whether a long transaction has held back delivery past `watch_stall_warn_secs` (D50).
+    /// Whether a long transaction has held back delivery past `watch_stall_warn_secs`.
     pub fn stalled(&self) -> bool {
         self.inner.stalled.load(Ordering::Acquire)
     }

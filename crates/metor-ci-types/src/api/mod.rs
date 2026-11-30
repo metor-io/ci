@@ -11,6 +11,7 @@ pub mod list;
 pub mod logs;
 pub mod resource;
 pub mod routes;
+pub mod spec;
 pub mod watch;
 pub mod webhook;
 pub mod write;
@@ -23,11 +24,15 @@ pub use access::{
 pub use error::ApiError;
 pub use info::{CallerInfo, ServerInfo};
 pub use list::{
-    JobFamily, JobFilter, ListResponse, MAX_FAMILY, MAX_FILTER_IDS, Order, PageParams, QueueFilter,
-    RunnerFilter,
+    CursorPage, JobFamily, JobFilter, JobSpecFilter, ListResponse, MAX_FAMILY, MAX_FILTER_IDS,
+    Order, PageParams, QueueFilter, RunnerFilter,
 };
 pub use logs::{AppendLogs, AppendLogsResponse, LogChunk, LogChunkIn, LogFrame, LogPage, LogQuery};
 pub use resource::{NameAddressable, Ref, Resource};
+pub use spec::{
+    CheckSpec, CreateJobSpec, RerunParams, RunCreated, RunPage, RunSpec, SpecChecked,
+    SpecRevisionList, SpecRunList,
+};
 pub use watch::{WatchFrame, WatchParams};
 pub use webhook::{
     BodyEncoding, CreateWebhook, Delivery, DeliveryList, DeliveryOutcome, HookResponse, SetSecret,

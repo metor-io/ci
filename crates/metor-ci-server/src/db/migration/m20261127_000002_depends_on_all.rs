@@ -1,7 +1,7 @@
-//! A GIN index on `depends_on` over every job, for the `depends_on` list filter (D79).
+//! A GIN index on `depends_on` over every job, for the `depends_on` list filter.
 //!
-//! The D54 index covers only non-terminal jobs and stays for the readiness and delete-guard
-//! queries; this one lets the filter find finished dependents too.
+//! The partial index covers only non-terminal jobs and stays for readiness and delete-guard
+//! queries; this one lets list filters find finished dependents too.
 
 use sea_orm_migration::prelude::*;
 

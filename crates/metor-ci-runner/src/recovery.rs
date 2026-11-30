@@ -1,4 +1,4 @@
-//! Orphaned-job recovery at startup (plan 05 §7.2, D27).
+//! Orphaned-job recovery at startup.
 //!
 //! Jobs a previous process of this runner left `claimed`, `running` or `cancelling` are abandoned
 //! (`failed{runner_lost}`); the server finalizes their tasks. The reaper would never do it if the

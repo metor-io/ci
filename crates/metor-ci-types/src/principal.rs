@@ -1,4 +1,4 @@
-//! Who created something (D110).
+//! Who created something.
 
 use serde::{Deserialize, Serialize};
 

@@ -6,9 +6,10 @@ An overlay on [`example/k8s/base`](../README.md) that runs this repository's CI 
 - A **Cloudflare Tunnel** (`cloudflared`) serves the server at `https://ci.metor.io`: the GUI,
   the API it calls, and `/hooks/`. Every API call needs a metor-ci token: people sign in
   through an identity provider (plan 10) or paste a token.
-- The **`github` webhook** ([`webhook.toml`](webhook.toml)) turns each push to a branch of
-  `metor-io/ci` into a job. That job creates [`.ci/main.toml`](../../../.ci/main.toml) from
-  the pushed commit, which runs `.ci/pipeline.py`, which creates the build jobs.
+- The **`github` webhook** ([`webhook.toml`](webhook.toml)) runs the **`github` spec**
+  ([`github.star`](github.star)) for each push to a branch of `metor-io/ci` (plan 14). The
+  spec's job creates [`.ci/main.toml`](../../../.ci/main.toml) from the pushed commit, which
+  runs `.ci/pipeline.py`, which creates the build jobs.
 - The **reporter** ([`reporter.sh`](reporter.sh)) posts every job's state to the commit as a
   status, `metor-ci/<job name>`, whose Details link opens the job in the GUI. It holds the GitHub token; the runners never see it.
 
@@ -71,10 +72,11 @@ URL is `https://ci.metor.io/auth/github/callback` (`{public_url}/auth/{provider}
 The login page shows a provider's button once the server has sign-in configured and the
 provider is enabled.
 
-## 4. The webhook
+## 4. The spec and the webhook
 
 ```sh
 export METOR_CI_CONFIG="$PWD/example/k8s/cli.toml"
+metor-ci spec apply -f example/k8s/github/github.star --name github
 metor-ci webhook create -f example/k8s/github/webhook.toml
 metor-ci webhook secret set github --generate    # prints the secret once
 ```
@@ -89,7 +91,15 @@ On GitHub, in the repository's Settings → Webhooks → Add webhook:
 | Events | **Just the push event** |
 
 GitHub sends a `ping` first; `metor-ci webhook deliveries github` shows it as skipped. After
-editing `webhook.toml`, apply it with `metor-ci webhook update -f`.
+editing `webhook.toml`, apply it with `metor-ci webhook update -f`; after editing `github.star`,
+run `spec apply` again. To see what a payload would run without sending it:
+
+```sh
+metor-ci webhook test github -f push.json --header X-GitHub-Event=push
+```
+
+Servers from before plan 14 had a jinja-templated `github` webhook. The migration to plan 14
+deletes it, logging its JSON, so recreate it with the two commands above.
 
 ## 5. Push
 
@@ -97,6 +107,7 @@ Push a commit to any branch. Then:
 
 ```sh
 metor-ci webhook deliveries github
+metor-ci spec runs github
 metor-ci job list --webhook github
 kubectl -n metor-ci logs deploy/github-reporter
 ```
@@ -113,8 +124,8 @@ python3 .ci/pipeline.py      # outside a job: prints the jobs it would create
 ## Notes
 
 - **Pipeline changes ride with the commit.** `.ci/` is read from the pushed commit, so a
-  branch can change its own pipeline. `webhook.toml` is server config: changes need
-  `webhook update`.
+  branch can change its own pipeline. `github.star` and `webhook.toml` are server config:
+  changes need `spec apply` and `webhook update`.
 - **Caches are per runner.** Each runner's `/work/cache/target` is shared by the jobs it runs,
   so a job is fast on a runner that has built recently and slow on one that hasn't.
 - **Cold builds load the disk.** The first build on a fresh runner fetches the Nix closure and

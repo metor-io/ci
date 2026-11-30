@@ -18,6 +18,7 @@ fn ago(s: i64) -> DateTime<Utc> {
 
 fn task(id: &str, state: TaskState, deps: &[&str]) -> Task {
     Task {
+        metadata: Default::default(),
         id: TaskKey::new(id).unwrap(),
         name: None,
         env_vars: BTreeMap::new(),
@@ -31,6 +32,7 @@ fn task(id: &str, state: TaskState, deps: &[&str]) -> Task {
 
 fn job(id: i64, name: &str, state: JobState, tasks: Vec<Task>) -> Object<Job> {
     let spec = Job {
+        metadata: Default::default(),
         tasks,
         state,
         depends_on: vec![],
@@ -40,6 +42,7 @@ fn job(id: i64, name: &str, state: JobState, tasks: Vec<Task>) -> Object<Job> {
         enqueued_at: None,
         trigger: None,
         created_by: None,
+        spec_run: None,
         runner_selector: RunnerSelector::default(),
         allow_failure: false,
     };
@@ -387,6 +390,7 @@ pub fn queues() -> Vec<Object<Queue>> {
         .unwrap(),
         trigger: None,
         created_by: None,
+        spec_run: None,
         enqueued_at: ago(waited),
     };
     let q = |id: i64, name: &str, spec: Queue| Object {

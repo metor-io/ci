@@ -1,13 +1,12 @@
-//! Following a job: a pure [`Follower`] and the async driver that feeds it (plan 04 §4.4).
+//! Following a job: a pure [`Follower`] and the async driver that feeds it.
 //!
 //! [`Follower`] turns job events and log chunks into [`Action`]s without doing I/O, so the
 //! transition rendering is unit-testable. [`follow`] wires it to a watch and the log tails.
 
 use std::collections::{BTreeSet, HashMap};
-use std::pin::Pin;
 
+use futures_util::StreamExt;
 use futures_util::stream::{self, BoxStream, SelectAll};
-use futures_util::{FutureExt, Stream, StreamExt};
 use metor_ci_client::Client;
 use metor_ci_types::api::{LogChunk, Ref};
 use metor_ci_types::{
@@ -40,7 +39,7 @@ impl JobOutcome {
         })
     }
 
-    /// The process exit code (D44.11): 0 ok, 20 failed, 21 cancelled, 22 skipped.
+    /// The process exit code: 0 ok, 20 failed, 21 cancelled, 22 skipped.
     pub fn exit_code(self) -> u8 {
         match self {
             Self::Succeeded => 0,
@@ -234,15 +233,16 @@ pub async fn follow(
         }
         let input = tokio::select! {
             ev = watch.next() => match ev {
-                Some(ev) => Input::Event(Box::new(ev?)),
-                // The watch ended without an error: re-read and resume.
-                None => {
+                Some(Ok(ev)) => Input::Event(Box::new(ev)),
+                // The watch ended cleanly or fell behind the retention window: re-read and resume.
+                None | Some(Err(metor_ci_client::Error::ResyncRequired { .. })) => {
                     let cur = client.jobs().get(Ref::Id(f.job().id)).await?;
                     watch = client.jobs().watch_one(cur.id, Some(cur.version));
                     Input::Event(Box::new(Event::Update { seq: cur.version, object: cur }))
                 }
+                Some(Err(e)) => return Err(e.into()),
             },
-            Some((k, item)) = next_or_pending(&mut tails) => match item? {
+            Some((k, item)) = tails.next(), if !tails.is_empty() => match item? {
                 Some(c) => Input::Chunk(k, c),
                 None => Input::Eof(k),
             },
@@ -272,20 +272,6 @@ pub async fn follow(
     }
 }
 
-/// `next()` that never resolves on an empty `SelectAll` (which would otherwise yield `None`).
-fn next_or_pending<S: Stream + Unpin + Send>(
-    s: &mut SelectAll<S>,
-) -> Pin<Box<dyn std::future::Future<Output = Option<S::Item>> + Send + '_>>
-where
-    S::Item: Send,
-{
-    if s.is_empty() {
-        std::future::pending().boxed()
-    } else {
-        s.next().boxed()
-    }
-}
-
 /// Resolves when Ctrl-C is pressed.
 pub async fn ctrl_c() {
     if tokio::signal::ctrl_c().await.is_err() {
@@ -301,7 +287,7 @@ pub(crate) fn id_list(ids: &[JobId]) -> String {
         .join(", ")
 }
 
-/// Runs `fut` until Ctrl-C (D49): then optionally cancels `ids` and returns `Interrupted`.
+/// Runs `fut` until Ctrl-C: then optionally cancels `ids` and returns `Interrupted`.
 pub async fn interruptible<T>(
     client: &Client,
     ids: &[JobId],
