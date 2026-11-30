@@ -28,7 +28,8 @@ check if operation("read") or operation("watch") or operation("logs_read")
       or operation("update"), resource("job"), object_id({job})
       or operation("update"), resource("job"), object_parent({job})
       or operation("update"), resource("queue")
-      or operation("run"), resource("job_spec");
+      or operation("run"), resource("job_spec")
+      or operation("update"), resource("job_spec"), request_parent({job});
 "#;
 
 impl MintSpec {

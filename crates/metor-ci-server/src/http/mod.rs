@@ -5,6 +5,7 @@ mod extract;
 mod hooks;
 mod info;
 mod logs;
+mod metadata;
 mod objects;
 mod signin;
 mod specs;
@@ -14,7 +15,7 @@ mod web;
 use axum::Router;
 use axum::http::Uri;
 use axum::http::header::{AUTHORIZATION, SEC_WEBSOCKET_PROTOCOL};
-use axum::routing::{delete, get, post, put};
+use axum::routing::{delete, get, patch, post, put};
 use metor_ci_types::api::Ref;
 use metor_ci_types::api::routes::{LOGS, LOGS_WATCH, PREFIX};
 use metor_ci_types::{Job, JobId};
@@ -36,6 +37,11 @@ pub fn router(state: AppState) -> Router {
         .route("/jobs/watch", get(watch::watch_jobs))
         .route("/jobs/{id}/watch", get(watch::watch_job))
         .route("/jobs/{id}/family", get(objects::job_family))
+        .route("/jobs/{id}/metadata", patch(metadata::merge_job))
+        .route(
+            "/jobs/{id}/tasks/{key}/metadata",
+            patch(metadata::merge_task),
+        )
         .route("/runners/watch", get(watch::watch_runners))
         .route("/runners/{id}/watch", get(watch::watch_runner))
         .route(
@@ -90,6 +96,10 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/job_specs/{id}/runs/{n}", get(specs::get_run))
         .route("/job_specs/{id}/runs/{n}/rerun", post(specs::rerun_spec))
+        .route(
+            "/job_specs/{id}/runs/{n}/metadata",
+            patch(metadata::merge_run),
+        )
         .route("/job_specs/{id}/revisions", get(specs::list_revisions))
         .route("/auth/providers", get(access::auth_providers))
         .route(

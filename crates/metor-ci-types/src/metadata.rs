@@ -128,7 +128,9 @@ impl MetaFilter {
     pub fn from_query(query: &str) -> Self {
         Self(
             form_urlencoded::parse(query.as_bytes())
-                .filter_map(|(k, v)| Some((k.strip_prefix(Self::PREFIX)?.to_owned(), v.into_owned())))
+                .filter_map(|(k, v)| {
+                    Some((k.strip_prefix(Self::PREFIX)?.to_owned(), v.into_owned()))
+                })
                 .collect(),
         )
     }
@@ -148,7 +150,10 @@ impl MetaFilter {
         if self.0.is_empty() {
             return None;
         }
-        let strings = self.0.iter().map(|(k, v)| (k.clone(), Value::String(v.clone())));
+        let strings = self
+            .0
+            .iter()
+            .map(|(k, v)| (k.clone(), Value::String(v.clone())));
         let typed = self.0.iter().map(|(k, v)| {
             let json = match serde_json::from_str::<Value>(v) {
                 Ok(n @ (Value::Number(_) | Value::Bool(_))) => n,
@@ -156,7 +161,10 @@ impl MetaFilter {
             };
             (k.clone(), json)
         });
-        Some([Value::Object(strings.collect()), Value::Object(typed.collect())])
+        Some([
+            Value::Object(strings.collect()),
+            Value::Object(typed.collect()),
+        ])
     }
 }
 
@@ -499,6 +507,9 @@ mod tests {
         let [strings, typed] = q.containment().expect("probes");
         assert_eq!(strings, typed);
         let [s, t] = f("github.pr", "42").containment().unwrap();
-        assert_eq!((s["github.pr"].clone(), t["github.pr"].clone()), (serde_json::json!("42"), serde_json::json!(42)));
+        assert_eq!(
+            (s["github.pr"].clone(), t["github.pr"].clone()),
+            (serde_json::json!("42"), serde_json::json!(42))
+        );
     }
 }

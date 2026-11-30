@@ -259,6 +259,11 @@ fn immutable_violations(old: &Object<Job>, new_name: &str, new: &Job) -> Vec<Vio
             continue;
         }
         match (key.as_str(), av, b.get(key)) {
+            ("metadata", ..) => v.push(Violation::new(
+                "/metadata",
+                Code::ImmutableField,
+                "metadata changes by merge: PATCH /jobs/{id}/metadata (D155)",
+            )),
             ("tasks", Value::Array(at), Some(Value::Array(bt))) if at.len() == bt.len() => {
                 for (i, (x, y)) in at.iter().zip(bt).enumerate() {
                     if x != y {

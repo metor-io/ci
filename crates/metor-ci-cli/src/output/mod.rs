@@ -7,6 +7,7 @@ mod access;
 mod auth;
 mod job;
 mod logs;
+mod meta;
 mod queue;
 mod runner;
 mod spec;
@@ -29,6 +30,7 @@ pub use access::{
 pub use auth::{DelegateOut, KeygenOut, MintOut, TokenOut};
 pub use job::{JobCreated, JobList, JobView};
 pub use logs::LogPrinter;
+pub use meta::MetaOut;
 pub use queue::{JobEnqueued, QueueList, QueueView};
 pub use runner::{RunnerList, RunnerView};
 pub use spec::{RevisionsOut, RunOut, RunsOut, SpecCheckOut, SpecList, SpecView};

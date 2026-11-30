@@ -12,8 +12,8 @@ use metor_ci_types::api::{
     list, routes,
 };
 use metor_ci_types::{
-    Code, DeliveryId, Event, IdentityProvider, Job, JobId, JobState, Object, Queue, QueueEntryId,
-    QueueId, Runner, Webhook,
+    Code, DeliveryId, Event, IdentityProvider, Job, JobId, JobState, Metadata, Object, Queue,
+    QueueEntryId, QueueId, Runner, TaskKey, Webhook,
 };
 use reqwest::Method;
 use serde_json::Value;
@@ -235,6 +235,32 @@ pub enum EntryOutcome {
 }
 
 impl Api<Job> {
+    /// `PATCH /jobs/{id}/metadata`: merges `patch` into the job's metadata; `null` removes a
+    /// key (D155).
+    pub async fn merge_metadata(&self, id: JobId, patch: &Metadata) -> Result<Object<Job>> {
+        let path = format!("{}/metadata", routes::item_path(&Ref::<Job>::Id(id)));
+        self.client
+            .send(self.client.request(Method::PATCH, &path).json(patch))
+            .await
+    }
+
+    /// `PATCH /jobs/{id}/tasks/{key}/metadata`: merges `patch` into one task's metadata.
+    pub async fn merge_task_metadata(
+        &self,
+        id: JobId,
+        task: &TaskKey,
+        patch: &Metadata,
+    ) -> Result<Object<Job>> {
+        let path = format!(
+            "{}/tasks/{}/metadata",
+            routes::item_path(&Ref::<Job>::Id(id)),
+            task.as_str()
+        );
+        self.client
+            .send(self.client.request(Method::PATCH, &path).json(patch))
+            .await
+    }
+
     /// `GET /jobs/{id}/family`: the job's whole family (D122), with the `as_of` to watch it
     /// from.
     pub async fn family(&self, id: JobId) -> Result<JobFamily> {
@@ -606,6 +632,20 @@ impl Api<metor_ci_types::spec::JobSpec> {
         let path = Self::spec_path(&r.into(), &format!("/runs/{number}"));
         self.client
             .send(self.client.request(Method::GET, &path))
+            .await
+    }
+
+    /// `PATCH /job_specs/{ref}/runs/{n}/metadata`: merges `patch` into the run's metadata
+    /// (D155).
+    pub async fn merge_run_metadata(
+        &self,
+        r: impl Into<Ref<metor_ci_types::spec::JobSpec>>,
+        number: u64,
+        patch: &Metadata,
+    ) -> Result<metor_ci_types::spec::SpecRun> {
+        let path = Self::spec_path(&r.into(), &format!("/runs/{number}/metadata"));
+        self.client
+            .send(self.client.request(Method::PATCH, &path).json(patch))
             .await
     }
 

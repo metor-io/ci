@@ -25,6 +25,10 @@ pub enum Command {
     /// JobSpecs: Starlark programs that build jobs, and their numbered runs (plan 14)
     #[command(subcommand)]
     Spec(SpecCmd),
+    /// Read and merge metadata on a job, a task or a spec run (plan 16). Inside a task these
+    /// default to the task's job
+    #[command(subcommand)]
+    Meta(MetaCmd),
     /// Identity providers people sign in through (admin only to change)
     #[command(subcommand, name = "identity-provider")]
     IdentityProvider(IdentityProviderCmd),
@@ -42,6 +46,45 @@ pub enum Command {
     Config(ConfigCmd),
     /// Client and server versions
     Version,
+}
+
+/// Which object a `meta` command reads or changes: the current job by default.
+#[derive(clap::Args, Debug, Clone, Default)]
+pub struct MetaTarget {
+    /// The job, by id; defaults to $METOR_CI_JOB_ID or a job token's job
+    #[arg(long)]
+    pub job: Option<i64>,
+    /// A task of the job instead; with no key, $METOR_CI_TASK_KEY
+    #[arg(long, num_args = 0..=1, default_missing_value = "")]
+    pub task: Option<String>,
+    /// The spec run that created the job instead
+    #[arg(long, conflicts_with = "task")]
+    pub run: bool,
+}
+
+/// `meta` commands (D155).
+#[derive(Subcommand, Debug)]
+pub enum MetaCmd {
+    /// Show the metadata
+    Get {
+        #[command(flatten)]
+        target: MetaTarget,
+    },
+    /// Merge entries: values parse as JSON when they can, and are strings otherwise
+    Set {
+        /// KEY=VALUE, such as git.commit=$SHA or coverage='{"value":87,"unit":"%"}'
+        #[arg(required = true)]
+        entries: Vec<String>,
+        #[command(flatten)]
+        target: MetaTarget,
+    },
+    /// Remove keys
+    Rm {
+        #[arg(required = true)]
+        keys: Vec<String>,
+        #[command(flatten)]
+        target: MetaTarget,
+    },
 }
 
 /// `runner` commands other than `start`.

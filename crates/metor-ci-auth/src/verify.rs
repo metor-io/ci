@@ -35,6 +35,8 @@ allow if role("runner"), job_scope($j), resource("job"), operation("update"), ob
 // validator: only entries whose parent is the token's job (D86)
 allow if role("runner"), job_scope($j), resource("queue"), operation("update");
 allow if role("runner"), job_scope($j), resource("job_spec"), operation("run");
+// the server names the token's job as request_parent only for a run that job belongs to (D155)
+allow if role("runner"), job_scope($j), resource("job_spec"), operation("update"), request_parent($j);
 // session rights (D105): a name pattern matches named targets; ".*" also covers unnamed ones
 allow if right($r, $op, $re), resource($r), operation($op), object_name($n), $n.matches($re);
 allow if right($r, $op, ".*"), resource($r), operation($op);

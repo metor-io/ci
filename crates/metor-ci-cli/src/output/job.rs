@@ -196,6 +196,10 @@ impl Render for JobView {
         if let Some(t) = finished {
             field(w, "finished", format!("{} ago", style::age(p.now, t)))?;
         }
+        // Metadata, each entry as renderers read it (D151): `git.commit  53ccffd`.
+        for (key, entry) in j.spec.metadata.entries() {
+            field(w, key, entry.text())?;
+        }
         writeln!(w)?;
         let mut t = p.table(&["TASK", "STATE", "DURATION", "DEPENDS"]);
         for task in &j.spec.tasks {

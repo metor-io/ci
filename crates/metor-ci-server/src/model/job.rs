@@ -10,8 +10,8 @@ use metor_ci_types::validate::{
     JobUpdate, validate_job_create, validate_job_delete, validate_job_update,
 };
 use metor_ci_types::{
-    Actor, Job, JobId, JobState, Object, Principal, Queue, QueueEntry, QueueEntryId, Runner,
-    Trigger, ValidationError, Violation,
+    Actor, Job, JobId, JobState, Metadata, Object, Principal, Queue, QueueEntry, QueueEntryId,
+    Runner, TaskKey, Trigger, ValidationError, Violation,
 };
 use sea_orm::sea_query::LockType;
 use serde_json::json;
@@ -232,6 +232,43 @@ pub async fn update(mut tx: Tx, actor: &Actor, id: JobId, put: Put<Job>) -> Resu
     if new.spec.state.is_terminal() {
         children::finished(&mut tx, new.clone(), locked_queue).await?;
     }
+    tx.commit().await?;
+    Ok(new)
+}
+
+/// `PATCH /jobs/{id}/metadata` and `PATCH /jobs/{id}/tasks/{key}/metadata`: merges `patch`
+/// into the job's or one task's metadata (D155). A merge bumps the version and emits the job's
+/// event like any write; it doesn't change state, so it is allowed in every state.
+pub async fn merge_metadata(
+    mut tx: Tx,
+    id: JobId,
+    task: Option<&TaskKey>,
+    patch: &Metadata,
+) -> Result<Object<Job>> {
+    let old = tx.lock::<Job>(id, LockType::NoKeyUpdate, None).await?;
+    let mut spec = old.spec.clone();
+    let (target, path) = match task {
+        None => (&mut spec.metadata, "/metadata".to_owned()),
+        Some(key) => {
+            let ix = spec
+                .tasks
+                .iter()
+                .position(|t| &t.id == key)
+                .ok_or_else(|| ServerError::not_found(format!("task {key}")))?;
+            (
+                &mut spec.tasks[ix].metadata,
+                format!("/tasks/{ix}/metadata"),
+            )
+        }
+    };
+    target.merge(patch);
+    if let Some(problem) = target.problem() {
+        return Err(ValidationError::from(Violation::new(path, Code::BadMetadata, problem)).into());
+    }
+    if spec == old.spec {
+        return Ok(old);
+    }
+    let new = tx.update(&old, old.name.clone(), &spec).await?;
     tx.commit().await?;
     Ok(new)
 }

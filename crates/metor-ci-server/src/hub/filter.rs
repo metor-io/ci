@@ -224,7 +224,9 @@ impl WatchFilter {
                     && (f.meta.is_empty()
                         || object
                             .get("metadata")
-                            .and_then(|m| serde_json::from_value::<metor_ci_types::Metadata>(m.clone()).ok())
+                            .and_then(|m| {
+                                serde_json::from_value::<metor_ci_types::Metadata>(m.clone()).ok()
+                            })
                             .is_some_and(|m| m.matches(&f.meta)))
             }
             ObjectType::Runner => self

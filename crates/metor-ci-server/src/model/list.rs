@@ -139,7 +139,10 @@ pub fn job_query(f: &JobFilter) -> Select<objects::Entity> {
         q = q.filter(Expr::cust_with_values(sql::FILTER_SPEC_RUN, [n]));
     }
     if let Some([strings, typed]) = f.meta.containment() {
-        q = q.filter(Expr::cust_with_values(sql::FILTER_JOB_METADATA, [strings, typed]));
+        q = q.filter(Expr::cust_with_values(
+            sql::FILTER_JOB_METADATA,
+            [strings, typed],
+        ));
     }
     q
 }

@@ -14,7 +14,7 @@ use starlark::values::Value;
 use starlark::values::list::ListRef;
 use starlark::values::tuple::{TupleRef, UnpackTuple};
 
-use crate::values::{RunValue, InputValue, JobValue, SelectorValue, TaskValue, job_id};
+use crate::values::{InputValue, JobValue, RunValue, SelectorValue, TaskValue, job_id};
 
 /// A builtin's argument was wrong.
 #[derive(Debug, thiserror::Error)]

@@ -17,7 +17,7 @@ use metor_ci_types::spec::{
 use metor_ci_types::validate::{
     SpecUpdate, ValidationError, Violation, validate_job_spec_create, validate_job_spec_update,
 };
-use metor_ci_types::{Actor, JobId, JobSpecId, Object, Principal, Trigger};
+use metor_ci_types::{Actor, JobId, JobSpecId, Metadata, Object, Principal, Trigger};
 use sea_orm::sea_query::LockType;
 use sea_orm::{ConnectionTrait, DatabaseConnection, QueryResult};
 use serde_json::{Map, Value as Json, json};
@@ -500,6 +500,44 @@ pub async fn get_run(db: &DatabaseConnection, spec: JobSpecId, number: u64) -> R
         .await?
         .map(|(run, _)| run)
         .ok_or_else(|| ServerError::not_found(format!("run {number}")))
+}
+
+/// `PATCH /job_specs/{ref}/runs/{n}/metadata`: merges `patch` into the run's metadata (D155).
+/// The run's row is locked for the merge and its `updated_at` bumped.
+pub async fn merge_run_metadata(
+    tx: Tx,
+    spec: JobSpecId,
+    number: u64,
+    patch: &Metadata,
+) -> Result<SpecRun> {
+    let n = i64::try_from(number).unwrap_or(i64::MAX);
+    let row = tx
+        .conn()
+        .query_one_raw(stmt(
+            sql::SPEC_RUN_METADATA_FOR_UPDATE,
+            vec![spec.0.into(), n.into()],
+        ))
+        .await?
+        .ok_or_else(|| ServerError::not_found(format!("run {number}")))?;
+    let current: Json = row.try_get_by_index(0)?;
+    let mut metadata: Metadata = serde_json::from_value(current).map_err(corrupt)?;
+    metadata.merge(patch);
+    if let Some(problem) = metadata.problem() {
+        return Err(
+            ValidationError::from(Violation::new("/metadata", Code::BadMetadata, problem)).into(),
+        );
+    }
+    tx.conn()
+        .execute_raw(stmt(
+            sql::SET_SPEC_RUN_METADATA,
+            vec![spec.0.into(), n.into(), to_json(&metadata).into()],
+        ))
+        .await?;
+    let (run, _) = load_run(tx.conn(), spec, number)
+        .await?
+        .ok_or_else(|| ServerError::not_found(format!("run {number}")))?;
+    tx.commit().await?;
+    Ok(run)
 }
 
 /// `GET /job_specs/{ref}/runs`: newest first, `before` a number, at most `limit`.

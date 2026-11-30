@@ -310,10 +310,18 @@ fn metadata_labels_runs_jobs_tasks_and_specs() {
         described.metadata.get("git.repo"),
         Some(&serde_json::json!("https://github.com/metor-io/ci"))
     );
-    let out = run(program, &Default::default(), &serde_json::json!({})).unwrap().output;
-    assert_eq!(out.metadata.get("git.branch"), Some(&serde_json::json!("main")));
+    let out = run(program, &Default::default(), &serde_json::json!({}))
+        .unwrap()
+        .output;
+    assert_eq!(
+        out.metadata.get("git.branch"),
+        Some(&serde_json::json!("main"))
+    );
     let job = &out.jobs[0].job;
-    assert_eq!(job.metadata.get("git.commit"), Some(&serde_json::json!("abc")));
+    assert_eq!(
+        job.metadata.get("git.commit"),
+        Some(&serde_json::json!("abc"))
+    );
     assert!(job.tasks[0].metadata.get("artifact").is_some());
 
     // Bad keys fail where they are written.
