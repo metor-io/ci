@@ -29,7 +29,7 @@ for the idea and `plans/` for how it is built.
 | `metor-ci` | The single binary: `serve`, `runner start`, and the CLI. |
 | `metor-ci-web` | The web GUI: a gpui app built for the browser with gpui_web. |
 
-`plans/01`–`17` describe each piece. Each ends with implementation notes on what was built and
+`plans/01`–`18` describe each piece. Each ends with implementation notes on what was built and
 where it deviated from the plan.
 
 ## Commands

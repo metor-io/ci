@@ -27,6 +27,7 @@ Base design: [`../DESIGN.md`](../DESIGN.md).
 | 15 | [Home, lists and run pages](15-home-and-lists.md) | web, metor-gpui, types, server | 01–14 |
 | 16 | [Metadata](16-metadata.md) | all crates | 01–15 |
 | 17 | [Projects](17-projects.md) | all crates | 01–16 |
+| 18 | [Project isolation](18-project-isolation.md) | all crates | 17 |
 
 Plans 03 and 04 run in parallel. Both code against the contract and client from plan 02.
 
@@ -450,16 +451,16 @@ tasks running inside a job reach the API.
 
 | # | Decision | Choice |
 |---|---|---|
-| D159 | Membership | **Every job, spec, webhook and queue belongs to a project.** A built-in **`default`** project holds existing objects and anything created without one. |
+| D159 | Membership | **Every job, spec, webhook and queue belongs to a project.** The migration creates a **`default`** project for existing objects; it is an ordinary project, and nothing falls back to it on the API. |
 | D160 | Names | Names are **unique per project**. Refs take `name` within the current project or **`project/name`**; ids stay global. |
 | D161 | Project object | An object type with **name, description and metadata** (plan 16; its `git.repo` links the whole project). Admins create; no rename; delete only when empty; `default` can't be deleted. |
 | D162 | Crossing | **Nothing crosses projects**: children, `depends_on`, queues, spec runs and webhooks' specs all stay in one project. |
-| D163 | Runners | Runners have an **optional project from their token**; none means **global**. Global runners claim any project's jobs, project runners only their own. Selectors still apply. |
-| D164 | Access | A role binding's role and rights gain an **optional project glob**; unscoped grants mean every project. Lists show only readable projects. Per-project admins are deferred. |
-| D165 | API | **Nested routes for names** (`/projects/{p}/job_specs/{name}`, `/hooks/{p}/{name}`); flat routes by id; flat lists take `?project=`. Old flat name routes mean `default`. |
-| D166 | GUI | A **project selector** replaces the "metor-ci" label; URLs are **`/projects/{p}/…`**, with an **All projects** view for Home and Jobs. Runners, Access and Settings stay server-wide. |
+| D163 | Runners | (Plan 18.) Runners have an **optional project from their token**; none means **global**. Global runners claim any project's jobs, project runners only their own. Selectors still apply. |
+| D164 | Access | (Plan 18.) A role binding's role and rights gain an **optional project glob**; unscoped grants mean every project. Lists show only readable projects. Per-project admins are deferred. |
+| D165 | API | **Nested routes for names** (`/projects/{p}/job_specs/{name}`, `/hooks/{p}/{name}`); flat routes by id; flat lists cover every project and take `?project=`. **No default routes**: creates and name lookups are always nested, and `default` is `/projects/default/…`. |
+| D166 | GUI | A **project selector** replaces the "metor-ci" label; URLs are **`/projects/{p}/…`**, with an **All projects** view for Home and Jobs. Runners, Access and Settings stay server-wide. Old name routes are gone; `/jobs/{id}` redirects. |
 | D167 | CLI | **`--project`, then `$METOR_CI_PROJECT`** (set in every task), then config, then `default`. `project` commands. |
-| D168 | Plan shape | **Plan 17** on the stacked branch `projects` off `metadata`. |
+| D168 | Plan shape | **Plan 17** (namespacing) on the stacked branch `projects` off `metadata`; **isolation (D163, D164) split into plan 18**, built next. |
 
 The type sketches and the transition table near the top of this file are superseded by D25–D60 wherever they conflict. That includes If-Match (now D33), the "job role" (now D30) and the cancel forms (now D51).
 
