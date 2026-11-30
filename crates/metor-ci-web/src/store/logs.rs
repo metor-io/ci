@@ -1,4 +1,4 @@
-//! One task's log, fed by the log tail socket (plan 08 §6).
+//! One task's log, fed by the log tail socket.
 //!
 //! The tail starts at the first chunk, so it replays the whole log and then follows it live; it
 //! ends when the server says the task finished.

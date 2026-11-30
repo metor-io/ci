@@ -19,7 +19,6 @@ serde_json.workspace = true
 chrono = { workspace = true, features = ["clock"] }
 thiserror.workspace = true
 miette.workspace = true
-tracing.workspace = true
 tokio = { workspace = true, features = ["signal", "time", "io-util", "net"] }
 futures-util.workspace = true
 url = { workspace = true, features = ["serde"] }

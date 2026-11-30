@@ -1,4 +1,4 @@
-//! The `job_spec` object type (plan 14 §2). Its tables come in the next migration, since a new
+//! The `job_spec` object type. Its tables come in the next migration, since a new
 //! enum value must be committed before it can be used.
 
 use sea_orm_migration::prelude::*;

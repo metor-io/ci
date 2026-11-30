@@ -1,4 +1,4 @@
-//! The jobs table (D71): active and finished jobs in one list, newest first, with their children
+//! The jobs table: active and finished jobs in one list, newest first, with their children
 //! nested beneath, in one virtualized [`Table`].
 
 use std::collections::{HashMap, HashSet};
@@ -25,6 +25,7 @@ use crate::views::jobs::JobsPage;
 use crate::views::jobs::filters::Suggestion;
 
 /// The jobs the table lists: active and finished root jobs together, newest first.
+#[derive(Clone)]
 pub struct JobList {
     pub status: Status,
     pub jobs: Vec<JobNode>,
@@ -35,12 +36,14 @@ pub struct JobList {
 }
 
 /// A job and, once its row is expanded, its children.
+#[derive(Clone)]
 pub struct JobNode {
     pub job: Object<Job>,
     pub children: Children,
 }
 
 /// The state of a row's disclosure arrow.
+#[derive(Clone)]
 pub enum Children {
     /// Too deep to expand; the row links to the job instead.
     None,
@@ -57,7 +60,7 @@ enum Row {
         /// `None` when the row has no arrow.
         expanded: Option<bool>,
     },
-    /// A task of an expanded job, listed before its child jobs (D125).
+    /// A task of an expanded job, listed before its child jobs.
     Task {
         job: JobId,
         task: Box<Task>,
@@ -164,8 +167,7 @@ impl JobRows {
             .find(|job| job.id == id)
     }
 
-    /// The jobs as `(id, depth)`, children after their parent.
-    /// The rendered job and task rows, as `#id` or a task key, with their depth.
+    /// Returns the rendered job and task rows as `#id` or a task key with their indentation depth.
     pub fn rows(&self) -> Vec<(String, usize)> {
         self.rows
             .iter()
@@ -177,6 +179,7 @@ impl JobRows {
             .collect()
     }
 
+    /// Returns the jobs as `(id, depth)` in pre-order, with expanded children after their parent.
     pub fn tree(&self) -> Vec<(JobId, usize)> {
         fn walk(nodes: &[JobNode], depth: usize, out: &mut Vec<(JobId, usize)>) {
             for node in nodes {
@@ -634,29 +637,22 @@ impl JobRows {
                 )
                 .into_any_element()
             }
-            RUNNER => {
-                let name = state.ran_by().map(|r| {
-                    self.runner_names
-                        .get(&r)
-                        .cloned()
-                        .unwrap_or_else(|| format!("#{r}"))
-                });
-                match name {
-                    Some(name) => cell()
+            RUNNER => match state.ran_by() {
+                Some(r) => {
+                    let (label, target) = self.runner_names.get(&r).map_or_else(
+                        || (format!("#{r}"), r.to_string()),
+                        |n| (n.clone(), n.clone()),
+                    );
+                    cell()
                         .on_mouse_down(
                             MouseButton::Right,
-                            suggest(Suggestion::Runner(name.clone())),
+                            suggest(Suggestion::Runner(target.clone())),
                         )
-                        .child(link(
-                            ("runner", row_ix),
-                            name.clone(),
-                            Route::Runner(name),
-                            cx,
-                        ))
-                        .into_any_element(),
-                    None => cell().text_color(muted(cx)).child("—").into_any_element(),
+                        .child(link(("runner", row_ix), label, Route::Runner(target), cx))
+                        .into_any_element()
                 }
-            }
+                None => cell().text_color(muted(cx)).child("—").into_any_element(),
+            },
             STARTED => {
                 let text = state
                     .started_at()

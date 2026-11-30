@@ -1,4 +1,4 @@
-//! [`CliError`]: every error the CLI raises, with registry codes and exit codes (plan 04 §8).
+//! [`CliError`]: every error the CLI raises, with registry codes and exit codes.
 
 use std::fmt::Display;
 
@@ -106,7 +106,7 @@ impl Coded for CliError {
 }
 
 impl CliError {
-    /// The process exit code (plan 04 §8).
+    /// The process exit code.
     pub fn exit_code(&self) -> u8 {
         match self {
             Self::Usage(_)

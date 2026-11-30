@@ -9,10 +9,9 @@ use metor_ci_server::testing::spawn_test_server;
 use metor_ci_types::api::{JobFamily, JobFilter};
 use metor_ci_types::*;
 use reqwest::Method;
-use sea_orm::DatabaseConnection;
 use sqlx::PgPool;
 
-async fn job(db: &DatabaseConnection, parent: Option<JobId>, depends_on: &[JobId]) -> JobId {
+async fn job(db: &PgPool, parent: Option<JobId>, depends_on: &[JobId]) -> JobId {
     let mut req = create_job(&[("a", &[])], depends_on);
     req.parent = parent;
     model::job::create(Tx::begin(db).await.unwrap(), &Actor::Admin, req)

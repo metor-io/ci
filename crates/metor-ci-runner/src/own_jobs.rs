@@ -1,6 +1,6 @@
-//! The own-jobs watch (plan 05 §4.4): one watch on `runner_id = me` feeds every job actor the
+//! The own-jobs watch: one watch on `runner_id = me` feeds every job actor the
 //! newest version of its job. The filter covers `claimed`, `running` and `cancelling`, and the
-//! watch also reports the event that leaves it (D26), so actors see their job turn terminal. A
+//! watch also reports the event that leaves it, so actors see their job turn terminal. A
 //! deleted job's channel is closed instead.
 
 use std::collections::HashMap;

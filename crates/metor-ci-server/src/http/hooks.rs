@@ -1,4 +1,4 @@
-//! `POST /hooks/{name}`: webhook deliveries (D96). There is no bearer token here; the webhook's
+//! `POST /hooks/{name}`: webhook deliveries. There is no bearer token here; the webhook's
 //! verify mode authenticates the sender.
 
 use std::collections::BTreeMap;

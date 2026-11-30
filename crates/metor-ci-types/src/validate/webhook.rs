@@ -1,22 +1,14 @@
-//! Webhook create and update validation (D93, D99, D132). Whether `when` and `args` parse is
+//! Webhook create and update validation. Whether `when` and `args` parse is
 //! checked by the server with the Starlark evaluator, and the spec by resolving it.
 
 use super::names::validate_addressable_name;
-use super::{ValidationError, Violation};
+use super::{UpdateOutcome, ValidationError, Violation};
 use crate::actor::Actor;
 use crate::codes::Code;
 use crate::object::Object;
 use crate::webhook::{Verify, Webhook};
 
 const MAX_HEADER: usize = 64;
-
-/// What a valid webhook PUT amounts to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WebhookUpdate {
-    Change,
-    /// Nothing changed: write nothing (D58).
-    NoOp,
-}
 
 /// Checks a new webhook: its name and verify header, and that no secret is claimed.
 pub fn validate_webhook_create(name: &str, hook: &Webhook) -> Result<(), ValidationError> {
@@ -40,7 +32,7 @@ pub fn validate_webhook_update(
     new_name: &str,
     new: &Webhook,
     actor: &Actor,
-) -> Result<WebhookUpdate, ValidationError> {
+) -> Result<UpdateOutcome, ValidationError> {
     if !matches!(actor, Actor::Admin | Actor::Server) {
         return Err(Violation::new("", Code::RoleNotAllowed, "only admins change webhooks").into());
     }
@@ -50,7 +42,7 @@ pub fn validate_webhook_update(
         );
     }
     if old.spec == *new {
-        return Ok(WebhookUpdate::NoOp);
+        return Ok(UpdateOutcome::NoOp);
     }
     let mut v = Vec::new();
     if *actor != Actor::Server && old.spec.secret_set_at != new.secret_set_at {
@@ -61,7 +53,7 @@ pub fn validate_webhook_update(
         ));
     }
     v.extend(spec_violations(new));
-    ValidationError::check(v).map(|()| WebhookUpdate::Change)
+    ValidationError::check(v).map(|()| UpdateOutcome::Change)
 }
 
 fn spec_violations(hook: &Webhook) -> Vec<Violation> {

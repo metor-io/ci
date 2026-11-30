@@ -1,4 +1,4 @@
-//! The object envelope shared by every stored type (D3, D36).
+//! The object envelope shared by every stored type.
 
 use core::fmt::{Debug, Display};
 use core::hash::Hash;
@@ -7,49 +7,82 @@ use chrono::{DateTime, TimeDelta, Utc};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-/// The kinds of object stored in the `objects` table.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// The kinds of object stored in the `objects` table and named in authorization `resource(..)` facts.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum ObjectType {
     Job,
     Runner,
-    Webhook,
     Queue,
+    Webhook,
     IdentityProvider,
     RoleBinding,
     JobSpec,
 }
 
 impl ObjectType {
+    /// Every object type.
+    pub const ALL: [ObjectType; 7] = [
+        ObjectType::Job,
+        ObjectType::Runner,
+        ObjectType::Queue,
+        ObjectType::Webhook,
+        ObjectType::IdentityProvider,
+        ObjectType::RoleBinding,
+        ObjectType::JobSpec,
+    ];
+
     /// The collection segment in API paths, such as `"jobs"`.
+    #[must_use]
     pub const fn url_segment(self) -> &'static str {
         match self {
             Self::Job => "jobs",
             Self::Runner => "runners",
-            Self::Webhook => "webhooks",
             Self::Queue => "queues",
+            Self::Webhook => "webhooks",
             Self::IdentityProvider => "identity_providers",
             Self::RoleBinding => "role_bindings",
             Self::JobSpec => "job_specs",
         }
     }
 
-    /// The database enum value, such as `"job"`.
+    /// Returns the database enum and datalog value, such as `"job"`.
+    #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Job => "job",
             Self::Runner => "runner",
-            Self::Webhook => "webhook",
             Self::Queue => "queue",
+            Self::Webhook => "webhook",
             Self::IdentityProvider => "identity_provider",
             Self::RoleBinding => "role_binding",
             Self::JobSpec => "job_spec",
         }
     }
+
+    /// Returns `true` if objects of this type have unique names a right can match.
+    #[must_use]
+    pub const fn is_named(self) -> bool {
+        !matches!(self, Self::Job)
+    }
+
+    /// Returns `true` if this type controls access itself.
+    ///
+    /// Rights never reach access resources, so only the admin role can change them.
+    #[must_use]
+    pub const fn is_access(self) -> bool {
+        matches!(self, Self::IdentityProvider | Self::RoleBinding)
+    }
+}
+
+impl Display for ObjectType {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 /// What [`Spec::derive`] needs from the server.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DeriveCtx {
     pub now: DateTime<Utc>,
     /// A runner is offline once `last_seen` is older than this.
@@ -85,7 +118,7 @@ pub trait Spec:
 pub struct Object<T: Spec> {
     pub id: T::Id,
     pub name: String,
-    /// The global version from the shared sequence; a PUT must quote it (D3, D33).
+    /// The global version from the shared sequence; a PUT must quote it.
     pub version: i64,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,

@@ -1,5 +1,5 @@
-//! Job acquisition (plan 05 §4.2–4.3): the pending jobs this runner could claim, oldest first,
-//! and the claim loop with its jitter (D9, D44.8).
+//! Job acquisition: the pending jobs this runner could claim, oldest first,
+//! and the claim loop with its jitter.
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -40,7 +40,7 @@ impl Candidates {
         items.into_iter().for_each(|o| self.upsert(o));
     }
 
-    /// Applies a watch event. The watch also reports jobs leaving `pending` (D26), which removes
+    /// Applies a watch event. The watch also reports jobs leaving `pending`, which removes
     /// them.
     pub(crate) fn apply(&mut self, ev: Event<Job>) {
         match ev {
@@ -99,7 +99,7 @@ pub(crate) struct Acquirer<C> {
     /// The registered metadata, which selectors match against.
     pub metadata: Metadata,
     pub slots: Arc<Semaphore>,
-    /// Upper bound of the random delay before each claim (D44.8).
+    /// Upper bound of the random delay before each claim.
     pub jitter: Duration,
     pub router: Router,
     pub out: mpsc::Sender<Claimed>,
@@ -199,22 +199,21 @@ impl<C: ControlPlane> Acquirer<C> {
         let events = self.router.register(&body);
         match self.cp.update_job(&body).await {
             Ok(job) if job.spec.state.owner() == Some(self.me) => {
-                cands.remove(id);
-                backoff.reset();
-                self.router.route(&job);
-                tracing::info!(job = %id, "claimed");
-                let claimed = Claimed {
-                    job,
-                    events,
-                    permit,
-                };
-                if self.out.send(claimed).await.is_err() {
-                    tracing::error!(job = %id, "supervisor gone; job left claimed");
-                }
+                self.hand_off(cands, backoff, job, events, permit).await;
                 return Ok(());
             }
             Ok(_) => cands.remove(id),
             Err(e) if e.is_conflict() => {
+                // If an earlier attempt timed out after the server committed our claim, the
+                // conflict's current object is already owned by us — adopt it rather than
+                // orphaning it.
+                if let Some(job) = e.conflict_current::<Object<Job>>()
+                    && job.spec.state.owner() == Some(self.me)
+                {
+                    tracing::info!(job = %id, "recovered claim committed before transient error");
+                    self.hand_off(cands, backoff, job, events, permit).await;
+                    return Ok(());
+                }
                 tracing::debug!(job = %id, "lost the claim race");
                 cands.remove(id);
             }
@@ -233,6 +232,29 @@ impl<C: ControlPlane> Acquirer<C> {
         }
         self.router.remove(id);
         Ok(())
+    }
+
+    async fn hand_off(
+        &self,
+        cands: &mut Candidates,
+        backoff: &mut Backoff,
+        job: Object<Job>,
+        events: watch::Receiver<Object<Job>>,
+        permit: OwnedSemaphorePermit,
+    ) {
+        let id = job.id;
+        cands.remove(id);
+        backoff.reset();
+        self.router.route(&job);
+        tracing::info!(job = %id, "claimed");
+        let claimed = Claimed {
+            job,
+            events,
+            permit,
+        };
+        if self.out.send(claimed).await.is_err() {
+            tracing::error!(job = %id, "supervisor gone; job left claimed");
+        }
     }
 }
 

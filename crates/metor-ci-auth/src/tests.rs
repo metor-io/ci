@@ -108,7 +108,7 @@ fn ttl_enforced_absent_by_default() {
     assert_eq!(verified.expires_at, None);
 }
 
-/// Browsers send tokens as a `Sec-WebSocket-Protocol` entry `bearer.<token>` (D67), which must be
+/// Browsers send tokens as a `Sec-WebSocket-Protocol` entry `bearer.<token>`, which must be
 /// an HTTP token. biscuit's base64 is URL-safe but padded, so the entry drops the `=` padding.
 #[test]
 fn tokens_are_url_safe_base64() {
@@ -255,7 +255,7 @@ fn key_files_roundtrip() {
     std::fs::write(&hex, "nope").unwrap();
     assert_eq!(code(load_private_key(&hex)), Code::KeyFileInvalid);
     assert_eq!(
-        code(load_public_key(&dir.join("missing"))),
+        code(load_public_key(dir.join("missing"))),
         Code::KeyFileInvalid
     );
     std::fs::remove_dir_all(&dir).unwrap();
@@ -300,11 +300,11 @@ fn verified_token_is_send_sync() {
     assert::<VerifiedToken>();
 }
 
-/// Every allow/deny in §9.4 plus the job-token block checks (§9.2).
+/// Verifies every allow/deny policy rule plus the job-token block checks.
 #[test]
 fn policy_matrix() {
     use Operation::*;
-    use ResourceKind::{Job, Queue, Runner, Webhook};
+    use metor_ci_types::ObjectType::{Job, Queue, Runner, Webhook};
     let root = KeyPair::new();
     let pk = TrustedKeys::root(root.public());
     let tok = |role, name| {
@@ -407,7 +407,7 @@ fn policy_matrix() {
     for op in [Create, Update] {
         check(&job, named(op, "a"), deny);
     }
-    // queues (D86, D90): admins manage them; users and job tokens may update (the validator
+    // queues: admins manage them; users and job tokens may update (the validator
     // limits them to removing entries); runners only read.
     for op in [Create, Update, Delete] {
         check(&admin, req(op, Queue), ok);
@@ -423,7 +423,7 @@ fn policy_matrix() {
     for op in [Create, Update, Delete] {
         check(&runner, req(op, Queue), deny);
     }
-    // webhooks (D99): admins manage them and their secrets; everyone reads (job tokens fetch
+    // webhooks: admins manage them and their secrets; everyone reads (job tokens fetch
     // their delivery's payload).
     for op in [Create, Update, Delete] {
         check(&admin, req(op, Webhook), ok);
@@ -713,7 +713,7 @@ mod sessions {
     #[test]
     fn rights_allow_matching_requests_only() {
         use Operation::*;
-        use ResourceKind::{Job, Queue, Runner};
+        use metor_ci_types::ObjectType::{Job, Queue, Runner};
         let s = setup(GrantRole::User);
         let g = grant(
             None,
@@ -766,5 +766,59 @@ mod sessions {
             code(v.authorize(&req(Operation::Delete, ResourceKind::Runner))),
             Code::Forbidden
         );
+    }
+
+    #[test]
+    fn delegation_expiry_is_enforced_at_mint_and_authorize() {
+        let s = setup(GrantRole::User);
+        let past = s.delegation.expires_at + Duration::from_secs(1);
+        assert_eq!(
+            code(session_spec(grant(Some(GrantRole::User), &[])).mint(
+                &s.session,
+                &s.delegation,
+                past
+            )),
+            Code::DelegationInvalid
+        );
+        // A leaked session key minting a token with no time check still expires at delegation.expires_at.
+        let forged = Biscuit::builder()
+            .root_key_id(SESSION_KEY_ID)
+            .code(r#"session(1); identity("x", "y"); role("user");"#)
+            .unwrap()
+            .build(&s.session)
+            .unwrap()
+            .to_base64()
+            .unwrap();
+        let v = VerifiedToken::verify(&forged, &s.keys).unwrap();
+        assert_eq!(v.expires_at, Some(s.delegation.expires_at));
+        assert!(
+            v.authorize(&req(Operation::Read, ResourceKind::Job))
+                .is_ok()
+        );
+        let mut after = req(Operation::Read, ResourceKind::Job);
+        after.now = past;
+        assert_eq!(code(v.authorize(&after)), Code::TokenExpired);
+    }
+
+    #[test]
+    fn session_cannot_hold_logs_append_or_non_spec_run_rights() {
+        let s = setup(GrantRole::Admin);
+        for dlog in [
+            r#"session(1); identity("x", "y"); right("job", "logs_append", ".*");"#,
+            r#"session(1); identity("x", "y"); right("job", "run", ".*");"#,
+        ] {
+            let forged = Biscuit::builder()
+                .root_key_id(SESSION_KEY_ID)
+                .code(dlog)
+                .unwrap()
+                .build(&s.session)
+                .unwrap()
+                .to_base64()
+                .unwrap();
+            assert_eq!(
+                code(VerifiedToken::verify(&forged, &s.keys)),
+                Code::GrantExceedsDelegation
+            );
+        }
     }
 }

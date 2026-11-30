@@ -26,12 +26,23 @@ impl Violation {
 }
 
 /// One or more violations. The first decides the top-level code and HTTP status.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, thiserror::Error)]
-#[error("{}{}", violations[0], if violations.len() > 1 { format!(" (and {} more)", violations.len() - 1) } else { String::new() })]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ValidationError {
-    /// Never empty.
+    /// Non-empty for errors produced by the crate's validators.
     pub violations: Vec<Violation>,
 }
+
+impl core::fmt::Display for ValidationError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self.violations.as_slice() {
+            [] => f.write_str("validation failed"),
+            [only] => write!(f, "{only}"),
+            [first, rest @ ..] => write!(f, "{first} (and {} more)", rest.len()),
+        }
+    }
+}
+
+impl std::error::Error for ValidationError {}
 
 impl ValidationError {
     /// `Ok` when there are no violations. Otherwise sorts them so that 403s come first, then
@@ -48,9 +59,9 @@ impl ValidationError {
         Err(Self { violations })
     }
 
-    /// The first violation's code.
+    /// The first violation's code, or [`Code::BadRequest`] if empty.
     pub fn code(&self) -> Code {
-        self.violations[0].code
+        self.violations.first().map_or(Code::BadRequest, |v| v.code)
     }
 }
 

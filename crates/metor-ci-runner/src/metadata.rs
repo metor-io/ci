@@ -1,5 +1,5 @@
-//! Runner metadata (plan 05 §3.2): what the runner detects about its host, merged with what the
-//! executor detects and what the config overrides. The runner is authoritative (D34): every
+//! Runner metadata: what the runner detects about its host, merged with what the
+//! executor detects and what the config overrides. The runner is authoritative: every
 //! start replaces the server's copy.
 
 use std::collections::BTreeMap;

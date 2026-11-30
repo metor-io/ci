@@ -1,51 +1,21 @@
-//! The dialogs that create and edit role bindings and identity providers, and set a provider's
-//! client secret (plan 10 §7).
-//!
-//! Each is its own entity that renders as a [`Modal`] and tells its owner when it is done. The
-//! owner renders it as the last child of a `relative()` root.
+//! The dialog for creating and editing role bindings.
 
 use gpui::{
     App, Context, Entity, EventEmitter, IntoElement, Render, SharedString, Window, div, prelude::*,
     px,
 };
-use metor_ci_types::api::{CreateIdentityProvider, CreateRoleBinding, Ref};
-use metor_ci_types::validate::{validate_identity_provider_create, validate_role_binding_create};
+use metor_ci_types::api::{CreateRoleBinding, Ref};
+use metor_ci_types::validate::validate_role_binding_create;
 use metor_ci_types::{
-    Grant, GrantRole, IdentityProvider, IdentityProviderId, Object, Operation, ProviderKind,
-    ResourceKind, Right, RoleBinding, Subject,
+    Grant, GrantRole, IdentityProviderId, Object, Operation, ResourceKind, Right, RoleBinding,
+    Subject,
 };
-use metor_gpui::{DialogButton, Modal, StateTone, theme};
+use metor_gpui::{DialogButton, Modal, StateTone};
 
+use super::{FormEvent, ProviderChoice};
 use crate::session::{Session, session};
 use crate::views::common::{button, error_message, heading, muted, primary_button, selector};
 use crate::views::input::Input;
-
-/// An identity provider a binding can name.
-#[derive(Clone, Debug)]
-pub struct ProviderChoice {
-    pub id: IdentityProviderId,
-    pub name: String,
-    /// GitHub providers take a login for a user subject.
-    pub github: bool,
-}
-
-impl From<&Object<IdentityProvider>> for ProviderChoice {
-    fn from(p: &Object<IdentityProvider>) -> Self {
-        Self {
-            id: p.id,
-            name: p.name.clone(),
-            github: matches!(p.spec.kind, ProviderKind::Github { .. }),
-        }
-    }
-}
-
-/// What a form tells its owner.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum FormEvent {
-    /// Saved; carries the object's name.
-    Saved(String),
-    Closed,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SubjectKind {
@@ -71,11 +41,13 @@ const OPS: &[(&str, Operation)] = &[
     ("delete", Operation::Delete),
     ("watch", Operation::Watch),
     ("logs", Operation::LogsRead),
+    ("run", Operation::Run),
 ];
 const RESOURCES: &[(&str, ResourceKind)] = &[
     ("job", ResourceKind::Job),
     ("runner", ResourceKind::Runner),
     ("queue", ResourceKind::Queue),
+    ("spec", ResourceKind::JobSpec),
     ("webhook", ResourceKind::Webhook),
 ];
 
@@ -263,6 +235,9 @@ impl BindingForm {
     }
 
     pub(crate) fn save(&mut self, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
         let Some((name, spec)) = self.spec(cx) else {
             self.error = Some("Pick an identity provider first.".into());
             cx.notify();
@@ -505,267 +480,6 @@ impl Render for BindingForm {
             )
             .action(
                 DialogButton::new("binding-save", label, Some(StateTone::Active))
-                    .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
-            )
-            .on_dismiss(cx.listener(|_, _, _, cx| cx.emit(FormEvent::Closed)))
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
-    Oidc,
-    Entra,
-    Github,
-}
-
-const KINDS: &[(&str, Kind)] = &[
-    ("OIDC", Kind::Oidc),
-    ("Entra ID", Kind::Entra),
-    ("GitHub", Kind::Github),
-];
-
-/// Adds an identity provider: its kind and URLs, the client registered with it, and optionally
-/// its client secret.
-pub struct ProviderForm {
-    kind: Kind,
-    name: Entity<Input>,
-    display_name: Entity<Input>,
-    client_id: Entity<Input>,
-    /// The issuer (OIDC), tenant id (Entra) or API URL (GitHub Enterprise).
-    location: Entity<Input>,
-    groups_claim: Entity<Input>,
-    secret: Entity<Input>,
-    error: Option<SharedString>,
-    saving: bool,
-}
-
-impl EventEmitter<FormEvent> for ProviderForm {}
-
-impl ProviderForm {
-    pub fn new(cx: &mut Context<Self>) -> Self {
-        Self {
-            kind: Kind::Oidc,
-            name: cx.new(|cx| Input::new("name, used in URLs: corp", cx)),
-            display_name: cx.new(|cx| Input::new("the button: Corp SSO", cx)),
-            client_id: cx.new(|cx| Input::new("client id", cx)),
-            location: cx.new(|cx| Input::new("https://id.example.com", cx)),
-            groups_claim: cx.new(|cx| Input::new("optional, such as groups", cx)),
-            secret: cx.new(|cx| Input::new("client secret (can be set later)", cx)),
-            error: None,
-            saving: false,
-        }
-    }
-
-    fn body(&self, cx: &App) -> CreateIdentityProvider {
-        let text = |i: &Entity<Input>| i.read(cx).text().trim().to_string();
-        let optional = |s: String| (!s.is_empty()).then_some(s);
-        let kind = match self.kind {
-            Kind::Oidc => ProviderKind::Oidc {
-                issuer: text(&self.location),
-                groups_claim: optional(text(&self.groups_claim)),
-            },
-            Kind::Entra => ProviderKind::Entra {
-                tenant: text(&self.location),
-                authority: None,
-                graph_url: None,
-            },
-            Kind::Github => ProviderKind::Github {
-                api_url: optional(text(&self.location)),
-            },
-        };
-        CreateIdentityProvider {
-            name: text(&self.name),
-            kind,
-            display_name: text(&self.display_name),
-            client_id: text(&self.client_id),
-            enabled: true,
-            default_grant: None,
-            extra_scopes: Vec::new(),
-        }
-    }
-
-    fn save(&mut self, cx: &mut Context<Self>) {
-        let body = self.body(cx);
-        let (name, spec) = body.clone().into_parts();
-        if let Err(e) = validate_identity_provider_create(&name, &spec) {
-            self.error = Some(
-                e.violations
-                    .iter()
-                    .map(|v| format!("{}: {}", v.path.trim_start_matches('/'), v.message))
-                    .collect::<Vec<_>>()
-                    .join("; ")
-                    .into(),
-            );
-            cx.notify();
-            return;
-        }
-        let Some(client) = session(cx).client().cloned() else {
-            return;
-        };
-        let secret = self.secret.read(cx).text().trim().to_string();
-        self.saving = true;
-        self.error = None;
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let api = client.identity_providers();
-            let mut result = api.create(&body).await;
-            if let (Ok(p), false) = (&result, secret.is_empty()) {
-                result = api.set_secret(Ref::Id(p.id), &secret).await;
-            }
-            this.update(cx, |this, cx| {
-                this.saving = false;
-                match result {
-                    Ok(p) => cx.emit(FormEvent::Saved(p.name)),
-                    Err(e) => {
-                        if !Session::expire(&e, cx) {
-                            this.error = Some(e.to_string().into());
-                        }
-                    }
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-}
-
-impl Render for ProviderForm {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let this = cx.entity().downgrade();
-        let location = match self.kind {
-            Kind::Oidc => "Issuer URL",
-            Kind::Entra => "Tenant id",
-            Kind::Github => "API URL (GitHub Enterprise only)",
-        };
-        let body =
-            div()
-                .w(px(480.0))
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(selector(
-                    "provider-kind",
-                    KINDS,
-                    self.kind,
-                    move |k, cx| {
-                        this.update(cx, |f, cx| {
-                            f.kind = k;
-                            cx.notify();
-                        })
-                        .ok();
-                    },
-                    cx,
-                ))
-                .child(heading("Name", cx))
-                .child(self.name.clone())
-                .child(heading("Button label", cx))
-                .child(self.display_name.clone())
-                .child(heading(location, cx))
-                .child(self.location.clone())
-                .when(self.kind == Kind::Oidc, |c| {
-                    c.child(heading("Groups claim", cx))
-                        .child(self.groups_claim.clone())
-                })
-                .child(heading("Client id", cx))
-                .child(self.client_id.clone())
-                .child(heading("Client secret", cx))
-                .child(self.secret.clone())
-                .child(div().text_color(theme(cx).text_tertiary).child(
-                    "Register the callback URL shown on the provider's page with the provider.",
-                ))
-                .children(self.error.clone().map(|e| error_message(e, cx).p(px(0.0))));
-        let label = if self.saving {
-            "Adding…"
-        } else {
-            "Add provider"
-        };
-        Modal::new("New identity provider")
-            .child(body)
-            .action(
-                DialogButton::new("provider-cancel", "Cancel", None)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(FormEvent::Closed))),
-            )
-            .action(
-                DialogButton::new("provider-save", label, Some(StateTone::Active))
-                    .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
-            )
-            .on_dismiss(cx.listener(|_, _, _, cx| cx.emit(FormEvent::Closed)))
-    }
-}
-
-/// Sets a provider's client secret.
-pub struct SecretForm {
-    provider: IdentityProviderId,
-    secret: Entity<Input>,
-    error: Option<SharedString>,
-}
-
-impl EventEmitter<FormEvent> for SecretForm {}
-
-impl SecretForm {
-    pub fn new(provider: IdentityProviderId, cx: &mut Context<Self>) -> Self {
-        Self {
-            provider,
-            secret: cx.new(|cx| Input::new("client secret", cx)),
-            error: None,
-        }
-    }
-
-    fn save(&mut self, cx: &mut Context<Self>) {
-        let secret = self.secret.read(cx).text().trim().to_string();
-        let Some(client) = session(cx).client().cloned() else {
-            return;
-        };
-        if secret.is_empty() {
-            return;
-        }
-        let id = self.provider;
-        cx.spawn(async move |this, cx| {
-            let result = client
-                .identity_providers()
-                .set_secret(Ref::Id(id), &secret)
-                .await;
-            this.update(cx, |this, cx| {
-                match result {
-                    Ok(p) => cx.emit(FormEvent::Saved(p.name)),
-                    Err(e) => {
-                        if !Session::expire(&e, cx) {
-                            this.error = Some(e.to_string().into());
-                        }
-                    }
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-}
-
-impl Render for SecretForm {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        Modal::new("Set the client secret")
-            .child(
-                div()
-                    .w(px(420.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .child(self.secret.clone())
-                    .child(
-                        div()
-                            .text_color(muted(cx))
-                            .child("It is stored on the server and never shown again."),
-                    )
-                    .children(self.error.clone().map(|e| error_message(e, cx).p(px(0.0)))),
-            )
-            .action(
-                DialogButton::new("secret-cancel", "Cancel", None)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(FormEvent::Closed))),
-            )
-            .action(
-                DialogButton::new("secret-save", "Save", Some(StateTone::Active))
                     .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
             )
             .on_dismiss(cx.listener(|_, _, _, cx| cx.emit(FormEvent::Closed)))

@@ -10,7 +10,7 @@ use std::time::Duration;
 ///
 /// [`Backoff::default`] is the policy for retrying API calls and reconnecting watches: 250 ms
 /// to 30 s.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Backoff {
     base: Duration,
     cap: Duration,

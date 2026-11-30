@@ -1,4 +1,4 @@
-//! Task logs: `/jobs/{id}/tasks/{key}/logs` and its `/watch` tail (D6, D41).
+//! Task logs: `/jobs/{id}/tasks/{key}/logs` and its `/watch` tail.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -13,7 +13,7 @@ pub const MAX_APPEND_BYTES: usize = 1024 * 1024;
 pub const DEFAULT_LOG_LIMIT: u32 = 1000;
 pub const MAX_LOG_LIMIT: u32 = 5000;
 
-/// One chunk as appended by the runner. `seq` strictly increases per (job, task) (D41).
+/// One chunk as appended by the runner. `seq` strictly increases per (job, task).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct LogChunkIn {
@@ -47,7 +47,7 @@ pub struct LogChunk {
 }
 
 /// `GET /jobs/{id}/tasks/{key}/logs` query parameters.
-#[derive(Default, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Default, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LogQuery {
     /// Return chunks with `seq > after`.
     #[serde(default, skip_serializing_if = "Option::is_none")]

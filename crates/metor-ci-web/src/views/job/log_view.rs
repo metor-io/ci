@@ -1,4 +1,4 @@
-//! The log viewer (D75): a virtualized list of log lines with a live tail, ANSI colors, find,
+//! The log viewer: a virtualized list of log lines with a live tail, ANSI colors, find,
 //! line links and per-chunk timestamps.
 
 use gpui::{
@@ -55,6 +55,7 @@ pub struct LogView {
     /// the menu's button doesn't reopen it.
     menu_closed_at: Option<Point<Pixels>>,
     focus: FocusHandle,
+    find_sub: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -90,6 +91,7 @@ impl LogView {
             menus_opened: 0,
             menu_closed_at: None,
             focus: cx.focus_handle(),
+            find_sub: None,
             _subscriptions: subscriptions,
         }
     }
@@ -165,8 +167,7 @@ impl LogView {
             Some(input) => input.clone(),
             None => {
                 let input = cx.new(|cx| Input::new("Find in log", cx));
-                let subscription = cx.subscribe_in(&input, window, Self::on_find_event);
-                self._subscriptions.push(subscription);
+                self.find_sub = Some(cx.subscribe_in(&input, window, Self::on_find_event));
                 self.find = Some(input.clone());
                 input
             }
@@ -178,6 +179,7 @@ impl LogView {
 
     /// Closes find and the filter. Returns whether find was open.
     pub fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.find_sub = None;
         if self.find.take().is_none() {
             return false;
         }

@@ -35,7 +35,7 @@
 | MCI-1027 | `bad_right` | 422 | rights take an operation, a resource and an optional name glob of [A-Za-z0-9._*?-]; jobs and access objects take no name |
 | MCI-1028 | `bad_subject` | 422 | subjects name a user id, a verified email or a group id of 1-256 characters |
 | MCI-1029 | `bad_provider` | 422 | check the provider's URLs (https, or http on localhost), tenant, client id and scopes |
-| MCI-1030 | `depends_on_ancestor` | 422 | a job can't depend on its parent or another ancestor, which waits for it (D116); depend on a sibling instead |
+| MCI-1030 | `depends_on_ancestor` | 422 | a job cannot depend on its parent or another ancestor, which waits for it; depend on a sibling instead |
 | MCI-1031 | `spec_invalid` | 422 | the program must parse, define main(), and give every parameter of main an input default such as string("main") |
 | MCI-1032 | `bad_args` | 422 | the arguments don't pass the spec's inputs; see details for each one |
 | MCI-1033 | `bad_spec_output` | 422 | main must return job() values: each once, depending only on jobs it also returns or that already exist |

@@ -1,4 +1,4 @@
-//! The webhooks pages (plan 09 §2.7): the list and one webhook's detail.
+//! The webhooks pages: the list and one webhook's detail.
 
 mod detail;
 mod list;

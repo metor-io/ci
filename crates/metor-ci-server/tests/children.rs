@@ -8,10 +8,9 @@ use common::*;
 use metor_ci_server::db::{ObjectQueries, Tx};
 use metor_ci_server::model;
 use metor_ci_types::*;
-use sea_orm::DatabaseConnection;
 use sqlx::PgPool;
 
-async fn child_of(db: &DatabaseConnection, parent: JobId, depends_on: &[JobId]) -> Object<Job> {
+async fn child_of(db: &PgPool, parent: JobId, depends_on: &[JobId]) -> Object<Job> {
     let mut req = create_job(&[("a", &[])], depends_on);
     req.parent = Some(parent);
     model::job::create(Tx::begin(db).await.unwrap(), &Actor::Admin, req)
@@ -21,7 +20,7 @@ async fn child_of(db: &DatabaseConnection, parent: JobId, depends_on: &[JobId]) 
         .unwrap()
 }
 
-async fn get(db: &DatabaseConnection, id: JobId) -> Object<Job> {
+async fn get(db: &PgPool, id: JobId) -> Object<Job> {
     db.find::<Job>(id).await.unwrap().unwrap()
 }
 
@@ -31,12 +30,12 @@ fn kind(j: &Object<Job>) -> JobStateKind {
 
 fn failure(j: &Object<Job>) -> Option<JobFailure> {
     match &j.spec.state {
-        JobState::Failed { reason, .. } => Some(reason.clone()),
+        JobState::Failed { reason, .. } => Some(*reason),
         _ => None,
     }
 }
 
-async fn start(db: &DatabaseConnection, job: &Object<Job>, r: RunnerId) -> Object<Job> {
+async fn start(db: &PgPool, job: &Object<Job>, r: RunnerId) -> Object<Job> {
     update_job(db, Actor::Runner(r), job, |j| {
         j.state = JobState::Running {
             runner_id: r,

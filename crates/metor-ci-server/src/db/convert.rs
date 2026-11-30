@@ -1,10 +1,41 @@
-//! Conversions between rows and the typed objects and events of `metor-ci-types`.
+//! Conversions between Postgres rows and the typed objects and events of `metor-ci-types`.
 
+use chrono::{DateTime, Utc};
 use metor_ci_types::codes::Code;
 use metor_ci_types::{Event, Object, ObjectType, Spec, coded_diagnostic};
 use serde_json::{Value, json};
 
-use super::entities::{events, objects};
+/// A row from the `objects` table.
+#[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
+pub struct ObjectRow {
+    pub id: i64,
+    #[sqlx(rename = "type")]
+    pub ty: String,
+    pub name: String,
+    pub version: i64,
+    pub payload: Value,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// A row from the `events` table.
+#[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
+pub struct EventRow {
+    pub seq: i64,
+    pub object_type: String,
+    pub object_id: i64,
+    pub op: String,
+    pub payload: Option<Value>,
+    pub prev_state: Option<Value>,
+    pub created_at: DateTime<Utc>,
+}
+
+impl EventRow {
+    /// Parses `object_type` into an [`ObjectType`].
+    pub fn parsed_type(&self) -> Result<ObjectType, ConvertError> {
+        parse_object_type(&self.object_type)
+    }
+}
 
 /// A row that cannot be read as the requested type.
 #[derive(Debug, thiserror::Error)]
@@ -14,6 +45,8 @@ pub enum ConvertError {
         expected: ObjectType,
         actual: ObjectType,
     },
+    #[error("unknown object type {0:?}")]
+    UnknownType(String),
     #[error(transparent)]
     Payload(#[from] serde_json::Error),
     #[error("bad event op {0}")]
@@ -21,12 +54,27 @@ pub enum ConvertError {
 }
 
 coded_diagnostic!(ConvertError, |e| match e {
-    ConvertError::WrongType { .. } => Code::DbWrongObjectType,
+    ConvertError::WrongType { .. } | ConvertError::UnknownType(_) => Code::DbWrongObjectType,
     ConvertError::Payload(_) => Code::DbCorruptPayload,
     ConvertError::BadOp(_) => Code::DbBadEventOp,
 });
 
-fn check_type<T: Spec>(actual: ObjectType) -> Result<(), ConvertError> {
+/// Parses the wire/database representation of `object_type`.
+pub fn parse_object_type(s: &str) -> Result<ObjectType, ConvertError> {
+    match s {
+        "job" => Ok(ObjectType::Job),
+        "runner" => Ok(ObjectType::Runner),
+        "webhook" => Ok(ObjectType::Webhook),
+        "queue" => Ok(ObjectType::Queue),
+        "identity_provider" => Ok(ObjectType::IdentityProvider),
+        "role_binding" => Ok(ObjectType::RoleBinding),
+        "job_spec" => Ok(ObjectType::JobSpec),
+        other => Err(ConvertError::UnknownType(other.to_owned())),
+    }
+}
+
+fn check_type<T: Spec>(actual: &str) -> Result<(), ConvertError> {
+    let actual = parse_object_type(actual)?;
     if actual == T::TYPE {
         Ok(())
     } else {
@@ -38,11 +86,11 @@ fn check_type<T: Spec>(actual: ObjectType) -> Result<(), ConvertError> {
 }
 
 /// `derived` is left at its default; the caller runs [`Object::with_derived`].
-impl<T: Spec> TryFrom<objects::Model> for Object<T> {
+impl<T: Spec> TryFrom<ObjectRow> for Object<T> {
     type Error = ConvertError;
 
-    fn try_from(m: objects::Model) -> Result<Self, ConvertError> {
-        check_type::<T>(m.r#type.into())?;
+    fn try_from(m: ObjectRow) -> Result<Self, ConvertError> {
+        check_type::<T>(&m.ty)?;
         Ok(Object {
             id: m.id.into(),
             name: m.name,
@@ -55,11 +103,11 @@ impl<T: Spec> TryFrom<objects::Model> for Object<T> {
     }
 }
 
-impl<T: Spec> TryFrom<events::Model> for Event<T> {
+impl<T: Spec> TryFrom<EventRow> for Event<T> {
     type Error = ConvertError;
 
-    fn try_from(r: events::Model) -> Result<Self, ConvertError> {
-        check_type::<T>(r.object_type.into())?;
+    fn try_from(r: EventRow) -> Result<Self, ConvertError> {
+        check_type::<T>(&r.object_type)?;
         let seq = r.seq;
         let object = |p: Option<Value>| serde_json::from_value(p.unwrap_or(Value::Null));
         Ok(match r.op.as_str() {
@@ -80,8 +128,8 @@ impl<T: Spec> TryFrom<events::Model> for Event<T> {
     }
 }
 
-/// `events.payload` for a row: the object envelope plus spec, without `derived`.
-pub fn event_payload(row: &objects::Model) -> Value {
+/// Builds `events.payload` for a row: the object envelope plus spec, without `derived`.
+pub fn event_payload(row: &ObjectRow) -> Value {
     let mut m = match &row.payload {
         Value::Object(m) => m.clone(),
         _ => serde_json::Map::new(),
@@ -100,7 +148,7 @@ pub fn event_payload(row: &objects::Model) -> Value {
     Value::Object(m)
 }
 
-/// `events.prev_state` (D26): `{"state": <old JobState>}` for jobs, `{}` otherwise.
+/// Builds `events.prev_state`: `{"state": <old JobState>}` for jobs, `{}` otherwise.
 pub fn prev_state_of<T: Spec>(old: &T) -> Result<Value, ConvertError> {
     Ok(match T::TYPE {
         ObjectType::Job => {

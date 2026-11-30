@@ -1,4 +1,4 @@
-//! The runners list (D80): online state, name, last seen, metadata and active jobs.
+//! The runners list: online state, name, last seen, metadata and active jobs.
 
 use std::collections::BTreeMap;
 

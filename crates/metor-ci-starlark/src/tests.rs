@@ -79,7 +79,7 @@ fn specs_need_main_and_input_defaults() {
             inputs_of("load('x.star', 'y')\ndef main():\n    return []"),
             Err(Error::Syntax(_))
         ),
-        "no load() (D134)"
+        "no load()"
     );
 }
 
@@ -117,7 +117,7 @@ fn runs_build_a_tree_of_jobs() {
         json!({"kind": "contains", "key": "tags", "value": "linux"})
     );
     assert_eq!(o.jobs[0].job.tasks[1].depends_on[0].as_str(), "compile");
-    // Running again gives the same output (D139).
+    // Running again gives the same output.
     assert_eq!(super::run(RELEASE, &args, &ctx).unwrap().output, *o);
 }
 
@@ -331,5 +331,53 @@ fn metadata_labels_runs_jobs_tasks_and_specs() {
     assert!(matches!(
         describe("METADATA = [1]\ndef main():\n    return []"),
         Err(Error::Invalid(_))
+    ));
+}
+
+#[test]
+fn print_and_job_tree_host_memory_are_bounded() {
+    let print_bomb = r#"
+def main():
+    s = "x" * 100000
+    for _ in range(50):
+        print(s)
+    return job("j", [task("t", ["true"])])
+"#;
+    assert!(matches!(
+        run(print_bomb, &Map::new(), &Json::Null),
+        Err(Error::Limit(_))
+    ));
+    // Expression evaluators discard print() output instead of buffering it.
+    let expr_print = r#"
+s = "x" * 100000
+[print(s) for _ in range(50)]
+True
+"#;
+    assert_eq!(eval_when(expr_print, &Map::new()), Ok(true));
+
+    // Exponential children cloning is stopped before cloning 2^25 nodes.
+    let clone_bomb = r#"
+def main():
+    j = job("j", [task("t", ["true"])])
+    for _ in range(25):
+        j = job("j", [task("t", ["true"])], children=[j, j])
+    return j
+"#;
+    assert!(matches!(
+        run(clone_bomb, &Map::new(), &Json::Null),
+        Err(Error::Failed(_))
+    ));
+
+    // Deep linear nesting is capped before overflowing the stack in renumber/Drop.
+    let deep_bomb = r#"
+def main():
+    j = job("j", [task("t", ["true"])])
+    for _ in range(100):
+        j = job("j", [task("t", ["true"])], children=[j])
+    return j
+"#;
+    assert!(matches!(
+        run(deep_bomb, &Map::new(), &Json::Null),
+        Err(Error::Failed(_))
     ));
 }

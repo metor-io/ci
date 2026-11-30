@@ -1,5 +1,5 @@
 //! The authorization vocabulary shared by tokens and role bindings: operations, resource kinds,
-//! and what a role binding grants (D105).
+//! and what a role binding grants.
 
 use std::fmt;
 use std::str::FromStr;
@@ -17,7 +17,7 @@ pub enum Operation {
     Watch,
     LogsAppend,
     LogsRead,
-    /// Running a JobSpec, which creates the jobs its program returns (D137).
+    /// Running a JobSpec, which creates the jobs its program returns.
     Run,
 }
 
@@ -78,63 +78,7 @@ impl FromStr for Operation {
 }
 
 /// The kind of object a request acts on, named in the `resource(..)` fact.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[serde(rename_all = "snake_case")]
-pub enum ResourceKind {
-    Job,
-    Runner,
-    Queue,
-    Webhook,
-    IdentityProvider,
-    RoleBinding,
-    JobSpec,
-}
-
-impl ResourceKind {
-    /// Every resource kind.
-    pub const ALL: [ResourceKind; 7] = [
-        ResourceKind::Job,
-        ResourceKind::Runner,
-        ResourceKind::Queue,
-        ResourceKind::Webhook,
-        ResourceKind::IdentityProvider,
-        ResourceKind::RoleBinding,
-        ResourceKind::JobSpec,
-    ];
-
-    /// The datalog value, such as `"job"`.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            ResourceKind::Job => "job",
-            ResourceKind::Runner => "runner",
-            ResourceKind::Queue => "queue",
-            ResourceKind::Webhook => "webhook",
-            ResourceKind::IdentityProvider => "identity_provider",
-            ResourceKind::RoleBinding => "role_binding",
-            ResourceKind::JobSpec => "job_spec",
-        }
-    }
-
-    /// Whether objects of this kind have unique names a right can match (D19).
-    pub const fn is_named(self) -> bool {
-        !matches!(self, ResourceKind::Job)
-    }
-
-    /// Whether this kind controls access itself. Rights never reach these, so only the admin
-    /// role can change who gets what (D105).
-    pub const fn is_access(self) -> bool {
-        matches!(
-            self,
-            ResourceKind::IdentityProvider | ResourceKind::RoleBinding
-        )
-    }
-}
-
-impl fmt::Display for ResourceKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
+pub type ResourceKind = crate::object::ObjectType;
 
 /// Parses the datalog value, such as `"role_binding"`.
 impl FromStr for ResourceKind {
@@ -150,7 +94,7 @@ impl FromStr for ResourceKind {
     }
 }
 
-/// A role a grant may carry: the human roles of D30, never `runner`.
+/// A role a grant may carry: only human roles (`user` or `admin`), never `runner`.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum GrantRole {
@@ -159,7 +103,8 @@ pub enum GrantRole {
 }
 
 impl GrantRole {
-    /// The datalog value, such as `"admin"`.
+    /// Returns the datalog value, such as `"admin"`.
+    #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             GrantRole::User => "user",
@@ -168,7 +113,13 @@ impl GrantRole {
     }
 }
 
-/// What a role binding, or a provider's default, grants a session (D105).
+impl fmt::Display for GrantRole {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// What a role binding, or a provider's default, grants a session.
 ///
 /// Rights add to the role; neither narrows the other.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
@@ -180,20 +131,19 @@ pub struct Grant {
 }
 
 impl Grant {
-    /// Grants nothing: sign-in is refused (D108).
+    /// Returns `true` if this grant carries neither a role nor any rights.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.role.is_none() && self.rights.is_empty()
     }
 
-    /// Joins two grants: the higher role, and the union of rights in a stable order.
+    /// Joins two grants: the higher role and the union of rights in a stable order.
+    #[must_use]
     pub fn join(mut self, other: &Grant) -> Grant {
         self.role = self.role.max(other.role);
-        for r in &other.rights {
-            if !self.rights.contains(r) {
-                self.rights.push(r.clone());
-            }
-        }
+        self.rights.extend(other.rights.iter().cloned());
         self.rights.sort();
+        self.rights.dedup();
         self
     }
 }
@@ -243,7 +193,7 @@ impl Right {
 
 impl Right {
     /// Whether this right covers `op` on a `resource` named `name` (`None` for unnamed targets,
-    /// which only rights without a glob cover). The same rule as the policy's (D105).
+    /// which only rights without a glob cover). The same rule as the policy's.
     pub fn covers(&self, op: Operation, resource: ResourceKind, name: Option<&str>) -> bool {
         self.op == op
             && self.resource == resource
@@ -262,17 +212,30 @@ impl Grant {
     }
 }
 
-/// `*` matches any run, `?` any one byte; everything else matches itself.
+/// `*` matches any run of bytes, `?` any single byte; everything else matches literally.
 fn glob_match(glob: &[u8], s: &[u8]) -> bool {
-    match (glob.split_first(), s.split_first()) {
-        (None, _) => s.is_empty(),
-        (Some((b'*', rest)), _) => {
-            glob_match(rest, s) || s.split_first().is_some_and(|(_, t)| glob_match(glob, t))
+    let (mut gi, mut si) = (0, 0);
+    let (mut star_g, mut star_s) = (None, 0);
+    while si < s.len() {
+        if gi < glob.len() && (glob[gi] == b'?' || glob[gi] == s[si]) {
+            gi += 1;
+            si += 1;
+        } else if gi < glob.len() && glob[gi] == b'*' {
+            star_g = Some(gi);
+            gi += 1;
+            star_s = si;
+        } else if let Some(sg) = star_g {
+            gi = sg + 1;
+            star_s += 1;
+            si = star_s;
+        } else {
+            return false;
         }
-        (Some((b'?', rest)), Some((_, t))) => glob_match(rest, t),
-        (Some((g, rest)), Some((c, t))) if g == c => glob_match(rest, t),
-        _ => false,
     }
+    while gi < glob.len() && glob[gi] == b'*' {
+        gi += 1;
+    }
+    gi == glob.len()
 }
 
 impl fmt::Display for Right {
@@ -306,8 +269,8 @@ mod tests {
 
     #[test]
     fn covers_matches_globs_like_the_policy() {
+        use crate::ObjectType::Queue;
         use Operation::Update;
-        use ResourceKind::Queue;
         let r = right(Some("bench-*"));
         assert!(r.covers(Update, Queue, Some("bench-1")));
         assert!(r.covers(Update, Queue, Some("bench-")));
@@ -317,6 +280,10 @@ mod tests {
         assert!(right(Some("a?c")).covers(Update, Queue, Some("abc")));
         assert!(!right(Some("a?c")).covers(Update, Queue, Some("ac")));
         assert!(right(None).covers(Update, Queue, None));
+        // Pathological multi-star glob finishes in polynomial time, not exponential backtracking.
+        let stars = format!("{}x", "*".repeat(60));
+        let target = "a".repeat(60);
+        assert!(!right(Some(&stars)).covers(Update, Queue, Some(&target)));
     }
 
     #[test]

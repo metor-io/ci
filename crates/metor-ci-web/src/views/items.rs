@@ -1,4 +1,4 @@
-//! A list of prepared rows (D145): the [`ListDelegate`] of every list page whose rows are
+//! A list of prepared rows: the [`ListDelegate`] of every list page whose rows are
 //! plain data, such as specs, webhooks, queues, runners and Home.
 
 use std::collections::HashSet;

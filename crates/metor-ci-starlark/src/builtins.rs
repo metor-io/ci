@@ -1,4 +1,4 @@
-//! The builtins every program gets (D139, D141, D154): `job()`, `task()`, `run()`, the `runner` selector
+//! The builtins every program gets: `job()`, `task()`, `run()`, the `runner` selector
 //! helpers, and the input builtins `string()`, `integer()`, `number()`, `boolean()`, `choice()`
 //! and `choices()`.
 
@@ -149,7 +149,7 @@ pub fn builtins(builder: &mut GlobalsBuilder) {
             Some(t) => Some(u64::try_from(t).unwrap_or_default()),
             None => None,
         };
-        Ok(TaskValue(CreateTask {
+        Ok(TaskValue::new(CreateTask {
             metadata: metadata_arg(metadata, &format!("task {id:?}"))?,
             id: task_key(id)?,
             name: name.map(str::to_owned),
@@ -162,22 +162,39 @@ pub fn builtins(builder: &mut GlobalsBuilder) {
         }))
     }
 
-    /// A run of jobs with metadata of its own, such as the commit it builds (D154). `main`
+    /// A run of jobs with metadata of its own, such as the commit it builds. `main`
     /// returns this, or the jobs alone.
     fn run<'v>(
         jobs: Value<'v>,
         #[starlark(require = named)] metadata: Option<Value<'v>>,
     ) -> anyhow::Result<RunValue> {
-        let jobs = items(jobs)
+        let job_refs = items(jobs)
             .into_iter()
             .map(|j| {
                 JobValue::from_value(j)
-                    .cloned()
                     .ok_or_else(|| bad(format!("run takes job() values, not {}", j.get_type())))
             })
             .collect::<anyhow::Result<Vec<_>>>()?;
+        let mut total_nodes = 0usize;
+        let mut total_bytes = 0usize;
+        for j in &job_refs {
+            total_nodes = total_nodes.saturating_add(j.nodes);
+            if total_nodes > crate::values::MAX_JOB_NODES {
+                return Err(bad(format!(
+                    "run exceeds maximum of {} jobs",
+                    crate::values::MAX_JOB_NODES
+                )));
+            }
+            total_bytes = total_bytes.saturating_add(j.bytes);
+            if total_bytes > crate::values::MAX_JOB_TREE_BYTES {
+                return Err(bad(format!(
+                    "run exceeds maximum size of {} bytes",
+                    crate::values::MAX_JOB_TREE_BYTES
+                )));
+            }
+        }
         Ok(RunValue {
-            jobs,
+            jobs: job_refs.into_iter().cloned().collect(),
             metadata: metadata_arg(metadata, "run")?,
         })
     }
@@ -194,14 +211,12 @@ pub fn builtins(builder: &mut GlobalsBuilder) {
         #[starlark(require = named, default = false)] allow_failure: bool,
         #[starlark(require = named)] metadata: Option<Value<'v>>,
     ) -> anyhow::Result<JobValue> {
-        let tasks = items(tasks)
+        let task_refs = items(tasks)
             .into_iter()
             .map(|t| {
-                TaskValue::from_value(t)
-                    .map(|t| t.0.clone())
-                    .ok_or_else(|| {
-                        bad(format!("tasks must be task() values, not {}", t.get_type()))
-                    })
+                TaskValue::from_value(t).ok_or_else(|| {
+                    bad(format!("tasks must be task() values, not {}", t.get_type()))
+                })
             })
             .collect::<anyhow::Result<Vec<_>>>()?;
         let (mut after, mut existing) = (Vec::new(), Vec::new());
@@ -217,12 +232,12 @@ pub fn builtins(builder: &mut GlobalsBuilder) {
                 )));
             }
         }
-        let children = children
+        let child_refs = children
             .map(items)
             .unwrap_or_default()
             .into_iter()
             .map(|c| {
-                JobValue::from_value(c).cloned().ok_or_else(|| {
+                JobValue::from_value(c).ok_or_else(|| {
                     bad(format!(
                         "children must be job() values, not {}",
                         c.get_type()
@@ -230,6 +245,50 @@ pub fn builtins(builder: &mut GlobalsBuilder) {
                 })
             })
             .collect::<anyhow::Result<Vec<_>>>()?;
+        let depth = child_refs
+            .iter()
+            .map(|c| c.depth)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1);
+        if depth > crate::values::MAX_JOB_DEPTH {
+            return Err(bad(format!(
+                "job nesting exceeds maximum depth of {}",
+                crate::values::MAX_JOB_DEPTH
+            )));
+        }
+        let nodes = child_refs
+            .iter()
+            .fold(1usize, |acc, c| acc.saturating_add(c.nodes));
+        if nodes > crate::values::MAX_JOB_NODES {
+            return Err(bad(format!(
+                "job tree exceeds maximum of {} jobs",
+                crate::values::MAX_JOB_NODES
+            )));
+        }
+        let mut bytes = std::mem::size_of::<JobValue>()
+            .saturating_add(name.len())
+            .saturating_add(queue.map_or(0, str::len))
+            .saturating_add(after.len().saturating_mul(std::mem::size_of::<u64>()))
+            .saturating_add(
+                existing
+                    .len()
+                    .saturating_mul(std::mem::size_of::<metor_ci_types::JobId>()),
+            );
+        for t in &task_refs {
+            bytes = bytes.saturating_add(t.bytes);
+        }
+        for c in &child_refs {
+            bytes = bytes.saturating_add(c.bytes);
+        }
+        if bytes > crate::values::MAX_JOB_TREE_BYTES {
+            return Err(bad(format!(
+                "job tree exceeds maximum size of {} bytes",
+                crate::values::MAX_JOB_TREE_BYTES
+            )));
+        }
+        let tasks = task_refs.into_iter().map(|t| t.task.clone()).collect();
+        let children = child_refs.into_iter().cloned().collect();
         let runner_selector = match runner {
             None => RunnerSelector::default(),
             Some(r) if r.is_none() => RunnerSelector::default(),
@@ -251,6 +310,9 @@ pub fn builtins(builder: &mut GlobalsBuilder) {
             },
             after,
             children,
+            nodes,
+            depth,
+            bytes,
         ))
     }
 
@@ -281,6 +343,11 @@ pub fn builtins(builder: &mut GlobalsBuilder) {
         #[starlark(require = named)] min: Option<i32>,
         #[starlark(require = named)] max: Option<i32>,
     ) -> anyhow::Result<InputValue> {
+        if let (Some(lo), Some(hi)) = (min, max)
+            && lo > hi
+        {
+            return Err(bad("min cannot be greater than max"));
+        }
         input(
             InputKind::Integer {
                 min: min.map(i64::from),
@@ -299,18 +366,26 @@ pub fn builtins(builder: &mut GlobalsBuilder) {
         #[starlark(require = named)] max: Option<Value<'v>>,
     ) -> anyhow::Result<InputValue> {
         let bound = |v: Option<Value>| -> anyhow::Result<Option<f64>> {
-            v.map(|v| {
-                json(v)?
-                    .as_f64()
-                    .ok_or_else(|| bad("min and max must be numbers"))
-            })
-            .transpose()
+            let n = v
+                .map(|v| {
+                    json(v)?
+                        .as_f64()
+                        .ok_or_else(|| bad("min and max must be numbers"))
+                })
+                .transpose()?;
+            if n.is_some_and(|x| !x.is_finite()) {
+                return Err(bad("min and max must be finite numbers"));
+            }
+            Ok(n)
         };
+        let (min, max) = (bound(min)?, bound(max)?);
+        if let (Some(lo), Some(hi)) = (min, max)
+            && lo > hi
+        {
+            return Err(bad("min cannot be greater than max"));
+        }
         input(
-            InputKind::Number {
-                min: bound(min)?,
-                max: bound(max)?,
-            },
+            InputKind::Number { min, max },
             default.map(json).transpose()?,
             description,
         )

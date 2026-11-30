@@ -1,4 +1,4 @@
-//! Grant validation (D105).
+//! Grant validation.
 
 use super::Violation;
 use crate::codes::Code;

@@ -1,5 +1,5 @@
-//! JobSpecs (plan 14): CRUD with revisions, runs that create a spec program's tree of jobs, and
-//! re-runs (D130, D135–D138).
+//! JobSpecs: CRUD with revisions, runs that create a spec program's tree of jobs, and
+//! re-runs.
 //!
 //! A spec's program is evaluated by `metor-ci-starlark` on the blocking pool. Saving runs only
 //! the module's top level, to read the inputs. A run evaluates `main` inside the run's
@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 
+use chrono::{DateTime, Utc};
 use metor_ci_starlark as starlark;
 use metor_ci_types::api::{CreateJobSpec, Put, RunCreated, SpecChecked};
 use metor_ci_types::codes::Code;
@@ -15,15 +16,14 @@ use metor_ci_types::spec::{
     JobSpec, RunTrigger, SpecJob, SpecOutput, SpecRevision, SpecRun, SpecRunRef,
 };
 use metor_ci_types::validate::{
-    SpecUpdate, ValidationError, Violation, validate_job_spec_create, validate_job_spec_update,
+    UpdateOutcome, ValidationError, Violation, validate_job_spec_create, validate_job_spec_update,
 };
 use metor_ci_types::{Actor, JobId, JobSpecId, Metadata, Object, Principal, Trigger};
-use sea_orm::sea_query::LockType;
-use sea_orm::{ConnectionTrait, DatabaseConnection, QueryResult};
 use serde_json::{Map, Value as Json, json};
+use sqlx::{PgExecutor, PgPool, Row, postgres::PgRow};
 
 use super::job::{self, Created, Origin};
-use crate::db::{ObjectQueries, Tx, sql, stmt};
+use crate::db::{LockMode, Tx, sql};
 use crate::error::{Result, ServerError};
 
 /// A starlark failure as an API error.
@@ -80,42 +80,22 @@ pub async fn create(
     spec.inputs = described.inputs;
     spec.metadata = described.metadata;
     spec.revision = 1;
-    if let Some(existing) = tx
-        .conn()
-        .find_ref(&metor_ci_types::api::Ref::<JobSpec>::Name(name.clone()))
-        .await?
-    {
-        return Err(already_exists(&name, Some(existing.id)));
-    }
-    let obj = match tx.insert(name.clone(), &spec).await {
-        Ok(o) => o,
-        Err(e) if e.is_unique_violation() => return Err(already_exists(&name, None)),
-        Err(e) => return Err(e),
-    };
+    let obj = super::insert_named_in(&mut tx, "spec", name, &spec).await?;
     save_revision(&mut tx, &obj, &saved_by).await?;
     tx.commit().await?;
     Ok(obj)
 }
 
-fn already_exists(name: &str, id: Option<JobSpecId>) -> ServerError {
-    metor_ci_types::api::ApiError::new(Code::AlreadyExists, format!("spec {name:?} already exists"))
-        .with_details(json!({ "id": id }))
-        .into()
-}
-
 async fn save_revision(tx: &mut Tx, spec: &Object<JobSpec>, by: &Principal) -> Result<()> {
     let by =
         serde_json::to_value(by).map_err(|e| ServerError::api(Code::Internal, e.to_string()))?;
-    tx.conn()
-        .execute_raw(stmt(
-            sql::INSERT_SPEC_REVISION,
-            vec![
-                spec.id.0.into(),
-                i64::from(spec.spec.revision).into(),
-                spec.spec.program.clone().into(),
-                by.into(),
-            ],
-        ))
+    let rev = i32::try_from(spec.spec.revision).unwrap_or(i32::MAX);
+    sqlx::query(sql::INSERT_SPEC_REVISION)
+        .bind(spec.id.0)
+        .bind(rev)
+        .bind(&spec.spec.program)
+        .bind(by)
+        .execute(tx.conn())
         .await?;
     Ok(())
 }
@@ -131,24 +111,23 @@ pub async fn update(
     described: Option<starlark::Described>,
     saved_by: Principal,
 ) -> Result<Object<JobSpec>> {
-    let expected = put.version.ok_or_else(|| {
-        ServerError::api(
-            Code::PreconditionRequired,
-            "PUT requires the current version",
-        )
-    })?;
+    let expected = super::precondition(&put)?;
     let old = tx
-        .lock::<JobSpec>(id, LockType::NoKeyUpdate, Some(expected))
+        .lock::<JobSpec>(id, LockMode::NoKeyUpdate, Some(expected))
         .await?;
     let name = put.name.unwrap_or_else(|| old.name.clone());
     let mut spec = put.spec;
-    if validate_job_spec_update(&old, &name, &spec, actor)? == SpecUpdate::NoOp {
+    if validate_job_spec_update(&old, &name, &spec, actor)? == UpdateOutcome::NoOp {
         return Ok(old);
     }
     let changed = spec.program != old.spec.program;
     (spec.inputs, spec.metadata) = match (changed, described) {
         (true, Some(d)) => (d.inputs, d.metadata),
-        _ => (old.spec.inputs.clone(), old.spec.metadata.clone()),
+        (true, None) => {
+            let d = describe(&spec.program).await?;
+            (d.inputs, d.metadata)
+        }
+        (false, _) => (old.spec.inputs.clone(), old.spec.metadata.clone()),
     };
     spec.revision = old.spec.revision + u32::from(changed);
     let new = tx.update(&old, name, &spec).await?;
@@ -162,8 +141,11 @@ pub async fn update(
 /// `DELETE /job_specs/{ref}`. Its revisions and runs go with it; the jobs its runs created
 /// stay, still naming it.
 pub async fn delete(mut tx: Tx, id: JobSpecId, expected: Option<i64>) -> Result<()> {
-    let old = tx.lock::<JobSpec>(id, LockType::Update, expected).await?;
-    let hooks = tx.conn().ids(sql::SPEC_WEBHOOKS, vec![id.0.into()]).await?;
+    let old = tx.lock::<JobSpec>(id, LockMode::Update, expected).await?;
+    let hooks: Vec<i64> = sqlx::query_scalar(sql::SPEC_WEBHOOKS)
+        .bind(id.0)
+        .fetch_all(tx.conn())
+        .await?;
     if !hooks.is_empty() {
         return Err(metor_ci_types::api::ApiError::new(
             Code::SpecInUse,
@@ -192,7 +174,7 @@ impl RunOrigin {
         }
     }
 
-    /// The jobs' own trigger: a webhook run's jobs keep its delivery (D97).
+    /// The jobs' own trigger: a webhook run's jobs keep its delivery.
     fn job_trigger(&self) -> Option<Trigger> {
         match self.trigger {
             RunTrigger::Webhook {
@@ -242,7 +224,7 @@ pub async fn run(
 }
 
 /// `POST /job_specs/{ref}/runs/{n}/rerun`: replays run `n`'s jobs exactly, or with `latest`
-/// evaluates the newest revision with its arguments (D135).
+/// evaluates the newest revision with its arguments.
 pub async fn rerun(
     mut tx: Tx,
     spec_id: JobSpecId,
@@ -286,18 +268,17 @@ pub async fn rerun(
     .await
 }
 
-/// Takes the spec's run lock and its next number.
+/// Takes the spec's run lock, shares a row lock on the spec, and reads its next run number.
 async fn begin_run(tx: &mut Tx, spec_id: JobSpecId) -> Result<(Object<JobSpec>, u64)> {
-    tx.conn()
-        .execute_raw(stmt(sql::SPEC_RUN_LOCK, vec![spec_id.0.into()]))
+    sqlx::query(sql::SPEC_RUN_LOCK)
+        .bind(spec_id.0)
+        .execute(tx.conn())
         .await?;
-    let spec = tx.conn().get::<JobSpec>(spec_id).await?;
-    let number = tx
-        .conn()
-        .ids(sql::NEXT_SPEC_RUN, vec![spec_id.0.into()])
+    let spec = tx.lock::<JobSpec>(spec_id, LockMode::Share, None).await?;
+    let number: i64 = sqlx::query_scalar(sql::NEXT_SPEC_RUN)
+        .bind(spec_id.0)
+        .fetch_optional(tx.conn())
         .await?
-        .first()
-        .copied()
         .unwrap_or(1);
     Ok((spec, u64::try_from(number).unwrap_or(1)))
 }
@@ -324,28 +305,20 @@ async fn finish_run(
         }),
     };
     let jobs = create_tree(&mut tx, output, origin.parent(), &job_origin).await?;
-    let row = tx
-        .conn()
-        .query_one_raw(stmt(
-            sql::INSERT_SPEC_RUN,
-            vec![
-                spec.id.0.into(),
-                i64::try_from(number).unwrap_or(i64::MAX).into(),
-                i64::from(revision).into(),
-                Json::Object(args.clone()).into(),
-                to_json(output).into(),
-                to_json(&origin.trigger).into(),
-                origin.created_by.as_ref().map(to_json).into(),
-                to_json(&jobs).into(),
-                rerun_of
-                    .map(|n| i64::try_from(n).unwrap_or(i64::MAX))
-                    .into(),
-                to_json(&output.metadata).into(),
-            ],
-        ))
+    let created_at: DateTime<Utc> = sqlx::query_scalar(sql::INSERT_SPEC_RUN)
+        .bind(spec.id.0)
+        .bind(i64::try_from(number).unwrap_or(i64::MAX))
+        .bind(i32::try_from(revision).unwrap_or(i32::MAX))
+        .bind(Json::Object(args.clone()))
+        .bind(to_json(output))
+        .bind(to_json(&origin.trigger))
+        .bind(origin.created_by.as_ref().map(to_json))
+        .bind(to_json(&jobs))
+        .bind(rerun_of.map(|n| i64::try_from(n).unwrap_or(i64::MAX)))
+        .bind(to_json(&output.metadata))
+        .fetch_optional(tx.conn())
         .await?
         .ok_or_else(|| ServerError::api(Code::Internal, "recording the run returned nothing"))?;
-    let created_at = row.try_get_by_index(0)?;
     tx.commit().await?;
     Ok(RunCreated {
         run: SpecRun {
@@ -370,10 +343,10 @@ fn to_json<T: serde::Serialize>(v: &T) -> Json {
 }
 
 /// Creates a run's jobs: parents before children and dependencies before dependents, each
-/// through the ordinary create path (D130). Returns their ids, top-level jobs first.
+/// through the ordinary create path. Returns their ids, top-level jobs first.
 ///
 /// A job with a queue may wait as a queue entry, which has no id yet, so it may have no
-/// children or dependents in the run (plan 14 §3 notes).
+/// children or dependents in the run.
 async fn create_tree(
     tx: &mut Tx,
     output: &SpecOutput,
@@ -434,7 +407,8 @@ async fn create_tree(
         req.depends_on.extend(j.after.iter().filter_map(id_of));
         // The parent and dependencies are usually jobs this loop just inserted.
         tx.restart_lock_order();
-        let id = match job::create_in(tx, &Actor::Server, req, origin.clone()).await? {
+        let creator = req.parent.map_or(Actor::Server, Actor::Job);
+        let id = match job::create_in(tx, &creator, req, origin.clone()).await? {
             Created::Job(job) => Some(job.id),
             Created::Enqueued(_) => None,
         };
@@ -447,19 +421,21 @@ async fn create_tree(
 }
 
 /// A stored run and its output.
-async fn load_run(
-    db: &impl ConnectionTrait,
+async fn load_run<'e>(
+    exec: impl PgExecutor<'e>,
     spec: JobSpecId,
     number: u64,
 ) -> Result<Option<(SpecRun, SpecOutput)>> {
     let n = i64::try_from(number).unwrap_or(i64::MAX);
-    let Some(row) = db
-        .query_one_raw(stmt(sql::SPEC_RUN, vec![spec.0.into(), n.into()]))
+    let Some(row) = sqlx::query(sql::SPEC_RUN)
+        .bind(spec.0)
+        .bind(n)
+        .fetch_optional(exec)
         .await?
     else {
         return Ok(None);
     };
-    let output: Json = row.try_get_by_index(3)?;
+    let output: Json = row.try_get(3)?;
     let output = serde_json::from_value(output).map_err(corrupt)?;
     Ok(Some((run_of(spec, &row)?, output)))
 }
@@ -468,15 +444,15 @@ fn corrupt(e: serde_json::Error) -> ServerError {
     ServerError::api(Code::DbCorruptPayload, e.to_string())
 }
 
-fn run_of(spec: JobSpecId, row: &QueryResult) -> Result<SpecRun> {
-    let number: i64 = row.try_get_by_index(0)?;
-    let revision: i32 = row.try_get_by_index(1)?;
-    let args: Json = row.try_get_by_index(2)?;
-    let trigger: Json = row.try_get_by_index(4)?;
-    let created_by: Option<Json> = row.try_get_by_index(5)?;
-    let jobs: Json = row.try_get_by_index(7)?;
-    let rerun_of: Option<i64> = row.try_get_by_index(8)?;
-    let metadata: Json = row.try_get_by_index(9)?;
+fn run_of(spec: JobSpecId, row: &PgRow) -> Result<SpecRun> {
+    let number: i64 = row.try_get(0)?;
+    let revision: i32 = row.try_get(1)?;
+    let args: Json = row.try_get(2)?;
+    let trigger: Json = row.try_get(4)?;
+    let created_by: Option<Json> = row.try_get(5)?;
+    let jobs: Json = row.try_get(7)?;
+    let rerun_of: Option<i64> = row.try_get(8)?;
+    let metadata: Json = row.try_get(9)?;
     Ok(SpecRun {
         metadata: serde_json::from_value(metadata).map_err(corrupt)?,
         spec,
@@ -488,38 +464,35 @@ fn run_of(spec: JobSpecId, row: &QueryResult) -> Result<SpecRun> {
             .map(serde_json::from_value)
             .transpose()
             .map_err(corrupt)?,
-        created_at: row.try_get_by_index(6)?,
+        created_at: row.try_get(6)?,
         jobs: serde_json::from_value(jobs).map_err(corrupt)?,
         rerun_of: rerun_of.and_then(|n| u64::try_from(n).ok()),
     })
 }
 
 /// `GET /job_specs/{ref}/runs/{n}`.
-pub async fn get_run(db: &DatabaseConnection, spec: JobSpecId, number: u64) -> Result<SpecRun> {
-    load_run(db, spec, number)
+pub async fn get_run(pool: &PgPool, spec: JobSpecId, number: u64) -> Result<SpecRun> {
+    load_run(pool, spec, number)
         .await?
         .map(|(run, _)| run)
         .ok_or_else(|| ServerError::not_found(format!("run {number}")))
 }
 
-/// `PATCH /job_specs/{ref}/runs/{n}/metadata`: merges `patch` into the run's metadata (D155).
+/// `PATCH /job_specs/{ref}/runs/{n}/metadata`: merges `patch` into the run's metadata.
 /// The run's row is locked for the merge and its `updated_at` bumped.
 pub async fn merge_run_metadata(
-    tx: Tx,
+    mut tx: Tx,
     spec: JobSpecId,
     number: u64,
     patch: &Metadata,
 ) -> Result<SpecRun> {
     let n = i64::try_from(number).unwrap_or(i64::MAX);
-    let row = tx
-        .conn()
-        .query_one_raw(stmt(
-            sql::SPEC_RUN_METADATA_FOR_UPDATE,
-            vec![spec.0.into(), n.into()],
-        ))
+    let current: Json = sqlx::query_scalar(sql::SPEC_RUN_METADATA_FOR_UPDATE)
+        .bind(spec.0)
+        .bind(n)
+        .fetch_optional(tx.conn())
         .await?
         .ok_or_else(|| ServerError::not_found(format!("run {number}")))?;
-    let current: Json = row.try_get_by_index(0)?;
     let mut metadata: Metadata = serde_json::from_value(current).map_err(corrupt)?;
     metadata.merge(patch);
     if let Some(problem) = metadata.problem() {
@@ -527,11 +500,11 @@ pub async fn merge_run_metadata(
             ValidationError::from(Violation::new("/metadata", Code::BadMetadata, problem)).into(),
         );
     }
-    tx.conn()
-        .execute_raw(stmt(
-            sql::SET_SPEC_RUN_METADATA,
-            vec![spec.0.into(), n.into(), to_json(&metadata).into()],
-        ))
+    sqlx::query(sql::SET_SPEC_RUN_METADATA)
+        .bind(spec.0)
+        .bind(n)
+        .bind(to_json(&metadata))
+        .execute(tx.conn())
         .await?;
     let (run, _) = load_run(tx.conn(), spec, number)
         .await?
@@ -542,7 +515,7 @@ pub async fn merge_run_metadata(
 
 /// `GET /job_specs/{ref}/runs`: newest first, `before` a number, at most `limit`.
 pub async fn runs(
-    db: &DatabaseConnection,
+    pool: &PgPool,
     spec: JobSpecId,
     before: Option<u64>,
     meta: &metor_ci_types::metadata::MetaFilter,
@@ -551,17 +524,13 @@ pub async fn runs(
     let before = before.map_or(i64::MAX, |b| i64::try_from(b).unwrap_or(i64::MAX));
     let any = || Json::Object(Default::default());
     let [strings, typed] = meta.containment().unwrap_or_else(|| [any(), any()]);
-    let rows = db
-        .query_all_raw(stmt(
-            sql::SPEC_RUNS,
-            vec![
-                spec.0.into(),
-                before.into(),
-                i64::from(limit + 1).into(),
-                strings.into(),
-                typed.into(),
-            ],
-        ))
+    let rows = sqlx::query(sql::SPEC_RUNS)
+        .bind(spec.0)
+        .bind(before)
+        .bind(i64::from(limit) + 1)
+        .bind(strings)
+        .bind(typed)
+        .fetch_all(pool)
         .await?;
     let mut items: Vec<SpecRun> = rows
         .iter()
@@ -578,18 +547,19 @@ pub async fn runs(
 }
 
 /// `GET /job_specs/{ref}/revisions`, newest first.
-pub async fn revisions(db: &DatabaseConnection, spec: JobSpecId) -> Result<Vec<SpecRevision>> {
-    let rows = db
-        .query_all_raw(stmt(sql::SPEC_REVISIONS, vec![spec.0.into()]))
+pub async fn revisions(pool: &PgPool, spec: JobSpecId) -> Result<Vec<SpecRevision>> {
+    let rows = sqlx::query(sql::SPEC_REVISIONS)
+        .bind(spec.0)
+        .fetch_all(pool)
         .await?;
     rows.iter()
         .map(|r| {
-            let revision: i32 = r.try_get_by_index(0)?;
-            let saved_by: Option<Json> = r.try_get_by_index(3)?;
+            let revision: i32 = r.try_get(0)?;
+            let saved_by: Option<Json> = r.try_get(3)?;
             Ok(SpecRevision {
                 revision: u32::try_from(revision).unwrap_or_default(),
-                program: r.try_get_by_index(1)?,
-                saved_at: r.try_get_by_index(2)?,
+                program: r.try_get(1)?,
+                saved_at: r.try_get(2)?,
                 saved_by: saved_by
                     .map(serde_json::from_value)
                     .transpose()

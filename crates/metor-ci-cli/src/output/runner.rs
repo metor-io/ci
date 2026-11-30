@@ -7,7 +7,7 @@ use metor_ci_types::{Object, Runner};
 use serde_json::Value;
 
 use super::{Printer, Render, write_table};
-use crate::style::{self, ACCENT, DIM, MUTED, OK};
+use crate::style::{self, ACCENT, DIM, OK};
 
 /// The result of `runner list`.
 pub struct RunnerList(pub Vec<Object<Runner>>);
@@ -108,22 +108,21 @@ impl Render for RunnerView {
             r.name,
             status(p, r)
         )?;
-        let field = |w: &mut dyn Write, k: &str, v: String| {
-            writeln!(w, "  {}  {v}", p.paint_out(MUTED, format!("{k:<12}")))
-        };
-        field(
+        p.field(
             w,
+            12,
             "last seen",
             format!("{} ago", style::age(p.now, r.spec.last_seen)),
         )?;
-        field(w, "version", r.version.to_string())?;
-        field(
+        p.field(w, 12, "version", r.version)?;
+        p.field(
             w,
+            12,
             "registered",
             format!("{} ago", style::age(p.now, r.created_at)),
         )?;
         for (k, v) in &r.spec.metadata {
-            field(w, k, meta_str(Some(v)))?;
+            p.field(w, 12, k, meta_str(Some(v)))?;
         }
         Ok(())
     }

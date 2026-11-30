@@ -131,15 +131,13 @@ impl Render for SpecView {
             p.paint_out(ACCENT, format!("#{}", s.id)),
             s.name
         )?;
-        let field = |w: &mut dyn Write, k: &str, v: String| {
-            writeln!(w, "  {}  {v}", p.paint_out(MUTED, format!("{k:<12}")))
-        };
         if let Some(d) = &s.spec.description {
-            field(w, "description", d.clone())?;
+            p.field(w, 12, "description", d)?;
         }
-        field(w, "revision", s.spec.revision.to_string())?;
-        field(
+        p.field(w, 12, "revision", s.spec.revision)?;
+        p.field(
             w,
+            12,
             "updated",
             format!("{} ago", style::age(p.now, s.updated_at)),
         )?;
@@ -187,7 +185,7 @@ fn run_line(p: &Printer, spec: &str, run: &SpecRun) -> String {
         .join(" ");
     let again = run
         .rerun_of
-        .map(|n| p.paint_out(DIM, format!(" (again of #{n})")))
+        .map(|n| p.paint_out(DIM, format!(" (rerun of #{n})")))
         .unwrap_or_default();
     format!("{spec} #{}{again}  {jobs}", run.number)
 }
@@ -278,6 +276,34 @@ impl Render for RevisionsOut {
     }
 }
 
+/// Renders a tree of [`SpecJob`]s with task counts, optionally showing keys and `after` deps.
+pub(super) fn write_spec_tree(
+    p: &Printer,
+    w: &mut dyn Write,
+    jobs: &[SpecJob],
+    depth: usize,
+    show_keys: bool,
+) -> io::Result<()> {
+    for j in jobs {
+        let indent = "  ".repeat(depth);
+        let name = j.job.name.as_deref().unwrap_or("job");
+        let tasks = p.paint_out(DIM, format!("({} tasks)", j.job.tasks.len()));
+        if show_keys {
+            let after = if j.after.is_empty() {
+                String::new()
+            } else {
+                let keys: Vec<String> = j.after.iter().map(|k| format!("[{k}]")).collect();
+                p.paint_out(DIM, format!(" after {}", keys.join(" ")))
+            };
+            writeln!(w, "  {indent}[{}] {name} {tasks}{after}", j.key)?;
+        } else {
+            writeln!(w, "  {indent}{name} {tasks}")?;
+        }
+        write_spec_tree(p, w, &j.children, depth + 1, show_keys)?;
+    }
+    Ok(())
+}
+
 impl Render for SpecCheckOut {
     type Json = Self;
     fn json(&self) -> &Self::Json {
@@ -287,27 +313,7 @@ impl Render for SpecCheckOut {
     fn pretty(&self, p: &Printer, w: &mut dyn Write) -> io::Result<()> {
         let args = serde_json::to_string(&self.args).unwrap_or_default();
         writeln!(w, " {} args {args}", p.paint_out(OK, "✓"))?;
-        fn tree(p: &Printer, w: &mut dyn Write, jobs: &[SpecJob], depth: usize) -> io::Result<()> {
-            for j in jobs {
-                let after = if j.after.is_empty() {
-                    String::new()
-                } else {
-                    let keys: Vec<String> = j.after.iter().map(|k| format!("[{k}]")).collect();
-                    p.paint_out(DIM, format!(" after {}", keys.join(" ")))
-                };
-                writeln!(
-                    w,
-                    "  {}[{}] {} {}{after}",
-                    "  ".repeat(depth),
-                    j.key,
-                    j.job.name.as_deref().unwrap_or("job"),
-                    p.paint_out(DIM, format!("({} tasks)", j.job.tasks.len()))
-                )?;
-                tree(p, w, &j.children, depth + 1)?;
-            }
-            Ok(())
-        }
-        tree(p, w, &self.output.jobs, 0)
+        write_spec_tree(p, w, &self.output.jobs, 0, true)
     }
 
     fn raw(&self, w: &mut dyn Write) -> io::Result<()> {

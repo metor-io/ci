@@ -104,24 +104,18 @@ impl Render for WebhookView {
             p.paint_out(ACCENT, format!("#{}", h.id)),
             h.name
         )?;
-        let field = |w: &mut dyn Write, k: &str, v: String| {
-            writeln!(w, "  {}  {v}", p.paint_out(MUTED, format!("{k:<12}")))
-        };
-        field(w, "url", self.url.clone())?;
-        field(w, "verify", verify_painted(p, h))?;
-        field(
+        p.field(w, 12, "url", &self.url)?;
+        p.field(w, 12, "verify", verify_painted(p, h))?;
+        p.field(
             w,
+            12,
             "secret set",
             h.spec
                 .secret_set_at
                 .map_or("—".into(), |t| format!("{} ago", style::age(p.now, t))),
         )?;
-        field(
-            w,
-            "when",
-            h.spec.when.clone().unwrap_or_else(|| "always".into()),
-        )?;
-        field(w, "version", h.version.to_string())?;
+        p.field(w, 12, "when", h.spec.when.as_deref().unwrap_or("always"))?;
+        p.field(w, 12, "version", h.version)?;
         writeln!(w, "\n  {}", p.paint_out(MUTED, "runs spec"))?;
         writeln!(w, "  {}", h.spec.spec)?;
         if let Some(args) = &h.spec.args {
@@ -255,26 +249,7 @@ impl Render for HookPreview {
                 writeln!(w, " {} would run spec {}", p.paint_out(OK, "✓"), run.spec)?;
                 let args = serde_json::to_string(&run.args).unwrap_or_default();
                 writeln!(w, "  args  {args}")?;
-                fn tree(
-                    p: &Printer,
-                    w: &mut dyn Write,
-                    jobs: &[metor_ci_types::spec::SpecJob],
-                    depth: usize,
-                ) -> io::Result<()> {
-                    for j in jobs {
-                        let name = j.job.name.as_deref().unwrap_or("job");
-                        writeln!(
-                            w,
-                            "  {}{} {}",
-                            "  ".repeat(depth),
-                            name,
-                            p.paint_out(DIM, format!("({} tasks)", j.job.tasks.len()))
-                        )?;
-                        tree(p, w, &j.children, depth + 1)?;
-                    }
-                    Ok(())
-                }
-                tree(p, w, &run.output.jobs, 0)
+                super::spec::write_spec_tree(p, w, &run.output.jobs, 0, false)
             }
         }
     }

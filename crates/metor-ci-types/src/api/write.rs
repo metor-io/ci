@@ -1,4 +1,4 @@
-//! Request bodies that create or replace objects (D33, D34, D59).
+//! Request bodies that create or replace objects.
 
 use std::collections::BTreeMap;
 
@@ -18,20 +18,20 @@ use crate::validate::DEFAULT_JOB_NAME;
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct CreateJob {
-    /// Defaults to `"job"` (D59).
+    /// Defaults to `"job"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub tasks: Vec<CreateTask>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub depends_on: Vec<JobId>,
-    /// Filled from a job token by the server when omitted (D59).
+    /// Filled from a job token by the server when omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<JobId>,
     #[serde(default, skip_serializing_if = "is_default_selector")]
     pub runner_selector: RunnerSelector,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_failure: bool,
-    /// The queue to run the job in, by id or name (D85). The job is created at once if the queue
+    /// The queue to run the job in, by id or name. The job is created at once if the queue
     /// has a free slot and nothing waiting; otherwise it is enqueued and the server answers 202
     /// with an [`Enqueued`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -125,7 +125,7 @@ impl From<CreateTask> for Task {
     }
 }
 
-/// `POST /runners`: registration (D34).
+/// `POST /runners`: registration.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct CreateRunner {
@@ -161,7 +161,7 @@ impl CreateQueue {
     }
 }
 
-/// The 202 body of a `POST /jobs` whose job was enqueued rather than created (D85).
+/// The 202 body of a `POST /jobs` whose job was enqueued rather than created.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Enqueued {
     pub queue_id: QueueId,
@@ -170,7 +170,7 @@ pub struct Enqueued {
     pub position: u32,
 }
 
-/// A PUT body: the object, read leniently. `version` is required (428 without it, D33);
+/// A PUT body: the object, read leniently. `version` is required (428 without it);
 /// `created_at`, `updated_at` and `derived` are ignored.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(bound = "")]

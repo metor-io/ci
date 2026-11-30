@@ -9,7 +9,7 @@ use reqwest::StatusCode;
 /// Everything a client call can fail with.
 ///
 /// Implements [`miette::Diagnostic`] with registry codes, so the CLI renders remote and local
-/// errors the same way (D47).
+/// errors the same way.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// A non-2xx response with an [`ApiError`] body. The code and help are the server's; unknown

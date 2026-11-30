@@ -12,7 +12,7 @@ use metor_ci_client::Error as ClientError;
 use metor_ci_types::api::CallerInfo;
 use metor_ci_types::api::{ApiError, AppendLogsResponse, JobFilter, LogChunkIn, Ref, ServerInfo};
 use metor_ci_types::stamp::stamp_job_update;
-use metor_ci_types::validate::{JobUpdate, validate_job_update};
+use metor_ci_types::validate::{UpdateOutcome, validate_job_update};
 use metor_ci_types::{
     Actor, Code, Event, Job, JobId, JobState, LogStream, Object, Runner, RunnerId, Task, TaskKey,
     TaskState,
@@ -234,8 +234,8 @@ impl FakeCp {
                     error,
                 });
             }
-            Ok(JobUpdate::NoOp) => return Ok(old),
-            Ok(JobUpdate::Change) => {}
+            Ok(UpdateOutcome::NoOp) => return Ok(old),
+            Ok(UpdateOutcome::Change) => {}
         }
         new.reconcile(now);
         st.seq += 1;

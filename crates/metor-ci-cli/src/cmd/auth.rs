@@ -1,4 +1,4 @@
-//! `auth` commands: root keys and tokens, all local (plan 04 §6).
+//! `auth` commands: local root/session key and token management, plus browser sign-in/sign-out.
 
 use std::io::Write;
 use std::path::Path;
@@ -165,22 +165,24 @@ fn read_token_arg(t: &str) -> Result<String> {
     Ok(t.trim().to_string())
 }
 
-/// Writes `data` with mode 0600, creating parent directories.
+/// Atomically writes `data` with mode 0600, creating parent directories if needed.
 pub(super) fn write_secret(path: &Path, data: &str) -> Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
+    let dir = match path.parent() {
+        Some(d) if !d.as_os_str().is_empty() => {
+            std::fs::create_dir_all(d)?;
+            d
+        }
+        _ => Path::new("."),
+    };
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        opts.mode(0o600);
-        if path.exists() {
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-        }
+        use std::os::unix::fs::PermissionsExt;
+        tmp.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o600))?;
     }
-    let mut f = opts.open(path)?;
-    writeln!(f, "{data}")?;
+    writeln!(tmp, "{data}")?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(path).map_err(|e| e.error)?;
     Ok(())
 }

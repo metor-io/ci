@@ -1,4 +1,4 @@
-//! The jobs page (D71): active and finished root jobs in one list, newest first, with children
+//! The jobs page: active and finished root jobs in one list, newest first, with children
 //! nested under their parent.
 
 use std::collections::{HashMap, HashSet};
@@ -34,7 +34,7 @@ pub const ACTIVE: [JobStateKind; 6] = [
     JobStateKind::Waiting,
 ];
 
-/// How deep children nest before rows link to the job instead (plan 08 §5.1).
+/// How deep children nest before rows link to the job instead.
 const MAX_DEPTH: usize = 2;
 
 /// The two section queries for a page filter, `None` where the filter's states leave a section
@@ -304,24 +304,17 @@ impl JobsPage {
         }
     }
 
-    /// Rebuilds the table's list from the stores.
+    /// Rebuilds the table and list views from the stores.
     fn sync(&mut self, cx: &mut Context<Self>) {
         let list = self.job_list(cx);
-        let names: HashMap<RunnerId, String> = self
-            .runners
-            .read(cx)
-            .items
-            .iter()
-            .map(|r| (r.id, r.name.clone()))
-            .collect();
+        let labels = JobLabels::new(self.runners.read(cx), self.specs.read(cx), cx);
+        let names = labels.runners.clone();
         self.table.update(cx, |table, cx| {
             let rows = table.delegate_mut();
-            rows.set_list(list);
+            rows.set_list(list.clone());
             rows.runner_names = names;
             cx.notify();
         });
-        let labels = JobLabels::new(self.runners.read(cx), self.specs.read(cx), cx);
-        let list = self.job_list(cx);
         self.list.update(cx, |l, cx| {
             l.delegate_mut().set_list(list, labels);
             cx.notify();

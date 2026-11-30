@@ -1,6 +1,5 @@
-//! Parents and their child jobs (plan 11): a parent whose tasks finish waits for its children
-//! (D116), settles to the worse of its own and their outcomes (D117), and cancelling it cancels
-//! its subtree (D118).
+//! Parents and their child jobs: a parent whose tasks finish waits for its children,
+//! settles to the worse of its own and their outcomes, and cancelling it cancels its subtree.
 //!
 //! A job that finishes locks its parent before reading the parent's other children, and a parent
 //! whose tasks finish reads its children after locking itself. Under read committed, whichever of
@@ -8,10 +7,9 @@
 //! unfinished children.
 
 use metor_ci_types::{Job, JobId, JobState, Object, Queue};
-use sea_orm::sea_query::LockType;
 
 use super::{deps, queue};
-use crate::db::{ObjectQueries, Tx, sql};
+use crate::db::{LockMode, ObjectQueries, Tx, sql};
 use crate::error::Result;
 
 /// The most descendants one cancel reaches.
@@ -20,23 +18,24 @@ const SUBTREE_CAP: i64 = 10_000;
 /// Whether job `id` has a child that hasn't finished: a non-terminal job, or a queue entry not
 /// yet popped. The caller holds `id` locked.
 pub async fn has_unfinished_children(tx: &mut Tx, id: JobId) -> Result<bool> {
-    let conn = tx.conn();
-    if !conn
-        .ids(sql::NONTERMINAL_CHILD, vec![id.0.into()])
+    if sqlx::query_scalar::<_, i64>(sql::NONTERMINAL_CHILD)
+        .bind(id.0)
+        .fetch_optional(tx.conn())
         .await?
-        .is_empty()
+        .is_some()
     {
         return Ok(true);
     }
-    Ok(!conn
-        .ids(sql::QUEUES_WITH_CHILD_ENTRY, vec![id.0.into()])
+    Ok(sqlx::query_scalar::<_, i64>(sql::QUEUES_WITH_CHILD_ENTRY)
+        .bind(id.0)
+        .fetch_optional(tx.conn())
         .await?
-        .is_empty())
+        .is_some())
 }
 
 /// Runs what follows a job becoming terminal, for `first` and every job that becomes terminal
 /// in turn: unblocks or skips its dependents, releases its queue slot, and settles its parent.
-/// `locked_queue` is `first`'s queue when the caller locked it up front (D87).
+/// `locked_queue` is `first`'s queue when the caller locked it up front.
 pub async fn finished(
     tx: &mut Tx,
     first: Object<Job>,
@@ -76,11 +75,11 @@ async fn finished_from(
 /// settled job, or `None` if it is gone or stays as it was.
 pub async fn settle(tx: &mut Tx, id: JobId) -> Result<Option<Object<Job>>> {
     let Some(old) = tx
-        .lock_many_unordered::<Job>(&[id.0], LockType::NoKeyUpdate)
+        .lock_many_unordered::<Job>(&[id.0], LockMode::NoKeyUpdate)
         .await?
         .pop()
     else {
-        // A parent may be deleted while its children run (D8).
+        // A parent may be deleted while its children run.
         return Ok(None);
     };
     if !matches!(old.spec.state, JobState::Waiting { .. })
@@ -89,11 +88,11 @@ pub async fn settle(tx: &mut Tx, id: JobId) -> Result<Option<Object<Job>>> {
         return Ok(None);
     }
     let mut child_failed = false;
-    for child in tx
-        .conn()
-        .ids(sql::UNSUCCESSFUL_CHILDREN, vec![id.0.into()])
-        .await?
-    {
+    let unsuccessful: Vec<i64> = sqlx::query_scalar(sql::UNSUCCESSFUL_CHILDREN)
+        .bind(id.0)
+        .fetch_all(tx.conn())
+        .await?;
+    for child in unsuccessful {
         if let Some(c) = tx.conn().find::<Job>(JobId(child)).await? {
             child_failed |= c.spec.fails_parent();
         }
@@ -104,26 +103,27 @@ pub async fn settle(tx: &mut Tx, id: JobId) -> Result<Option<Object<Job>>> {
 }
 
 /// Cancels the non-terminal subtree of job `root`, which this transaction just cancelled, with
-/// the form each job's state needs (D51, D118), and drops the queue entries of children not yet
-/// popped. The jobs that became terminal go through [`finished`].
+/// the form each job's state needs, and drops the queue entries of children not yet popped.
+/// The jobs that became terminal go through [`finished`].
 pub async fn cancel_subtree(tx: &mut Tx, root: JobId) -> Result<()> {
-    let params = || vec![root.0.into(), SUBTREE_CAP.into()];
-    let first = tx
-        .conn()
-        .ids(sql::NONTERMINAL_DESCENDANTS, params())
+    let first: Vec<i64> = sqlx::query_scalar(sql::NONTERMINAL_DESCENDANTS)
+        .bind(root.0)
+        .bind(SUBTREE_CAP)
+        .fetch_all(tx.conn())
         .await?;
-    let mut jobs = tx.lock_many::<Job>(&first, LockType::NoKeyUpdate).await?;
+    let mut jobs = tx.lock_many::<Job>(&first, LockMode::NoKeyUpdate).await?;
     // Children created between the scan and the lock.
-    let extra: Vec<i64> = tx
-        .conn()
-        .ids(sql::NONTERMINAL_DESCENDANTS, params())
+    let extra: Vec<i64> = sqlx::query_scalar::<_, i64>(sql::NONTERMINAL_DESCENDANTS)
+        .bind(root.0)
+        .bind(SUBTREE_CAP)
+        .fetch_all(tx.conn())
         .await?
         .into_iter()
-        .filter(|i| !first.contains(i))
+        .filter(|i| first.binary_search(i).is_err())
         .collect();
     if !extra.is_empty() {
         jobs.extend(
-            tx.lock_many_unordered::<Job>(&extra, LockType::NoKeyUpdate)
+            tx.lock_many_unordered::<Job>(&extra, LockMode::NoKeyUpdate)
                 .await?,
         );
     }
@@ -178,12 +178,12 @@ fn cancelled(state: &JobState, now: chrono::DateTime<chrono::Utc>) -> Option<Job
 
 /// Removes the queue entries whose job's parent is `parent`, then pops into any freed room.
 async fn drop_child_entries(tx: &mut Tx, parent: JobId) -> Result<()> {
-    let ids = tx
-        .conn()
-        .ids(sql::QUEUES_WITH_CHILD_ENTRY, vec![parent.0.into()])
+    let ids: Vec<i64> = sqlx::query_scalar(sql::QUEUES_WITH_CHILD_ENTRY)
+        .bind(parent.0)
+        .fetch_all(tx.conn())
         .await?;
     for q in tx
-        .lock_many_unordered::<Queue>(&ids, LockType::NoKeyUpdate)
+        .lock_many_unordered::<Queue>(&ids, LockMode::NoKeyUpdate)
         .await?
     {
         let mut spec = q.spec.clone();
@@ -193,7 +193,7 @@ async fn drop_child_entries(tx: &mut Tx, parent: JobId) -> Result<()> {
     Ok(())
 }
 
-/// Releases the queue slot of `job`, which just finished, and pops into it (D89). Uses the queue
+/// Releases the queue slot of `job`, which just finished, and pops into it. Uses the queue
 /// locked up front when there is one, otherwise locks it late.
 async fn release_slot(tx: &mut Tx, locked: Option<Object<Queue>>, job: &Object<Job>) -> Result<()> {
     let Some(qid) = job.spec.queue else {

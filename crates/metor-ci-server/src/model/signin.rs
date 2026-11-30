@@ -1,4 +1,4 @@
-//! The sign-in flow (plan 10 §4): starting a redirect, and turning a callback into a session or
+//! The sign-in flow: starting a redirect, and turning a callback into a session or
 //! a recorded refusal.
 
 use metor_ci_types::api::{ApiError, LoginOutcome, PageParams, Ref, RoleBindingFilter};
@@ -15,7 +15,7 @@ use crate::oidc::{Callback, Registration};
 /// Where the browser goes when a sign-in starts without `return_to`: the GUI's sign-in page.
 pub const DEFAULT_RETURN_TO: &str = "/login";
 
-/// Checks `return_to`: a path on this server, or a loopback URL with a port for the CLI (D112).
+/// Checks `return_to`: a path on this server, or a loopback URL with a port for the CLI.
 /// Anything else would make the server an open redirect.
 pub fn check_return_to(return_to: &str) -> Result<()> {
     let bad = || {
@@ -52,6 +52,7 @@ pub fn with_fragment(return_to: &str, pairs: &[(&str, &str)]) -> String {
 }
 
 /// A sign-in that failed after the redirect, to send back to `return_to`.
+#[derive(Debug)]
 pub struct Refused {
     pub return_to: String,
     pub error: ServerError,
@@ -68,9 +69,10 @@ async fn registration(
             "sign-in isn't configured on this server",
         ));
     };
-    let provider =
-        s.db.get_ref(&Ref::<IdentityProvider>::Name(name.to_string()))
-            .await?;
+    let provider = s
+        .pool
+        .get_ref(&Ref::<IdentityProvider>::Name(name.to_string()))
+        .await?;
     if !provider.spec.enabled {
         return Err(ServerError::api(
             Code::LoginFailed,
@@ -93,7 +95,7 @@ async fn registration(
 }
 
 /// `GET /auth/{provider}/login`: records a pending attempt and returns the provider's URL.
-pub async fn begin(s: &AppState, name: &str, return_to: &str) -> Result<String> {
+pub async fn begin(s: &AppState, name: &str, return_to: &str) -> Result<(String, String)> {
     let (provider, secret, redirect_uri) = registration(s, name).await?;
     let reg = Registration {
         provider: &provider,
@@ -109,7 +111,7 @@ pub async fn begin(s: &AppState, name: &str, return_to: &str) -> Result<String> 
         .bind(return_to)
         .execute(&s.pool)
         .await?;
-    Ok(begun.redirect)
+    Ok((begun.redirect, begun.state))
 }
 
 /// What the provider sent to the callback.
@@ -119,6 +121,16 @@ pub struct CallbackParams {
     /// Set when the user declined or the provider failed.
     pub error: Option<String>,
     pub error_description: Option<String>,
+}
+
+impl std::fmt::Debug for CallbackParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CallbackParams")
+            .field("has_code", &self.code.is_some())
+            .field("error", &self.error)
+            .field("error_description", &self.error_description)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(sqlx::FromRow)]
@@ -137,9 +149,10 @@ pub async fn finish(
     name: &str,
     params: CallbackParams,
 ) -> Result<std::result::Result<String, Refused>> {
-    let provider =
-        s.db.get_ref(&Ref::<IdentityProvider>::Name(name.to_string()))
-            .await?;
+    let provider = s
+        .pool
+        .get_ref(&Ref::<IdentityProvider>::Name(name.to_string()))
+        .await?;
     let taken: Option<Taken> = sqlx::query_as(sql::ATTEMPT_TAKE)
         .bind(&params.state)
         .bind(provider.id.0)
@@ -219,18 +232,29 @@ async fn signed_in(
     };
     let identity = s.oidc.finish(&reg, &cb).await?;
 
-    let page = PageParams {
-        limit: Some(metor_ci_types::api::list::MAX_LIMIT),
-        ..PageParams::default()
-    };
     let filter = RoleBindingFilter {
         name: None,
         provider: Some(provider.id),
     };
-    let bindings = list::role_bindings(&s.db, &filter, &page, s.hub.head()).await?;
+    let as_of = s.hub.head();
+    let mut all_bindings = Vec::new();
+    let mut after = None;
+    loop {
+        let page = PageParams {
+            limit: Some(metor_ci_types::api::list::MAX_LIMIT),
+            after,
+            ..PageParams::default()
+        };
+        let chunk = list::role_bindings(&s.pool, &filter, &page, as_of).await?;
+        all_bindings.extend(chunk.items);
+        match chunk.next_after {
+            Some(cursor) => after = Some(cursor),
+            None => break,
+        }
+    }
     let resolution = GrantResolution::resolve(
         &provider,
-        &bindings.items,
+        &all_bindings,
         &identity,
         metor_ci_starlark::eval_identity_when,
     );

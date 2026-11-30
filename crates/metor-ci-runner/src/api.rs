@@ -1,4 +1,4 @@
-//! The slice of the API the control loop uses (plan 05 §9), as a trait so tests can swap in a
+//! The slice of the API the control loop uses, as a trait so tests can swap in a
 //! fake.
 
 use std::collections::BTreeMap;
@@ -25,13 +25,13 @@ pub trait ControlPlane: LogSink {
         &self,
         r: Ref<Runner>,
     ) -> impl Future<Output = Result<Object<Runner>, ClientError>> + Send;
-    /// Creates the runner or replaces its metadata (D34).
+    /// Creates the runner or replaces its metadata.
     fn register(
         &self,
         name: &str,
         metadata: BTreeMap<String, Value>,
     ) -> impl Future<Output = Result<Object<Runner>, ClientError>> + Send;
-    /// The heartbeat: a PUT of the stored object, which only stamps `last_seen` (D35).
+    /// The heartbeat: a PUT of the stored object, which only stamps `last_seen`.
     fn touch(
         &self,
         me: &Object<Runner>,
@@ -46,7 +46,7 @@ pub trait ControlPlane: LogSink {
     fn watch_jobs(&self, filter: JobFilter, since: Option<i64>) -> JobEvents;
     /// `GET /jobs/{id}`.
     fn job(&self, id: JobId) -> impl Future<Output = Result<Object<Job>, ClientError>> + Send;
-    /// `PUT /jobs/{id}`; the body's `version` is the CAS precondition (D33).
+    /// `PUT /jobs/{id}`; the body's `version` is the CAS precondition.
     fn update_job(
         &self,
         job: &Object<Job>,

@@ -10,7 +10,7 @@ use crate::runner::Runner;
 use crate::selector::RunnerSelector;
 use crate::task::{Task, TaskState};
 
-/// The job name used when a create omits one (D59).
+/// The job name used when a create omits one.
 pub const DEFAULT_JOB_NAME: &str = "job";
 
 const MAX_TASKS: usize = 500;
@@ -30,7 +30,7 @@ pub fn validate_job_spec(name: &str, job: &Job) -> Result<(), ValidationError> {
 }
 
 /// Actor checks plus [`validate_job_spec`]. The server fills `parent` for job tokens before
-/// calling this (D59), and checks that the parent and the dependencies exist itself.
+/// calling this, and checks that the parent and the dependencies exist itself.
 pub fn validate_job_create(name: &str, job: &Job, actor: &Actor) -> Result<(), ValidationError> {
     let mut v = Vec::new();
     match actor {
@@ -75,19 +75,26 @@ pub fn validate_runner_create(
         ));
     }
     v.extend(validate_addressable_name(name));
-    if runner.metadata.len() > MAX_METADATA_KEYS
-        || runner
-            .metadata
+    v.extend(metadata_violation(&runner.metadata));
+    ValidationError::check(v)
+}
+
+/// Checks runner metadata key count and key lengths.
+pub(crate) fn metadata_violation(
+    metadata: &std::collections::BTreeMap<String, serde_json::Value>,
+) -> Option<Violation> {
+    if metadata.len() > MAX_METADATA_KEYS
+        || metadata
             .keys()
             .any(|k| k.is_empty() || k.chars().count() > MAX_METADATA_KEY_LEN)
     {
-        v.push(Violation::new(
+        return Some(Violation::new(
             "/metadata",
             Code::TooManyMetadata,
             "at most 64 keys of 1-64 characters",
         ));
     }
-    ValidationError::check(v)
+    None
 }
 
 /// Checks a new queue: its name and concurrency, and that it starts with no entries and no

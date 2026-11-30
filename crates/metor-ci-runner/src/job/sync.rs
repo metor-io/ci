@@ -1,4 +1,4 @@
-//! JobSync: the single, serialized write path for one job (plan 05 §5.4).
+//! JobSync: the single, serialized write path for one job.
 //!
 //! Mutations are data ([`Op`]) so they can be re-applied to a fresh object after a 409. Queued
 //! ops go out together in one PUT; at most one PUT is in flight.
@@ -31,9 +31,9 @@ pub(crate) enum Op {
     /// Every pending task `→ cancelled`, while the job is cancelling.
     CancelPending,
     /// `pending | running → failed{reason}` for each listed task, while the job is running and
-    /// ours (D27).
+    /// ours.
     Fail(Vec<TaskKey>, TaskFailure),
-    /// `→ failed{runner_lost}`; always sent alone (D27).
+    /// `→ failed{runner_lost}`; always sent alone.
     Abandon,
 }
 

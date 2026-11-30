@@ -1,4 +1,4 @@
-//! Job files, `job run` flags, selectors and parent auto-set (plan 04 §4.2–4.3).
+//! Job files, `job run` flags, selectors and parent auto-set.
 
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -40,7 +40,7 @@ pub fn parse_doc<T: DeserializeOwned>(
         (None, Some("toml")) => FileFormat::Toml,
         (None, _) if name == "-" => {
             let json = parse_as(name, &text, FileFormat::Json);
-            if json.is_ok() || text.trim_start().starts_with(['{', '[']) {
+            if json.is_ok() || text.trim_start().starts_with('{') {
                 return json;
             }
             return parse_as(name, &text, FileFormat::Toml).map_err(|e| match e {
@@ -92,7 +92,7 @@ pub fn validate_local(spec: &CreateJob) -> Result<()> {
     Ok(validate_job_spec(&name, &job)?)
 }
 
-/// Sets `parent` to the ambient job unless the spec has one or `--no-parent` (D8). Returns the
+/// Sets `parent` to the ambient job unless the spec has one or `--no-parent`. Returns the
 /// parent it set.
 pub fn auto_parent(spec: &mut CreateJob, no_parent: bool, ambient: Option<JobId>) -> Option<JobId> {
     if no_parent || spec.parent.is_some() {

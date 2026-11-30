@@ -1058,21 +1058,41 @@ async fn sign_in_end_to_end(pool: PgPool) {
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap();
+    // Carry the sign-in state cookie between hops, as a browser would.
     let mut at = url;
+    let mut cookie = None;
     for _ in 0..3 {
-        let r = http.get(&at).send().await.unwrap();
+        let mut req = http.get(&at);
+        if let Some(c) = &cookie {
+            req = req.header("cookie", c);
+        }
+        let r = req.send().await.unwrap();
+        assert!(r.status().is_redirection(), "{at}: {}", r.status());
+        if let Some(c) = r.headers().get("set-cookie") {
+            let c = c.to_str().unwrap();
+            cookie = Some(c.split(';').next().unwrap().to_string());
+        }
         at = r.headers()["location"].to_str().unwrap().to_string();
     }
     let (done, fragment) = at.split_once('#').expect("the token comes in the fragment");
     assert!(done.starts_with("http://127.0.0.1:"), "{done}");
     let page = http.get(done).send().await.unwrap().text().await.unwrap();
     assert!(page.contains("fetch(\"/result\""));
+    // The page posts with the nonce the CLI embedded in it, as the browser's script would.
+    let nonce = page
+        .split_once("\"x-metor-nonce\": \"")
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .map(|(nonce, _)| nonce)
+        .expect("the page embeds a nonce");
     let origin = done.trim_end_matches("/done");
-    http.post(format!("{origin}/result"))
+    let r = http
+        .post(format!("{origin}/result"))
+        .header("x-metor-nonce", nonce)
         .body(fragment.to_string())
         .send()
         .await
         .unwrap();
+    assert_eq!(r.status(), reqwest::StatusCode::NO_CONTENT);
     let status = tokio::task::spawn_blocking(move || {
         drop(stderr);
         child.wait().unwrap()

@@ -1,4 +1,4 @@
-//! The two write actions of v1 (D76): cancel and re-run.
+//! Write actions shared across views: cancelling jobs, rerunning jobs, and rerunning specs.
 
 use gpui::{App, SharedString, Task};
 use metor_ci_types::api::{CreateJob, CreateTask};
@@ -8,8 +8,8 @@ use crate::app::navigate;
 use crate::route::{JobRoute, Route};
 use crate::session::{Session, session};
 
-/// What cancelling a job in `state` does, for the confirm dialog (D51). Its child jobs are
-/// cancelled too (D118).
+/// What cancelling a job in `state` does, for the confirm dialog. Its child jobs are
+/// cancelled too.
 pub fn cancel_effect(state: JobStateKind) -> &'static str {
     match state {
         JobStateKind::Blocked | JobStateKind::Pending => {
@@ -43,7 +43,7 @@ pub fn cancel(id: JobId, cx: &mut App) -> Task<Result<(), SharedString>> {
 }
 
 /// The create request that re-runs `job`: the same name, tasks, runner selector,
-/// `allow_failure` and metadata, without `depends_on` or `parent` (D76).
+/// `allow_failure` and metadata, without `depends_on` or `parent`.
 pub fn rerun_request(job: &Object<Job>) -> CreateJob {
     CreateJob {
         metadata: job.spec.metadata.clone(),
@@ -73,7 +73,7 @@ pub fn rerun_request(job: &Object<Job>) -> CreateJob {
     }
 }
 
-/// Runs run `number` of spec `spec` again (D135): its exact jobs, or with `latest` the newest
+/// Runs run `number` of spec `spec` again: its exact jobs, or with `latest` the newest
 /// revision with its arguments. Opens the new run's first job.
 pub fn rerun_spec(
     spec: metor_ci_types::JobSpecId,

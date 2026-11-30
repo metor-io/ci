@@ -1,7 +1,7 @@
-//! Identity provider and role binding validation (D105–D107).
+//! Identity provider and role binding validation.
 
 use super::names::validate_addressable_name;
-use super::{ValidationError, Violation, validate_grant};
+use super::{UpdateOutcome, ValidationError, Violation, validate_grant};
 use crate::actor::Actor;
 use crate::codes::Code;
 use crate::identity::{IdentityProvider, ProviderKind, RoleBinding, Subject};
@@ -10,14 +10,6 @@ use crate::object::Object;
 const MAX_TEXT: usize = 256;
 const MAX_DISPLAY: usize = 64;
 const MAX_SCOPES: usize = 32;
-
-/// What a valid provider or binding PUT amounts to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AccessUpdate {
-    Change,
-    /// Nothing changed: write nothing (D58).
-    NoOp,
-}
 
 /// Checks a new provider: its name, kind, URLs, client id, scopes and default grant, and that no
 /// secret is claimed.
@@ -45,10 +37,10 @@ pub fn validate_identity_provider_update(
     new_name: &str,
     new: &IdentityProvider,
     actor: &Actor,
-) -> Result<AccessUpdate, ValidationError> {
+) -> Result<UpdateOutcome, ValidationError> {
     check_admin_and_name(actor, &old.name, new_name, "identity providers")?;
     if old.spec == *new {
-        return Ok(AccessUpdate::NoOp);
+        return Ok(UpdateOutcome::NoOp);
     }
     let mut v = Vec::new();
     if *actor != Actor::Server && old.spec.secret_set_at != new.secret_set_at {
@@ -59,7 +51,7 @@ pub fn validate_identity_provider_update(
         ));
     }
     v.extend(provider_violations(new));
-    ValidationError::check(v).map(|()| AccessUpdate::Change)
+    ValidationError::check(v).map(|()| UpdateOutcome::Change)
 }
 
 /// Checks a new binding: its name, subject, `when` and grant. The caller resolves `provider` to
@@ -78,10 +70,10 @@ pub fn validate_role_binding_update(
     new_name: &str,
     new: &RoleBinding,
     actor: &Actor,
-) -> Result<AccessUpdate, ValidationError> {
+) -> Result<UpdateOutcome, ValidationError> {
     check_admin_and_name(actor, &old.name, new_name, "role bindings")?;
     if old.spec == *new {
-        return Ok(AccessUpdate::NoOp);
+        return Ok(UpdateOutcome::NoOp);
     }
     let mut v = Vec::new();
     if old.spec.provider != new.provider {
@@ -92,7 +84,7 @@ pub fn validate_role_binding_update(
         ));
     }
     v.extend(binding_violations(new));
-    ValidationError::check(v).map(|()| AccessUpdate::Change)
+    ValidationError::check(v).map(|()| UpdateOutcome::Change)
 }
 
 fn check_admin_and_name(
@@ -256,31 +248,64 @@ fn is_guid(s: &str) -> bool {
             .all(|(g, n)| g.len() == n && g.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-/// Why `url` can't be a provider URL: it must be https, or http on a loopback host (for local
-/// and test providers), with no query or fragment.
+/// Why `url` cannot be a provider URL: it must use `https://`, or `http://` on a loopback host
+/// (for local and test providers), with no userinfo, query, fragment, whitespace, or control
+/// characters.
 fn url_problem(url: &str) -> Option<String> {
-    let rest = if let Some(r) = url.strip_prefix("https://") {
-        r
-    } else if let Some(r) = url.strip_prefix("http://") {
-        let authority = r.split('/').next().unwrap_or("");
-        let host = match authority.strip_prefix('[') {
-            Some(v6) => v6.split(']').next().unwrap_or(""),
-            None => authority.split(':').next().unwrap_or(""),
-        };
-        if !matches!(host, "localhost" | "127.0.0.1" | "::1") {
-            return Some("use https; plain http is allowed only for localhost".into());
-        }
-        r
-    } else {
-        return Some("provider URLs start with https://".into());
-    };
-    if rest.is_empty() || rest.starts_with('/') || url.len() > MAX_TEXT {
+    if url.len() > MAX_TEXT {
         return Some(format!(
             "URLs need a host and are at most {MAX_TEXT} characters"
         ));
     }
-    if url.contains(['?', '#', ' ']) {
-        return Some("provider URLs take no query, fragment or spaces".into());
+    if url.contains(['?', '#']) || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Some("provider URLs take no query, fragment or whitespace".into());
+    }
+    let (is_http, rest) = if let Some(r) = url.strip_prefix("https://") {
+        (false, r)
+    } else if let Some(r) = url.strip_prefix("http://") {
+        (true, r)
+    } else {
+        return Some("provider URLs start with https://".into());
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    if authority.is_empty() {
+        return Some(format!(
+            "URLs need a host and are at most {MAX_TEXT} characters"
+        ));
+    }
+    if authority.contains('@') {
+        return Some("provider URLs must not contain userinfo".into());
+    }
+    let (host, port) = if let Some(v6) = authority.strip_prefix('[') {
+        let Some((host, after)) = v6.split_once(']') else {
+            return Some("provider URL has an unclosed IPv6 host".into());
+        };
+        let port = match after {
+            "" => None,
+            s => match s.strip_prefix(':') {
+                Some(p) => Some(p),
+                None => return Some("provider URL has an invalid host".into()),
+            },
+        };
+        (host, port)
+    } else {
+        match authority.split_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (authority, None),
+        }
+    };
+    if host.is_empty() {
+        return Some(format!(
+            "URLs need a host and are at most {MAX_TEXT} characters"
+        ));
+    }
+    if let Some(p) = port
+        && p.parse::<u16>().is_err()
+    {
+        return Some("provider URL has an invalid port".into());
+    }
+    if is_http && !matches!(host, "localhost" | "127.0.0.1" | "::1") {
+        return Some("use https; plain http is allowed only for localhost".into());
     }
     None
 }

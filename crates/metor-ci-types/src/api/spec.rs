@@ -1,4 +1,4 @@
-//! JobSpec requests and responses (plan 14 §2–§3).
+//! JobSpec requests and responses.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -32,7 +32,7 @@ impl CreateJobSpec {
     }
 }
 
-/// `POST /job_specs/{ref}/runs`: the arguments, checked against the spec's inputs (D141).
+/// `POST /job_specs/{ref}/runs`: the arguments, checked against the spec's inputs.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(deny_unknown_fields)]
 pub struct RunSpec {
@@ -41,7 +41,7 @@ pub struct RunSpec {
 }
 
 /// `POST /job_specs/{ref}/runs/{n}/rerun` query: `latest=true` re-evaluates the newest revision
-/// with the run's arguments instead of replaying its jobs (D135).
+/// with the run's arguments instead of replaying its jobs.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default)]
 pub struct RerunParams {
     #[serde(default)]

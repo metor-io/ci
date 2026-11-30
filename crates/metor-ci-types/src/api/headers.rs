@@ -1,4 +1,4 @@
-//! Custom headers and the `ETag`/`If-Match` encoding of object versions (D3, D33).
+//! Custom headers and the `ETag`/`If-Match` encoding of object versions.
 
 use super::ApiError;
 use crate::codes::Code;
@@ -13,7 +13,7 @@ pub const WS_PROTOCOL: &str = "metor-ci.v1";
 const BEARER_PROTOCOL_PREFIX: &str = "bearer.";
 
 /// The `Sec-WebSocket-Protocol` entry that carries `token` for clients that can't set
-/// `Authorization` on a WebSocket, such as browsers (D67). Offer it next to [`WS_PROTOCOL`].
+/// `Authorization` on a WebSocket, such as browsers. Offer it next to [`WS_PROTOCOL`].
 ///
 /// A subprotocol must be an HTTP token, so the base64 `=` padding is dropped.
 pub fn bearer_protocol(token: &str) -> String {
@@ -45,5 +45,10 @@ pub fn parse_if_match(v: &str) -> Result<i64, ApiError> {
     if v.starts_with("W/") || v == "*" {
         return Err(bad());
     }
-    v.trim_matches('"').parse().map_err(|_| bad())
+    let inner = match (v.starts_with('"'), v.ends_with('"')) {
+        (true, true) if v.len() >= 2 => &v[1..v.len() - 1],
+        (false, false) => v,
+        _ => return Err(bad()),
+    };
+    inner.parse().map_err(|_| bad())
 }

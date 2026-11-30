@@ -1,4 +1,4 @@
-//! The config file: lookup, parsing with spans, and the `[cli]` block (plan 04 §1).
+//! The config file: lookup, parsing with spans, and the `[cli]` block.
 
 use std::path::{Path, PathBuf};
 
@@ -10,9 +10,7 @@ use url::Url;
 
 use crate::{ColorChoice, OutputFormat};
 
-/// Overrides the config path, like `--config`.
-pub const ENV_CONFIG: &str = "METOR_CI_CONFIG";
-/// The job id injected by the runner into task envs (D8).
+/// The job id injected by the runner into task envs.
 pub const ENV_JOB_ID: &str = "METOR_CI_JOB_ID";
 /// The server URL when neither flag, environment nor config file names one.
 pub const DEFAULT_API_URL: &str = "http://127.0.0.1:8420";
@@ -112,7 +110,7 @@ pub fn state_dir() -> PathBuf {
     base.join("metor-ci")
 }
 
-/// Where `auth login` keeps the session token (D112).
+/// Where `auth login` keeps the session token.
 pub fn session_token_path() -> PathBuf {
     state_dir().join("session.token")
 }

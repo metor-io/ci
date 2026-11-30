@@ -1,7 +1,6 @@
-//! The delegated session key (D104, D114): a root-signed certificate that lets the server sign
+//! The delegated session key: a root-signed certificate that lets the server sign
 //! session tokens without holding the root key.
 
-use std::collections::HashMap;
 use std::time::{Duration, SystemTime};
 
 use biscuit_auth::builder::{date, fact, string};
@@ -10,6 +9,7 @@ use metor_ci_types::GrantRole;
 
 use crate::AuthError;
 use crate::inspect::earliest_expiry;
+use crate::mint::with_expiry;
 use crate::verify::limits;
 
 /// The root key id a session token is signed under. Root-signed tokens carry none.
@@ -53,13 +53,10 @@ impl Delegation {
     /// Signs the certificate with the root key and returns it as URL-safe base64.
     pub fn issue(&self, root: &KeyPair) -> Result<String, AuthError> {
         let invalid = |e: biscuit_auth::error::Token| AuthError::MintInvalid(e.to_string());
-        let params = HashMap::from([("exp".to_owned(), date(&self.expires_at))]);
         Biscuit::builder()
             .fact(fact("delegation", &[string(&self.session_key.to_string())]))
             .and_then(|b| b.fact(fact("max_role", &[string(self.max_role.as_str())])))
-            .and_then(|b| {
-                b.code_with_params("check if time($t), $t <= {exp};", params, HashMap::new())
-            })
+            .and_then(|b| with_expiry(b, self.expires_at))
             .and_then(|b| b.build(root))
             .and_then(|t| t.to_base64())
             .map_err(invalid)
@@ -77,7 +74,10 @@ impl Delegation {
             .and_then(|b| b.build(&cert))
             .map_err(|e| invalid(&e))?;
         authorizer.authorize().map_err(|e| match e {
-            biscuit_auth::error::Token::FailedLogic(_) => {
+            biscuit_auth::error::Token::FailedLogic(
+                biscuit_auth::error::Logic::Unauthorized { ref checks, .. }
+                | biscuit_auth::error::Logic::NoMatchingPolicy { ref checks },
+            ) if crate::verify::failed(checks, "check if time(") => {
                 AuthError::DelegationInvalid("the certificate has expired".into())
             }
             e => invalid(&e),
@@ -99,8 +99,10 @@ impl Delegation {
             "admin" => GrantRole::Admin,
             r => return Err(invalid(&format!("unknown max_role {r:?}"))),
         };
-        let expires_at = earliest_expiry(cert.print_block_source(0).ok())
-            .ok_or_else(|| invalid(&"the certificate has no expiry"))?;
+        let expires_at = earliest_expiry(
+            (0..cert.block_count()).filter_map(|i| cert.print_block_source(i).ok()),
+        )
+        .ok_or_else(|| invalid(&"the certificate has no expiry"))?;
         Ok(Self {
             session_key,
             max_role,

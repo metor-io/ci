@@ -12,7 +12,7 @@ use super::Printer;
 use crate::OutputFormat;
 use crate::style::{self, DIM};
 
-/// Renders log chunks of one or more tasks; only whole lines are prefixed (plan 04 §4.7).
+/// Renders log chunks of one or more tasks; only whole lines are prefixed.
 pub struct LogPrinter {
     p: Printer,
     prefix: bool,

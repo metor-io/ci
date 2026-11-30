@@ -1,4 +1,4 @@
-//! The Graph tab (D120, D123, D124): the job's whole family, each job a collapsible box with its
+//! The Graph tab: the job's whole family, each job a collapsible box with its
 //! task graph inside. Job boxes are linked solid for `depends_on` and dashed from parent to
 //! child.
 
@@ -23,7 +23,7 @@ use crate::tone::Tone;
 use crate::views::common::{button, error_message, format_duration, job_duration, message, muted};
 use crate::views::job::graph::task_graph;
 
-/// Low bits of a graph id that hold a task's index. D59 caps a job at 500 tasks, so the all-ones
+/// Low bits of a graph id that hold a task's index. A job is capped at 500 tasks, so the all-ones
 /// value never names a task and marks the job's box instead.
 const TASK_BITS: u32 = 10;
 const BOX: u64 = (1 << TASK_BITS) - 1;
@@ -55,7 +55,7 @@ impl From<u64> for Node {
     }
 }
 
-/// Whether `job`'s box starts expanded (D124): the job being viewed, and every job that is
+/// Whether `job`'s box starts expanded: the job being viewed, and every job that is
 /// unfinished or failed.
 fn expanded_at_first(job: &Object<Job>, anchor: JobId) -> bool {
     job.id == anchor
@@ -128,9 +128,9 @@ pub enum FamilyEvent {
 
 /// Where a [`FamilyGraph`] gets its jobs.
 enum Source {
-    /// The family of the anchor job, from the family endpoint (D122).
+    /// The family of the anchor job, from the family endpoint.
     Family,
-    /// Every job of a spec run, linked or not (D148).
+    /// Every job of a spec run, linked or not.
     Run,
 }
 
@@ -271,7 +271,7 @@ impl FamilyGraph {
         cx.notify();
     }
 
-    /// Opens the two watches for the current membership (D122).
+    /// Opens the two watches for the current membership.
     fn watch(&mut self, cx: &mut Context<Self>) {
         let Some(family) = &self.family else {
             return;

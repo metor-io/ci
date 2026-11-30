@@ -22,6 +22,13 @@ use starlark::values::{Heap, StarlarkValue, Value, starlark_value};
 /// `depends_on`. The output renumbers them from 0, so keys don't depend on what ran before.
 static NEXT_KEY: AtomicU64 = AtomicU64::new(1);
 
+/// Maximum number of jobs in a single `job()` tree or spec output.
+pub(crate) const MAX_JOB_NODES: usize = 10_000;
+/// Maximum parent/child nesting depth of a `job()` tree.
+pub(crate) const MAX_JOB_DEPTH: usize = 64;
+/// Maximum estimated host memory (in bytes) cloned into a `job()` tree or spec output.
+pub(crate) const MAX_JOB_TREE_BYTES: usize = 16 << 20;
+
 /// A job built by `job()`, not yet created.
 #[derive(Clone, Debug, ProvidesStaticType, Allocative, Serialize)]
 pub struct JobValue {
@@ -31,17 +38,51 @@ pub struct JobValue {
     /// Keys of jobs of the same program this one depends on.
     pub after: Vec<u64>,
     pub children: Vec<JobValue>,
+    /// Total jobs in this subtree (including self).
+    pub nodes: usize,
+    /// Maximum parent-child depth of this subtree (1 for a leaf).
+    pub depth: usize,
+    /// Approximate host-heap bytes owned by this subtree.
+    pub bytes: usize,
 }
 
 impl JobValue {
-    pub fn new(job: CreateJob, after: Vec<u64>, children: Vec<JobValue>) -> Self {
+    pub fn new(
+        job: CreateJob,
+        after: Vec<u64>,
+        children: Vec<JobValue>,
+        nodes: usize,
+        depth: usize,
+        bytes: usize,
+    ) -> Self {
         Self {
             key: NEXT_KEY.fetch_add(1, Ordering::Relaxed),
             job,
             after,
             children,
+            nodes,
+            depth,
+            bytes,
         }
     }
+}
+
+/// Estimates the host-heap bytes owned by a `CreateTask`.
+pub(crate) fn task_bytes(t: &CreateTask) -> usize {
+    let mut n = std::mem::size_of::<CreateTask>() + t.id.as_str().len();
+    if let Some(name) = &t.name {
+        n = n.saturating_add(name.len());
+    }
+    for (k, v) in &t.env_vars {
+        n = n.saturating_add(k.len()).saturating_add(v.len());
+    }
+    for c in &t.cmds {
+        n = n.saturating_add(c.len());
+    }
+    for d in &t.depends_on {
+        n = n.saturating_add(d.as_str().len());
+    }
+    n
 }
 
 impl fmt::Display for JobValue {
@@ -96,11 +137,22 @@ impl<'v> StarlarkValue<'v> for RunValue {}
 
 /// A task built by `task()`.
 #[derive(Clone, Debug, ProvidesStaticType, Allocative, Serialize)]
-pub struct TaskValue(#[allocative(skip)] pub CreateTask);
+pub struct TaskValue {
+    #[allocative(skip)]
+    pub task: CreateTask,
+    pub bytes: usize,
+}
+
+impl TaskValue {
+    pub fn new(task: CreateTask) -> Self {
+        let bytes = task_bytes(&task);
+        Self { task, bytes }
+    }
+}
 
 impl fmt::Display for TaskValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "task({:?})", self.0.id.as_str())
+        write!(f, "task({:?})", self.task.id.as_str())
     }
 }
 
@@ -110,13 +162,17 @@ starlark_simple_value!(TaskValue);
 impl<'v> StarlarkValue<'v> for TaskValue {
     fn get_attr(&self, attribute: &str, heap: Heap<'v>) -> Option<Value<'v>> {
         match attribute {
-            "id" => Some(heap.alloc(self.0.id.as_str())),
+            "id" => Some(heap.alloc(self.task.id.as_str())),
             _ => None,
         }
     }
 
     fn has_attr(&self, attribute: &str, _heap: Heap<'v>) -> bool {
         attribute == "id"
+    }
+
+    fn dir_attr(&self) -> Vec<String> {
+        vec!["id".into()]
     }
 }
 
@@ -137,7 +193,7 @@ starlark_simple_value!(SelectorValue);
 impl<'v> StarlarkValue<'v> for SelectorValue {}
 
 /// The prefix of an input descriptor's repr. `main`'s documentation shows its defaults by repr,
-/// and the server reads inputs back from it (D141).
+/// and the server reads inputs back from it.
 pub const INPUT_REPR: &str = "input(";
 
 /// An input descriptor built by `string()`, `choice()` and the rest, used as a default of
@@ -216,6 +272,10 @@ impl<'v> StarlarkValue<'v> for Data {
     fn to_bool(&self) -> bool {
         !self.0.is_empty()
     }
+
+    fn equals(&self, other: Value<'v>) -> starlark::Result<bool> {
+        Ok(Data::from_value(other).is_some_and(|o| self.0 == o.0))
+    }
 }
 
 /// A missing field or a bad index into [`Data`].
@@ -244,5 +304,10 @@ pub fn to_value<'v>(heap: Heap<'v>, v: &Json) -> Value<'v> {
 
 /// An existing job named in `depends_on` by id, rather than a job of the same program.
 pub fn job_id(v: Value) -> Option<JobId> {
-    v.unpack_i32().map(|i| JobId(i64::from(i)))
+    use starlark::values::UnpackValue;
+    i64::unpack_value(v)
+        .ok()
+        .flatten()
+        .filter(|&i| i > 0)
+        .map(JobId)
 }

@@ -1,9 +1,9 @@
-//! JobSpec revisions and runs (plan 14 §2–§3, D136, D138), and the index for the jobs a spec's
+//! JobSpec revisions and runs, and the index for the jobs a spec's
 //! runs created.
 //!
-//! Neither table is part of `objects`: a run doesn't change its spec, so it bumps no version
-//! and emits no spec event, and revisions are history. Both go with their spec. A run's number
-//! is the spec's next one, taken under the spec's row lock.
+//! Neither table is part of `objects`: a run does not modify its spec (so it bumps no version
+//! and emits no spec event), and revisions are append-only history. Both cascade-delete with
+//! their spec. A run's number is allocated sequentially under a per-spec advisory lock.
 
 use sea_orm_migration::prelude::*;
 

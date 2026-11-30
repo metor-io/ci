@@ -112,14 +112,14 @@ fn put(
     old: &Object<Job>,
     actor: Actor,
     f: impl FnOnce(&mut Job),
-) -> Result<JobUpdate, ValidationError> {
+) -> Result<UpdateOutcome, ValidationError> {
     let mut new = old.spec.clone();
     f(&mut new);
     stamp_job_update(&old.spec, &mut new, now());
     validate_job_update(old, &old.name, &new, &actor)
 }
 
-fn code(r: Result<JobUpdate, ValidationError>) -> Code {
+fn code(r: Result<UpdateOutcome, ValidationError>) -> Code {
     r.expect_err("expected a violation").code()
 }
 
@@ -383,7 +383,7 @@ fn claim_pending() {
     let old = obj(two_tasks());
     assert_eq!(
         put(&old, Actor::Runner(R), |j| j.state = claimed(R)),
-        Ok(JobUpdate::Change)
+        Ok(UpdateOutcome::Change)
     );
     assert_eq!(
         code(put(&old, Actor::Runner(R), |j| j.state = claimed(OTHER))),
@@ -413,7 +413,7 @@ fn start_claimed() {
     let old = with_state(two_tasks(), claimed(R));
     assert_eq!(
         put(&old, Actor::Runner(R), |j| j.state = running(R)),
-        Ok(JobUpdate::Change)
+        Ok(UpdateOutcome::Change)
     );
     assert_eq!(
         code(put(&old, Actor::Runner(OTHER), |j| j.state = running(OTHER))),
@@ -430,7 +430,7 @@ fn claim_and_start_tasks_same_put() {
             started_at: earlier(),
         };
     });
-    assert_eq!(r, Ok(JobUpdate::Change));
+    assert_eq!(r, Ok(UpdateOutcome::Change));
     let r = put(&old, Actor::Runner(R), |j| {
         j.state = running(R);
         j.tasks[1].state = TaskState::Running {
@@ -451,7 +451,7 @@ fn abandon() {
     };
     assert_eq!(
         put(&old, Actor::Runner(R), |j| j.state = lost.clone()),
-        Ok(JobUpdate::Change)
+        Ok(UpdateOutcome::Change)
     );
     assert_eq!(
         code(put(&old, Actor::Runner(OTHER), |j| j.state = lost.clone())),
@@ -488,7 +488,7 @@ fn cancel_unclaimed_with_cancelled() {
                 started_at: None,
                 finished_at: earlier()
             }),
-            Ok(JobUpdate::Change)
+            Ok(UpdateOutcome::Change)
         );
         let r = put(&old, Actor::Runner(R), |j| {
             j.state = JobState::Cancelled {
@@ -507,7 +507,7 @@ fn cancel_running_with_cancelling() {
         let old = with_state(two_tasks(), state);
         assert_eq!(
             put(&old, Actor::Admin, |j| j.state = cancelling(R)),
-            Ok(JobUpdate::Change)
+            Ok(UpdateOutcome::Change)
         );
         assert_eq!(
             code(put(&old, Actor::Runner(R), |j| j.state = cancelling(R))),
@@ -552,7 +552,7 @@ fn server_only_transitions_rejected_for_clients() {
     );
     assert_eq!(
         put(&blocked, Actor::Server, |j| j.state = JobState::Pending),
-        Ok(JobUpdate::Change)
+        Ok(UpdateOutcome::Change)
     );
     let run = with_state(two_tasks(), running(R));
     let ok = JobState::Succeeded {
@@ -566,7 +566,7 @@ fn server_only_transitions_rejected_for_clients() {
     );
     assert_eq!(
         put(&run, Actor::Server, |j| j.state = ok.clone()),
-        Ok(JobUpdate::Change)
+        Ok(UpdateOutcome::Change)
     );
 }
 
@@ -581,7 +581,7 @@ fn reaper_finalize_validates_as_server() {
         put(&old, Actor::Server, |j| {
             j.finalize_lost(now());
         }),
-        Ok(JobUpdate::Change)
+        Ok(UpdateOutcome::Change)
     );
 }
 
@@ -620,11 +620,11 @@ fn job_token_cancel_scope() {
     };
     assert_eq!(
         put(&child, Actor::Job(JobId(7)), cancel),
-        Ok(JobUpdate::Change)
+        Ok(UpdateOutcome::Change)
     );
     assert_eq!(
         put(&child, Actor::Job(JobId(10)), cancel),
-        Ok(JobUpdate::Change),
+        Ok(UpdateOutcome::Change),
         "a job may cancel itself"
     );
     assert_eq!(
@@ -664,7 +664,7 @@ fn noop_after_stamping() {
     });
     assert_eq!(
         r,
-        Ok(JobUpdate::NoOp),
+        Ok(UpdateOutcome::NoOp),
         "a client timestamp alone is not a change"
     );
 }
@@ -688,7 +688,7 @@ fn task_lifecycle() {
             TaskState::Running {
                 started_at: earlier()
             }),
-        Ok(JobUpdate::Change)
+        Ok(UpdateOutcome::Change)
     );
     assert_eq!(
         code(put(&old, Actor::User, |j| j.tasks[0].state =
@@ -706,12 +706,12 @@ fn task_lifecycle() {
     assert_eq!(
         put(&old, Actor::Runner(R), |j| j.tasks[0].state =
             done(earlier())),
-        Ok(JobUpdate::Change)
+        Ok(UpdateOutcome::Change)
     );
     assert_eq!(
         put(&old, Actor::Runner(R), |j| j.tasks[0].state =
             failed(TaskFailure::ExitCode { code: 1 })),
-        Ok(JobUpdate::Change)
+        Ok(UpdateOutcome::Change)
     );
     assert_eq!(
         code(put(&old, Actor::Runner(OTHER), |j| j.tasks[0].state =
@@ -734,7 +734,7 @@ fn task_setup_failure() {
     });
     assert_eq!(
         put(&old, Actor::Runner(R), |j| j.tasks[0].state = err.clone()),
-        Ok(JobUpdate::Change)
+        Ok(UpdateOutcome::Change)
     );
     assert_eq!(
         code(put(&old, Actor::Runner(R), |j| j.tasks[0].state =
@@ -757,7 +757,7 @@ fn task_cancel_only_while_cancelling() {
             Actor::Runner(R),
             cancel
         ),
-        Ok(JobUpdate::Change)
+        Ok(UpdateOutcome::Change)
     );
     assert_eq!(
         code(put(
@@ -782,7 +782,7 @@ fn task_skip_is_server_only() {
         code(put(&old, Actor::Runner(R), skip)),
         Code::ServerOnlyTransition
     );
-    assert_eq!(put(&old, Actor::Server, skip), Ok(JobUpdate::Change));
+    assert_eq!(put(&old, Actor::Server, skip), Ok(UpdateOutcome::Change));
 }
 
 // ---------- runner update ----------
@@ -918,7 +918,7 @@ fn client_timestamps_overwritten() {
 
 #[test]
 fn finished_job_keeps_run_history() {
-    // A client's run history is ignored: the server copies it from the old state (D78).
+    // A client's run history is ignored: the server copies it from the old state.
     let bogus = JobState::Cancelled {
         runner_id: Some(OTHER),
         started_at: Some(now()),
@@ -1241,7 +1241,7 @@ fn finished_task_keeps_server_started_at() {
     );
     assert_eq!(
         validate_job_update(&old, &old.name, &new, &Actor::Runner(R)),
-        Ok(JobUpdate::Change)
+        Ok(UpdateOutcome::Change)
     );
 
     let mut never_ran = old.spec.clone();
@@ -1299,7 +1299,7 @@ fn queue_obj(entries: Vec<QueueEntry>) -> Object<Queue> {
     }
 }
 
-fn queue_put(old: &Object<Queue>, new: &Queue, actor: Actor) -> Result<QueueUpdate, Code> {
+fn queue_put(old: &Object<Queue>, new: &Queue, actor: Actor) -> Result<UpdateOutcome, Code> {
     validate_queue_update(old, &old.name, new, &actor).map_err(|e| e.code())
 }
 
@@ -1366,8 +1366,8 @@ fn queue_update_by_actor() {
     duped.entries.push(entry(1, None));
 
     use Actor::*;
-    let change = Ok(QueueUpdate::Change);
-    assert_eq!(queue_put(&old, &old.spec, User), Ok(QueueUpdate::NoOp));
+    let change = Ok(UpdateOutcome::Change);
+    assert_eq!(queue_put(&old, &old.spec, User), Ok(UpdateOutcome::NoOp));
     assert_eq!(queue_put(&old, &removed, User), change);
     assert_eq!(queue_put(&old, &removed, Admin), change);
     assert_eq!(queue_put(&old, &reordered, Admin), change);
@@ -1505,13 +1505,13 @@ mod webhooks {
         when.when = Some("'x' in body".into());
         assert_eq!(
             validate_webhook_update(&old, "gh", &old.spec, &Actor::Admin),
-            Ok(WebhookUpdate::NoOp)
+            Ok(UpdateOutcome::NoOp)
         );
         assert_eq!(
             validate_webhook_update(&old, "gh", &when, &Actor::Admin),
-            Ok(WebhookUpdate::Change)
+            Ok(UpdateOutcome::Change)
         );
-        let code = |r: Result<WebhookUpdate, ValidationError>| r.unwrap_err().code();
+        let code = |r: Result<UpdateOutcome, ValidationError>| r.unwrap_err().code();
         assert_eq!(
             code(validate_webhook_update(&old, "gh", &when, &Actor::User)),
             Code::RoleNotAllowed
@@ -1528,7 +1528,7 @@ mod webhooks {
         );
         assert_eq!(
             validate_webhook_update(&old, "gh", &secret, &Actor::Server),
-            Ok(WebhookUpdate::Change)
+            Ok(UpdateOutcome::Change)
         );
     }
 
@@ -1578,7 +1578,7 @@ fn waiting_jobs_cancel_with_cancelled_and_settle_as_server() {
     for actor in [Actor::User, Actor::Job(old.id)] {
         assert_eq!(
             put(&old, actor, |j| j.state = cancelled.clone()),
-            Ok(JobUpdate::Change)
+            Ok(UpdateOutcome::Change)
         );
     }
     assert_eq!(
@@ -1602,7 +1602,7 @@ fn waiting_jobs_cancel_with_cancelled_and_settle_as_server() {
     );
     assert_eq!(
         put(&old, Actor::Server, |j| j.state = child_failed.clone()),
-        Ok(JobUpdate::Change)
+        Ok(UpdateOutcome::Change)
     );
     // Only a waiting job fails for its children.
     let run = with_state(two_tasks(), running(R));
@@ -1612,7 +1612,7 @@ fn waiting_jobs_cancel_with_cancelled_and_settle_as_server() {
     );
     assert_eq!(
         put(&run, Actor::Server, |j| j.state = waiting(None)),
-        Ok(JobUpdate::Change)
+        Ok(UpdateOutcome::Change)
     );
 }
 
@@ -1695,4 +1695,72 @@ fn waiting_keeps_the_run_and_settles_to_the_worse_outcome() {
     );
     assert!(c.fails_parent());
     assert!(!done(succeeded).fails_parent());
+}
+
+#[test]
+fn job_update_cannot_attach_or_change_spec_run() {
+    let old = obj(job(vec![task("a", &[])]));
+    let mut forged = old.spec.clone();
+    forged.spec_run = Some(crate::spec::SpecRunRef {
+        spec: crate::ids::JobSpecId(1),
+        number: 1,
+        revision: 1,
+    });
+    let err = validate_job_update(&old, &old.name, &forged, &Actor::Admin).unwrap_err();
+    assert_eq!(err.code(), Code::ImmutableField);
+    assert_eq!(err.violations[0].path, "/spec_run");
+}
+
+#[test]
+fn provider_url_rejects_userinfo_and_malformed_hosts() {
+    use crate::identity::{IdentityProvider, ProviderKind};
+    let make = |issuer: &str| IdentityProvider {
+        kind: ProviderKind::Oidc {
+            issuer: issuer.into(),
+            groups_claim: None,
+        },
+        display_name: "test".into(),
+        client_id: "cid".into(),
+        extra_scopes: vec![],
+        enabled: true,
+        default_grant: None,
+        secret_set_at: None,
+    };
+    for bad in [
+        "http://localhost:80@evil.com/path",
+        "http://[::1]@evil.com/path",
+        "http://[::1",
+        "https://user:pass@example.com",
+        "https://example.com\r\nX-Injected: 1",
+        "https://example.com:notaport",
+    ] {
+        let err = validate_identity_provider_create("p", &make(bad)).unwrap_err();
+        assert_eq!(
+            err.code(),
+            Code::BadProvider,
+            "expected rejection for {bad}"
+        );
+    }
+    assert!(validate_identity_provider_create("p", &make("http://localhost:8080")).is_ok());
+    assert!(validate_identity_provider_create("p", &make("http://[::1]:8080/oidc")).is_ok());
+}
+
+#[test]
+fn runner_update_validates_metadata() {
+    let old = Object {
+        id: R,
+        name: "r1".into(),
+        version: 1,
+        created_at: earlier(),
+        updated_at: earlier(),
+        spec: Runner {
+            metadata: Default::default(),
+            last_seen: earlier(),
+        },
+        derived: Default::default(),
+    };
+    let mut bad = old.spec.clone();
+    bad.metadata.insert(String::new(), serde_json::json!("v"));
+    let err = validate_runner_update(&old, &old.name, &bad, &Actor::Runner(R)).unwrap_err();
+    assert_eq!(err.code(), Code::TooManyMetadata);
 }

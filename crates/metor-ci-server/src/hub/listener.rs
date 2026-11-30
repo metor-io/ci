@@ -1,11 +1,10 @@
-//! The listener and delivery loop (plan 03 §7.2): `LISTEN` turns notifications into wakeups, and
+//! The listener and delivery loop: `LISTEN` turns notifications into wakeups, and
 //! each wakeup advances the horizon and broadcasts the newly final events in seq order.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 use sqlx::PgPool;
 use sqlx::postgres::PgListener;
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep};
@@ -14,11 +13,10 @@ use tokio_util::task::TaskTracker;
 
 use super::horizon::Horizon;
 use super::{EventRecord, Inner};
-use crate::db::entities::events;
-use crate::db::{EVENTS_CHANNEL, LOGS_CHANNEL, sql};
+use crate::db::{EVENTS_CHANNEL, EventRow, LOGS_CHANNEL, sql};
 use crate::error::ServerError;
 
-const PAGE: u64 = 500;
+const PAGE: i64 = 500;
 const PENDING_TICK: Duration = Duration::from_millis(250);
 const SAFETY_TICK: Duration = Duration::from_secs(5);
 
@@ -91,11 +89,13 @@ async fn listen(inner: Arc<Inner>, shutdown: CancellationToken) {
 async fn deliver_loop(inner: Arc<Inner>, shutdown: CancellationToken) {
     let mut h = Horizon::default();
     let deadline = Instant::now() + Duration::from_secs(1);
+    let mut probed = false;
     loop {
-        if let Err(e) = h.advance(&inner.pool).await {
-            tracing::warn!(error = %e, "watch horizon probe failed");
+        match h.advance(&inner.pool).await {
+            Ok(_) => probed = true,
+            Err(e) => tracing::warn!(error = %e, "watch horizon probe failed"),
         }
-        if !h.is_pending() || Instant::now() >= deadline {
+        if probed && (!h.is_pending() || Instant::now() >= deadline) {
             break;
         }
         tokio::select! {
@@ -104,6 +104,16 @@ async fn deliver_loop(inner: Arc<Inner>, shutdown: CancellationToken) {
         }
     }
     let mut cursor = h.safe_seq();
+    if cursor == 0 && h.is_pending() {
+        // A long-running transaction stalled the initial horizon beyond 1 s; seed the cursor at
+        // the latest committed event so the hub does not replay retained history once it clears.
+        if let Ok(max_seq) = sqlx::query_scalar::<_, i64>(sql::EVENTS_MAX_SEQ)
+            .fetch_one(&inner.pool)
+            .await
+        {
+            cursor = max_seq;
+        }
+    }
     inner.head.store(cursor, Ordering::Release);
     inner.sent.store(cursor, Ordering::Release);
     inner.ready.send_replace(true);
@@ -129,18 +139,17 @@ async fn deliver_loop(inner: Arc<Inner>, shutdown: CancellationToken) {
 async fn deliver(inner: &Inner, h: &mut Horizon, cursor: &mut i64) -> Result<(), ServerError> {
     let safe = h.advance(&inner.pool).await?;
     while *cursor < safe {
-        let rows = events::Entity::find()
-            .filter(events::Column::Seq.gt(*cursor))
-            .filter(events::Column::Seq.lte(safe))
-            .order_by_asc(events::Column::Seq)
-            .limit(PAGE)
-            .all(&inner.db)
+        let rows: Vec<EventRow> = sqlx::query_as(sql::EVENTS_RANGE)
+            .bind(*cursor)
+            .bind(safe)
+            .bind(PAGE)
+            .fetch_all(&inner.pool)
             .await?;
         let upto = match rows.last() {
-            Some(r) if rows.len() as u64 == PAGE => r.seq,
+            Some(r) if rows.len() as i64 == PAGE => r.seq,
             _ => safe,
         };
-        // (H): the head covers these events before any of them is broadcast, so a watcher that
+        // The head covers these events before any of them is broadcast, so a watcher that
         // subscribed and then read a lower head receives them live.
         inner.head.store(upto, Ordering::Release);
         for row in rows {
@@ -154,7 +163,7 @@ async fn deliver(inner: &Inner, h: &mut Horizon, cursor: &mut i64) -> Result<(),
 
 type Blocker = (i32, String, Option<String>, f64, String);
 
-/// D50: flags `/healthz` and names the blocking backends while a pair waits too long.
+/// Flags `/healthz` and names the blocking backends while a pair waits too long.
 async fn check_stall(inner: &Inner, h: &Horizon, logged: &mut Option<Instant>) {
     let Some(p) = h
         .oldest()

@@ -1,7 +1,7 @@
-//! What webhook and sign-in expressions see (D92, D101, D107): a delivery's context and parsed
+//! What webhook and sign-in expressions see: a delivery's context and parsed
 //! body, and the resolution of a sign-in's grant from its role bindings.
 //!
-//! The expressions themselves are Starlark (D127), evaluated by `metor-ci-starlark`, which
+//! The expressions themselves are Starlark, evaluated by `metor-ci-starlark`, which
 //! depends on this crate.
 
 use std::collections::BTreeMap;
@@ -20,7 +20,7 @@ use crate::ids::{DeliveryId, WebhookId};
 use crate::object::Object;
 use crate::webhook::BodyFormat;
 
-/// What a template sees about one delivery (D92).
+/// What a template sees about one delivery.
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct HookContext {
     /// The body as [`BodyFormat::parse`] produced it.
@@ -101,11 +101,11 @@ impl BodyFormat {
 }
 
 impl GrantResolution {
-    /// Resolves a sign-in's grant (§4.3): the provider's default grant, joined with every
+    /// Resolves a sign-in's grant: the provider's default grant, joined with every
     /// binding of the provider whose subject names `identity` and whose `when`, if any, is true.
     /// A `when` that fails to evaluate counts as no match.
     ///
-    /// `when` evaluates one expression for the identity. It is Starlark (D127), which this crate
+    /// `when` evaluates one expression for the identity. It is Starlark, which this crate
     /// doesn't build, so the server and CLI pass `metor_ci_starlark`'s.
     pub fn resolve(
         provider: &Object<IdentityProvider>,

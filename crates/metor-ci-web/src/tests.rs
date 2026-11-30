@@ -1,4 +1,4 @@
-//! App tests against an in-process server (D81).
+//! App tests against an in-process server.
 //!
 //! The server runs on the test's tokio runtime. The gpui app runs on a blocking thread with that
 //! runtime entered, so the client's sockets work while gpui's test scheduler polls the app's
@@ -398,7 +398,7 @@ async fn specs_run_from_a_dialog_built_from_their_inputs(pool: PgPool) {
                 d.run(cx);
             })
         });
-        // The run opens on its own page (D148), listing its job.
+        // The run opens on its own page, listing its job.
         h.wait("the run's page", |cx| {
             root.update(cx, |root, _, cx| {
                 root.run_page().is_some_and(|p| {
@@ -501,7 +501,7 @@ async fn filters_come_from_the_url_and_children_expand(pool: PgPool) {
         h.wait("the child under its parent", |cx| {
             tree(&root, cx) == [(parent, 0), (child, 1)]
         });
-        // The expanded parent lists its task before its child (D125).
+        // The expanded parent lists its task before its child.
         let rows = |root: &WindowHandle<Root>, cx: &mut TestAppContext| {
             root.update(cx, |root, _, cx| {
                 let table = root.jobs_page()?.read(cx).table().clone();
@@ -538,7 +538,7 @@ async fn the_graph_tab_shows_the_whole_family_live(pool: PgPool) {
         let child = h.create(spec("child", &[], Some(anchor)));
         let far = h.create(spec("far", &[dependent], None));
         let unrelated = h.create_job("unrelated");
-        // A finished member, so its box starts collapsed (D124).
+        // A finished member, so its box starts collapsed.
         h.start(upstream);
         h.succeed(upstream);
 

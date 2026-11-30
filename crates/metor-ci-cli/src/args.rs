@@ -1,4 +1,4 @@
-//! The clap command tree (plan 04 §3).
+//! The clap command tree.
 //!
 //! Doc comments on the clap items below are `--help` text, so they are terse and deliberately
 //! absent where the flag name says it all.
@@ -22,7 +22,7 @@ pub enum Command {
     /// Create webhooks, set their secrets, read and test deliveries
     #[command(subcommand)]
     Webhook(WebhookCmd),
-    /// JobSpecs: Starlark programs that build jobs, and their numbered runs (plan 14)
+    /// JobSpecs: Starlark programs that build jobs, and their numbered runs
     #[command(subcommand)]
     Spec(SpecCmd),
     /// Read and merge metadata on a job, a task or a spec run (plan 16). Inside a task these
@@ -114,7 +114,7 @@ pub enum RunnerManageCmd {
     },
 }
 
-// Paging flags shared by `job list` and `runner list`.
+/// Paging flags shared by list commands.
 #[derive(Args, Debug, Default)]
 pub struct Paging {
     /// Maximum number of items
@@ -135,7 +135,7 @@ impl Paging {
     }
 }
 
-/// `queue` commands (plan 09 §1.4).
+/// `queue` commands.
 #[derive(Subcommand, Debug)]
 pub enum QueueCmd {
     /// List queues
@@ -202,7 +202,7 @@ pub enum QueueCmd {
     },
 }
 
-/// `webhook` commands (plan 09 §2.6).
+/// `spec` commands.
 #[derive(Subcommand, Debug)]
 pub enum SpecCmd {
     /// List specs
@@ -291,6 +291,7 @@ pub enum SpecCmd {
     },
 }
 
+/// `webhook` commands.
 #[derive(Subcommand, Debug)]
 pub enum WebhookCmd {
     /// List webhooks
@@ -314,7 +315,7 @@ pub enum WebhookCmd {
         #[arg(long, value_enum)]
         format: Option<FileFormat>,
     },
-    /// Replace a webhook's template, `when`, verify mode and body format from a file (admin only)
+    /// Replace a webhook's `spec`, `args`, `when`, verify mode, and body format from a file (admin only)
     Update {
         webhook: String,
         /// The same file format as `create`; its name must match or be the webhook's

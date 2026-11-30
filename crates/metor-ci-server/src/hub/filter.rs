@@ -1,118 +1,150 @@
-//! Watch filters (plan 03 §7.4, D26, D79).
+//! Watch filters.
 
 use metor_ci_types::api::{
     IdentityProviderFilter, JobFilter, JobSpecFilter, QueueFilter, RoleBindingFilter, RunnerFilter,
     WebhookFilter,
 };
-use metor_ci_types::{
-    IdentityProvider, Job, ObjectType, Queue, RoleBinding, Runner, Spec, Webhook,
-};
-use sea_orm::{ColumnTrait, QueryFilter, Select};
+use metor_ci_types::{ObjectType, Spec};
 use serde_json::Value;
+use sqlx::{Postgres, QueryBuilder};
 
-use crate::db::entities::{events, objects};
+use crate::db::EventRow;
 use crate::model::list;
+
+/// Per-type filter criteria carried by [`WatchFilter`].
+#[derive(Clone, Debug)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one per watch, so boxing saves nothing"
+)]
+pub enum FilterCriteria {
+    Job(JobFilter),
+    /// `online` is never set, since heartbeats emit no events.
+    Runner(RunnerFilter),
+    Queue(QueueFilter),
+    Webhook(WebhookFilter),
+    IdentityProvider(IdentityProviderFilter),
+    RoleBinding(RoleBindingFilter),
+    JobSpec(JobSpecFilter),
+}
+
+impl FilterCriteria {
+    /// Returns the object type these criteria apply to.
+    pub const fn ty(&self) -> ObjectType {
+        match self {
+            Self::Job(_) => ObjectType::Job,
+            Self::Runner(_) => ObjectType::Runner,
+            Self::Queue(_) => ObjectType::Queue,
+            Self::Webhook(_) => ObjectType::Webhook,
+            Self::IdentityProvider(_) => ObjectType::IdentityProvider,
+            Self::RoleBinding(_) => ObjectType::RoleBinding,
+            Self::JobSpec(_) => ObjectType::JobSpec,
+        }
+    }
+
+    fn name_only(&self) -> Option<Option<&str>> {
+        match self {
+            Self::Runner(f) => Some(f.name.as_deref()),
+            Self::Queue(f) => Some(f.name.as_deref()),
+            Self::Webhook(f) => Some(f.name.as_deref()),
+            Self::IdentityProvider(f) => Some(f.name.as_deref()),
+            Self::JobSpec(f) => Some(f.name.as_deref()),
+            Self::Job(_) | Self::RoleBinding(_) => None,
+        }
+    }
+}
 
 /// What a watch delivers.
 ///
 /// The criteria fall into two groups. State criteria (`state`, `runner_id`, `ran_by`) pass if
-/// either the new state or `prev_state` matches, so watchers see objects leave the filter (D26).
+/// either the new state or `prev_state` matches, so watchers see objects leave the filter.
 /// Fixed criteria (`parent`, `root`, `depends_on`, `name`, `queue`) concern fields that never change after
 /// creation, so the new payload alone decides them. A delete has no payload; see
 /// [`WatchFilter::has_fixed`].
 #[derive(Clone, Debug)]
 pub struct WatchFilter {
-    pub ty: ObjectType,
     pub id: Option<i64>,
-    /// Job criteria. Empty unless `ty` is [`ObjectType::Job`].
-    pub jobs: JobFilter,
-    /// Runner criteria. Empty unless `ty` is [`ObjectType::Runner`]; `online` is never set,
-    /// since it can't be watched.
-    pub runners: RunnerFilter,
-    /// Queue criteria. Empty unless `ty` is [`ObjectType::Queue`].
-    pub queues: QueueFilter,
-    /// Webhook criteria. Empty unless `ty` is [`ObjectType::Webhook`].
-    pub webhooks: WebhookFilter,
-    /// Identity provider criteria. Empty unless `ty` is [`ObjectType::IdentityProvider`].
-    pub identity_providers: IdentityProviderFilter,
-    /// Role binding criteria. Empty unless `ty` is [`ObjectType::RoleBinding`].
-    pub role_bindings: RoleBindingFilter,
-    /// Spec criteria. Empty unless `ty` is [`ObjectType::JobSpec`].
-    pub job_specs: JobSpecFilter,
+    pub criteria: FilterCriteria,
 }
 
 impl WatchFilter {
+    /// Returns the object type this filter watches.
+    pub const fn ty(&self) -> ObjectType {
+        self.criteria.ty()
+    }
+
     /// Every event of type `T`, optionally only object `id`.
     pub fn all<T: Spec>(id: Option<i64>) -> Self {
-        Self {
-            ty: T::TYPE,
-            id,
-            jobs: JobFilter::default(),
-            runners: RunnerFilter::default(),
-            queues: QueueFilter::default(),
-            webhooks: WebhookFilter::default(),
-            identity_providers: IdentityProviderFilter::default(),
-            role_bindings: RoleBindingFilter::default(),
-            job_specs: JobSpecFilter::default(),
-        }
+        let criteria = match T::TYPE {
+            ObjectType::Job => FilterCriteria::Job(JobFilter::default()),
+            ObjectType::Runner => FilterCriteria::Runner(RunnerFilter::default()),
+            ObjectType::Queue => FilterCriteria::Queue(QueueFilter::default()),
+            ObjectType::Webhook => FilterCriteria::Webhook(WebhookFilter::default()),
+            ObjectType::IdentityProvider => {
+                FilterCriteria::IdentityProvider(IdentityProviderFilter::default())
+            }
+            ObjectType::RoleBinding => FilterCriteria::RoleBinding(RoleBindingFilter::default()),
+            ObjectType::JobSpec => FilterCriteria::JobSpec(JobSpecFilter::default()),
+        };
+        Self { id, criteria }
     }
 
     /// Spec events matching `f`.
     pub fn job_specs(f: &JobSpecFilter) -> Self {
         Self {
-            job_specs: f.clone(),
-            ..Self::all::<metor_ci_types::spec::JobSpec>(None)
+            id: None,
+            criteria: FilterCriteria::JobSpec(f.clone()),
         }
     }
 
     /// Job events matching `f`.
     pub fn jobs(f: &JobFilter) -> Self {
         Self {
-            jobs: f.clone(),
-            ..Self::all::<Job>(None)
+            id: None,
+            criteria: FilterCriteria::Job(f.clone()),
         }
     }
 
     /// Runner events matching `f`.
     pub fn runners(f: &RunnerFilter) -> Self {
         Self {
-            runners: RunnerFilter {
+            id: None,
+            criteria: FilterCriteria::Runner(RunnerFilter {
                 name: f.name.clone(),
                 online: None,
-            },
-            ..Self::all::<Runner>(None)
+            }),
         }
     }
 
     /// Queue events matching `f`.
     pub fn queues(f: &QueueFilter) -> Self {
         Self {
-            queues: f.clone(),
-            ..Self::all::<Queue>(None)
+            id: None,
+            criteria: FilterCriteria::Queue(f.clone()),
         }
     }
 
     /// Webhook events matching `f`.
     pub fn webhooks(f: &WebhookFilter) -> Self {
         Self {
-            webhooks: f.clone(),
-            ..Self::all::<Webhook>(None)
+            id: None,
+            criteria: FilterCriteria::Webhook(f.clone()),
         }
     }
 
     /// Identity provider events matching `f`.
     pub fn identity_providers(f: &IdentityProviderFilter) -> Self {
         Self {
-            identity_providers: f.clone(),
-            ..Self::all::<IdentityProvider>(None)
+            id: None,
+            criteria: FilterCriteria::IdentityProvider(f.clone()),
         }
     }
 
     /// Role binding events matching `f`.
     pub fn role_bindings(f: &RoleBindingFilter) -> Self {
         Self {
-            role_bindings: f.clone(),
-            ..Self::all::<RoleBinding>(None)
+            id: None,
+            criteria: FilterCriteria::RoleBinding(f.clone()),
         }
     }
 
@@ -122,9 +154,11 @@ impl WatchFilter {
     /// criteria for it and passes them. The watcher then decides from the objects it knows
     /// match.
     pub fn has_fixed(&self) -> bool {
-        match self.ty {
-            ObjectType::Job => {
-                let f = &self.jobs;
+        if let Some(name) = self.criteria.name_only() {
+            return name.is_some();
+        }
+        match &self.criteria {
+            FilterCriteria::Job(f) => {
                 f.parent.is_some()
                     || f.root.is_some()
                     || f.depends_on.is_some()
@@ -137,39 +171,33 @@ impl WatchFilter {
                     || f.spec_run.is_some()
                     || !f.meta.is_empty()
             }
-            ObjectType::Runner => self.runners.name.is_some(),
-            ObjectType::Queue => self.queues.name.is_some(),
-            ObjectType::Webhook => self.webhooks.name.is_some(),
-            ObjectType::IdentityProvider => self.identity_providers.name.is_some(),
-            ObjectType::RoleBinding => {
-                self.role_bindings.name.is_some() || self.role_bindings.provider.is_some()
-            }
-            ObjectType::JobSpec => self.job_specs.name.is_some(),
+            FilterCriteria::RoleBinding(f) => f.name.is_some() || f.provider.is_some(),
+            _ => unreachable!("handled by name_only"),
         }
     }
 
-    /// The objects that match the filter now.
-    pub fn query(&self) -> Select<objects::Entity> {
-        let q = match self.ty {
-            ObjectType::Runner => list::runner_query(&self.runners, 0),
-            ObjectType::Queue => list::queue_query(&self.queues),
-            ObjectType::Webhook => list::webhook_query(&self.webhooks),
-            ObjectType::IdentityProvider => list::identity_provider_query(&self.identity_providers),
-            ObjectType::RoleBinding => list::role_binding_query(&self.role_bindings),
-            ObjectType::Job => list::job_query(&self.jobs),
-            ObjectType::JobSpec => list::job_spec_query(&self.job_specs),
-        };
-        match self.id {
-            Some(id) => q.filter(objects::Column::Id.eq(id)),
-            None => q,
+    /// Builds a query returning the ids of objects that match this filter now.
+    pub fn ids_query(&self) -> QueryBuilder<Postgres> {
+        let mut qb = list::select_ids(self.ty());
+        match &self.criteria {
+            FilterCriteria::Runner(f) => list::push_runner_where(&mut qb, f, 0),
+            FilterCriteria::RoleBinding(f) => list::push_role_binding_where(&mut qb, f),
+            FilterCriteria::Job(f) => list::push_job_where(&mut qb, f),
+            other => {
+                let name = other.name_only().flatten();
+                list::push_name_where(&mut qb, name);
+            }
         }
+        if let Some(id) = self.id {
+            qb.push(" AND id = ").push_bind(id);
+        }
+        qb
     }
 
     /// Whether a watch with this filter delivers `e`, judging fixed criteria as passed for
     /// deletes.
-    pub fn matches(&self, e: &events::Model) -> bool {
-        if ObjectType::from(e.object_type) != self.ty || self.id.is_some_and(|id| id != e.object_id)
-        {
+    pub fn matches(&self, e: &EventRow) -> bool {
+        if e.object_type != self.ty().as_str() || self.id.is_some_and(|id| id != e.object_id) {
             return false;
         }
         if let Some(p) = &e.payload
@@ -186,9 +214,11 @@ impl WatchFilter {
     /// Whether `object`, an event payload, passes the fixed criteria.
     pub fn matches_fixed(&self, object: &Value) -> bool {
         let name = || object.get("name").and_then(Value::as_str);
-        match self.ty {
-            ObjectType::Job => {
-                let f = &self.jobs;
+        if let Some(expected) = self.criteria.name_only() {
+            return expected.is_none_or(|n| name() == Some(n));
+        }
+        match &self.criteria {
+            FilterCriteria::Job(f) => {
                 let parent = object.get("parent").and_then(Value::as_i64);
                 let deps = object.get("depends_on").and_then(Value::as_array);
                 f.parent.is_none_or(|p| parent == Some(p.0))
@@ -218,8 +248,11 @@ impl WatchFilter {
                         let run = object.get("spec_run");
                         let field = |k: &str| run.and_then(|r| r.get(k)).and_then(Value::as_i64);
                         f.spec.is_none_or(|s| field("spec") == Some(s.0))
-                            && f.spec_run
-                                .is_none_or(|n| field("number") == i64::try_from(n).ok())
+                            && f.spec_run.is_none_or(|n| {
+                                i64::try_from(n)
+                                    .ok()
+                                    .is_some_and(|n| field("number") == Some(n))
+                            })
                     }
                     && (f.meta.is_empty()
                         || object
@@ -229,47 +262,21 @@ impl WatchFilter {
                             })
                             .is_some_and(|m| m.matches(&f.meta)))
             }
-            ObjectType::Runner => self
-                .runners
-                .name
-                .as_deref()
-                .is_none_or(|n| name() == Some(n)),
-            ObjectType::Queue => self
-                .queues
-                .name
-                .as_deref()
-                .is_none_or(|n| name() == Some(n)),
-            ObjectType::Webhook => self
-                .webhooks
-                .name
-                .as_deref()
-                .is_none_or(|n| name() == Some(n)),
-            ObjectType::IdentityProvider => self
-                .identity_providers
-                .name
-                .as_deref()
-                .is_none_or(|n| name() == Some(n)),
-            ObjectType::JobSpec => self
-                .job_specs
-                .name
-                .as_deref()
-                .is_none_or(|n| name() == Some(n)),
-            ObjectType::RoleBinding => {
-                let f = &self.role_bindings;
+            FilterCriteria::RoleBinding(f) => {
                 f.name.as_deref().is_none_or(|n| name() == Some(n))
                     && f.provider
                         .is_none_or(|p| object.get("provider").and_then(Value::as_i64) == Some(p.0))
             }
+            _ => unreachable!("handled by name_only"),
         }
     }
 
     /// Whether one side of an event passes the state criteria. `state` is a serialized
     /// `JobState`, or `None` for objects without one.
     fn matches_state(&self, state: Option<&Value>) -> bool {
-        if self.ty != ObjectType::Job {
+        let FilterCriteria::Job(f) = &self.criteria else {
             return true;
-        }
-        let f = &self.jobs;
+        };
         let kind = state.and_then(|s| s.get("state")).and_then(Value::as_str);
         let runner = state
             .and_then(|s| s.get("runner_id"))
@@ -283,19 +290,60 @@ impl WatchFilter {
     }
 }
 
+impl From<&JobFilter> for WatchFilter {
+    fn from(f: &JobFilter) -> Self {
+        Self::jobs(f)
+    }
+}
+
+impl From<&RunnerFilter> for WatchFilter {
+    fn from(f: &RunnerFilter) -> Self {
+        Self::runners(f)
+    }
+}
+
+impl From<&QueueFilter> for WatchFilter {
+    fn from(f: &QueueFilter) -> Self {
+        Self::queues(f)
+    }
+}
+
+impl From<&WebhookFilter> for WatchFilter {
+    fn from(f: &WebhookFilter) -> Self {
+        Self::webhooks(f)
+    }
+}
+
+impl From<&IdentityProviderFilter> for WatchFilter {
+    fn from(f: &IdentityProviderFilter) -> Self {
+        Self::identity_providers(f)
+    }
+}
+
+impl From<&RoleBindingFilter> for WatchFilter {
+    fn from(f: &RoleBindingFilter) -> Self {
+        Self::role_bindings(f)
+    }
+}
+
+impl From<&JobSpecFilter> for WatchFilter {
+    fn from(f: &JobSpecFilter) -> Self {
+        Self::job_specs(f)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use chrono::Utc;
-    use metor_ci_types::{JobId, JobStateKind, RunnerId};
+    use metor_ci_types::{Job, JobId, JobStateKind, Runner, RunnerId};
     use serde_json::json;
 
     use super::*;
-    use crate::db::entities::DbObjectType;
 
-    fn ev(op: &str, payload: Option<Value>, prev: Option<Value>) -> events::Model {
-        events::Model {
+    fn ev(op: &str, payload: Option<Value>, prev: Option<Value>) -> EventRow {
+        EventRow {
             seq: 1,
-            object_type: DbObjectType::Job,
+            object_type: ObjectType::Job.as_str().into(),
             object_id: 7,
             op: op.into(),
             payload,
@@ -402,7 +450,7 @@ mod tests {
                 true,
                 false,
             ),
-            // D122: by id, and by a parent or dependency in the list.
+            // By id, and by a parent or dependency in the list.
             (
                 f(JobFilter {
                     ids: Some(vec![JobId(11), JobId(12)]),

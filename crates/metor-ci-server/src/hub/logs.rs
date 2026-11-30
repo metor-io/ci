@@ -1,4 +1,4 @@
-//! Log tail wakeups (plan 03 §8). Wakeups only trigger re-reads; the table is authoritative.
+//! Log tail wakeups. Wakeups only trigger re-reads; the table is authoritative.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};

@@ -1,4 +1,4 @@
-//! The palette, state icons and small formatting helpers (plan 04 §7).
+//! The palette, state icons and small formatting helpers.
 
 use chrono::{DateTime, TimeDelta, Utc};
 use metor_ci_types::{

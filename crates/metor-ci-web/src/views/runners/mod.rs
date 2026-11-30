@@ -1,4 +1,4 @@
-//! The runners pages (D80): the list and one runner's detail.
+//! The runners pages: the list and one runner's detail.
 
 mod detail;
 mod list;
@@ -35,7 +35,7 @@ fn owned_jobs() -> JobFilter {
     }
 }
 
-/// How often runner lists are fetched again, since heartbeats emit no events (D35): half the
+/// How often runner lists are fetched again, since heartbeats emit no events: half the
 /// stale threshold, at least every five seconds.
 fn refresh_every(stale_after_secs: u64) -> Duration {
     Duration::from_secs((stale_after_secs / 2).max(5))

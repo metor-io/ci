@@ -14,11 +14,10 @@ use metor_ci_server::testing::spawn_test_server;
 use metor_ci_types::api::{CreateQueue, Enqueued, Put, Ref};
 use metor_ci_types::*;
 use reqwest::Method;
-use sea_orm::DatabaseConnection;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-async fn new_queue(db: &DatabaseConnection, name: &str, concurrency: u32) -> Object<Queue> {
+async fn new_queue(db: &PgPool, name: &str, concurrency: u32) -> Object<Queue> {
     let req = CreateQueue {
         name: name.into(),
         concurrency,
@@ -30,7 +29,7 @@ async fn new_queue(db: &DatabaseConnection, name: &str, concurrency: u32) -> Obj
 }
 
 /// Creates a one-task job in queue `q`, named `name`.
-async fn submit(db: &DatabaseConnection, actor: Actor, q: QueueId, name: &str) -> Created {
+async fn submit(db: &PgPool, actor: Actor, q: QueueId, name: &str) -> Created {
     let mut req = create_job(&[("a", &[])], &[]);
     req.name = Some(name.into());
     req.queue = Some(Ref::Id(q));
@@ -53,12 +52,12 @@ fn enqueued(c: Created) -> Enqueued {
     }
 }
 
-async fn queue(db: &DatabaseConnection, q: QueueId) -> Object<Queue> {
+async fn queue(db: &PgPool, q: QueueId) -> Object<Queue> {
     db.get::<Queue>(q).await.unwrap()
 }
 
 async fn put_queue(
-    db: &DatabaseConnection,
+    db: &PgPool,
     actor: Actor,
     q: &Object<Queue>,
     f: impl Fn(&mut Queue),
@@ -74,7 +73,7 @@ async fn put_queue(
 }
 
 /// The job popped from entry `e`.
-async fn popped(db: &DatabaseConnection, q: QueueId, e: QueueEntryId) -> Option<Object<Job>> {
+async fn popped(db: &PgPool, q: QueueId, e: QueueEntryId) -> Option<Object<Job>> {
     let f = metor_ci_types::api::JobFilter {
         queue: Some(q),
         ..Default::default()
@@ -361,7 +360,7 @@ async fn db_delete_busy_queue_409(pool: PgPool) {
     let r = new_runner(&db, "r").await;
     let q = new_queue(&db, "bench", 1).await;
     let first = job(submit(&db, Actor::User, q.id, "first").await);
-    let del = |db: DatabaseConnection| async move {
+    let del = |db: PgPool| async move {
         with_retry(&db, |tx| model::queue::delete(tx, q.id, None)).await
     };
     assert_eq!(del(db.clone()).await.unwrap_err().code(), Code::QueueBusy);

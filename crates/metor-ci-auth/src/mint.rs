@@ -1,13 +1,22 @@
-//! Minting root-signed tokens and attenuating runner tokens to one job (D30, D31, D32).
+//! Minting root-signed tokens and attenuating runner tokens to one job.
 
 use std::collections::HashMap;
 use std::time::{Duration, SystemTime};
 
-use biscuit_auth::builder::{date, fact, int, string};
+use biscuit_auth::builder::{BiscuitBuilder, date, fact, int, string};
 use biscuit_auth::{Biscuit, BlockBuilder, KeyPair, UnverifiedBiscuit};
 use metor_ci_types::validate::validate_addressable_name;
 
 use crate::{AuthError, JOB_CONTEXT_PREFIX, JOB_TOKEN_TTL, Role};
+
+/// Appends `check if time($t), $t <= {exp};` to an authority block builder.
+pub(crate) fn with_expiry(
+    b: BiscuitBuilder,
+    exp: SystemTime,
+) -> Result<BiscuitBuilder, biscuit_auth::error::Token> {
+    let params = HashMap::from([("exp".to_owned(), date(&exp))]);
+    b.code_with_params("check if time($t), $t <= {exp};", params, HashMap::new())
+}
 
 /// What goes into a new token's authority block.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -15,7 +24,7 @@ pub struct MintSpec {
     pub role: Role,
     /// Required for `Runner`, forbidden otherwise.
     pub runner_name: Option<String>,
-    /// Adds `check if time($t), $t <= now + ttl` (D32); `None` never expires.
+    /// Adds `check if time($t), $t <= now + ttl`; `None` never expires.
     pub ttl: Option<Duration>,
 }
 
@@ -63,10 +72,7 @@ impl MintSpec {
             let exp = now
                 .checked_add(ttl)
                 .ok_or_else(|| AuthError::MintInvalid("ttl overflows".into()))?;
-            let params = HashMap::from([("exp".to_owned(), date(&exp))]);
-            b = b
-                .code_with_params("check if time($t), $t <= {exp};", params, HashMap::new())
-                .map_err(invalid)?;
+            b = with_expiry(b, exp).map_err(invalid)?;
         }
         b.build(root).and_then(|t| t.to_base64()).map_err(invalid)
     }
@@ -74,7 +80,7 @@ impl MintSpec {
 
 /// Attenuates a runner token into a job token for `job_id` by appending a block with context
 /// `metor-ci:job:<id>`, `check if job_scope(<id>)`, a [`JOB_TOKEN_TTL`] time check and the
-/// operations a job may perform (D31). Needs no root key, so runners can do it themselves.
+/// operations a job may perform. Needs no root key, so runners can do it themselves.
 pub fn attenuate_for_job(
     token_b64: &str,
     job_id: i64,

@@ -1,4 +1,4 @@
-//! Webhooks become triggers for specs (plan 14 §4, D128, D132).
+//! Webhooks become triggers for specs.
 //!
 //! A webhook's payload changes shape: `job`, a jinja-templated job, gives way to `spec` and a
 //! Starlark `args`. Old webhooks can't be converted, so they are deleted, with their secrets and
@@ -27,7 +27,7 @@ impl MigrationTrait for Migration {
             tracing::warn!(
                 webhook = %name,
                 payload = %payload,
-                "deleting a jinja webhook; recreate it as a trigger for a spec (plan 14)"
+                "deleting a legacy template webhook; recreate it as a trigger for a spec"
             );
         }
         db.execute_unprepared(

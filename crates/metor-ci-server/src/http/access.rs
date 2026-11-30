@@ -1,4 +1,4 @@
-//! Identity providers, role bindings, sessions and sign-in history (plan 10 §3–§5).
+//! Identity providers, role bindings, sessions and sign-in history.
 
 use axum::Json;
 use axum::extract::{Path, State};
@@ -12,7 +12,7 @@ use metor_ci_types::api::{
 };
 use metor_ci_types::codes::Code;
 use metor_ci_types::validate::{ValidationError, Violation, validate_subject};
-use metor_ci_types::{IdentityProvider, Object, ProviderKind, RoleBinding, SessionId, Subject};
+use metor_ci_types::{IdentityProvider, ProviderKind, RoleBinding, SessionId, Subject};
 
 use super::objects::{DeleteParams, check_put, expected_version, list_response, object_response};
 use super::{ApiJson, ApiQuery};
@@ -21,22 +21,6 @@ use crate::auth::{Authed, Target};
 use crate::db::{ObjectQueries, Tx, with_retry};
 use crate::error::{Result, ServerError};
 use crate::model;
-
-fn provider_target(o: &Object<IdentityProvider>) -> Target {
-    Target {
-        object_id: Some(o.id.0),
-        object_name: Some(o.name.clone()),
-        ..Target::default()
-    }
-}
-
-fn binding_target(o: &Object<RoleBinding>) -> Target {
-    Target {
-        object_id: Some(o.id.0),
-        object_name: Some(o.name.clone()),
-        ..Target::default()
-    }
-}
 
 fn admin_only(authed: &Authed, what: &str) -> Result<()> {
     if authed.role() == Role::Admin {
@@ -57,7 +41,7 @@ pub async fn auth_providers(State(s): State<AppState>) -> Result<Json<AuthProvid
         ..PageParams::default()
     };
     let list = model::list::identity_providers(
-        &s.db,
+        &s.pool,
         &IdentityProviderFilter::default(),
         &page,
         s.hub.head(),
@@ -93,7 +77,7 @@ pub async fn list_providers(
         ResourceKind::IdentityProvider,
         Target::default(),
     )?;
-    let list = model::list::identity_providers(&s.db, &filter, &page, s.hub.head()).await?;
+    let list = model::list::identity_providers(&s.pool, &filter, &page, s.hub.head()).await?;
     Ok(list_response(&s, list))
 }
 
@@ -110,7 +94,7 @@ pub async fn create_provider(
             ..Target::default()
         },
     )?;
-    let p = model::identity::create_provider(Tx::begin(&s.db).await?, req).await?;
+    let p = model::identity::create_provider(Tx::begin(&s.pool).await?, req).await?;
     Ok(object_response(&s, StatusCode::CREATED, p))
 }
 
@@ -119,11 +103,11 @@ pub async fn get_provider(
     authed: Authed,
     Path(r): Path<String>,
 ) -> Result<Response> {
-    let p = s.db.get_ref(&Ref::<IdentityProvider>::parse(&r)).await?;
+    let p = s.pool.get_ref(&Ref::<IdentityProvider>::parse(&r)).await?;
     authed.authorize(
         Operation::Read,
         ResourceKind::IdentityProvider,
-        provider_target(&p),
+        Target::named(&p),
     )?;
     Ok(object_response(&s, StatusCode::OK, p))
 }
@@ -135,15 +119,15 @@ pub async fn put_provider(
     headers: HeaderMap,
     ApiJson(put): ApiJson<Put<IdentityProvider>>,
 ) -> Result<Response> {
-    let current = s.db.get_ref(&Ref::<IdentityProvider>::parse(&r)).await?;
+    let current = s.pool.get_ref(&Ref::<IdentityProvider>::parse(&r)).await?;
     check_put(&headers, &put, current.id)?;
     authed.authorize(
         Operation::Update,
         ResourceKind::IdentityProvider,
-        provider_target(&current),
+        Target::named(&current),
     )?;
     let actor = authed.actor()?;
-    let p = with_retry(&s.db, |tx| {
+    let p = with_retry(&s.pool, |tx| {
         let put = put.clone();
         async move { model::identity::update_provider(tx, &actor, current.id, put).await }
     })
@@ -159,14 +143,14 @@ pub async fn delete_provider(
     headers: HeaderMap,
     ApiQuery(q): ApiQuery<DeleteParams>,
 ) -> Result<StatusCode> {
-    let current = s.db.get_ref(&Ref::<IdentityProvider>::parse(&r)).await?;
+    let current = s.pool.get_ref(&Ref::<IdentityProvider>::parse(&r)).await?;
     authed.authorize(
         Operation::Delete,
         ResourceKind::IdentityProvider,
-        provider_target(&current),
+        Target::named(&current),
     )?;
     let expected = expected_version(&headers, q.version)?;
-    with_retry(&s.db, |tx| {
+    with_retry(&s.pool, |tx| {
         model::identity::delete_provider(tx, current.id, expected)
     })
     .await
@@ -199,13 +183,13 @@ async fn provider_secret(
     r: String,
     secret: Option<String>,
 ) -> Result<Response> {
-    let current = s.db.get_ref(&Ref::<IdentityProvider>::parse(&r)).await?;
+    let current = s.pool.get_ref(&Ref::<IdentityProvider>::parse(&r)).await?;
     authed.authorize(
         Operation::Update,
         ResourceKind::IdentityProvider,
-        provider_target(&current),
+        Target::named(&current),
     )?;
-    let p = with_retry(&s.db, |tx| {
+    let p = with_retry(&s.pool, |tx| {
         let secret = secret.clone();
         async move { model::identity::set_secret(tx, current.id, secret.as_deref()).await }
     })
@@ -220,11 +204,11 @@ pub async fn list_attempts(
     Path(r): Path<String>,
     ApiQuery(page): ApiQuery<PageParams>,
 ) -> Result<Json<LoginAttemptList>> {
-    let p = s.db.get_ref(&Ref::<IdentityProvider>::parse(&r)).await?;
+    let p = s.pool.get_ref(&Ref::<IdentityProvider>::parse(&r)).await?;
     authed.authorize(
         Operation::Read,
         ResourceKind::IdentityProvider,
-        provider_target(&p),
+        Target::named(&p),
     )?;
     admin_only(&authed, "sign-in attempts")?;
     Ok(Json(model::identity::attempts(&s.pool, p.id, &page).await?))
@@ -243,7 +227,7 @@ pub async fn list_bindings(
         ResourceKind::RoleBinding,
         Target::default(),
     )?;
-    let list = model::list::role_bindings(&s.db, &filter, &page, s.hub.head()).await?;
+    let list = model::list::role_bindings(&s.pool, &filter, &page, s.hub.head()).await?;
     Ok(list_response(&s, list))
 }
 
@@ -267,7 +251,7 @@ async fn resolve_login(
         ValidationError::from(Violation::new("/subject/login", Code::BadSubject, msg)).into()
     };
     // A missing provider is reported by the model, as for any binding.
-    let Some(p) = s.db.find_ref(provider).await? else {
+    let Some(p) = s.pool.find_ref(provider).await? else {
         return Ok(());
     };
     let ProviderKind::Github { api_url } = &p.spec.kind else {
@@ -303,7 +287,7 @@ pub async fn create_binding(
         },
     )?;
     resolve_login(&s, &req.provider, &mut req.subject).await?;
-    let b = model::identity::create_binding(Tx::begin(&s.db).await?, req).await?;
+    let b = model::identity::create_binding(Tx::begin(&s.pool).await?, req).await?;
     Ok(object_response(&s, StatusCode::CREATED, b))
 }
 
@@ -312,11 +296,11 @@ pub async fn get_binding(
     authed: Authed,
     Path(r): Path<String>,
 ) -> Result<Response> {
-    let b = s.db.get_ref(&Ref::<RoleBinding>::parse(&r)).await?;
+    let b = s.pool.get_ref(&Ref::<RoleBinding>::parse(&r)).await?;
     authed.authorize(
         Operation::Read,
         ResourceKind::RoleBinding,
-        binding_target(&b),
+        Target::named(&b),
     )?;
     Ok(object_response(&s, StatusCode::OK, b))
 }
@@ -328,16 +312,16 @@ pub async fn put_binding(
     headers: HeaderMap,
     ApiJson(mut put): ApiJson<Put<RoleBinding>>,
 ) -> Result<Response> {
-    let current = s.db.get_ref(&Ref::<RoleBinding>::parse(&r)).await?;
+    let current = s.pool.get_ref(&Ref::<RoleBinding>::parse(&r)).await?;
     check_put(&headers, &put, current.id)?;
     authed.authorize(
         Operation::Update,
         ResourceKind::RoleBinding,
-        binding_target(&current),
+        Target::named(&current),
     )?;
     resolve_login(&s, &put.spec.provider, &mut put.spec.subject).await?;
     let actor = authed.actor()?;
-    let b = with_retry(&s.db, |tx| {
+    let b = with_retry(&s.pool, |tx| {
         let put = put.clone();
         async move { model::identity::update_binding(tx, &actor, current.id, put).await }
     })
@@ -353,14 +337,14 @@ pub async fn delete_binding(
     headers: HeaderMap,
     ApiQuery(q): ApiQuery<DeleteParams>,
 ) -> Result<StatusCode> {
-    let current = s.db.get_ref(&Ref::<RoleBinding>::parse(&r)).await?;
+    let current = s.pool.get_ref(&Ref::<RoleBinding>::parse(&r)).await?;
     authed.authorize(
         Operation::Delete,
         ResourceKind::RoleBinding,
-        binding_target(&current),
+        Target::named(&current),
     )?;
     let expected = expected_version(&headers, q.version)?;
-    with_retry(&s.db, |tx| {
+    with_retry(&s.pool, |tx| {
         model::identity::delete_binding(tx, current.id, expected)
     })
     .await
@@ -378,15 +362,22 @@ pub async fn list_sessions(
     ApiQuery(page): ApiQuery<PageParams>,
     ApiQuery(filter): ApiQuery<SessionFilter>,
 ) -> Result<Json<SessionList>> {
-    let only = match (&authed.session, authed.role()) {
-        (_, Role::Admin) => None,
-        (Some(me), _) => Some((me.provider_id, me.subject.as_str())),
-        (None, _) => {
-            return Ok(Json(SessionList {
-                items: vec![],
-                next_after: None,
-            }));
-        }
+    let only = if authed.role() == Role::Admin {
+        authed.authorize(
+            Operation::Read,
+            ResourceKind::IdentityProvider,
+            Target::default(),
+        )?;
+        None
+    } else if let Some(me) = &authed.session {
+        authed.check_session_op(Operation::Read)?;
+        Some((me.provider_id, me.subject.as_str()))
+    } else {
+        authed.check_session_op(Operation::Read)?;
+        return Ok(Json(SessionList {
+            items: vec![],
+            next_after: None,
+        }));
     };
     Ok(Json(
         model::session::list(&s.pool, &filter, only, &page).await?,
@@ -399,12 +390,29 @@ pub async fn revoke_session(
     authed: Authed,
     Path(id): Path<i64>,
 ) -> Result<StatusCode> {
+    let is_admin = authed.role() == Role::Admin
+        && authed
+            .authorize(
+                Operation::Delete,
+                ResourceKind::IdentityProvider,
+                Target::default(),
+            )
+            .is_ok();
+    if !is_admin {
+        if authed.session.is_none() {
+            return Err(ServerError::api(
+                Code::Forbidden,
+                "only admins can revoke other people's sessions",
+            ));
+        }
+        authed.check_session_op(Operation::Delete)?;
+    }
     let target = model::session::get(&s.pool, SessionId(id)).await?;
     let own = authed
         .session
         .as_ref()
         .is_some_and(|me| me.provider_id == target.provider_id && me.subject == target.subject);
-    if !own && authed.role() != Role::Admin {
+    if !own && !is_admin {
         return Err(ServerError::api(
             Code::Forbidden,
             "only admins can revoke other people's sessions",
@@ -422,6 +430,7 @@ pub async fn sign_out(State(s): State<AppState>, authed: Authed) -> Result<Statu
             "this token isn't a session; minted tokens can't be signed out",
         ));
     };
+    authed.check_session_op(Operation::Delete)?;
     model::session::revoke(&s.pool, me.id).await?;
     Ok(StatusCode::NO_CONTENT)
 }

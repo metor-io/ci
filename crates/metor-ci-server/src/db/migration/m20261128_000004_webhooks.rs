@@ -1,4 +1,4 @@
-//! Webhook secrets and delivery history (plan 09 §2.3, D94, D95), and an index for listing a
+//! Webhook secrets and delivery history, and an index for listing a
 //! webhook's jobs.
 //!
 //! Neither table is part of `objects`: secrets must never reach events, and deliveries are a

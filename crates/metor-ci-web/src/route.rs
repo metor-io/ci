@@ -1,4 +1,4 @@
-//! Pages as URLs (D70): parsing a location into a [`Route`] and rendering it back.
+//! Pages as URLs: parsing a location into a [`Route`] and rendering it back.
 //!
 //! A location is the path with its query and fragment, as `window.location` splits them:
 //! `/jobs/42/tasks/build#L120`. Rendering a parsed route gives back an equivalent location, so
@@ -12,7 +12,7 @@ use url::form_urlencoded;
 /// One page of the app.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Route {
-    /// `/`: what is running and waiting now, then what finished (D147).
+    /// `/`: what is running and waiting now, then what finished.
     Home,
     /// `/jobs`, with its filters in the query.
     Jobs(JobsFilter),
@@ -26,17 +26,17 @@ pub enum Route {
     Queues,
     /// `/queues/{name}`.
     Queue(String),
-    /// `/specs` (plan 14).
+    /// `/specs`.
     Specs,
     /// `/specs/{name}`.
     Spec(String),
-    /// `/specs/{name}/runs/{n}` (D148).
+    /// `/specs/{name}/runs/{n}`.
     SpecRun(String, u64),
     /// `/webhooks`.
     Webhooks,
     /// `/webhooks/{name}`.
     Webhook(String),
-    /// `/access`, `/access/bindings` and `/access/sessions` (plan 10 §7).
+    /// `/access`, `/access/bindings` and `/access/sessions`.
     Access(AccessTab),
     /// `/access/providers/{name}`.
     Provider(String),
@@ -67,14 +67,14 @@ impl AccessTab {
 }
 
 /// The filters of the jobs list, as the URL query `?state=…&name=…&runner=…&parent=…` carries
-/// them (plan 08 §5.1).
+/// them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct JobsFilter {
     /// Show only jobs in these states; empty shows every state.
     pub states: Vec<JobStateKind>,
     /// An exact job name.
     pub name: Option<String>,
-    /// The name of the runner that ran the job (`ran_by`, D78).
+    /// The name of the runner that ran the job (`ran_by`).
     pub runner: Option<String>,
     /// Show the children of this job instead of root jobs.
     pub parent: Option<JobId>,
@@ -101,7 +101,7 @@ pub struct JobRoute {
 }
 
 impl JobRoute {
-    /// The Graph tab of job `id`, the default (D123), with nothing expanded.
+    /// The Graph tab of job `id`, the default, with nothing expanded.
     pub fn new(id: JobId) -> Self {
         Self {
             id,
@@ -132,7 +132,7 @@ impl JobRoute {
     }
 }
 
-/// The tabs of a job page (D72, D123). Graph shows the job's family and is the default.
+/// The tabs of a job page. Graph shows the job's family and is the default.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum JobTab {
     Graph,
@@ -164,7 +164,7 @@ impl JobTab {
 
     fn from_segment(segment: &str) -> Option<Self> {
         match segment {
-            // The Related tab became the family graph (D123); old links still open it.
+            // The Related tab became the family graph; old links still open it.
             "related" => Some(Self::Graph),
             _ => Self::ALL.into_iter().find(|tab| tab.as_str() == segment),
         }
@@ -172,7 +172,7 @@ impl JobTab {
 }
 
 impl Route {
-    /// The jobs list without filters, where the app starts.
+    /// Returns the unfiltered jobs list route.
     pub fn jobs() -> Self {
         Self::Jobs(JobsFilter::default())
     }
@@ -219,7 +219,7 @@ impl Route {
     }
 }
 
-/// The entries of the sidebar (D70).
+/// The entries of the sidebar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
     Home,
@@ -270,25 +270,58 @@ impl From<&str> for Route {
                 Self::Job(job)
             }
             ["runners"] => Self::Runners,
-            ["runners", name] => Self::Runner((*name).to_string()),
+            ["runners", name] => decode_segment(name).map_or_else(not_found, Self::Runner),
             ["specs"] => Self::Specs,
-            ["specs", name] => Self::Spec((*name).to_string()),
-            ["specs", name, "runs", n] => match n.parse() {
-                Ok(n) if n > 0 => Self::SpecRun((*name).to_string(), n),
+            ["specs", name] => decode_segment(name).map_or_else(not_found, Self::Spec),
+            ["specs", name, "runs", n] => match (decode_segment(name), n.parse()) {
+                (Some(name), Ok(n)) if n > 0 => Self::SpecRun(name, n),
                 _ => not_found(),
             },
             ["queues"] => Self::Queues,
-            ["queues", name] => Self::Queue((*name).to_string()),
+            ["queues", name] => decode_segment(name).map_or_else(not_found, Self::Queue),
             ["webhooks"] => Self::Webhooks,
-            ["webhooks", name] => Self::Webhook((*name).to_string()),
+            ["webhooks", name] => decode_segment(name).map_or_else(not_found, Self::Webhook),
             ["access"] => Self::Access(AccessTab::Providers),
             ["access", "bindings"] => Self::Access(AccessTab::Bindings),
             ["access", "sessions"] => Self::Access(AccessTab::Sessions),
-            ["access", "providers", name] => Self::Provider((*name).to_string()),
+            ["access", "providers", name] => {
+                decode_segment(name).map_or_else(not_found, Self::Provider)
+            }
             ["settings"] => Self::Settings,
             _ => not_found(),
         }
     }
+}
+
+/// Percent-encodes one URL path segment, leaving RFC 3986 unreserved bytes literal.
+fn write_segment(f: &mut fmt::Formatter<'_>, s: &str) -> fmt::Result {
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            f.write_str(std::str::from_utf8(&[b]).unwrap())?;
+        } else {
+            write!(f, "%{b:02X}")?;
+        }
+    }
+    Ok(())
+}
+
+/// Percent-decodes one URL path segment into UTF-8.
+fn decode_segment(s: &str) -> Option<String> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hi = (bytes.get(i + 1).copied()? as char).to_digit(16)?;
+            let lo = (bytes.get(i + 2).copied()? as char).to_digit(16)?;
+            out.push((hi * 16 + lo) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 impl fmt::Display for Route {
@@ -296,7 +329,11 @@ impl fmt::Display for Route {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Home => f.write_str("/"),
-            Self::SpecRun(name, n) => write!(f, "/specs/{name}/runs/{n}"),
+            Self::SpecRun(name, n) => {
+                f.write_str("/specs/")?;
+                write_segment(f, name)?;
+                write!(f, "/runs/{n}")
+            }
             Self::Jobs(filter) => {
                 f.write_str("/jobs")?;
                 let query = filter.to_query();
@@ -320,16 +357,31 @@ impl fmt::Display for Route {
                 }
             }
             Self::Runners => f.write_str("/runners"),
-            Self::Runner(name) => write!(f, "/runners/{name}"),
+            Self::Runner(name) => {
+                f.write_str("/runners/")?;
+                write_segment(f, name)
+            }
             Self::Specs => f.write_str("/specs"),
-            Self::Spec(name) => write!(f, "/specs/{name}"),
+            Self::Spec(name) => {
+                f.write_str("/specs/")?;
+                write_segment(f, name)
+            }
             Self::Queues => f.write_str("/queues"),
-            Self::Queue(name) => write!(f, "/queues/{name}"),
+            Self::Queue(name) => {
+                f.write_str("/queues/")?;
+                write_segment(f, name)
+            }
             Self::Webhooks => f.write_str("/webhooks"),
-            Self::Webhook(name) => write!(f, "/webhooks/{name}"),
+            Self::Webhook(name) => {
+                f.write_str("/webhooks/")?;
+                write_segment(f, name)
+            }
             Self::Access(AccessTab::Providers) => f.write_str("/access"),
             Self::Access(tab) => write!(f, "/access/{}", tab.segment()),
-            Self::Provider(name) => write!(f, "/access/providers/{name}"),
+            Self::Provider(name) => {
+                f.write_str("/access/providers/")?;
+                write_segment(f, name)
+            }
             Self::Settings => f.write_str("/settings"),
             Self::NotFound(path) => f.write_str(path),
         }
@@ -460,7 +512,7 @@ mod tests {
         assert_eq!(job.tab, JobTab::Tasks);
         assert_eq!(job.task, Some(key("unit-tests")));
         assert_eq!(job.line, Some(7));
-        // The graph is the job's root path, and Related's old links open it (D123).
+        // The graph is the job's root path, and Related's old links open it.
         for old in ["/jobs/42/graph", "/jobs/42/related"] {
             assert_eq!(Route::from(old).to_string(), "/jobs/42");
         }
@@ -519,5 +571,14 @@ mod tests {
             "#42 build · metor-ci"
         );
         assert_eq!(Route::Settings.title(), "Settings · metor-ci");
+    }
+
+    #[test]
+    fn named_segments_percent_round_trip() {
+        let route = Route::Runner("gpu 1#a/b?c".into());
+        let encoded = route.to_string();
+        assert_eq!(encoded, "/runners/gpu%201%23a%2Fb%3Fc");
+        assert_eq!(Route::from(encoded.as_str()), route);
+        assert!(matches!(Route::from("/runners/%ZZ"), Route::NotFound(_)));
     }
 }

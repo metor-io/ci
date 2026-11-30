@@ -1,5 +1,4 @@
-//! What a task runs with (plan 05 §5.3): its environment variables (D38) and its job token (D30,
-//! D31).
+//! Task execution context: environment variables and attenuated job tokens.
 
 use std::collections::BTreeMap;
 use std::time::SystemTime;
@@ -20,7 +19,7 @@ pub(crate) struct Injected {
     pub runner_name: String,
     pub workdir: String,
     pub job_token: String,
-    /// What created the job, for `METOR_CI_WEBHOOK_*` (D97).
+    /// What created the job, for `METOR_CI_WEBHOOK_*`.
     pub trigger: Option<Trigger>,
     /// The run's, the job's and the task's metadata merged in that order, exported as
     /// `METOR_CI_META_*` (D157).

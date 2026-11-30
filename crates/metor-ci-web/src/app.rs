@@ -102,6 +102,7 @@ pub struct Root {
     sidebar_collapsed: bool,
     _subscriptions: Vec<Subscription>,
     _pops: Task<()>,
+    refresh_task: Option<Task<()>>,
 }
 
 impl Root {
@@ -141,6 +142,7 @@ impl Root {
             sidebar_collapsed: collapsed,
             _subscriptions: subscriptions,
             _pops: pops,
+            refresh_task: None,
         };
         root.show(route, cx);
         root.refresh_info(cx);
@@ -343,6 +345,7 @@ impl Root {
         let on_login = matches!(self.page, Page::Login(_));
         if signed_in == on_login {
             if !signed_in {
+                self.refresh_task = None;
                 Stores::clear(cx);
             }
             // Login and the page swap; the route the user asked for is kept.
@@ -358,16 +361,23 @@ impl Root {
     /// Re-reads `/info` for a saved token, and `/healthz`. A rejected token signs out; an
     /// unreachable server is retried.
     fn refresh_info(&mut self, cx: &mut Context<Self>) {
-        let Some(client) = session(cx).client().cloned() else {
+        let s = session(cx);
+        let generation = s.generation();
+        let Some(client) = s.client().cloned() else {
+            self.refresh_task = None;
             return;
         };
         Health::check(cx);
-        cx.spawn(async move |_, cx| {
+        self.refresh_task = Some(cx.spawn(async move |_, cx| {
             loop {
                 match client.info().await {
                     Ok(info) => {
                         cx.update(|cx| {
-                            cx.update_global::<Session, _>(|session, _| session.set_info(info));
+                            cx.update_global::<Session, _>(|session, _| {
+                                if session.generation() == generation {
+                                    session.set_info(info);
+                                }
+                            });
                         });
                         return;
                     }
@@ -375,13 +385,16 @@ impl Root {
                         cx.background_executor().timer(Duration::from_secs(5)).await;
                     }
                     Err(e) => {
-                        cx.update(|cx| Session::expire(&e, cx));
+                        cx.update(|cx| {
+                            if session(cx).generation() == generation {
+                                Session::expire(&e, cx);
+                            }
+                        });
                         return;
                     }
                 }
             }
-        })
-        .detach();
+        }));
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {

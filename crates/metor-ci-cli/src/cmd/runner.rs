@@ -1,14 +1,13 @@
-//! `runner` commands other than `start` (plan 04 §5).
+//! `runner` commands other than `start`.
 
 use metor_ci_types::Runner;
 use metor_ci_types::api::{Ref, RunnerFilter};
 
-use super::{confirm, list_page, watch};
+use super::{list_page, watch};
 use crate::args::{RunnerListArgs, RunnerManageCmd};
 use crate::ctx::Ctx;
 use crate::error::Result;
 use crate::output::{RunnerList, RunnerView};
-use crate::style::OK;
 
 pub async fn run(ctx: &Ctx, cmd: RunnerManageCmd) -> Result<u8> {
     match cmd {
@@ -46,23 +45,8 @@ async fn list(ctx: &Ctx, a: RunnerListArgs) -> Result<u8> {
 
 async fn delete(ctx: &Ctx, refs: &[String], yes: bool) -> Result<u8> {
     let client = ctx.client()?;
-    for r in refs {
-        let runner = client.runners().get(Ref::<Runner>::parse(r)).await?;
-        if !confirm(
-            ctx,
-            yes,
-            &format!("delete runner {} (#{})?", runner.name, runner.id),
-        )? {
-            continue;
-        }
-        client.runners().delete_if(&runner).await?;
-        let pretty = format!(
-            " {} deleted runner {} (#{})",
-            ctx.p.paint_out(OK, "✓"),
-            runner.name,
-            runner.id
-        );
-        ctx.p.object_line(&runner, pretty, runner.id)?;
-    }
-    Ok(0)
+    super::delete_named(ctx, &client.runners(), refs, yes, "runner", |r| {
+        format!("delete runner {} (#{})?", r.name, r.id)
+    })
+    .await
 }

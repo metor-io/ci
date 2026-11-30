@@ -1,4 +1,4 @@
-//! The job page (D72, D123): a header, then the Graph (the job's family, the default), Tasks
+//! The job page: a header, then the Graph (the job's family, the default), Tasks
 //! and Timeline tabs.
 
 use std::time::Duration;
@@ -59,6 +59,8 @@ pub struct JobPage {
     /// Whether the job was already finished at the last update, so the first failed task opens
     /// once per finish.
     auto_opened: bool,
+    log_sub: Option<Subscription>,
+    panel_sub: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
     _tick: Task<()>,
 }
@@ -109,6 +111,8 @@ impl JobPage {
             confirm_cancel: false,
             error: None,
             auto_opened: false,
+            log_sub: None,
+            panel_sub: None,
             _subscriptions: subscriptions,
             _tick: tick,
         };
@@ -201,13 +205,14 @@ impl JobPage {
                 navigate_with(Route::Job(route), History::Replace, cx);
             }
         });
-        self._subscriptions.push(subscription);
+        self.log_sub = Some(subscription);
         self.log = Some(log);
         self.log_reveal = Reveal::opening();
     }
 
     /// Starts the expanded log sliding shut.
     fn close_log(&mut self, cx: &gpui::App) {
+        self.log_sub = None;
         let Some(log) = self.log.take() else {
             return;
         };
@@ -218,6 +223,7 @@ impl JobPage {
 
     /// Starts the side panel sliding out. Returns whether one was open.
     fn close_panel(&mut self) -> bool {
+        self.panel_sub = None;
         let Some(panel) = self.panel.take() else {
             return false;
         };
@@ -243,7 +249,7 @@ impl JobPage {
                 cx.notify();
             }
         });
-        self._subscriptions.push(subscription);
+        self.panel_sub = Some(subscription);
         self.panel = Some(panel);
         self.closing_panel = None;
         self.panel_open.enter(SECTION_SLIDE);
@@ -375,7 +381,7 @@ impl JobPage {
     }
 
     /// Re-runs the job: a job from a spec run replays the whole run, or with `latest`
-    /// re-evaluates the newest revision (D135); any other job is copied (D76).
+    /// re-evaluates the newest revision; any other job is copied.
     pub(super) fn rerun(&mut self, latest: bool, cx: &mut Context<Self>) {
         let run = self.job(cx).and_then(|j| j.spec.spec_run);
         let task = match run {

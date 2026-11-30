@@ -1,4 +1,4 @@
-//! The jobs filter inspector (plan 08 §5.1): states, name, runner and parent, in a popover
+//! The jobs filter inspector: states, name, runner and parent, in a popover
 //! opened from the Filter button or a right click on a value. The filters live in the URL query;
 //! the inspector edits them and the page follows the URL.
 

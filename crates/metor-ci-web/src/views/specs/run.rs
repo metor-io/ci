@@ -1,4 +1,4 @@
-//! A spec run's page (D148): its arguments, trigger and state, its jobs as one graph, and the
+//! A spec run's page: its arguments, trigger and state, its jobs as one graph, and the
 //! re-run buttons.
 
 use gpui::{

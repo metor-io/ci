@@ -1,4 +1,4 @@
-//! Jobs as list rows (D145): the row a job gets in every list, its expanded detail, and the
+//! Jobs as list rows: the row a job gets in every list, its expanded detail, and the
 //! jobs page's list delegate.
 
 use std::collections::HashMap;
@@ -129,6 +129,11 @@ impl JobLabels {
     /// The row a job gets in a list: its state, name and run, its id and task progress, then
     /// its runner, duration and age.
     pub fn row(&self, job: &Object<Job>) -> ListRow {
+        self.row_at(job, self.now)
+    }
+
+    /// Like [`row`](Self::row), computed against `now` instead of the snapshot clock.
+    pub fn row_at(&self, job: &Object<Job>, now: DateTime<Utc>) -> ListRow {
         let kind = job.spec.state.kind();
         let mut meta = Vec::new();
         if let Some(r) = job.spec.state.ran_by() {
@@ -140,11 +145,11 @@ impl JobLabels {
                     .into(),
             );
         }
-        if let Some(d) = job_duration(&job.spec, self.now) {
+        if let Some(d) = job_duration(&job.spec, now) {
             meta.push(format_duration(d).into());
         }
         let at = job.spec.state.finished_at().unwrap_or(job.created_at);
-        meta.push(self.time.format(at, self.now).into());
+        meta.push(self.time.format(at, now).into());
         ListRow {
             state: Some(kind.tone()),
             tags: row_pills(
@@ -233,7 +238,7 @@ pub fn task_strip(job: &Object<Job>, now: DateTime<Utc>, cx: &App) -> Div {
     )
 }
 
-/// What an expanded job row shows: its tasks, then its child jobs (D125).
+/// What an expanded job row shows: its tasks, then its child jobs.
 pub fn job_detail(
     job: &Object<Job>,
     children: &Children,
@@ -300,17 +305,18 @@ impl ListDelegate for JobListRows {
         self.list.jobs.len()
     }
 
-    fn row(&self, ix: usize, _cx: &App) -> ListRow {
+    fn row(&self, ix: usize, cx: &App) -> ListRow {
         let node = self.node(ix);
         let Some(labels) = &self.labels else {
             return ListRow::new(node.job.name.clone());
         };
+        let now = crate::session::session(cx).now();
         ListRow {
             expanded: Some(matches!(
                 node.children,
                 Children::Loading | Children::Expanded(_)
             )),
-            ..labels.row(&node.job)
+            ..labels.row_at(&node.job, now)
         }
     }
 
@@ -320,9 +326,10 @@ impl ListDelegate for JobListRows {
         _window: &mut Window,
         cx: &mut Context<List<Self>>,
     ) -> Option<AnyElement> {
-        let labels = self.labels.as_ref()?;
+        let mut labels = self.labels.clone()?;
+        labels.now = crate::session::session(cx).now();
         let node = &self.list.jobs[ix];
-        Some(job_detail(&node.job, &node.children, labels, cx))
+        Some(job_detail(&node.job, &node.children, &labels, cx))
     }
 
     fn open(&mut self, ix: usize, _window: &mut Window, cx: &mut Context<List<Self>>) {

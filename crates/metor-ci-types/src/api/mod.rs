@@ -24,8 +24,8 @@ pub use access::{
 pub use error::ApiError;
 pub use info::{CallerInfo, ServerInfo};
 pub use list::{
-    JobFamily, JobFilter, JobSpecFilter, ListResponse, MAX_FAMILY, MAX_FILTER_IDS, Order,
-    PageParams, QueueFilter, RunnerFilter,
+    CursorPage, JobFamily, JobFilter, JobSpecFilter, ListResponse, MAX_FAMILY, MAX_FILTER_IDS,
+    Order, PageParams, QueueFilter, RunnerFilter,
 };
 pub use logs::{AppendLogs, AppendLogsResponse, LogChunk, LogChunkIn, LogFrame, LogPage, LogQuery};
 pub use resource::{NameAddressable, Ref, Resource};

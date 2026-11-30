@@ -1,4 +1,4 @@
-//! The queue object: a FIFO of job specs that admits a bounded number of jobs at a time (D83).
+//! The queue object: a FIFO of job specs that admits a bounded number of jobs at a time.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -17,7 +17,7 @@ pub const MAX_CONCURRENCY: u32 = 1024;
 /// Jobs that share a resource, such as a hardware bench.
 ///
 /// Waiting jobs are not objects: they are [`QueueEntry`]s holding the spec. The server creates
-/// the job when it pops the entry into a free slot (D83, D89).
+/// the job when it pops the entry into a free slot.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Queue {
     /// How many popped jobs may be active at once.
@@ -26,8 +26,7 @@ pub struct Queue {
     /// While true nothing is popped. Active jobs finish and enqueues are still accepted.
     #[serde(default)]
     pub paused: bool,
-    /// Waiting jobs, in pop order. Users may remove entries and admins may also reorder them
-    /// (D86).
+    /// Waiting jobs, in pop order. Users may remove entries and admins may also reorder them.
     #[serde(default)]
     pub entries: Vec<QueueEntry>,
     /// Non-terminal jobs holding a slot. Server-owned.
@@ -44,13 +43,13 @@ pub struct QueueEntry {
     /// Carried to the job when it is popped.
     #[serde(default)]
     pub trigger: Option<Trigger>,
-    /// Who enqueued it; carried to the job when it is popped (D110).
+    /// Who enqueued it; carried to the job when it is popped.
     #[serde(default)]
     pub created_by: Option<Principal>,
-    /// The spec run it belongs to; carried to the job when it is popped (D136).
+    /// The spec run it belongs to; carried to the job when it is popped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spec_run: Option<crate::spec::SpecRunRef>,
-    /// Server-stamped (D28).
+    /// Server-stamped.
     #[serde(default)]
     pub enqueued_at: DateTime<Utc>,
 }
@@ -87,7 +86,7 @@ impl Queue {
         !self.paused && self.entries.is_empty() && self.active.len() < self.concurrency as usize
     }
 
-    /// No entries and no active jobs, so the queue may be deleted (D90).
+    /// No entries and no active jobs, so the queue may be deleted.
     pub fn is_idle(&self) -> bool {
         self.entries.is_empty() && self.active.is_empty()
     }
@@ -113,7 +112,7 @@ impl Spec for Queue {
     }
 }
 
-/// Server-computed queue fields (D36).
+/// Server-computed queue fields.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct QueueDerived {
     /// The number of entries, so lists can show it without the entries themselves.

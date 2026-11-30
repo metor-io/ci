@@ -1,4 +1,4 @@
-//! One webhook (plan 09 §2.7): the URL to give the sender, how deliveries are verified, and tabs
+//! One webhook: the URL to give the sender, how deliveries are verified, and tabs
 //! for the delivery history, the template and the jobs it created. Deliveries have no watch, so
 //! the tab loads them when the page opens and on Refresh.
 

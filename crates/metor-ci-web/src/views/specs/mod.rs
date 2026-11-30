@@ -1,5 +1,5 @@
-//! JobSpecs (plan 14 §6): the list, one spec's page with its runs, program and revisions, and
-//! the Run dialog built from its inputs (D142, D143).
+//! JobSpecs: the list, one spec's page with its runs, program and revisions, and
+//! the Run dialog built from its inputs.
 
 mod list;
 mod page;

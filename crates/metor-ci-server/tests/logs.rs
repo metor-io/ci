@@ -10,14 +10,13 @@ use metor_ci_auth::Role;
 use metor_ci_server::testing::{TestServer, spawn_test_server};
 use metor_ci_types::api::LogChunk;
 use metor_ci_types::*;
-use sea_orm::{DatabaseConnection, SqlxPostgresConnector};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tokio::time::timeout;
 
 struct Fx {
     server: TestServer,
-    db: DatabaseConnection,
+    db: PgPool,
     pool: PgPool,
     job: Object<Job>,
     runner: Object<Runner>,
@@ -27,7 +26,7 @@ struct Fx {
 /// A server, runner `a` and a job it runs with task `a` started.
 async fn fx(pool: PgPool) -> Fx {
     let server = spawn_test_server(pool.clone()).await;
-    let db = SqlxPostgresConnector::from_sqlx_postgres_pool(pool.clone());
+    let db = pool.clone();
     let runner = new_runner(&db, "a").await;
     let r = runner.id;
     let job = new_job(&db, &[]).await;

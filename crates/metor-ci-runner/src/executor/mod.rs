@@ -1,4 +1,4 @@
-//! The executor boundary (plan 05 §2.1–§2.2). The control loop owns scheduling, state, logs and
+//! The executor boundary. The control loop owns scheduling, state, logs and
 //! cancellation decisions; an executor only prepares a job environment and runs/kills tasks in it.
 
 pub mod local;
@@ -38,15 +38,15 @@ pub trait JobEnv: Send + Sync + 'static {
         runner_api_url.clone()
     }
     /// Starts one task. Output goes to `spec.output`, which is bounded: a full channel blocks the
-    /// task's output (backpressure, D40).
+    /// task's output (backpressure).
     fn spawn(&self, spec: TaskSpec) -> impl Future<Output = Result<Self::Task, ExecError>> + Send;
-    /// Tears the environment down; `keep` retains the workspace (D44.7).
+    /// Tears the environment down; `keep` retains the workspace.
     fn cleanup(self, keep: bool) -> impl Future<Output = Result<(), ExecError>> + Send;
 }
 
 /// A running task.
 pub trait TaskHandle: Send + 'static {
-    /// Cancel-safe. Resolves once the root process exited, its process group was killed (D39)
+    /// Cancel-safe. Resolves once the root process exited, its process group was killed
     /// and output closed.
     fn wait(&mut self) -> impl Future<Output = Result<ExitOutcome, ExecError>> + Send;
     /// Signals everything the task started.
@@ -69,7 +69,7 @@ pub struct TaskSpec {
     pub script: String,
     /// The complete environment; the executor adds nothing.
     pub env: BTreeMap<String, String>,
-    /// Where stdout and stderr go. Bounded: a full channel blocks the task (D40).
+    /// Where stdout and stderr go. Bounded: a full channel blocks the task.
     pub output: mpsc::Sender<OutputChunk>,
 }
 
@@ -111,8 +111,8 @@ pub enum StopSignal {
     Kill,
 }
 
-/// What [`Executor::recover`] cleaned up.
-#[derive(Clone, Debug, Default)]
+/// Summary of leftover processes and directories cleaned up by [`Executor::recover`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RecoveryReport {
     pub killed_groups: usize,
     pub removed_dirs: usize,

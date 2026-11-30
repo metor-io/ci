@@ -1,4 +1,4 @@
-//! Sign-in through identity providers (plan 10 §3–§5): the two object types, provider client
+//! Sign-in through identity providers: the two object types, provider client
 //! secrets, sessions and sign-in attempts.
 //!
 //! The object types' enum values come from the previous migration: a new enum value must be

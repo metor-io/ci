@@ -14,12 +14,13 @@ use chrono::Utc;
 use futures_util::TryStreamExt;
 use metor_ci_client::Api;
 use metor_ci_types::Object;
-use metor_ci_types::api::{PageParams, Resource};
+use metor_ci_types::api::{NameAddressable, PageParams, Ref, Resource};
 
 use crate::args::{Command, ConfigCmd, Paging};
 use crate::ctx::{Ctx, Source};
 use crate::error::Result;
 use crate::output::VersionOut;
+use crate::style::OK;
 
 pub async fn run(ctx: &Ctx, cmd: Command) -> Result<u8> {
     match cmd {
@@ -43,6 +44,40 @@ pub(crate) fn confirm(ctx: &Ctx, yes: bool, prompt: &str) -> Result<bool> {
         return Ok(true);
     }
     Ok(cliclack::confirm(prompt).initial_value(false).interact()?)
+}
+
+/// Resolves a resource reference to an id; digits are ids, anything else looks up the name.
+pub(crate) async fn resolve_id<R: NameAddressable>(api: &Api<R>, r: &str) -> Result<R::Id> {
+    Ok(match Ref::<R>::parse(r) {
+        Ref::Id(id) => id,
+        name => api.get(name).await?.id,
+    })
+}
+
+/// Deletes each named object in `refs` after optional confirmation and prints the deletion line.
+pub(crate) async fn delete_named<R: NameAddressable>(
+    ctx: &Ctx,
+    api: &Api<R>,
+    refs: &[String],
+    yes: bool,
+    what: &str,
+    prompt: impl Fn(&Object<R>) -> String,
+) -> Result<u8> {
+    for r in refs {
+        let obj = api.get(Ref::<R>::parse(r)).await?;
+        if !confirm(ctx, yes, &prompt(&obj))? {
+            continue;
+        }
+        api.delete_if(&obj).await?;
+        let pretty = format!(
+            " {} deleted {what} {} (#{})",
+            ctx.p.paint_out(OK, "✓"),
+            obj.name,
+            obj.id
+        );
+        ctx.p.object_line(&obj, pretty, obj.id)?;
+    }
+    Ok(0)
 }
 
 /// The objects a `list` command shows: every page with `--all`, else one page of `--limit`.

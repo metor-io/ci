@@ -4,7 +4,7 @@ use crate::ids::JobId;
 use crate::job::Job;
 use crate::object::Object;
 
-/// A job may be deleted only once it is terminal and no unfinished job depends on it (D44.2).
+/// A job may be deleted only once it is terminal and no unfinished job depends on it.
 /// The caller looks up `non_terminal_dependents`.
 pub fn validate_job_delete(
     old: &Object<Job>,

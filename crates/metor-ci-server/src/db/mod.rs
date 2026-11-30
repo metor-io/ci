@@ -1,6 +1,4 @@
-//! Postgres schema, entities, raw SQL and row conversion.
-
-use sea_orm::{DbBackend, Statement, Value as DbValue};
+//! Postgres schema, migrations, raw SQL, and row conversions.
 
 macro_rules! depends_on_index_predicate {
     () => {
@@ -12,25 +10,34 @@ macro_rules! depends_on_index_predicate {
 }
 
 pub mod convert;
-pub mod entities;
 pub mod migration;
 pub mod query;
 pub mod sql;
 pub mod tx;
 
+use sea_orm::SqlxPostgresConnector;
+use sea_orm_migration::MigratorTrait;
+use sqlx::PgPool;
+
+pub use convert::{EventRow, ObjectRow};
 pub use migration::Migrator;
 pub use query::ObjectQueries;
-pub use tx::{Tx, with_retry};
+pub use tx::{LockMode, Tx, with_retry};
 
-/// The single source of object versions and event seqs (D52).
-pub const VERSION_SEQ: &str = "metor_version_seq";
+use crate::error::{Result, ServerError};
+
+/// The Postgres `LISTEN`/`NOTIFY` channel for object events.
 pub const EVENTS_CHANNEL: &str = "metor_events";
+/// The Postgres `LISTEN`/`NOTIFY` channel for log chunk wakeups.
 pub const LOGS_CHANNEL: &str = "metor_logs";
-/// The exact WHERE clause of the `objects_job_depends_on` GIN index (D54). Every dependents query
-/// must include it verbatim, or the planner cannot use the index.
+/// The exact `WHERE` clause of the `objects_job_depends_on` GIN index. Every dependents query
+/// must include it verbatim so the planner can use the index.
 pub const DEPENDS_ON_INDEX_PREDICATE: &str = depends_on_index_predicate!();
 
-/// A parameterized Postgres statement.
-pub(crate) fn stmt(sql: &'static str, values: Vec<DbValue>) -> Statement {
-    Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
+/// Runs all pending SeaORM migrations against `pool`.
+pub async fn migrate(pool: &PgPool) -> Result<()> {
+    let db = SqlxPostgresConnector::from_sqlx_postgres_pool(pool.clone());
+    Migrator::up(&db, None)
+        .await
+        .map_err(ServerError::Migration)
 }

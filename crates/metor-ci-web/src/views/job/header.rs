@@ -1,4 +1,4 @@
-//! The job page header: state, id and name, runner, times, relatives and actions (D72).
+//! The job page header: state, id and name, runner, times, relatives and actions.
 
 use gpui::{Context, IntoElement, Window, div, prelude::*, px};
 use metor_ci_types::{JobFailure, JobState};
@@ -27,11 +27,10 @@ impl JobPage {
         };
         let state = &job.spec.state;
         let runner = state.ran_by().map(|id| {
-            self.runners
-                .read(cx)
-                .items
-                .get(id)
-                .map_or_else(|| format!("#{id}"), |r| r.name.clone())
+            self.runners.read(cx).items.get(id).map_or_else(
+                || (format!("#{id}"), id.to_string()),
+                |r| (r.name.clone(), r.name.clone()),
+            )
         });
         let stamp = |at: Option<chrono::DateTime<chrono::Utc>>| {
             at.map_or("—".to_string(), |at| {
@@ -80,8 +79,8 @@ impl JobPage {
             });
 
         let runner_value = match runner {
-            Some(name) => {
-                link("header-runner", name.clone(), Route::Runner(name), cx).into_any_element()
+            Some((label, target)) => {
+                link("header-runner", label, Route::Runner(target), cx).into_any_element()
             }
             None => div().text_color(muted(cx)).child("—").into_any_element(),
         };
@@ -292,7 +291,7 @@ impl JobPage {
     }
 }
 
-/// A note next to the state pill where the state alone doesn't say why (D116, D117).
+/// A note next to the state pill where the state alone doesn't say why.
 fn state_note(state: &JobState) -> Option<&'static str> {
     match state {
         JobState::Waiting { failure: None, .. } => Some("tasks done, waiting for child jobs"),

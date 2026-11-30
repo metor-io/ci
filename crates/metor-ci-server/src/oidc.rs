@@ -1,4 +1,4 @@
-//! Provider adapters for sign-in (plan 10 §4.2): the authorization redirect and the code exchange
+//! Provider adapters for sign-in: the authorization redirect and the code exchange
 //! for OIDC (generic and Entra) and GitHub, each ending in a normalized [`Identity`].
 //!
 //! OIDC goes through the `openidconnect` crate, which checks the ID token's signature, issuer,
@@ -55,13 +55,21 @@ impl Default for Flows {
 }
 
 /// A started sign-in: where to send the browser, and what the callback must match.
-#[derive(Debug)]
 pub struct Begun {
     pub redirect: String,
     pub state: String,
     /// Only for OIDC kinds.
     pub nonce: Option<String>,
     pub pkce_verifier: String,
+}
+
+impl std::fmt::Debug for Begun {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Begun")
+            .field("redirect", &self.redirect)
+            .field("has_nonce", &self.nonce.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 /// What a sign-in's callback brings back, plus what [`Flows::begin`] stored.
@@ -71,11 +79,28 @@ pub struct Callback<'a> {
     pub pkce_verifier: &'a str,
 }
 
+impl std::fmt::Debug for Callback<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Callback")
+            .field("has_nonce", &self.nonce.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
 /// The client credentials and redirect URI of one provider.
 pub struct Registration<'a> {
     pub provider: &'a Object<IdentityProvider>,
     pub secret: &'a str,
     pub redirect_uri: &'a str,
+}
+
+impl std::fmt::Debug for Registration<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Registration")
+            .field("provider", &self.provider.name)
+            .field("redirect_uri", &self.redirect_uri)
+            .finish_non_exhaustive()
+    }
 }
 
 fn unreachable(e: impl std::fmt::Display) -> ServerError {
@@ -120,8 +145,13 @@ impl Flows {
     }
 
     /// The provider's discovery document, from cache when it is under an hour old.
-    async fn discover(&self, issuer: &str) -> Result<CoreProviderMetadata> {
-        if let Some((at, meta)) = self.discovered.lock().unwrap().get(issuer)
+    async fn discover(&self, issuer: &str, force_refresh: bool) -> Result<CoreProviderMetadata> {
+        if !force_refresh
+            && let Some((at, meta)) = self
+                .discovered
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(issuer)
             && at.elapsed() < DISCOVERY_TTL
         {
             return Ok(meta.clone());
@@ -132,13 +162,13 @@ impl Flows {
             .map_err(|e| unreachable(format!("discovery at {issuer}: {e}")))?;
         self.discovered
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .insert(issuer.to_string(), (Instant::now(), meta.clone()));
         Ok(meta)
     }
 
     /// Starts a sign-in: the provider's authorization URL with a fresh state, nonce and PKCE
-    /// challenge (§4.1).
+    /// challenge.
     pub async fn begin(&self, reg: &Registration<'_>) -> Result<Begun> {
         let p = &reg.provider.spec;
         let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
@@ -161,7 +191,7 @@ impl Flows {
                 pkce_verifier: verifier.secret().clone(),
             });
         }
-        let meta = self.discover(&issuer(&p.kind)).await?;
+        let meta = self.discover(&issuer(&p.kind), false).await?;
         let client = CoreClient::from_provider_metadata(
             meta,
             ClientId::new(p.client_id.clone()),
@@ -202,13 +232,18 @@ impl Flows {
         kind: &ProviderKind,
     ) -> Result<Identity> {
         let p = &reg.provider.spec;
-        let meta = self.discover(&issuer(kind)).await?;
-        let client = CoreClient::from_provider_metadata(
-            meta,
-            ClientId::new(p.client_id.clone()),
-            Some(ClientSecret::new(reg.secret.to_string())),
-        )
-        .set_redirect_uri(RedirectUrl::new(reg.redirect_uri.to_string()).map_err(unreachable)?);
+        let iss = issuer(kind);
+        let redirect = RedirectUrl::new(reg.redirect_uri.to_string()).map_err(unreachable)?;
+        let meta = self.discover(&iss, false).await?;
+        let make_client = |meta: CoreProviderMetadata| {
+            CoreClient::from_provider_metadata(
+                meta,
+                ClientId::new(p.client_id.clone()),
+                Some(ClientSecret::new(reg.secret.to_string())),
+            )
+            .set_redirect_uri(redirect.clone())
+        };
+        let client = make_client(meta);
         let token = client
             .exchange_code(AuthorizationCode::new(cb.code.to_string()))
             .map_err(unreachable)?
@@ -220,10 +255,23 @@ impl Flows {
             .extra_fields()
             .id_token()
             .ok_or_else(|| failed("the provider returned no ID token"))?;
-        let nonce = Nonce::new(cb.nonce.unwrap_or_default().to_string());
-        let claims = id_token
-            .claims(&client.id_token_verifier(), &nonce)
-            .map_err(|e| failed(format!("ID token: {e}")))?;
+        let raw_nonce = cb
+            .nonce
+            .filter(|n| !n.is_empty())
+            .ok_or_else(|| failed("missing OIDC nonce"))?;
+        let nonce = Nonce::new(raw_nonce.to_string());
+        let claims = match id_token.claims(&client.id_token_verifier(), &nonce) {
+            Ok(c) => c.clone(),
+            Err(_) => {
+                // Retry once with refreshed discovery/JWKS in case the provider rotated keys.
+                let fresh = self.discover(&iss, true).await?;
+                let fresh_client = make_client(fresh);
+                id_token
+                    .claims(&fresh_client.id_token_verifier(), &nonce)
+                    .map_err(|e| failed(format!("ID token: {e}")))?
+                    .clone()
+            }
+        };
         // The token checked out, so its payload can be read as plain JSON for the claims the
         // core types don't model (`oid`, `tid`, `groups`, ...).
         let raw = jwt_payload(&id_token.to_string())?;
@@ -280,8 +328,9 @@ impl Flows {
         }
     }
 
-    /// Every group the user is a member of, through Graph's `getMemberObjects` (D111).
+    /// Every group the user is a member of, through Graph's `getMemberObjects`.
     async fn graph_groups(&self, graph: &str, access_token: &str) -> Result<Vec<String>> {
+        let graph = graph.trim_end_matches('/');
         let resp = self
             .http
             .post(format!("{graph}/v1.0/me/getMemberObjects"))
@@ -424,7 +473,7 @@ impl Flows {
 /// The issuer URL of an OIDC kind.
 fn issuer(kind: &ProviderKind) -> String {
     match kind {
-        ProviderKind::Oidc { issuer, .. } => issuer.trim_end_matches('/').to_string(),
+        ProviderKind::Oidc { issuer, .. } => issuer.clone(),
         ProviderKind::Entra {
             tenant, authority, ..
         } => format!(

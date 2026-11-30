@@ -1,5 +1,5 @@
-//! Startup steps before registration (plan 05 §3): waiting for the API (D36) and the
-//! duplicate-instance guard (D48).
+//! Startup steps before registration: waiting for the API and the
+//! duplicate-instance guard.
 
 use std::time::Duration;
 

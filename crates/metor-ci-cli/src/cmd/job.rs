@@ -1,4 +1,4 @@
-//! `job` commands (plan 04 §4).
+//! `job` commands.
 
 use std::collections::HashMap;
 use std::process::Command as Process;
@@ -7,7 +7,7 @@ use std::time::Duration;
 use futures_util::StreamExt;
 use metor_ci_client::{Client, CreateJobOutcome, EntryOutcome};
 use metor_ci_types::api::{CreateJob, JobFilter, LogQuery, Put, Ref};
-use metor_ci_types::{Job, JobId, JobState, Object, Runner, RunnerId, TaskKey};
+use metor_ci_types::{Job, JobId, JobState, Object, RunnerId, TaskKey};
 
 use super::{confirm, list_page, watch};
 use crate::args::{
@@ -42,14 +42,6 @@ pub async fn run(ctx: &Ctx, cmd: JobCmd) -> Result<u8> {
     }
 }
 
-/// Resolves a runner reference to an id; digits are ids, anything else a name (D34).
-async fn runner_id(client: &Client, r: &str) -> Result<RunnerId> {
-    Ok(match Ref::<Runner>::parse(r) {
-        Ref::Id(id) => id,
-        name => client.runners().get(name).await?.id,
-    })
-}
-
 /// The runner's name, if it can be fetched.
 async fn runner_name(client: &Client, id: RunnerId) -> Option<String> {
     client.runners().get(Ref::Id(id)).await.ok().map(|r| r.name)
@@ -69,11 +61,11 @@ async fn owner_names(client: &Client, job: &Object<Job>) -> HashMap<RunnerId, St
 async fn list(ctx: &Ctx, a: JobListArgs) -> Result<u8> {
     let client = ctx.client()?;
     let ran_by = match &a.ran_by {
-        Some(r) => Some(runner_id(&client, r).await?),
+        Some(r) => Some(super::resolve_id(&client.runners(), r).await?),
         None => None,
     };
     let runner_id = match &a.runner {
-        Some(r) => Some(runner_id(&client, r).await?),
+        Some(r) => Some(super::resolve_id(&client.runners(), r).await?),
         None => None,
     };
     let filter = JobFilter {
@@ -85,14 +77,11 @@ async fn list(ctx: &Ctx, a: JobListArgs) -> Result<u8> {
         ran_by,
         name: a.name,
         queue: match &a.queue {
-            Some(q) => Some(super::queue::queue_id(&client, q).await?),
+            Some(q) => Some(super::resolve_id(&client.queues(), q).await?),
             None => None,
         },
         webhook: match &a.webhook {
-            Some(w) => Some(match Ref::<metor_ci_types::Webhook>::parse(w) {
-                Ref::Id(id) => id,
-                name => client.webhooks().get(name).await?.id,
-            }),
+            Some(w) => Some(super::resolve_id(&client.webhooks(), w).await?),
             None => None,
         },
         meta: a.meta.into_iter().collect(),
@@ -173,7 +162,7 @@ async fn submit(ctx: &Ctx, mut spec: CreateJob, no_parent: bool, f: FollowOpts) 
 }
 
 /// Waits in the queue until the entry becomes a job (`Some`) or is removed (`None`). Ctrl-C
-/// detaches (D49), or with `--cancel-on-interrupt` removes the entry.
+/// detaches, or with `--cancel-on-interrupt` removes the entry.
 async fn await_pop(
     ctx: &Ctx,
     client: &Client,
@@ -232,7 +221,7 @@ async fn update(ctx: &Ctx, a: JobUpdateArgs) -> Result<u8> {
     };
     let mut obj = cur;
     obj.spec = edited.spec;
-    // An edited version is sent as is, so a stale one gets the server's 409 (D33).
+    // An edited version is sent as is, so a stale one gets the server's 409.
     obj.version = edited.version.unwrap_or(obj.version);
     match client.jobs().update(&obj).await {
         Ok(job) => {

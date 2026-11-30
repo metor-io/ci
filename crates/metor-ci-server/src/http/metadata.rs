@@ -1,4 +1,4 @@
-//! Metadata merges (plan 16 §5, D155): a JSON merge patch on a job's, a task's or a spec run's
+//! Metadata merges: a JSON merge patch on a job's, a task's or a spec run's
 //! metadata. A running job's token may merge into its own job and tasks, and into the run that
 //! created it.
 
@@ -19,10 +19,10 @@ use crate::db::{ObjectQueries, with_retry};
 use crate::error::{Result, ServerError};
 use crate::model;
 
-/// Authorizes an update of job `id`: the caller's rights, or its token's own job (D155). A
+/// Authorizes an update of job `id`: the caller's rights, or its token's own job. A
 /// runner's own token reaches only the jobs it owns, as for its other writes.
 async fn authorize_job(s: &AppState, authed: &Authed, id: JobId) -> Result<()> {
-    let current = s.db.get::<Job>(id).await?;
+    let current = s.pool.get::<Job>(id).await?;
     authed.authorize(
         Operation::Update,
         ResourceKind::Job,
@@ -49,7 +49,7 @@ pub async fn merge_job(
 ) -> Result<Response> {
     let id = job_id(&id)?;
     authorize_job(&s, &authed, id).await?;
-    let job = with_retry(&s.db, |tx| {
+    let job = with_retry(&s.pool, |tx| {
         let patch = patch.clone();
         async move { model::job::merge_metadata(tx, id, None, &patch).await }
     })
@@ -67,7 +67,7 @@ pub async fn merge_task(
     let id = job_id(&id)?;
     let key = TaskKey::new(&key).map_err(|_| ServerError::not_found(format!("task {key:?}")))?;
     authorize_job(&s, &authed, id).await?;
-    let job = with_retry(&s.db, |tx| {
+    let job = with_retry(&s.pool, |tx| {
         let (patch, key) = (patch.clone(), key.clone());
         async move { model::job::merge_metadata(tx, id, Some(&key), &patch).await }
     })
@@ -77,17 +77,17 @@ pub async fn merge_task(
 
 /// `PATCH /job_specs/{ref}/runs/{n}/metadata`: `update` on the spec, or the token of a job the
 /// run created. The token's job is named as the request's parent only once it is known to be
-/// in the run, which is what its token's rule checks (D155).
+/// in the run, which is what its token's rule checks.
 pub async fn merge_run(
     State(s): State<AppState>,
     authed: Authed,
     Path((r, n)): Path<(String, u64)>,
     ApiJson(patch): ApiJson<Metadata>,
 ) -> Result<Json<SpecRun>> {
-    let spec = s.db.get_ref(&Ref::<JobSpec>::parse(&r)).await?;
+    let spec = s.pool.get_ref(&Ref::<JobSpec>::parse(&r)).await?;
     let request_parent = match authed.actor()? {
         Actor::Job(j) => {
-            let job = s.db.get::<Job>(j).await?;
+            let job = s.pool.get::<Job>(j).await?;
             job.spec
                 .spec_run
                 .is_some_and(|run| run.spec == spec.id && run.number == n)
@@ -105,7 +105,7 @@ pub async fn merge_run(
             ..Target::default()
         },
     )?;
-    let run = with_retry(&s.db, |tx| {
+    let run = with_retry(&s.pool, |tx| {
         let patch = patch.clone();
         async move { model::spec::merge_run_metadata(tx, spec.id, n, &patch).await }
     })

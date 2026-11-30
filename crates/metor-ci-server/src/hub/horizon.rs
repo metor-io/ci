@@ -1,6 +1,6 @@
-//! The snapshot horizon (plan 03 §7.1, D61): the highest seq that is final.
+//! The snapshot horizon: the highest seq that is final.
 //!
-//! Testing each event's own `xid < xmin` is not enough (D52): a transaction with a *lower* seq
+//! Testing each event's own `xid < xmin` is not enough: a transaction with a *lower* seq
 //! can still be in flight when a higher one is visible. Instead the hub samples the sequence's
 //! last value `M`, then takes a fresh xid `X`. Every transaction that drew a seq `<= M` had its
 //! xid before `X`, so once some snapshot's `xmin >= X`, all of them have ended and every seq
@@ -30,12 +30,23 @@ pub(crate) struct Horizon {
 }
 
 impl Horizon {
-    /// Samples `M` then a fresh xid `X` (never `pg_snapshot_xmax`, D61), and releases every pair
-    /// whose `X` is at or below the current snapshot's `xmin`. Returns the new safe seq.
+    /// Samples `M`, allocates a fresh xid `X` only when `M` advanced past the highest queued seq,
+    /// and releases every pair whose `X` is at or below the current snapshot's `xmin`. Returns the
+    /// new safe seq.
     pub async fn advance(&mut self, pool: &PgPool) -> Result<i64, sqlx::Error> {
         let m: i64 = sqlx::query_scalar(sql::HORIZON_SEQ).fetch_one(pool).await?;
-        let (x, xmin): (i64, i64) = sqlx::query_as(sql::HORIZON_PROBE).fetch_one(pool).await?;
-        Ok(self.apply(m, x, xmin, Instant::now()))
+        let top = self.pending.back().map_or(self.safe_seq, |p| p.m);
+        if m > top {
+            let (x, xmin): (i64, i64) = sqlx::query_as(sql::HORIZON_PROBE).fetch_one(pool).await?;
+            return Ok(self.apply(m, x, xmin, Instant::now()));
+        }
+        if !self.pending.is_empty() {
+            let xmin: i64 = sqlx::query_scalar(sql::HORIZON_XMIN)
+                .fetch_one(pool)
+                .await?;
+            return Ok(self.release(xmin));
+        }
+        Ok(self.safe_seq)
     }
 
     fn apply(&mut self, m: i64, x: i64, xmin: i64, at: Instant) -> i64 {
@@ -43,6 +54,10 @@ impl Horizon {
         if m > top {
             self.pending.push_back(Pair { m, x, at });
         }
+        self.release(xmin)
+    }
+
+    fn release(&mut self, xmin: i64) -> i64 {
         while let Some(p) = self.pending.front() {
             if xmin < p.x {
                 break;

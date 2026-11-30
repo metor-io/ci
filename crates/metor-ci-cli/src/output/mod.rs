@@ -1,4 +1,4 @@
-//! The output layer: format resolution, [`Printer`] and [`Render`] (plan 04 §2, §7).
+//! The output layer: format resolution, [`Printer`] and [`Render`].
 //!
 //! Every result type implements [`Render`] once for all three formats; the submodules hold
 //! those impls. [`Printer`] owns the resolved format and color decisions and does the writing.
@@ -66,8 +66,19 @@ pub struct Printer {
     pub tty_err: bool,
 }
 
+/// A spinner handle that finishes and clears its progress bar on drop, cancelling any pending
+/// delayed display.
+#[derive(Debug)]
+pub struct Spinner(ProgressBar);
+
+impl Drop for Spinner {
+    fn drop(&mut self) {
+        self.0.finish_and_clear();
+    }
+}
+
 impl Printer {
-    /// Resolves the format (D43) and per-stream color for this process.
+    /// Resolves the format and per-stream color for this process.
     pub fn detect(explicit: Option<OutputFormat>, color: ColorChoice) -> Self {
         let (out_tty, err_tty) = (io::stdout().is_terminal(), io::stderr().is_terminal());
         let fmt = resolve_format(explicit, out_tty);
@@ -170,13 +181,28 @@ impl Printer {
         style::paint(self.color_err, s, t)
     }
 
+    /// Writes a labeled detail row (`  <key>  <value>`) with the key padded to `width`.
+    pub(crate) fn field(
+        &self,
+        w: &mut dyn Write,
+        width: usize,
+        key: &str,
+        value: impl Display,
+    ) -> io::Result<()> {
+        writeln!(
+            w,
+            "  {}  {value}",
+            self.paint_out(style::MUTED, format!("{key:<width$}"))
+        )
+    }
+
     /// Styles `t` for stdout, if stdout is colored.
     pub fn paint_out(&self, s: owo_colors::Style, t: impl Display) -> String {
         style::paint(self.color_out, s, t)
     }
 
     /// A spinner on stderr (pretty and a TTY only), shown after 150 ms.
-    pub fn spinner(&self, msg: &str) -> Option<ProgressBar> {
+    pub fn spinner(&self, msg: &str) -> Option<Spinner> {
         if !self.is_pretty() || !self.tty_err {
             return None;
         }
@@ -191,7 +217,7 @@ impl Printer {
                 shown.enable_steady_tick(Duration::from_millis(100));
             }
         });
-        Some(pb)
+        Some(Spinner(pb))
     }
 
     /// A table in the house style, sized to the printer width.
@@ -206,7 +232,7 @@ impl Printer {
     }
 }
 
-/// Explicit format wins; otherwise pretty on a TTY and raw when piped (D43).
+/// Explicit format wins; otherwise pretty on a TTY and raw when piped.
 pub fn resolve_format(explicit: Option<OutputFormat>, stdout_tty: bool) -> OutputFormat {
     explicit.unwrap_or(if stdout_tty {
         OutputFormat::Pretty

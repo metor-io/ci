@@ -1,4 +1,4 @@
-//! `webhook` commands (plan 09 §2.6).
+//! `webhook` commands.
 
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -13,7 +13,7 @@ use metor_ci_types::webhook::Scheme;
 use metor_ci_types::{DeliveryId, Object, Verify, Webhook, WebhookId};
 use sha2::Sha256;
 
-use super::{confirm, list_page, watch};
+use super::{list_page, watch};
 use crate::args::{SecretCmd, WebhookCmd};
 use crate::ctx::Ctx;
 use crate::error::{CliError, Result};
@@ -171,25 +171,13 @@ async fn update(
 
 async fn delete(ctx: &Ctx, refs: &[String], yes: bool) -> Result<u8> {
     let client = ctx.client()?;
-    for r in refs {
-        let hook = client.webhooks().get(Ref::<Webhook>::parse(r)).await?;
-        let prompt = format!(
+    super::delete_named(ctx, &client.webhooks(), refs, yes, "webhook", |h| {
+        format!(
             "delete webhook {} (#{}) with its secret and deliveries?",
-            hook.name, hook.id
-        );
-        if !confirm(ctx, yes, &prompt)? {
-            continue;
-        }
-        client.webhooks().delete_if(&hook).await?;
-        let pretty = format!(
-            " {} deleted webhook {} (#{})",
-            ctx.p.paint_out(OK, "✓"),
-            hook.name,
-            hook.id
-        );
-        ctx.p.object_line(&hook, pretty, hook.id)?;
-    }
-    Ok(0)
+            h.name, h.id
+        )
+    })
+    .await
 }
 
 async fn set_secret(ctx: &Ctx, webhook: &str, generate: bool, stdin: bool) -> Result<u8> {

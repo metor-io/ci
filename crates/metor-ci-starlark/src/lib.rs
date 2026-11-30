@@ -1,4 +1,4 @@
-//! Starlark for metor-ci (plan 14, D127, D139): JobSpec programs, webhook `args` and `when`
+//! Starlark for metor-ci: JobSpec programs, webhook `args` and `when`
 //! expressions, and role binding `when` expressions.
 //!
 //! Programs run with no I/O, clock or randomness, so the same program and arguments always give
@@ -8,7 +8,7 @@
 mod builtins;
 mod values;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -24,7 +24,6 @@ use starlark::values::Value;
 use starlark::values::list::ListRef;
 use starlark::values::tuple::TupleRef;
 
-pub use builtins::BadArgument;
 use values::{JobValue, RunValue, input_from_repr, to_value};
 
 /// The name a spec's entry point must have.
@@ -32,8 +31,8 @@ pub const MAIN: &str = "main";
 /// The parameter of `main` that receives the run's context instead of an input.
 pub const CTX: &str = "ctx";
 
-/// How much one evaluation may do.
-#[derive(Clone, Copy, Debug)]
+/// Resource limits for one Starlark evaluation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     /// Evaluation steps (starlark-rust "ticks").
     pub steps: u64,
@@ -44,7 +43,7 @@ pub struct Limits {
 }
 
 impl Limits {
-    /// For spec programs: 10 M steps, 64 MiB, 2 s (D139).
+    /// For spec programs: 10 M steps, 64 MiB, 2 s.
     pub const SPEC: Self = Self {
         steps: 10_000_000,
         heap: 64 << 20,
@@ -58,32 +57,32 @@ impl Limits {
     };
 }
 
-/// Why an evaluation failed.
-#[derive(Debug, thiserror::Error, PartialEq)]
+/// The error returned when Starlark evaluation fails.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum Error {
-    /// The source doesn't parse.
+    /// The source failed to parse.
     #[error("{0}")]
     Syntax(String),
-    /// A spec program that parses but can't be a spec: no `main`, or a parameter that isn't an
-    /// input.
+    /// A spec program parsed but cannot be a spec (for example, it defines no `main` or has a
+    /// parameter that is not an input).
     #[error("{0}")]
     Invalid(String),
     /// The program raised an error while running.
     #[error("{0}")]
     Failed(String),
-    /// The program ran out of steps, heap or time.
+    /// The program exceeded its step, heap, or time budget.
     #[error("{0}")]
     Limit(String),
     /// `main` returned something other than jobs.
     #[error("{0}")]
     Output(String),
-    /// The run's arguments didn't pass the spec's inputs.
+    /// One or more arguments did not match the spec's declared inputs.
     #[error("the arguments don't match the spec's inputs")]
     Args(Vec<ArgProblem>),
 }
 
 /// Standard Starlark with type annotations checked at run time, keyword-only arguments and
-/// f-strings, and no `load()` (D134).
+/// f-strings, and no `load()`.
 fn dialect() -> Dialect {
     Dialect {
         enable_load: false,
@@ -115,20 +114,70 @@ fn parse(name: &str, source: &str) -> Result<AstModule, Error> {
     AstModule::parse(name, source.to_owned(), &dialect()).map_err(|e| Error::Syntax(e.to_string()))
 }
 
-/// Collects `print()` output.
-#[derive(Default)]
-struct Printed(RefCell<Vec<String>>);
+/// Maximum bytes buffered from `print()` during a spec run.
+const MAX_PRINT_BYTES: usize = 1 << 20;
+
+/// Collects `print()` output up to a byte cap, or discards it when `cap` is `None`.
+struct Printed {
+    cap: Option<usize>,
+    bytes: Cell<usize>,
+    exceeded: Cell<bool>,
+    lines: RefCell<Vec<String>>,
+}
+
+impl Printed {
+    fn bounded(cap: usize) -> Self {
+        Self {
+            cap: Some(cap),
+            bytes: Cell::new(0),
+            exceeded: Cell::new(false),
+            lines: RefCell::new(Vec::new()),
+        }
+    }
+
+    fn discard() -> Self {
+        Self {
+            cap: None,
+            bytes: Cell::new(0),
+            exceeded: Cell::new(false),
+            lines: RefCell::new(Vec::new()),
+        }
+    }
+
+    fn into_lines(self) -> Vec<String> {
+        self.lines.into_inner()
+    }
+}
 
 impl PrintHandler for Printed {
     fn println(&self, text: &str) -> starlark::Result<()> {
-        self.0.borrow_mut().push(text.to_owned());
+        let Some(cap) = self.cap else {
+            return Ok(());
+        };
+        let next = self.bytes.get().saturating_add(text.len());
+        if next > cap {
+            self.exceeded.set(true);
+            return Err(starlark::Error::new_other(anyhow::anyhow!(
+                "print() output exceeded limit of {cap} bytes"
+            )));
+        }
+        self.bytes.set(next);
+        self.lines.borrow_mut().push(text.to_owned());
         Ok(())
     }
 }
 
 /// Sorts a starlark error into running out of a limit, or failing.
-fn failed(e: starlark::Error) -> Error {
+fn failed(e: starlark::Error, printed: &Printed) -> Error {
     let text = format!("{e}");
+    if printed.exceeded.get() {
+        return Error::Limit(format!(
+            "the program ran out of steps, memory or time: {text}"
+        ));
+    }
+    if matches!(e.kind(), starlark::ErrorKind::Fail(_)) {
+        return Error::Failed(text);
+    }
     let lower = text.to_lowercase();
     if lower.contains("tick") || lower.contains("heap") || lower.contains("cancel") {
         Error::Limit(format!(
@@ -157,7 +206,7 @@ fn with_eval<R>(
     })
 }
 
-/// A spec program's inputs, read from `main`'s defaults (D141), and whether `main` takes `ctx`.
+/// A spec program's inputs, read from `main`'s defaults, and whether `main` takes `ctx`.
 fn read_inputs(main: Value) -> Result<(Vec<Input>, bool), Error> {
     let DocItem::Member(DocMember::Function(f)) = main.documentation() else {
         return Err(Error::Invalid(format!("{MAIN} must be a function")));
@@ -216,9 +265,10 @@ pub struct Described {
 /// the module's top level, within [`Limits::SPEC`].
 pub fn describe(program: &str) -> Result<Described, Error> {
     let ast = parse("spec.star", program)?;
-    let printed = Printed::default();
+    let printed = Printed::discard();
     with_eval(Limits::SPEC, &printed, |module, eval| {
-        eval.eval_module(ast, globals()).map_err(failed)?;
+        eval.eval_module(ast, globals())
+            .map_err(|e| failed(e, &printed))?;
         let main = module
             .get(MAIN)
             .ok_or_else(|| Error::Invalid(format!("the program defines no {MAIN}()")))?;
@@ -255,9 +305,10 @@ pub struct Run {
 /// if it takes one), and converts what it returns into a [`SpecOutput`].
 pub fn run(program: &str, args: &Map<String, Json>, ctx: &Json) -> Result<Run, Error> {
     let ast = parse("spec.star", program)?;
-    let printed = Printed::default();
+    let printed = Printed::bounded(MAX_PRINT_BYTES);
     let (args, output) = with_eval(Limits::SPEC, &printed, |module, eval| {
-        eval.eval_module(ast, globals()).map_err(failed)?;
+        eval.eval_module(ast, globals())
+            .map_err(|e| failed(e, &printed))?;
         let main = module
             .get(MAIN)
             .ok_or_else(|| Error::Invalid(format!("the program defines no {MAIN}()")))?;
@@ -271,20 +322,23 @@ pub fn run(program: &str, args: &Map<String, Json>, ctx: &Json) -> Result<Run, E
         if takes_ctx {
             named.push((CTX, to_value(heap, ctx)));
         }
-        let returned = eval.eval_function(main, &[], &named).map_err(failed)?;
+        let returned = eval
+            .eval_function(main, &[], &named)
+            .map_err(|e| failed(e, &printed))?;
         Ok((args, output_of(returned)?))
     })?;
     Ok(Run {
         args,
         output,
-        printed: printed.0.into_inner(),
+        printed: printed.into_lines(),
     })
 }
 
 /// The jobs a program returned: one `job()`, a list or tuple of them, or a `run()`.
 fn output_of(returned: Value) -> Result<SpecOutput, Error> {
     if let Some(run) = RunValue::from_value(returned) {
-        let mut output = renumber(&run.jobs)?;
+        let refs: Vec<&JobValue> = run.jobs.iter().collect();
+        let mut output = renumber(&refs)?;
         output.metadata = run.metadata.clone();
         return Ok(output);
     }
@@ -295,7 +349,9 @@ fn output_of(returned: Value) -> Result<SpecOutput, Error> {
     } else {
         vec![returned]
     };
-    let mut jobs = Vec::new();
+    let mut jobs = Vec::with_capacity(roots.len());
+    let mut total_nodes = 0usize;
+    let mut total_bytes = 0usize;
     for v in roots {
         let job = JobValue::from_value(v).ok_or_else(|| {
             Error::Output(format!(
@@ -303,14 +359,28 @@ fn output_of(returned: Value) -> Result<SpecOutput, Error> {
                 v.get_type()
             ))
         })?;
-        jobs.push(job.clone());
+        total_nodes = total_nodes.saturating_add(job.nodes);
+        if total_nodes > values::MAX_JOB_NODES {
+            return Err(Error::Limit(format!(
+                "output exceeds maximum of {} jobs",
+                values::MAX_JOB_NODES
+            )));
+        }
+        total_bytes = total_bytes.saturating_add(job.bytes);
+        if total_bytes > values::MAX_JOB_TREE_BYTES {
+            return Err(Error::Limit(format!(
+                "output exceeds maximum size of {} bytes",
+                values::MAX_JOB_TREE_BYTES
+            )));
+        }
+        jobs.push(job);
     }
     renumber(&jobs)
 }
 
 /// Gives the jobs keys 0, 1, 2… in tree order, so outputs don't depend on what ran before, and
 /// checks that each job appears once and depends only on jobs of the output.
-fn renumber(roots: &[JobValue]) -> Result<SpecOutput, Error> {
+fn renumber(roots: &[&JobValue]) -> Result<SpecOutput, Error> {
     fn number(job: &JobValue, keys: &mut HashMap<u64, u32>) -> Result<(), Error> {
         let next = u32::try_from(keys.len()).unwrap_or(u32::MAX);
         if keys.insert(job.key, next).is_some() {
@@ -354,7 +424,7 @@ fn renumber(roots: &[JobValue]) -> Result<SpecOutput, Error> {
             .map(|j| convert(j, &keys))
             .collect::<Result<_, _>>()?,
     };
-    // `after` may not point at an ancestor, which waits for its children (D116).
+    // `after` may not point at an ancestor, which waits for its children.
     fn ancestors(jobs: &[SpecJob], above: &mut Vec<u32>, bad: &mut HashSet<u32>) {
         for j in jobs {
             if j.after.iter().any(|a| above.contains(a)) {
@@ -369,7 +439,7 @@ fn renumber(roots: &[JobValue]) -> Result<SpecOutput, Error> {
     ancestors(&output.jobs, &mut Vec::new(), &mut bad);
     if !bad.is_empty() {
         return Err(Error::Output(
-            "a job depends on its own parent or ancestor, which waits for it (D116)".into(),
+            "a job depends on its own parent or ancestor, which waits for it".into(),
         ));
     }
     Ok(output)
@@ -384,13 +454,15 @@ pub fn check_expr(expr: &str) -> Result<(), Error> {
 /// within [`Limits::EXPR`]: a webhook's `when` or `args`, or a role binding's `when`.
 pub fn eval(expr: &str, vars: &Map<String, Json>) -> Result<Json, Error> {
     let ast = parse("expr.star", expr)?;
-    let printed = Printed::default();
+    let printed = Printed::discard();
     with_eval(Limits::EXPR, &printed, |module, eval| {
         let heap = module.heap();
         for (k, v) in vars {
             module.set(k, to_value(heap, v));
         }
-        let v = eval.eval_module(ast, globals()).map_err(failed)?;
+        let v = eval
+            .eval_module(ast, globals())
+            .map_err(|e| failed(e, &printed))?;
         v.to_json_value()
             .map_err(|e| Error::Output(format!("the result isn't plain data: {e}")))
     })
@@ -399,13 +471,16 @@ pub fn eval(expr: &str, vars: &Map<String, Json>) -> Result<Json, Error> {
 /// Evaluates a `when` expression to a boolean, by Starlark truthiness.
 pub fn eval_when(expr: &str, vars: &Map<String, Json>) -> Result<bool, Error> {
     let ast = parse("when.star", expr)?;
-    let printed = Printed::default();
+    let printed = Printed::discard();
     with_eval(Limits::EXPR, &printed, |module, eval| {
         let heap = module.heap();
         for (k, v) in vars {
             module.set(k, to_value(heap, v));
         }
-        Ok(eval.eval_module(ast, globals()).map_err(failed)?.to_bool())
+        Ok(eval
+            .eval_module(ast, globals())
+            .map_err(|e| failed(e, &printed))?
+            .to_bool())
     })
 }
 
@@ -419,7 +494,7 @@ pub fn eval_args(expr: &str, vars: &Map<String, Json>) -> Result<Map<String, Jso
     }
 }
 
-/// Evaluates a role binding's `when` (D107) over a sign-in: `claims`, `email`, `groups`,
+/// Evaluates a role binding's `when` over a sign-in: `claims`, `email`, `groups`,
 /// `subject` and `name`. Errors are text, as [`GrantResolution`] records them.
 ///
 /// [`GrantResolution`]: metor_ci_types::GrantResolution

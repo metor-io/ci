@@ -1,4 +1,4 @@
-//! Signature verification and the authorization policy (D30, D31).
+//! Signature verification and the authorization policy.
 
 use std::time::{Duration, SystemTime};
 
@@ -16,12 +16,12 @@ use crate::{
 /// The server's authorization policy. Policies only see authority and authorizer facts, so an
 /// appended block can restrict a token but never widen it.
 pub const POLICY: &str = r#"
-// the only rule granting "delete" (runner delete is admin-only, D57)
+// the only rule granting "delete" (runner delete is admin-only)
 allow if role("admin");
-// humans (D30): read everything, create jobs, update jobs (validator restricts to cancel)
+// humans: read everything, create jobs, update jobs (validator restricts to cancel)
 allow if role("user"), operation($op), ["read", "watch", "logs_read"].contains($op);
 allow if role("user"), resource("job"), operation($op), ["create", "update"].contains($op);
-// validator: users may only remove queue entries (D86)
+// validator: users may only remove queue entries
 allow if role("user"), resource("queue"), operation("update");
 allow if role("user"), resource("job_spec"), operation("run");
 // runners: read, claim/advance/abandon jobs, append logs (ownership enforced elsewhere)
@@ -32,12 +32,12 @@ allow if role("runner"), runner($n), resource("runner"), object_name($n), operat
 allow if role("runner"), job_scope($j), resource("job"), operation("create"), request_parent($j);
 allow if role("runner"), job_scope($j), resource("job"), operation("update"), object_id($j);
 allow if role("runner"), job_scope($j), resource("job"), operation("update"), object_parent($j);
-// validator: only entries whose parent is the token's job (D86)
+// validator: only entries whose parent is the token's job
 allow if role("runner"), job_scope($j), resource("queue"), operation("update");
 allow if role("runner"), job_scope($j), resource("job_spec"), operation("run");
-// the server names the token's job as request_parent only for a run that job belongs to (D155)
+// the server names the token's job as request_parent only for a run that job belongs to
 allow if role("runner"), job_scope($j), resource("job_spec"), operation("update"), request_parent($j);
-// session rights (D105): a name pattern matches named targets; ".*" also covers unnamed ones
+// session rights: a name pattern matches named targets; ".*" also covers unnamed ones
 allow if right($r, $op, $re), resource($r), operation($op), object_name($n), $n.matches($re);
 allow if right($r, $op, ".*"), resource($r), operation($op);
 deny if true;
@@ -64,13 +64,17 @@ pub struct VerifiedToken {
     /// The job id named by job-token block contexts. Only a hint: the server checks that the
     /// runner owns that job and, if so, passes it back as [`RequestFacts::job_scope`].
     pub job_scope_hint: Option<i64>,
-    /// The earliest expiry over all time checks, or `None` if the token never expires.
+    /// The earliest expiry over all time checks (and the delegation certificate, for session
+    /// tokens), or `None` if the token never expires.
     pub expires_at: Option<SystemTime>,
     /// Set for session tokens, which the delegated session key signed.
     pub session: Option<SessionClaims>,
+    /// Upper bound from the delegation certificate for session tokens, enforced on every
+    /// [`authorize`](Self::authorize) call even if a token omits or widens its own time check.
+    delegation_expires_at: Option<SystemTime>,
 }
 
-/// The identity facts of a session token (D109, D110).
+/// The identity facts of a session token.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionClaims {
     /// The `sessions` row that must still be live.
@@ -99,7 +103,7 @@ fn unauth(e: impl std::fmt::Display) -> AuthError {
 }
 
 impl VerifiedToken {
-    /// Verifies the signature chain against the trusted key the token names (D104), then reads
+    /// Verifies the signature chain against the trusted key the token names, then reads
     /// the authority facts (`role`, `runner`, and for session tokens `session` and `identity`)
     /// and the job-scope hint from block contexts.
     ///
@@ -115,7 +119,7 @@ impl VerifiedToken {
         // Queries see only authority and authorizer facts, never appended blocks.
         let roles: Vec<(String,)> = authorizer.query("data($r) <- role($r)").map_err(unauth)?;
         let runners: Vec<(String,)> = authorizer.query("data($n) <- runner($n)").map_err(unauth)?;
-        let (role, session) = match (biscuit.root_key_id(), &keys.session) {
+        let (role, session, delegation_expires_at) = match (biscuit.root_key_id(), &keys.session) {
             (Some(SESSION_KEY_ID), Some(delegation)) => {
                 let claims = session_claims(&mut authorizer)?;
                 let role = match roles.as_slice() {
@@ -131,10 +135,10 @@ impl VerifiedToken {
                         "role admin is above the certificate's max_role user".into(),
                     ));
                 }
-                (role, Some(claims))
+                (role, Some(claims), Some(delegation.expires_at))
             }
             _ => match roles.as_slice() {
-                [(r,)] => (Some(r.parse::<Role>().map_err(unauth)?), None),
+                [(r,)] => (Some(r.parse::<Role>().map_err(unauth)?), None, None),
                 _ => return Err(unauth("the token must carry exactly one role")),
             },
         };
@@ -161,9 +165,13 @@ impl VerifiedToken {
             }
             job_scope_hint = Some(id);
         }
-        let expires_at = earliest_expiry(
+        let token_expiry = earliest_expiry(
             (0..biscuit.block_count()).filter_map(|i| biscuit.print_block_source(i).ok()),
         );
+        let expires_at = match (token_expiry, delegation_expires_at) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         Ok(Self {
             biscuit,
             role,
@@ -171,6 +179,7 @@ impl VerifiedToken {
             job_scope_hint,
             expires_at,
             session,
+            delegation_expires_at,
         })
     }
 
@@ -179,6 +188,12 @@ impl VerifiedToken {
     /// A failed time check is `token_expired`, a failed `job_scope` check `token_scope_invalid`,
     /// anything else `forbidden` with the failing checks in [`AuthError::forbidden_detail`].
     pub fn authorize(&self, facts: &RequestFacts) -> Result<(), AuthError> {
+        if self
+            .delegation_expires_at
+            .is_some_and(|exp| facts.now > exp)
+        {
+            return Err(AuthError::TokenExpired);
+        }
         let forbidden = |e: Token| AuthError::Forbidden {
             detail: e.to_string(),
         };
@@ -222,10 +237,37 @@ impl VerifiedToken {
             Err(e) => Err(forbidden(e)),
         }
     }
+
+    /// Runs the token's own checks (such as attenuation blocks and time checks) for a session
+    /// operation, without requiring a resource-level policy rule.
+    pub fn check_session_op(&self, op: Operation, now: SystemTime) -> Result<(), AuthError> {
+        if self.delegation_expires_at.is_some_and(|exp| now > exp) {
+            return Err(AuthError::TokenExpired);
+        }
+        let forbidden = |e: Token| AuthError::Forbidden {
+            detail: e.to_string(),
+        };
+        let mut authorizer = AuthorizerBuilder::new()
+            .code("allow if true;")
+            .and_then(|b| b.fact(fact("operation", &[string(op.as_str())])))
+            .and_then(|b| b.fact(fact("resource", &[string("session")])))
+            .and_then(|b| b.fact(fact("time", &[date(&now)])))
+            .map_err(forbidden)?
+            .set_limits(limits())
+            .build(&self.biscuit)
+            .map_err(forbidden)?;
+        match authorizer.authorize() {
+            Ok(_) => Ok(()),
+            Err(Token::FailedLogic(
+                Logic::Unauthorized { ref checks, .. } | Logic::NoMatchingPolicy { ref checks },
+            )) if failed(checks, "check if time(") => Err(AuthError::TokenExpired),
+            Err(e) => Err(forbidden(e)),
+        }
+    }
 }
 
-/// Reads `session` and `identity` from a session token's authority block, and refuses rights on
-/// access objects, which no grant may hold (D105).
+/// Reads `session` and `identity` from a session token's authority block, and refuses rights that
+/// no session grant may hold (access objects, `logs_append`, or `run` on non-`job_spec` resources).
 fn session_claims(authorizer: &mut biscuit_auth::Authorizer) -> Result<SessionClaims, AuthError> {
     let ids: Vec<(i64,)> = authorizer
         .query("data($i) <- session($i)")
@@ -236,13 +278,29 @@ fn session_claims(authorizer: &mut biscuit_auth::Authorizer) -> Result<SessionCl
     let ([(id,)], [(provider, subject)]) = (ids.as_slice(), identities.as_slice()) else {
         return Err(unauth("session tokens carry one session and one identity"));
     };
-    let resources: Vec<(String,)> = authorizer
-        .query("data($r) <- right($r, $o, $p)")
+    let rights: Vec<(String, String)> = authorizer
+        .query("data($r, $o) <- right($r, $o, $p)")
         .map_err(unauth)?;
-    for (r,) in &resources {
-        if r.parse::<Kind>().is_ok_and(Kind::is_access) {
+    for (r, o) in &rights {
+        let kind = r
+            .parse::<Kind>()
+            .map_err(|_| AuthError::GrantExceedsDelegation(format!("unknown resource {r:?}")))?;
+        if kind.is_access() {
             return Err(AuthError::GrantExceedsDelegation(format!(
                 "no session may hold rights on {r}"
+            )));
+        }
+        let op = o
+            .parse::<Operation>()
+            .map_err(|_| AuthError::GrantExceedsDelegation(format!("unknown operation {o:?}")))?;
+        if op == Operation::LogsAppend {
+            return Err(AuthError::GrantExceedsDelegation(
+                "no session may hold logs_append rights".into(),
+            ));
+        }
+        if op == Operation::Run && kind != Kind::JobSpec {
+            return Err(AuthError::GrantExceedsDelegation(format!(
+                "run rights apply only to job_spec, not {r}"
             )));
         }
     }
@@ -253,7 +311,7 @@ fn session_claims(authorizer: &mut biscuit_auth::Authorizer) -> Result<SessionCl
     })
 }
 
-fn failed(checks: &[FailedCheck], prefix: &str) -> bool {
+pub(crate) fn failed(checks: &[FailedCheck], prefix: &str) -> bool {
     checks.iter().any(|c| match c {
         FailedCheck::Block(b) => b.rule.starts_with(prefix),
         FailedCheck::Authorizer(a) => a.rule.starts_with(prefix),

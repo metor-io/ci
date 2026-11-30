@@ -1,10 +1,10 @@
-//! Subscribe and resume (plan 03 §7.3): backfill, `caught_up`, live events, heartbeats.
+//! Subscribe and resume: backfill, `caught_up`, live events, heartbeats.
 //!
 //! Why a watcher sees no gaps and no duplicates:
 //!
 //! - Every event with `seq <= head` is final and visible, so a backfill over `(since, head]` is
 //!   complete.
-//! - The delivery loop stores the head before broadcasting the events it covers (plan 03's (H)),
+//! - The delivery loop stores the head before broadcasting the events it covers,
 //!   and a watcher subscribes to the broadcast before reading the head. So any event above the
 //!   head it read arrives on its receiver.
 //! - `last` only increases, and live events with `seq <= last` are dropped.
@@ -17,17 +17,16 @@ use std::time::Duration;
 use metor_ci_types::api::watch::CLOSE_RESYNC;
 use metor_ci_types::api::{ApiError, WatchFrame};
 use metor_ci_types::codes::Code;
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::sync::{broadcast, mpsc};
 use tokio::time::{Instant, sleep_until, timeout};
 
 use super::{EventRecord, Inner, Out, WatchFilter, control_frame, resync_error};
-use crate::db::entities::{DbObjectType, events};
+use crate::db::{EventRow, sql};
 use crate::error::ServerError;
 use crate::model::list;
 
-const PAGE: u64 = 500;
+const PAGE: i64 = 500;
 const READY_WAIT: Duration = Duration::from_secs(10);
 
 /// A running watch: frames to forward to the client, ending with [`Out::Close`].
@@ -73,7 +72,7 @@ pub(super) async fn start(
     };
     let known = if filter.has_fixed() {
         Some(
-            list::ids(&inner.db, filter.query())
+            list::ids(&inner.pool, filter.ids_query())
                 .await?
                 .into_iter()
                 .collect(),
@@ -108,8 +107,8 @@ impl From<ServerError> for Stop {
     }
 }
 
-impl From<sea_orm::DbErr> for Stop {
-    fn from(e: sea_orm::DbErr) -> Self {
+impl From<sqlx::Error> for Stop {
+    fn from(e: sqlx::Error) -> Self {
         Self::Failed(e.into())
     }
 }
@@ -122,8 +121,7 @@ struct Watcher {
     last: i64,
     /// For filters with fixed criteria: the objects known to pass them. Seeded with the objects
     /// that match at subscribe time and grown by every delivered create or update, so it is
-    /// bounded by the subscription's matches. A delete is delivered only for these (plan 03
-    /// §7.4).
+    /// bounded by the subscription's matches. A delete is delivered only for these.
     known: Option<HashSet<i64>>,
 }
 
@@ -231,7 +229,7 @@ impl Watcher {
     /// object the watcher hasn't seen, such as one deleted between `since` and subscribing, is
     /// judged by its last stored payload. If that was pruned too, the delete is delivered: a
     /// delete of an unknown id is harmless to a client, while a missed one leaves a ghost.
-    async fn admits(&mut self, row: &events::Model) -> Result<bool, Stop> {
+    async fn admits(&mut self, row: &EventRow) -> Result<bool, Stop> {
         if !self.filter.matches(row) {
             return Ok(false);
         }
@@ -245,17 +243,13 @@ impl Watcher {
         if known.remove(&row.object_id) {
             return Ok(true);
         }
-        let last = events::Entity::find()
-            .filter(events::Column::ObjectType.eq(row.object_type))
-            .filter(events::Column::ObjectId.eq(row.object_id))
-            .filter(events::Column::Seq.lt(row.seq))
-            .filter(events::Column::Payload.is_not_null())
-            .order_by_desc(events::Column::Seq)
-            .one(&self.inner.db)
+        let last: Option<Option<serde_json::Value>> = sqlx::query_scalar(sql::EVENT_LAST_PAYLOAD)
+            .bind(&row.object_type)
+            .bind(row.object_id)
+            .bind(row.seq)
+            .fetch_optional(&self.inner.pool)
             .await?;
-        Ok(last
-            .and_then(|e| e.payload)
-            .is_none_or(|p| self.filter.matches_fixed(&p)))
+        Ok(last.flatten().is_none_or(|p| self.filter.matches_fixed(&p)))
     }
 
     async fn lagged(&mut self, skipped: u64) -> Result<(), Stop> {
@@ -273,19 +267,28 @@ impl Watcher {
             return Err(Stop::Resync(wm));
         }
         while self.last < to {
-            let mut q = events::Entity::find()
-                .filter(events::Column::Seq.gt(self.last))
-                .filter(events::Column::Seq.lte(to))
-                .filter(events::Column::ObjectType.eq(DbObjectType::from(self.filter.ty)));
-            if let Some(id) = self.filter.id {
-                q = q.filter(events::Column::ObjectId.eq(id));
-            }
-            let rows = q
-                .order_by_asc(events::Column::Seq)
-                .limit(PAGE)
-                .all(&self.inner.db)
-                .await?;
-            let full = rows.len() as u64 == PAGE;
+            let rows: Vec<EventRow> = match self.filter.id {
+                Some(id) => {
+                    sqlx::query_as(sql::EVENTS_BACKFILL_ONE)
+                        .bind(self.last)
+                        .bind(to)
+                        .bind(self.filter.ty().as_str())
+                        .bind(id)
+                        .bind(PAGE)
+                        .fetch_all(&self.inner.pool)
+                        .await?
+                }
+                None => {
+                    sqlx::query_as(sql::EVENTS_BACKFILL)
+                        .bind(self.last)
+                        .bind(to)
+                        .bind(self.filter.ty().as_str())
+                        .bind(PAGE)
+                        .fetch_all(&self.inner.pool)
+                        .await?
+                }
+            };
+            let full = rows.len() as i64 == PAGE;
             for row in rows {
                 self.last = row.seq;
                 if self.admits(&row).await?

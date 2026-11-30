@@ -1,7 +1,7 @@
-//! `job watch`, `runner watch` and `queue watch` (plan 04 §4.6, §5; plan 09 §1.4).
+//! `job watch`, `runner watch`, `queue watch`, and `webhook watch`.
 //!
-//! Both commands build a stream of [`ListWatchEvent`]s and a [`View`] describing how to show
-//! them, then hand both to [`drive`], which keeps the live set and redraws it.
+//! Each command builds a stream of [`ListWatchEvent`]s and a [`View`] describing how to render
+//! them, then hands both to [`drive`], which maintains the live set and redraws it.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Write};
@@ -10,9 +10,9 @@ use std::time::{Duration, Instant};
 use futures_util::future::BoxFuture;
 use futures_util::stream::BoxStream;
 use futures_util::{FutureExt, Stream, StreamExt, TryStreamExt};
-use metor_ci_client::ListWatchEvent;
-use metor_ci_types::api::{JobFilter, Order, QueueFilter, Ref, RunnerFilter, WebhookFilter};
-use metor_ci_types::{Event, Job, JobStateKind, Object, Queue, Runner, Spec, Webhook};
+use metor_ci_client::{Api, ListWatchEvent};
+use metor_ci_types::api::{JobFilter, NameAddressable, Order, Ref, Resource, RunnerFilter};
+use metor_ci_types::{Event, Job, JobStateKind, Object, Spec};
 use serde::Serialize;
 
 use crate::args::{JobWatchArgs, states};
@@ -85,6 +85,59 @@ fn render<R: Render>(p: &Printer, r: &R) -> io::Result<Vec<u8>> {
     Ok(v)
 }
 
+fn list_stream<R: Resource>(api: &Api<R>, filter: R::Filter, since: Option<i64>) -> Items<R> {
+    match since {
+        Some(s) => from_events(api.watch(filter, Some(s))),
+        None => from_list_watch(api.list_watch(filter)),
+    }
+}
+
+/// Watches one named resource or the whole collection, sharing the snapshot/list setup.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "a private helper; each caller passes its own renderers"
+)]
+async fn watch_named<R: NameAddressable>(
+    ctx: &Ctx,
+    api: Api<R>,
+    target: Option<String>,
+    since: Option<i64>,
+    state: fn(&Object<R>) -> String,
+    draw_one: impl FnOnce(&Object<R>) -> Draw<R>,
+    draw_list: Draw<R>,
+    relist: Option<Relist<R>>,
+) -> Result<u8> {
+    let (stream, view) = match target {
+        Some(r) => {
+            let obj = api.get(Ref::<R>::parse(&r)).await?;
+            let s = api.watch_one(Ref::Id(obj.id), since.or(Some(obj.version)));
+            let draw = draw_one(&obj);
+            let view = View {
+                state,
+                draw,
+                linger: None,
+                exit: None,
+                relist: None,
+                single: true,
+            };
+            (single(obj, s), view)
+        }
+        None => {
+            let stream = list_stream(&api, R::Filter::default(), since);
+            let view = View {
+                state,
+                draw: draw_list,
+                linger: None,
+                exit: None,
+                relist,
+                single: false,
+            };
+            (stream, view)
+        }
+    };
+    drive(&ctx.p, stream, view).await
+}
+
 pub async fn jobs(ctx: &Ctx, a: JobWatchArgs) -> Result<u8> {
     let client = ctx.client()?;
     let api = client.jobs();
@@ -132,10 +185,7 @@ pub async fn jobs(ctx: &Ctx, a: JobWatchArgs) -> Result<u8> {
                 parent: a.parent,
                 ..Default::default()
             };
-            let stream = match a.since {
-                Some(s) => from_events(api.watch(filter, Some(s))),
-                None => from_list_watch(api.list_watch(filter)),
-            };
+            let stream = list_stream(&api, filter, a.since);
             let view = View {
                 state: job_state,
                 draw: Box::new(move |p, mut jobs| {
@@ -162,162 +212,97 @@ pub async fn jobs(ctx: &Ctx, a: JobWatchArgs) -> Result<u8> {
 }
 
 pub async fn runners(ctx: &Ctx, runner: Option<String>, since: Option<i64>) -> Result<u8> {
-    let client = ctx.client()?;
-    let api = client.runners();
-    let state: fn(&Object<Runner>) -> String = |r| {
-        if r.derived.online {
-            "online"
-        } else {
-            "offline"
-        }
-        .into()
-    };
-    let (stream, view) = match runner {
-        Some(r) => {
-            let obj = api.get(Ref::<Runner>::parse(&r)).await?;
-            let s = api.watch_one(Ref::Id(obj.id), since.or(Some(obj.version)));
-            let view = View {
-                state,
-                draw: Box::new(|p, mut v| render(p, &RunnerView(v.remove(0)))),
-                linger: None,
-                exit: None,
-                relist: None,
-                single: true,
-            };
-            (single(obj, s), view)
-        }
-        None => {
-            let stream = match since {
-                Some(s) => from_events(api.watch(RunnerFilter::default(), Some(s))),
-                None => from_list_watch(api.list_watch(RunnerFilter::default())),
-            };
-            let relist_api = api.clone();
-            let view = View {
-                state,
-                draw: Box::new(|p, mut v| {
-                    v.reverse();
-                    render(p, &RunnerList(v))
-                }),
-                linger: None,
-                exit: None,
-                relist: Some(Box::new(move || {
-                    let api = relist_api.clone();
-                    async move {
-                        Ok(api
-                            .list_all(RunnerFilter::default(), Order::Asc)
-                            .try_collect()
-                            .await?)
-                    }
-                    .boxed()
-                })),
-                single: false,
-            };
-            (stream, view)
-        }
-    };
-    drive(&ctx.p, stream, view).await
+    let api = ctx.client()?.runners();
+    let relist_api = api.clone();
+    watch_named(
+        ctx,
+        api,
+        runner,
+        since,
+        |r| {
+            if r.derived.online {
+                "online"
+            } else {
+                "offline"
+            }
+            .into()
+        },
+        |_| Box::new(|p, mut v| render(p, &RunnerView(v.remove(0)))),
+        Box::new(|p, mut v| {
+            v.reverse();
+            render(p, &RunnerList(v))
+        }),
+        Some(Box::new(move || {
+            let api = relist_api.clone();
+            async move {
+                Ok(api
+                    .list_all(RunnerFilter::default(), Order::Asc)
+                    .try_collect()
+                    .await?)
+            }
+            .boxed()
+        })),
+    )
+    .await
 }
 
 pub async fn queues(ctx: &Ctx, queue: Option<String>, since: Option<i64>) -> Result<u8> {
-    let client = ctx.client()?;
-    let api = client.queues();
-    let state: fn(&Object<Queue>) -> String = |q| {
-        format!(
-            "{}/{} {}",
-            q.spec.active.len(),
-            q.spec.concurrency,
-            q.spec.entries.len()
-        )
-    };
-    let (stream, view) = match queue {
-        Some(r) => {
-            let obj = api.get(Ref::<Queue>::parse(&r)).await?;
-            let s = api.watch_one(Ref::Id(obj.id), since.or(Some(obj.version)));
-            let view = View {
-                state,
-                draw: Box::new(|p, mut v| render(p, &QueueView(v.remove(0)))),
-                linger: None,
-                exit: None,
-                relist: None,
-                single: true,
-            };
-            (single(obj, s), view)
-        }
-        None => {
-            let stream = match since {
-                Some(s) => from_events(api.watch(QueueFilter::default(), Some(s))),
-                None => from_list_watch(api.list_watch(QueueFilter::default())),
-            };
-            let view = View {
-                state,
-                draw: Box::new(|p, mut v| {
-                    v.reverse();
-                    render(p, &QueueList(v))
-                }),
-                linger: None,
-                exit: None,
-                relist: None,
-                single: false,
-            };
-            (stream, view)
-        }
-    };
-    drive(&ctx.p, stream, view).await
+    watch_named(
+        ctx,
+        ctx.client()?.queues(),
+        queue,
+        since,
+        |q| {
+            format!(
+                "{}/{} {}",
+                q.spec.active.len(),
+                q.spec.concurrency,
+                q.spec.entries.len()
+            )
+        },
+        |_| Box::new(|p, mut v| render(p, &QueueView(v.remove(0)))),
+        Box::new(|p, mut v| {
+            v.reverse();
+            render(p, &QueueList(v))
+        }),
+        None,
+    )
+    .await
 }
 
 pub async fn webhooks(ctx: &Ctx, webhook: Option<String>, since: Option<i64>) -> Result<u8> {
     let client = ctx.client()?;
-    let api = client.webhooks();
-    let state: fn(&Object<Webhook>) -> String = |h| {
-        if h.spec.secret_set_at.is_some() {
-            "secret".into()
-        } else {
-            "no-secret".into()
-        }
-    };
-    let (stream, view) = match webhook {
-        Some(r) => {
-            let obj = api.get(Ref::<Webhook>::parse(&r)).await?;
-            let s = api.watch_one(Ref::Id(obj.id), since.or(Some(obj.version)));
+    watch_named(
+        ctx,
+        client.webhooks(),
+        webhook,
+        since,
+        |h| {
+            if h.spec.secret_set_at.is_some() {
+                "secret".into()
+            } else {
+                "no-secret".into()
+            }
+        },
+        |obj| {
             let url = client.hook_url(&obj.name);
-            let view = View {
-                state,
-                draw: Box::new(move |p, mut v| {
-                    render(
-                        p,
-                        &WebhookView {
-                            hook: v.remove(0),
-                            url: url.clone(),
-                        },
-                    )
-                }),
-                linger: None,
-                exit: None,
-                relist: None,
-                single: true,
-            };
-            (single(obj, s), view)
-        }
-        None => {
-            let stream = match since {
-                Some(s) => from_events(api.watch(WebhookFilter::default(), Some(s))),
-                None => from_list_watch(api.list_watch(WebhookFilter::default())),
-            };
-            let view = View {
-                state,
-                draw: Box::new(|p, mut v| {
-                    v.reverse();
-                    render(p, &WebhookList(v))
-                }),
-                linger: None,
-                exit: None,
-                relist: None,
-                single: false,
-            };
-            (stream, view)
-        }
-    };
-    drive(&ctx.p, stream, view).await
+            Box::new(move |p, mut v| {
+                render(
+                    p,
+                    &WebhookView {
+                        hook: v.remove(0),
+                        url: url.clone(),
+                    },
+                )
+            })
+        },
+        Box::new(|p, mut v| {
+            v.reverse();
+            render(p, &WebhookList(v))
+        }),
+        None,
+    )
+    .await
 }
 
 /// The `op` column of raw rows.
@@ -428,8 +413,10 @@ async fn drive<T: Spec>(p: &Printer, mut stream: Items<T>, view: View<T>) -> Res
         }
         if p.is_pretty() {
             let objs = items.values().map(|(o, _)| o.clone()).collect::<Vec<_>>();
-            if !objs.is_empty() || view.exit.is_none() {
-                let mut buf = (view.draw)(p, objs)?;
+            if !objs.is_empty() || !view.single {
+                let mut frame_p = p.clone();
+                frame_p.now = chrono::Utc::now();
+                let mut buf = (view.draw)(&frame_p, objs)?;
                 if view.exit.is_none() {
                     buf.extend_from_slice(format!("seq {}\n", seq.unwrap_or_default()).as_bytes());
                 }

@@ -18,7 +18,6 @@ use metor_ci_server::testing::{TestServer, spawn_test_server, spawn_test_server_
 use metor_ci_types::api::headers::{WS_PROTOCOL, bearer_protocol};
 use metor_ci_types::api::{Put, Ref};
 use metor_ci_types::*;
-use sea_orm::{DatabaseConnection, SqlxPostgresConnector};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tokio::net::{TcpListener, TcpStream};
@@ -90,9 +89,9 @@ async fn next_event(sock: &mut Socket, wait: Duration) -> Option<Value> {
     }
 }
 
-async fn setup(pool: PgPool) -> (TestServer, DatabaseConnection) {
+async fn setup(pool: PgPool) -> (TestServer, PgPool) {
     let server = spawn_test_server(pool.clone()).await;
-    (server, SqlxPostgresConnector::from_sqlx_postgres_pool(pool))
+    (server, pool)
 }
 
 async fn create_job_http(server: &TestServer) -> i64 {
@@ -209,7 +208,7 @@ async fn db_horizon_skips_rolled_back_seq(pool: PgPool) {
 }
 
 /// Bumps a runner's metadata `n` times, retrying on contention.
-async fn write_runner(db: DatabaseConnection, mut r: Object<Runner>, n: usize) {
+async fn write_runner(db: PgPool, mut r: Object<Runner>, n: usize) {
     for i in 0..n {
         let mut p = Put::from(&r);
         p.spec.metadata.insert("n".into(), json!(i));
@@ -294,7 +293,7 @@ async fn runner_seqs(pool: &PgPool, after: i64) -> Vec<i64> {
 
 async fn gap_test(pool: PgPool, watch_buffer: usize) {
     let server = spawn_test_server_with(pool.clone(), |c| c.watch_buffer = watch_buffer).await;
-    let db = SqlxPostgresConnector::from_sqlx_postgres_pool(pool.clone());
+    let db = pool.clone();
     let mut runners = Vec::new();
     for i in 0..8 {
         runners.push(new_runner(&db, &format!("r{i}")).await);
@@ -423,7 +422,7 @@ async fn db_resync_below_watermark(pool: PgPool) {
 #[sqlx::test(migrations = false)]
 async fn db_resync_frame_4410_after_lag(pool: PgPool) {
     let (hub, _stop) = bare_hub(pool.clone(), |c| c.watch_buffer = 1).await;
-    let db = SqlxPostgresConnector::from_sqlx_postgres_pool(pool.clone());
+    let db = pool.clone();
     let r = new_runner(&db, "r").await;
     let mut sub = hub
         .subscribe(WatchFilter::all::<Runner>(None), None)
@@ -731,7 +730,7 @@ async fn db_horizon_holds_back_open_insert_only_tx(pool: PgPool) {
     );
 }
 
-async fn cancelled_job(db: &DatabaseConnection, parent: Option<JobId>) -> Object<Job> {
+async fn cancelled_job(db: &PgPool, parent: Option<JobId>) -> Object<Job> {
     let mut req = create_job(&[("a", &[])], &[]);
     req.parent = parent;
     let job = model::job::create(
@@ -754,7 +753,7 @@ async fn cancelled_job(db: &DatabaseConnection, parent: Option<JobId>) -> Object
     .unwrap()
 }
 
-async fn delete_job(db: &DatabaseConnection, id: JobId) {
+async fn delete_job(db: &PgPool, id: JobId) {
     with_retry(db, |tx| model::job::delete(tx, id, None))
         .await
         .unwrap();

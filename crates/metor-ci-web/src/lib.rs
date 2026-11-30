@@ -1,6 +1,6 @@
-//! The metor-ci web GUI (plan 08): a gpui app that runs in the browser through gpui_web.
+//! The metor-ci web GUI: a gpui app that runs in the browser through gpui_web.
 //!
-//! It is plain gpui, built single-threaded for `wasm32-unknown-unknown` (D65). Native builds
+//! It is plain gpui, built single-threaded for `wasm32-unknown-unknown`. Native builds
 //! exist for tests: the browser seams in [`platform`] keep their state in memory there.
 //!
 //! The pieces: [`route`] maps URLs to pages, [`session`] holds the token and server info,

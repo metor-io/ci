@@ -1,4 +1,4 @@
-//! Serving the web GUI from `/` (D66).
+//! Serving the web GUI from `/`.
 //!
 //! Every path outside `/api`, `/healthz` and `/metrics` lands here. Files are looked up in the
 //! bundle that `just web` builds into `dist/`: embedded into the binary with the `web` feature,

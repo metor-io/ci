@@ -1,4 +1,4 @@
-//! The job object and its lifecycle (D1, D2, D17).
+//! The job object and its lifecycle.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -13,21 +13,20 @@ use crate::trigger::Trigger;
 
 /// A fixed DAG of tasks, run by one runner in one working directory.
 ///
-/// After creation everything is immutable except `state` and each task's `state` (D2).
+/// After creation everything is immutable except `state` and each task's `state`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Job {
     pub tasks: Vec<Task>,
     #[serde(default)]
     pub state: JobState,
-    /// Jobs that must finish before this one may start (D5).
+    /// Jobs that must finish before this one may start.
     #[serde(default)]
     pub depends_on: Vec<JobId>,
-    /// The job whose task created this one. The parent's state is independent of its children
-    /// (D8).
+    /// The job whose task created this one. A parent waits for its children to finish.
     #[serde(default)]
     pub parent: Option<JobId>,
-    /// The queue this job was popped from, or whose slot it shares with an ancestor (D83, D88).
-    /// A job in a queue has no `depends_on` (D87).
+    /// The queue this job was popped from, or whose slot it shares with an ancestor.
+    /// A job in a queue has no `depends_on`.
     #[serde(default)]
     pub queue: Option<QueueId>,
     /// The queue entry this job was popped from. Server-set.
@@ -36,20 +35,20 @@ pub struct Job {
     /// When the entry this job was popped from was enqueued. Server-set.
     #[serde(default)]
     pub enqueued_at: Option<DateTime<Utc>>,
-    /// The controller that created the job, such as a webhook (D97). Server-set.
+    /// The controller that created the job, such as a webhook. Server-set.
     #[serde(default)]
     pub trigger: Option<Trigger>,
-    /// The caller that created the job, or the queue entry it was popped from (D110).
+    /// The caller that created the job, or the queue entry it was popped from.
     /// Server-set.
     #[serde(default)]
     pub created_by: Option<Principal>,
-    /// The spec run that created the job (D136). Server-set and immutable.
+    /// The spec run that created the job. Server-set and immutable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spec_run: Option<crate::spec::SpecRunRef>,
-    /// Which runners may claim the job (D9).
+    /// Which runners may claim the job.
     #[serde(default)]
     pub runner_selector: RunnerSelector,
-    /// A failure counts as success for dependents (D5).
+    /// A failure counts as success for dependents.
     #[serde(default)]
     pub allow_failure: bool,
     /// Labels such as a commit or a link (plan 16, D150).
@@ -57,10 +56,10 @@ pub struct Job {
     pub metadata: crate::metadata::Metadata,
 }
 
-/// The job lifecycle. Every timestamp is server-stamped (D28) and defaults to the epoch, so
+/// The job lifecycle. Every timestamp is server-stamped and defaults to the epoch, so
 /// clients may omit it.
 ///
-/// Finished states record the runner that ran the job and when it started (D78). The server
+/// Finished states record the runner that ran the job and when it started. The server
 /// copies both from the state the job finished from, overriding the client; they are `None` if
 /// the job never ran.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -87,7 +86,7 @@ pub enum JobState {
         #[serde(default)]
         requested_at: DateTime<Utc>,
     },
-    /// The job's own tasks have finished, but some of its child jobs haven't (D116). No runner
+    /// The job's own tasks have finished, but some of its child jobs haven't. No runner
     /// owns it; it settles when its last child does.
     Waiting {
         /// The runner that ran the tasks.
@@ -136,8 +135,8 @@ pub enum JobState {
     },
 }
 
-/// Why a job failed (D27).
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+/// Why a job failed.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum JobFailure {
     /// A task failed without `allow_failure`.
@@ -146,7 +145,7 @@ pub enum JobFailure {
     RunnerLost,
     /// Every unallowed failure was the runner's, such as a setup failure.
     RunnerError,
-    /// The job's tasks succeeded, but a child job failed or was cancelled (D117).
+    /// The job's tasks succeeded, but a child job failed or was cancelled.
     ChildFailed,
 }
 
@@ -241,7 +240,7 @@ impl JobState {
         }
     }
 
-    /// The runner that owns the job or last owned it, in any state (D78).
+    /// The runner that owns the job or last owned it, in any state.
     pub fn ran_by(&self) -> Option<RunnerId> {
         match self {
             Self::Blocked | Self::Pending => None,
@@ -282,7 +281,7 @@ impl JobState {
     }
 
     /// Copies the run history from `prev`, the state this one replaces: a finished state's
-    /// `runner_id` and `started_at`, or a cancelling state's `started_at` (D78). Other states have
+    /// `runner_id` and `started_at`, or a cancelling state's `started_at`. Other states have
     /// no such fields.
     pub fn inherit_run(&mut self, prev: &JobState) {
         self.set_run(prev.ran_by(), prev.started_at());
@@ -341,25 +340,29 @@ pub struct TaskCounts {
     pub skipped: u32,
 }
 
-/// Server-computed job fields (D36).
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+/// Server-computed job fields.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct JobDerived {
     pub task_counts: TaskCounts,
 }
 
 impl Job {
-    /// The task with this key.
-    pub fn task(&self, key: &str) -> Option<&Task> {
+    /// Returns the task with the given key, if present.
+    #[must_use]
+    pub fn task(&self, key: impl AsRef<str>) -> Option<&Task> {
+        let key = key.as_ref();
         self.tasks.iter().find(|t| t.id.as_str() == key)
     }
 
-    /// The task with this key, mutably.
-    pub fn task_mut(&mut self, key: &str) -> Option<&mut Task> {
+    /// Returns a mutable reference to the task with the given key, if present.
+    #[must_use]
+    pub fn task_mut(&mut self, key: impl AsRef<str>) -> Option<&mut Task> {
+        let key = key.as_ref();
         self.tasks.iter_mut().find(|t| t.id.as_str() == key)
     }
 
     /// Turns a just-derived `succeeded` or `failed` into `waiting`, for a job with unfinished
-    /// children (D116). Other states are left alone: a cancelled job doesn't wait (D118).
+    /// children. Other states are left alone: a cancelled job doesn't wait.
     pub fn wait_for_children(&mut self) {
         let (runner_id, started_at, finished_at, failure) = match &self.state {
             JobState::Succeeded {
@@ -372,7 +375,7 @@ impl Job {
                 runner_id,
                 started_at,
                 finished_at,
-            } => (*runner_id, *started_at, *finished_at, Some(reason.clone())),
+            } => (*runner_id, *started_at, *finished_at, Some(*reason)),
             _ => return,
         };
         self.state = JobState::Waiting {
@@ -383,7 +386,7 @@ impl Job {
         };
     }
 
-    /// Settles a `waiting` job once its children have all finished (D117). Its own failure wins;
+    /// Settles a `waiting` job once its children have all finished. Its own failure wins;
     /// otherwise `child_failed` (a direct child failed without `allow_failure`, or was cancelled)
     /// fails it. Returns whether the state changed.
     pub fn settle(&mut self, child_failed: bool, now: DateTime<Utc>) -> bool {
@@ -397,9 +400,7 @@ impl Job {
             return false;
         };
         let (runner_id, started_at) = (*runner_id, *started_at);
-        let reason = failure
-            .clone()
-            .or(child_failed.then_some(JobFailure::ChildFailed));
+        let reason = failure.or(child_failed.then_some(JobFailure::ChildFailed));
         self.state = match reason {
             Some(reason) => JobState::Failed {
                 reason,
@@ -416,7 +417,7 @@ impl Job {
         true
     }
 
-    /// Whether this job, now finished, fails a parent that waited for it (D117).
+    /// Whether this job, now finished, fails a parent that waited for it.
     pub fn fails_parent(&self) -> bool {
         match self.state {
             JobState::Failed { .. } => !self.allow_failure,

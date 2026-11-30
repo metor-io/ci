@@ -1,4 +1,4 @@
-//! An index on a job's queue, for the `queue` list filter (plan 09 §1.2).
+//! An index on a job's queue, for the `queue` list filter.
 //!
 //! Most jobs have no queue, so the index covers only those that do. The filter's
 //! `(payload->>'queue')::bigint = $1` implies the predicate, so the planner can use it.

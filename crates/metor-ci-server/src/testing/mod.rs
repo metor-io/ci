@@ -1,19 +1,16 @@
-//! An in-process server for integration tests (plans 04/05).
+//! An in-process server for integration tests.
 
 use std::net::SocketAddr;
 use std::time::{Duration, SystemTime};
 
 use metor_ci_auth::{Delegation, KeyPair, MintSpec, Role};
 use metor_ci_types::{Grant, GrantRole, Identity, IdentityProvider, Object};
-use sea_orm::SqlxPostgresConnector;
-use sea_orm_migration::MigratorTrait;
 use sqlx::PgPool;
 use tokio::net::TcpListener;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::Trust;
 use crate::config::ServerConfig;
-use crate::db::Migrator;
 use crate::model::session::SessionSigner;
 
 mod mock_idp;
@@ -78,8 +75,7 @@ pub async fn spawn_test_server_with(
     pool: PgPool,
     adjust: impl FnOnce(&mut ServerConfig),
 ) -> TestServer {
-    let db = SqlxPostgresConnector::from_sqlx_postgres_pool(pool);
-    Migrator::up(&db, None).await.expect("migrate");
+    crate::db::migrate(&pool).await.expect("migrate");
     let root = KeyPair::new();
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr: SocketAddr = listener.local_addr().expect("local addr");
@@ -102,9 +98,9 @@ pub async fn spawn_test_server_with(
         signer: Some(signer.clone()),
     };
     let token = shutdown.clone();
-    let pool = db.get_postgres_connection_pool().clone();
+    let serve_pool = pool.clone();
     tokio::spawn(async move {
-        if let Err(e) = crate::serve_on(listener, cfg, trust, db, token).await {
+        if let Err(e) = crate::serve_on(listener, cfg, trust, serve_pool, token).await {
             tracing::error!(error = %e, "test server failed");
         }
     });

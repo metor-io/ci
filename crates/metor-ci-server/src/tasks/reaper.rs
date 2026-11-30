@@ -1,11 +1,10 @@
-//! The reaper (plan 03 §10): fails jobs whose runner is gone or stale (D7). Runner staleness is
-//! derived from `last_seen` and never written (D36).
+//! The reaper: fails jobs whose runner is gone or stale. Runner staleness is
+//! derived from `last_seen` and never written.
 
 use std::future::Future;
 
 use chrono::TimeDelta;
 use metor_ci_types::JobId;
-use sea_orm::DatabaseConnection;
 use sqlx::PgPool;
 use sqlx::pool::PoolConnection;
 use sqlx::postgres::Postgres;
@@ -21,7 +20,7 @@ use crate::model;
 
 /// Starts the reaper loop; it stops when `state.shutdown` is cancelled.
 pub fn spawn(state: &AppState, tracker: &TaskTracker) {
-    let db = state.db.clone();
+    let pool = state.pool.clone();
     let shutdown = state.shutdown.clone();
     let interval = state.cfg.reaper_interval();
     let stale = state.cfg.stale_after();
@@ -33,7 +32,7 @@ pub fn spawn(state: &AppState, tracker: &TaskTracker) {
                 () = shutdown.cancelled() => break,
                 _ = tick.tick() => {}
             }
-            if let Err(e) = sweep(&db, stale, &shutdown).await {
+            if let Err(e) = sweep(&pool, stale, &shutdown).await {
                 tracing::warn!(error = %e, "reaper sweep failed");
             }
         }
@@ -43,19 +42,15 @@ pub fn spawn(state: &AppState, tracker: &TaskTracker) {
 /// One sweep: reaps every job whose runner is missing or stale for `stale_after`.
 ///
 /// Returns `None` if another sweeper holds the advisory lock, otherwise the reaped job ids.
-pub async fn reap_once(
-    db: &DatabaseConnection,
-    stale_after: TimeDelta,
-) -> Result<Option<Vec<JobId>>> {
-    sweep(db, stale_after, &CancellationToken::new()).await
+pub async fn reap_once(pool: &PgPool, stale_after: TimeDelta) -> Result<Option<Vec<JobId>>> {
+    sweep(pool, stale_after, &CancellationToken::new()).await
 }
 
 async fn sweep(
-    db: &DatabaseConnection,
+    pool: &PgPool,
     stale_after: TimeDelta,
     shutdown: &CancellationToken,
 ) -> Result<Option<Vec<JobId>>> {
-    let pool = db.get_postgres_connection_pool();
     under_advisory_lock(pool, sql::REAPER_KEY, || async move {
         let secs = stale_after.as_seconds_f64();
         let victims: Vec<(i64,)> = sqlx::query_as(sql::REAPER_VICTIMS)
@@ -70,7 +65,7 @@ async fn sweep(
             let id = JobId(id);
             // One job failing to reap (e.g. contention past the retry budget) doesn't stop the
             // sweep; the next one picks it up again.
-            match with_retry(db, |tx| model::job::reap(tx, id, stale_after)).await {
+            match with_retry(pool, |tx| model::job::reap(tx, id, stale_after)).await {
                 Ok(true) => {
                     tracing::info!(job = %id, "reaped job: runner lost");
                     reaped.push(id);

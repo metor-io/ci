@@ -1,7 +1,7 @@
-//! The pure half of a store (D69): the ordered set of objects a query matches, and how
+//! The pure half of a store: the ordered set of objects a query matches, and how
 //! snapshots, pages and watch events change it.
 //!
-//! A filtered watch delivers every event whose old *or* new state matches (D26), so an update
+//! A filtered watch delivers every event whose old *or* new state matches, so an update
 //! can describe an object that just left the filter. [`Items::apply`] re-checks each object
 //! against the query and removes the ones that no longer match.
 
@@ -161,7 +161,7 @@ impl<R: Spec> Items<R> {
     /// Replaces everything with a fresh full listing taken while watching.
     ///
     /// Unlike [`apply`](Self::apply), an object at the same version replaces the held one, since
-    /// a runner heartbeat changes `last_seen` without a new version (D35). Objects the watch has
+    /// a runner heartbeat changes `last_seen` without a new version. Objects the watch has
     /// already moved past keep their newer version.
     pub fn refresh(&mut self, items: Vec<Object<R>>) {
         let mut map: BTreeMap<R::Id, Object<R>> = BTreeMap::new();
@@ -319,7 +319,7 @@ mod tests {
         assert_eq!(ids(&items), [1, 2]);
         assert!(items.get(JobId(1)).unwrap().spec.state.kind() == JobStateKind::Running);
 
-        // D26: the event is delivered because the old state matched; the new one doesn't.
+        // The event is delivered because the old state matched; the new one doesn't.
         items.apply(update(job(2, 13, succeeded())), keep);
         assert_eq!(ids(&items), [1]);
     }

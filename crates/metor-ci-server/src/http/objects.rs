@@ -1,4 +1,4 @@
-//! CRUD handlers for jobs, runners and queues (plan 02 §5, plan 09 §1.2).
+//! CRUD handlers for jobs, runners, queues, and webhooks.
 
 use axum::Json;
 use axum::extract::{Path, State};
@@ -68,7 +68,7 @@ pub(super) fn list_response<T: Spec>(s: &AppState, mut list: ListResponse<Object
     (headers, Json(list)).into_response()
 }
 
-/// D33: the body version is required; `If-Match`, if sent, must equal it; the body id must match.
+/// The body version is required; `If-Match`, if sent, must equal it; the body id must match.
 pub(super) fn check_put<T: Spec>(headers: &HeaderMap, put: &Put<T>, path_id: T::Id) -> Result<()> {
     let Some(version) = put.version else {
         return Err(ServerError::api(
@@ -125,7 +125,7 @@ pub async fn list_jobs(
     filter.meta = metor_ci_types::metadata::MetaFilter::from_query(raw.as_deref().unwrap_or(""));
     filter.check()?;
     let as_of = s.hub.head();
-    let list = model::list::jobs(&s.db, &filter, &page, as_of).await?;
+    let list = model::list::jobs(&s.pool, &filter, &page, as_of).await?;
     Ok(list_response(&s, list))
 }
 
@@ -148,7 +148,7 @@ pub async fn create_job(
         created_by: Some(authed.principal()),
         spec_run: None,
     };
-    let created = with_retry(&s.db, |tx| {
+    let created = with_retry(&s.pool, |tx| {
         let (req, origin) = (req.clone(), origin.clone());
         async move { model::job::create_with(tx, &actor, req, origin).await }
     })
@@ -166,11 +166,11 @@ pub async fn get_job(
 ) -> Result<Response> {
     let id = job_id(&id)?;
     authed.authorize(Operation::Read, ResourceKind::Job, Target::object(id.0))?;
-    let job = s.db.get::<Job>(id).await?;
+    let job = s.pool.get::<Job>(id).await?;
     Ok(object_response(&s, StatusCode::OK, job))
 }
 
-/// `GET /jobs/{id}/family` (D122).
+/// `GET /jobs/{id}/family`.
 pub async fn job_family(
     State(s): State<AppState>,
     authed: Authed,
@@ -179,7 +179,14 @@ pub async fn job_family(
     let id = job_id(&id)?;
     authed.authorize(Operation::Read, ResourceKind::Job, Target::object(id.0))?;
     let as_of = s.hub.head();
-    Ok(Json(model::family::family(&s.db, id, as_of).await?))
+    let ctx = s.derive_ctx();
+    let mut family = model::family::family(&s.pool, id, as_of).await?;
+    family.jobs = family
+        .jobs
+        .into_iter()
+        .map(|j| j.with_derived(&ctx))
+        .collect();
+    Ok(Json(family))
 }
 
 pub async fn put_job(
@@ -191,7 +198,7 @@ pub async fn put_job(
 ) -> Result<Response> {
     let id = job_id(&id)?;
     check_put(&headers, &put, id)?;
-    let current = s.db.get::<Job>(id).await?;
+    let current = s.pool.get::<Job>(id).await?;
     authed.authorize(
         Operation::Update,
         ResourceKind::Job,
@@ -201,7 +208,7 @@ pub async fn put_job(
         },
     )?;
     let actor = authed.actor()?;
-    let job = with_retry(&s.db, |tx| {
+    let job = with_retry(&s.pool, |tx| {
         let put = put.clone();
         async move { model::job::update(tx, &actor, id, put).await }
     })
@@ -220,7 +227,7 @@ pub async fn delete_job(
     let id = job_id(&id)?;
     authed.authorize(Operation::Delete, ResourceKind::Job, Target::object(id.0))?;
     let expected = expected_version(&headers, q.version)?;
-    with_retry(&s.db, |tx| model::job::delete(tx, id, expected))
+    with_retry(&s.pool, |tx| model::job::delete(tx, id, expected))
         .await
         .map_err(|e| e.with_derived_current::<Job>(&s.derive_ctx()))?;
     Ok(StatusCode::NO_CONTENT)
@@ -236,13 +243,19 @@ pub async fn list_runners(
 ) -> Result<Response> {
     authed.authorize(Operation::Read, ResourceKind::Runner, Target::default())?;
     let as_of = s.hub.head();
-    let list =
-        model::list::runners(&s.db, &filter, &page, as_of, s.cfg.runner_stale_after_secs).await?;
+    let list = model::list::runners(
+        &s.pool,
+        &filter,
+        &page,
+        as_of,
+        s.cfg.runner_stale_after_secs,
+    )
+    .await?;
     Ok(list_response(&s, list))
 }
 
 /// Registration is a single insert without a retry loop: a lost unique-index race is answered
-/// with 409 `already_exists`, not retried (D34).
+/// with 409 `already_exists`, not retried.
 pub async fn create_runner(
     State(s): State<AppState>,
     authed: Authed,
@@ -257,7 +270,7 @@ pub async fn create_runner(
         },
     )?;
     let creator = authed.runner_creator();
-    let tx = Tx::begin(&s.db).await?;
+    let tx = Tx::begin(&s.pool).await?;
     let runner = model::runner::create(tx, creator, req).await?;
     Ok(object_response(&s, StatusCode::CREATED, runner))
 }
@@ -267,11 +280,11 @@ pub async fn get_runner(
     authed: Authed,
     Path(r): Path<String>,
 ) -> Result<Response> {
-    let runner = model::runner::get(&s.db, &Ref::<Runner>::parse(&r)).await?;
+    let runner = model::runner::get(&s.pool, &Ref::<Runner>::parse(&r)).await?;
     authed.authorize(
         Operation::Read,
         ResourceKind::Runner,
-        Target::runner(&runner),
+        Target::named(&runner),
     )?;
     Ok(object_response(&s, StatusCode::OK, runner))
 }
@@ -283,16 +296,16 @@ pub async fn put_runner(
     headers: HeaderMap,
     ApiJson(put): ApiJson<Put<Runner>>,
 ) -> Result<Response> {
-    let current = model::runner::get(&s.db, &Ref::<Runner>::parse(&r)).await?;
+    let current = model::runner::get(&s.pool, &Ref::<Runner>::parse(&r)).await?;
     check_put(&headers, &put, current.id)?;
     authed.authorize(
         Operation::Update,
         ResourceKind::Runner,
-        Target::runner(&current),
+        Target::named(&current),
     )?;
     let actor = authed.actor_for(Operation::Update, ResourceKind::Runner, Some(&current.name))?;
     let id = Ref::Id(current.id);
-    let runner = with_retry(&s.db, |tx| {
+    let runner = with_retry(&s.pool, |tx| {
         let (put, id) = (put.clone(), id.clone());
         async move { model::runner::update(tx, &actor, &id, put).await }
     })
@@ -308,15 +321,15 @@ pub async fn delete_runner(
     headers: HeaderMap,
     ApiQuery(q): ApiQuery<DeleteParams>,
 ) -> Result<StatusCode> {
-    let current = model::runner::get(&s.db, &Ref::<Runner>::parse(&r)).await?;
+    let current = model::runner::get(&s.pool, &Ref::<Runner>::parse(&r)).await?;
     authed.authorize(
         Operation::Delete,
         ResourceKind::Runner,
-        Target::runner(&current),
+        Target::named(&current),
     )?;
     let expected = expected_version(&headers, q.version)?;
     let id = Ref::Id(current.id);
-    with_retry(&s.db, |tx| {
+    with_retry(&s.pool, |tx| {
         let id = id.clone();
         async move { model::runner::delete(tx, &id, expected).await }
     })
@@ -335,7 +348,7 @@ pub async fn list_queues(
 ) -> Result<Response> {
     authed.authorize(Operation::Read, ResourceKind::Queue, Target::default())?;
     let as_of = s.hub.head();
-    let list = model::list::queues(&s.db, &filter, &page, as_of).await?;
+    let list = model::list::queues(&s.pool, &filter, &page, as_of).await?;
     Ok(list_response(&s, list))
 }
 
@@ -353,7 +366,7 @@ pub async fn create_queue(
             ..Default::default()
         },
     )?;
-    let tx = Tx::begin(&s.db).await?;
+    let tx = Tx::begin(&s.pool).await?;
     let queue = model::queue::create(tx, req).await?;
     Ok(object_response(&s, StatusCode::CREATED, queue))
 }
@@ -363,8 +376,8 @@ pub async fn get_queue(
     authed: Authed,
     Path(r): Path<String>,
 ) -> Result<Response> {
-    let queue = s.db.get_ref(&Ref::<Queue>::parse(&r)).await?;
-    authed.authorize(Operation::Read, ResourceKind::Queue, queue_target(&queue))?;
+    let queue = s.pool.get_ref(&Ref::<Queue>::parse(&r)).await?;
+    authed.authorize(Operation::Read, ResourceKind::Queue, Target::named(&queue))?;
     Ok(object_response(&s, StatusCode::OK, queue))
 }
 
@@ -375,15 +388,15 @@ pub async fn put_queue(
     headers: HeaderMap,
     ApiJson(put): ApiJson<Put<Queue>>,
 ) -> Result<Response> {
-    let current = s.db.get_ref(&Ref::<Queue>::parse(&r)).await?;
+    let current = s.pool.get_ref(&Ref::<Queue>::parse(&r)).await?;
     check_put(&headers, &put, current.id)?;
     authed.authorize(
         Operation::Update,
         ResourceKind::Queue,
-        queue_target(&current),
+        Target::named(&current),
     )?;
     let actor = authed.actor_for(Operation::Update, ResourceKind::Queue, Some(&current.name))?;
-    let queue = with_retry(&s.db, |tx| {
+    let queue = with_retry(&s.pool, |tx| {
         let put = put.clone();
         async move { model::queue::update(tx, &actor, current.id, put).await }
     })
@@ -399,25 +412,17 @@ pub async fn delete_queue(
     headers: HeaderMap,
     ApiQuery(q): ApiQuery<DeleteParams>,
 ) -> Result<StatusCode> {
-    let current = s.db.get_ref(&Ref::<Queue>::parse(&r)).await?;
+    let current = s.pool.get_ref(&Ref::<Queue>::parse(&r)).await?;
     authed.authorize(
         Operation::Delete,
         ResourceKind::Queue,
-        queue_target(&current),
+        Target::named(&current),
     )?;
     let expected = expected_version(&headers, q.version)?;
-    with_retry(&s.db, |tx| model::queue::delete(tx, current.id, expected))
+    with_retry(&s.pool, |tx| model::queue::delete(tx, current.id, expected))
         .await
         .map_err(|e| e.with_derived_current::<Queue>(&s.derive_ctx()))?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-fn queue_target(q: &Object<Queue>) -> Target {
-    Target {
-        object_id: Some(q.id.0),
-        object_name: Some(q.name.clone()),
-        ..Target::default()
-    }
 }
 
 // ---------- webhooks ----------
@@ -430,7 +435,7 @@ pub async fn list_webhooks(
 ) -> Result<Response> {
     authed.authorize(Operation::Read, ResourceKind::Webhook, Target::default())?;
     let as_of = s.hub.head();
-    let list = model::list::webhooks(&s.db, &filter, &page, as_of).await?;
+    let list = model::list::webhooks(&s.pool, &filter, &page, as_of).await?;
     Ok(list_response(&s, list))
 }
 
@@ -448,7 +453,7 @@ pub async fn create_webhook(
             ..Default::default()
         },
     )?;
-    let tx = Tx::begin(&s.db).await?;
+    let tx = Tx::begin(&s.pool).await?;
     let hook = model::webhook::create(tx, req).await?;
     Ok(object_response(&s, StatusCode::CREATED, hook))
 }
@@ -458,12 +463,8 @@ pub async fn get_webhook(
     authed: Authed,
     Path(r): Path<String>,
 ) -> Result<Response> {
-    let hook = s.db.get_ref(&Ref::<Webhook>::parse(&r)).await?;
-    authed.authorize(
-        Operation::Read,
-        ResourceKind::Webhook,
-        webhook_target(&hook),
-    )?;
+    let hook = s.pool.get_ref(&Ref::<Webhook>::parse(&r)).await?;
+    authed.authorize(Operation::Read, ResourceKind::Webhook, Target::named(&hook))?;
     Ok(object_response(&s, StatusCode::OK, hook))
 }
 
@@ -474,19 +475,19 @@ pub async fn put_webhook(
     headers: HeaderMap,
     ApiJson(put): ApiJson<Put<Webhook>>,
 ) -> Result<Response> {
-    let current = s.db.get_ref(&Ref::<Webhook>::parse(&r)).await?;
+    let current = s.pool.get_ref(&Ref::<Webhook>::parse(&r)).await?;
     check_put(&headers, &put, current.id)?;
     authed.authorize(
         Operation::Update,
         ResourceKind::Webhook,
-        webhook_target(&current),
+        Target::named(&current),
     )?;
     let actor = authed.actor_for(
         Operation::Update,
         ResourceKind::Webhook,
         Some(&current.name),
     )?;
-    let hook = with_retry(&s.db, |tx| {
+    let hook = with_retry(&s.pool, |tx| {
         let put = put.clone();
         async move { model::webhook::update(tx, &actor, current.id, put).await }
     })
@@ -502,20 +503,23 @@ pub async fn delete_webhook(
     headers: HeaderMap,
     ApiQuery(q): ApiQuery<DeleteParams>,
 ) -> Result<StatusCode> {
-    let current = s.db.get_ref(&Ref::<Webhook>::parse(&r)).await?;
+    let current = s.pool.get_ref(&Ref::<Webhook>::parse(&r)).await?;
     authed.authorize(
         Operation::Delete,
         ResourceKind::Webhook,
-        webhook_target(&current),
+        Target::named(&current),
     )?;
     let expected = expected_version(&headers, q.version)?;
-    with_retry(&s.db, |tx| model::webhook::delete(tx, current.id, expected))
-        .await
-        .map_err(|e| e.with_derived_current::<Webhook>(&s.derive_ctx()))?;
+    with_retry(&s.pool, |tx| {
+        model::webhook::delete(tx, current.id, expected)
+    })
+    .await
+    .map_err(|e| e.with_derived_current::<Webhook>(&s.derive_ctx()))?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// `PUT /webhooks/{ref}/secret`: admins only; answers with the webhook, never the secret.
+/// `PUT /webhooks/{ref}/secret`: sets the webhook's secret and responds with the updated webhook,
+/// never the secret itself.
 pub async fn put_webhook_secret(
     State(s): State<AppState>,
     authed: Authed,
@@ -540,13 +544,13 @@ async fn secret(
     r: String,
     secret: Option<String>,
 ) -> Result<Response> {
-    let current = s.db.get_ref(&Ref::<Webhook>::parse(&r)).await?;
+    let current = s.pool.get_ref(&Ref::<Webhook>::parse(&r)).await?;
     authed.authorize(
         Operation::Update,
         ResourceKind::Webhook,
-        webhook_target(&current),
+        Target::named(&current),
     )?;
-    let hook = with_retry(&s.db, |tx| {
+    let hook = with_retry(&s.pool, |tx| {
         let secret = secret.clone();
         async move { model::webhook::set_secret(tx, current.id, secret.as_deref()).await }
     })
@@ -561,12 +565,8 @@ pub async fn list_deliveries(
     Path(r): Path<String>,
     ApiQuery(page): ApiQuery<PageParams>,
 ) -> Result<Json<DeliveryList>> {
-    let hook = s.db.get_ref(&Ref::<Webhook>::parse(&r)).await?;
-    authed.authorize(
-        Operation::Read,
-        ResourceKind::Webhook,
-        webhook_target(&hook),
-    )?;
+    let hook = s.pool.get_ref(&Ref::<Webhook>::parse(&r)).await?;
+    authed.authorize(Operation::Read, ResourceKind::Webhook, Target::named(&hook))?;
     Ok(Json(
         model::webhook::deliveries(&s.pool, hook.id, &page).await?,
     ))
@@ -578,21 +578,9 @@ pub async fn get_delivery(
     authed: Authed,
     Path((r, id)): Path<(String, i64)>,
 ) -> Result<Json<Delivery>> {
-    let hook = s.db.get_ref(&Ref::<Webhook>::parse(&r)).await?;
-    authed.authorize(
-        Operation::Read,
-        ResourceKind::Webhook,
-        webhook_target(&hook),
-    )?;
+    let hook = s.pool.get_ref(&Ref::<Webhook>::parse(&r)).await?;
+    authed.authorize(Operation::Read, ResourceKind::Webhook, Target::named(&hook))?;
     Ok(Json(
         model::webhook::delivery(&s.pool, hook.id, DeliveryId(id)).await?,
     ))
-}
-
-fn webhook_target(h: &Object<Webhook>) -> Target {
-    Target {
-        object_id: Some(h.id.0),
-        object_name: Some(h.name.clone()),
-        ..Target::default()
-    }
 }

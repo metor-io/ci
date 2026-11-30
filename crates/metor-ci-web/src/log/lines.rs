@@ -1,4 +1,4 @@
-//! The line index of one task's log: chunks in, numbered lines out (plan 08 §6).
+//! The line index of one task's log: chunks in, numbered lines out.
 //!
 //! Text lives in one append-only buffer, and each line is a byte range of it with the stream
 //! it came from, the timestamp of the chunk that started it and the ANSI style in effect at its

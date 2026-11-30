@@ -1,4 +1,4 @@
-//! Object watches: `GET /{collection}/watch` and `GET /{collection}/{id}/watch` (D4, D25, D26).
+//! Object watches: `GET /{collection}/watch` and `GET /{collection}/{id}/watch`.
 
 use serde::{Deserialize, Serialize};
 
@@ -14,14 +14,14 @@ pub const CLIENT_SILENCE_SECS: u64 = 45;
 pub const CLOSE_RESYNC: u16 = 4410;
 
 /// Watch query parameters, in addition to the collection's filter.
-#[derive(Default, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Default, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WatchParams {
     /// Resume after this seq; omit to start live from the head.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<i64>,
 }
 
-/// Server-to-client frames. Seqs strictly increase per connection and are gap-free (D25).
+/// Server-to-client frames. Seqs strictly increase per connection and are gap-free.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case", bound = "")]
 pub enum WatchFrame<T: Spec> {

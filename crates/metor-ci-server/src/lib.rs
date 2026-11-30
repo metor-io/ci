@@ -20,8 +20,6 @@ use chrono::Utc;
 use metor_ci_auth::{PublicKey, TrustedKeys};
 use metor_ci_types::DeriveCtx;
 use model::session::SessionSigner;
-use sea_orm::{DatabaseConnection, SqlxPostgresConnector};
-use sea_orm_migration::MigratorTrait;
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 use tokio::net::TcpListener;
@@ -35,22 +33,29 @@ pub use http::router;
 /// Shared state for handlers and background tasks.
 #[derive(Clone)]
 pub struct AppState {
-    pub db: DatabaseConnection,
-    /// The pool behind `db`, for raw sqlx queries.
     pub pool: PgPool,
-    /// The keys tokens are verified against (D104).
+    /// The keys tokens are verified against.
     pub keys: Arc<TrustedKeys>,
-    /// Signs session tokens; `None` when sign-in isn't configured.
+    /// Signs session tokens; `None` when sign-in is not configured.
     pub signer: Option<Arc<SessionSigner>>,
-    /// Provider adapters and their discovery cache (plan 10 §4.2).
+    /// Provider adapters and their discovery cache.
     pub oidc: Arc<oidc::Flows>,
     pub cfg: Arc<ServerConfig>,
     pub hub: hub::Hub,
     pub shutdown: CancellationToken,
 }
 
+impl std::fmt::Debug for AppState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppState")
+            .field("sign_in_enabled", &self.signer.is_some())
+            .field("listen", &self.cfg.listen)
+            .finish_non_exhaustive()
+    }
+}
+
 impl AppState {
-    /// Inputs for [`Object::with_derived`](metor_ci_types::Object::with_derived) (D36).
+    /// Inputs for [`Object::with_derived`](metor_ci_types::Object::with_derived).
     pub fn derive_ctx(&self) -> DeriveCtx {
         DeriveCtx {
             now: Utc::now(),
@@ -86,12 +91,12 @@ async fn wait_for_signal() {
     let ctrl_c = tokio::signal::ctrl_c();
     #[cfg(unix)]
     {
-        let mut term =
-            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-                Ok(s) => s,
-                Err(_) => return std::future::pending().await,
-            };
-        tokio::select! { _ = ctrl_c => {}, _ = term.recv() => {} }
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut term) => tokio::select! { _ = ctrl_c => {}, _ = term.recv() => {} },
+            Err(_) => {
+                let _ = ctrl_c.await;
+            }
+        }
     }
     #[cfg(not(unix))]
     let _ = ctrl_c.await;
@@ -113,11 +118,8 @@ pub async fn run(cfg: ServerConfig, shutdown: CancellationToken) -> Result<(), S
         .max_connections(cfg.db_max_connections)
         .connect(&cfg.database_url)
         .await?;
-    let db = SqlxPostgresConnector::from_sqlx_postgres_pool(pool);
     if cfg.run_migrations {
-        db::Migrator::up(&db, None)
-            .await
-            .map_err(ServerError::Migration)?;
+        db::migrate(&pool).await?;
     }
     let listener = TcpListener::bind(cfg.listen)
         .await
@@ -132,16 +134,17 @@ pub async fn run(cfg: ServerConfig, shutdown: CancellationToken) -> Result<(), S
             root,
             signer: signer.map(Arc::new),
         },
-        db,
+        pool,
         shutdown,
     )
     .await
 }
 
 /// What the server trusts and signs with.
+#[derive(Debug)]
 pub struct Trust {
     pub root: PublicKey,
-    /// The delegated session key, when sign-in is configured (D104).
+    /// The delegated session key, when sign-in is configured.
     pub signer: Option<Arc<SessionSigner>>,
 }
 
@@ -150,13 +153,12 @@ pub async fn serve_on(
     listener: TcpListener,
     cfg: ServerConfig,
     trust: Trust,
-    db: DatabaseConnection,
+    pool: PgPool,
     shutdown: CancellationToken,
 ) -> Result<(), ServerError> {
     let state = AppState {
-        pool: db.get_postgres_connection_pool().clone(),
-        hub: hub::Hub::new(db.clone(), &cfg),
-        db,
+        hub: hub::Hub::new(pool.clone(), &cfg),
+        pool,
         keys: Arc::new(TrustedKeys {
             root: trust.root,
             session: trust.signer.as_ref().map(|s| s.delegation.clone()),
@@ -173,13 +175,13 @@ pub async fn serve_on(
     tracing::info!(addr = ?listener.local_addr().ok(), "listening");
     let app = router(state.clone());
     let stop = shutdown.clone();
-    axum::serve(listener, app)
+    let served = axum::serve(listener, app)
         .with_graceful_shutdown(async move { stop.cancelled().await })
         .await
         .map_err(|source| ServerError::Bind {
             addr: state.cfg.listen,
             source,
-        })?;
+        });
     shutdown.cancel();
     if tokio::time::timeout(Duration::from_secs(10), tracker.wait())
         .await
@@ -188,5 +190,5 @@ pub async fn serve_on(
         tracing::warn!("background tasks did not stop within 10s");
     }
     state.pool.close().await;
-    Ok(())
+    served
 }

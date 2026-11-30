@@ -4,28 +4,29 @@ use std::future::Future;
 
 use metor_ci_types::api::{Ref, Resource};
 use metor_ci_types::{Object, Spec};
-use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, Value as DbValue};
+use sqlx::PgExecutor;
 
-use super::entities::{DbObjectType, objects};
-use super::stmt;
+use super::convert::ObjectRow;
+use super::sql;
 use crate::error::{Result, ServerError};
 
-/// Object reads on any connection: the pool, or a [`Tx`](super::tx::Tx)'s transaction, where
-/// they see the transaction's own writes.
-pub trait ObjectQueries: ConnectionTrait + Sync + Sized {
-    /// The `T` with `id`, or `None` if there is none.
-    fn find<T: Spec>(&self, id: T::Id) -> impl Future<Output = Result<Option<Object<T>>>> + Send {
+/// Object reads on any Postgres executor: `&PgPool` or a [`Tx`](super::tx::Tx)'s connection,
+/// where reads see the transaction's own writes.
+pub trait ObjectQueries<'e>: PgExecutor<'e> + Sized {
+    /// Returns the `T` with `id`, or `None` if it does not exist.
+    fn find<T: Spec>(self, id: T::Id) -> impl Future<Output = Result<Option<Object<T>>>> + Send {
         async move {
-            let row = objects::Entity::find_by_id(id.into())
-                .filter(objects::Column::Type.eq(DbObjectType::from(T::TYPE)))
-                .one(self)
+            let row = sqlx::query_as::<_, ObjectRow>(sql::FIND_OBJECT_BY_ID)
+                .bind(id.into())
+                .bind(T::TYPE.as_str())
+                .fetch_optional(self)
                 .await?;
             Ok(row.map(Object::try_from).transpose()?)
         }
     }
 
-    /// The `T` with `id`; 404 if there is none.
-    fn get<T: Spec>(&self, id: T::Id) -> impl Future<Output = Result<Object<T>>> + Send {
+    /// Returns the `T` with `id`, or 404 if it does not exist.
+    fn get<T: Spec>(self, id: T::Id) -> impl Future<Output = Result<Object<T>>> + Send {
         async move {
             self.find(id)
                 .await?
@@ -33,47 +34,35 @@ pub trait ObjectQueries: ConnectionTrait + Sync + Sized {
         }
     }
 
-    /// The `T` that `r` names, by id or by name (D19), or `None` if there is none.
+    /// Returns the `T` that `r` names (by id or by name), or `None` if it does not exist.
     fn find_ref<T: Resource>(
-        &self,
+        self,
         r: &Ref<T>,
-    ) -> impl Future<Output = Result<Option<Object<T>>>> + Send {
+    ) -> impl Future<Output = Result<Option<Object<T>>>> + Send + use<'e, Self, T> {
+        let r = r.clone();
         async move {
             let name = match r {
-                Ref::Id(id) => return self.find::<T>(*id).await,
-                Ref::Name(n) => n.as_str(),
+                Ref::Id(id) => return self.find::<T>(id).await,
+                Ref::Name(n) => n,
             };
-            let row = objects::Entity::find()
-                .filter(objects::Column::Type.eq(DbObjectType::from(T::TYPE)))
-                .filter(objects::Column::Name.eq(name))
-                .one(self)
+            let row = sqlx::query_as::<_, ObjectRow>(sql::FIND_OBJECT_BY_NAME)
+                .bind(T::TYPE.as_str())
+                .bind(name)
+                .fetch_optional(self)
                 .await?;
             Ok(row.map(Object::try_from).transpose()?)
         }
     }
 
-    /// The `T` that `r` names; 404 if there is none.
-    fn get_ref<T: Resource>(&self, r: &Ref<T>) -> impl Future<Output = Result<Object<T>>> + Send {
-        async move {
-            self.find_ref(r)
-                .await?
-                .ok_or_else(|| ServerError::not_found(format!("{} {r}", T::TYPE.as_str())))
-        }
-    }
-
-    /// Runs a query returning one `bigint` column.
-    fn ids(
-        &self,
-        sql: &'static str,
-        values: Vec<DbValue>,
-    ) -> impl Future<Output = Result<Vec<i64>>> + Send {
-        async move {
-            let rows = self.query_all_raw(stmt(sql, values)).await?;
-            rows.iter()
-                .map(|r| r.try_get_by_index::<i64>(0).map_err(Into::into))
-                .collect()
-        }
+    /// Returns the `T` that `r` names, or 404 if it does not exist.
+    fn get_ref<T: Resource>(
+        self,
+        r: &Ref<T>,
+    ) -> impl Future<Output = Result<Object<T>>> + Send + use<'e, Self, T> {
+        let label = format!("{} {r}", T::TYPE.as_str());
+        let fut = self.find_ref(r);
+        async move { fut.await?.ok_or_else(|| ServerError::not_found(label)) }
     }
 }
 
-impl<C: ConnectionTrait + Sync> ObjectQueries for C {}
+impl<'e, E: PgExecutor<'e>> ObjectQueries<'e> for E {}

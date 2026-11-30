@@ -6,7 +6,7 @@ use std::io::{self, Write};
 use metor_ci_types::{Job, JobState, JobStateKind, Object, RunnerId, RunnerSelector, TaskState};
 
 use super::{Printer, Render, dash, write_table};
-use crate::style::{self, ACCENT, DIM, MUTED};
+use crate::style::{self, ACCENT, DIM};
 
 /// Runner names by id, from one cached `runners().list`.
 pub type RunnerNames = HashMap<RunnerId, String>;
@@ -150,22 +150,22 @@ impl Render for JobView {
             j.name,
             style::job_state(c, &j.spec.state, j.spec.allow_failure)
         )?;
-        let field = |w: &mut dyn Write, k: &str, v: String| {
-            writeln!(w, "  {}  {v}", style::paint(c, MUTED, format!("{k:<13}")))
-        };
-        field(
+        p.field(
             w,
+            13,
             "runner",
             runner_label(&self.runners, j.spec.state.ran_by()),
         )?;
-        field(
+        p.field(
             w,
+            13,
             "parent",
             j.spec.parent.map_or("—".into(), |p| format!("#{p}")),
         )?;
         let deps: Vec<_> = j.spec.depends_on.iter().map(|d| format!("#{d}")).collect();
-        field(
+        p.field(
             w,
+            13,
             "depends",
             if deps.is_empty() {
                 "—".into()
@@ -179,26 +179,27 @@ impl Render for JobView {
                 .enqueued_at
                 .map(|t| format!(" · waited {}", style::age(j.created_at, t)))
                 .unwrap_or_default();
-            field(w, "queue", format!("#{q}{waited}"))?;
+            p.field(w, 13, "queue", format!("#{q}{waited}"))?;
         }
-        field(w, "selector", selector(&j.spec.runner_selector))?;
-        field(w, "version", j.version.to_string())?;
-        field(w, "allow_failure", j.spec.allow_failure.to_string())?;
-        field(
+        p.field(w, 13, "selector", selector(&j.spec.runner_selector))?;
+        p.field(w, 13, "version", j.version)?;
+        p.field(w, 13, "allow_failure", j.spec.allow_failure)?;
+        p.field(
             w,
+            13,
             "created",
             format!("{} ago", style::age(p.now, j.created_at)),
         )?;
         let (started, finished) = style::job_times(&j.spec.state);
         if let Some(t) = started {
-            field(w, "started", format!("{} ago", style::age(p.now, t)))?;
+            p.field(w, 13, "started", format!("{} ago", style::age(p.now, t)))?;
         }
         if let Some(t) = finished {
-            field(w, "finished", format!("{} ago", style::age(p.now, t)))?;
+            p.field(w, 13, "finished", format!("{} ago", style::age(p.now, t)))?;
         }
-        // Metadata, each entry as renderers read it (D151): `git.commit  53ccffd`.
+        // Metadata, each entry as renderers read it: `git.commit  53ccffd`.
         for (key, entry) in j.spec.metadata.entries() {
-            field(w, key, entry.text())?;
+            p.field(w, 13, key, entry.text())?;
         }
         writeln!(w)?;
         let mut t = p.table(&["TASK", "STATE", "DURATION", "DEPENDS"]);

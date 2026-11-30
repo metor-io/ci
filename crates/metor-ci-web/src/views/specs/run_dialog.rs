@@ -1,4 +1,4 @@
-//! The Run dialog (D142, D143): one control per input of a spec, starting from the defaults,
+//! The Run dialog: one control per input of a spec, starting from the defaults,
 //! each checked with the same rules as the server before the run is sent.
 //!
 //! The inputs come from the spec's stored `inputs`, which the server read from its program, so

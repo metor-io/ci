@@ -6,7 +6,7 @@ use metor_ci_types::api::Enqueued;
 use metor_ci_types::{Object, Queue};
 
 use super::{Printer, Render, dash, write_table};
-use crate::style::{self, ACCENT, DIM, MUTED, WARN};
+use crate::style::{self, ACCENT, DIM, WARN};
 
 /// The result of `queue list`.
 pub struct QueueList(pub Vec<Object<Queue>>);
@@ -86,13 +86,11 @@ impl Render for QueueView {
             p.paint_out(ACCENT, format!("#{}", q.id)),
             q.name,
         )?;
-        let field = |w: &mut dyn Write, k: &str, v: String| {
-            writeln!(w, "  {}  {v}", p.paint_out(MUTED, format!("{k:<12}")))
-        };
-        field(w, "active", occupancy(q))?;
+        p.field(w, 12, "active", occupancy(q))?;
         let active: Vec<String> = q.spec.active.iter().map(|j| format!("#{j}")).collect();
-        field(
+        p.field(
             w,
+            12,
             "jobs",
             if active.is_empty() {
                 "—".into()
@@ -100,7 +98,7 @@ impl Render for QueueView {
                 active.join(", ")
             },
         )?;
-        field(w, "version", q.version.to_string())?;
+        p.field(w, 12, "version", q.version)?;
         if q.spec.entries.is_empty() {
             return writeln!(w, "\n  {}", p.paint_out(DIM, "nothing waiting"));
         }

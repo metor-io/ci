@@ -1,4 +1,4 @@
-//! The queues pages (plan 09 §1.5): the list and one queue's detail.
+//! The queues pages: the list and one queue's detail.
 
 mod detail;
 mod list;

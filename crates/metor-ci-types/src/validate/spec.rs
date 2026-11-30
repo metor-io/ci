@@ -1,8 +1,8 @@
-//! JobSpec validation (plan 14 §2). Whether the program is a valid spec is checked by the server
+//! JobSpec validation. Whether the program is a valid spec is checked by the server
 //! with the Starlark evaluator; these are the checks that need no evaluator.
 
 use super::names::validate_addressable_name;
-use super::{ValidationError, Violation};
+use super::{UpdateOutcome, ValidationError, Violation};
 use crate::actor::Actor;
 use crate::codes::Code;
 use crate::object::Object;
@@ -11,14 +11,6 @@ use crate::spec::JobSpec;
 /// The largest program a spec may hold.
 pub const MAX_PROGRAM: usize = 256 << 10;
 const MAX_DESCRIPTION: usize = 1024;
-
-/// What a valid spec PUT amounts to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SpecUpdate {
-    Change,
-    /// Nothing changed: write nothing (D58).
-    NoOp,
-}
 
 /// Checks a new spec's name, program size and description.
 pub fn validate_job_spec_create(name: &str, spec: &JobSpec) -> Result<(), ValidationError> {
@@ -35,7 +27,7 @@ pub fn validate_job_spec_update(
     new_name: &str,
     new: &JobSpec,
     actor: &Actor,
-) -> Result<SpecUpdate, ValidationError> {
+) -> Result<UpdateOutcome, ValidationError> {
     if !matches!(actor, Actor::Admin | Actor::Server) {
         return Err(Violation::new("", Code::RoleNotAllowed, "only admins change specs").into());
     }
@@ -45,9 +37,9 @@ pub fn validate_job_spec_update(
         );
     }
     if old.spec.program == new.program && old.spec.description == new.description {
-        return Ok(SpecUpdate::NoOp);
+        return Ok(UpdateOutcome::NoOp);
     }
-    ValidationError::check(spec_violations(new)).map(|()| SpecUpdate::Change)
+    ValidationError::check(spec_violations(new)).map(|()| UpdateOutcome::Change)
 }
 
 fn spec_violations(spec: &JobSpec) -> Vec<Violation> {

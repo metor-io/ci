@@ -1,4 +1,4 @@
-//! What created a job other than an API call (D97).
+//! What created a job other than an API call.
 
 use serde::{Deserialize, Serialize};
 

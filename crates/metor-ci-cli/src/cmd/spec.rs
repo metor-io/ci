@@ -1,4 +1,4 @@
-//! `spec` commands (plan 14 §6): apply, list, get, delete, run, rerun, runs, revisions, check.
+//! `spec` commands: apply, list, get, delete, run, rerun, runs, revisions, check.
 
 use std::path::Path;
 
@@ -8,7 +8,7 @@ use metor_ci_types::spec::{Input, InputKind};
 use metor_ci_types::{JobId, Object};
 use serde_json::{Map, Value};
 
-use super::{confirm, job, list_page};
+use super::{job, list_page};
 use crate::args::{FollowOpts, SpecCmd};
 use crate::ctx::Ctx;
 use crate::error::{CliError, Result};
@@ -37,15 +37,10 @@ pub async fn run(ctx: &Ctx, cmd: SpecCmd) -> Result<u8> {
         } => apply(ctx, &file, name, description).await,
         SpecCmd::Delete { specs, yes } => {
             let client = ctx.client()?;
-            if !confirm(ctx, yes, &format!("Delete {}?", specs.join(", ")))? {
-                return Ok(1);
-            }
-            for s in specs {
-                let current = client.job_specs().get(Ref::parse(&s)).await?;
-                client.job_specs().delete_if(&current).await?;
-                ctx.p.status(format!("deleted spec {}", current.name));
-            }
-            Ok(0)
+            super::delete_named(ctx, &client.job_specs(), &specs, yes, "spec", |s| {
+                format!("delete spec {} (#{})?", s.name, s.id)
+            })
+            .await
         }
         SpecCmd::Run { spec, args, follow } => {
             let client = ctx.client()?;
@@ -185,8 +180,8 @@ async fn apply(
     Ok(0)
 }
 
-/// The run's arguments: `-a NAME=VALUE` pairs, checked against the inputs (D141), plus answers
-/// to prompts for required inputs left out, when stdin is a terminal (D144).
+/// The run's arguments: `-a NAME=VALUE` pairs, checked against the inputs, plus answers
+/// to prompts for required inputs left out, when stdin is a terminal.
 fn collect_args(ctx: &Ctx, inputs: &[Input], given: &[String]) -> Result<Map<String, Value>> {
     let mut args = Map::new();
     for a in given {
@@ -242,7 +237,7 @@ fn prompt(input: &Input) -> Result<Value> {
 }
 
 /// Prints the run, then follows or waits for its top-level jobs if asked. Parents wait for
-/// their children (D116), so the top-level jobs cover the whole tree.
+/// their children, so the top-level jobs cover the whole tree.
 async fn finish(
     ctx: &Ctx,
     client: &Client,

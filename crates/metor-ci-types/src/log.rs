@@ -1,4 +1,4 @@
-//! Log streams (D6).
+//! Log streams.
 
 use core::fmt;
 use core::str::FromStr;

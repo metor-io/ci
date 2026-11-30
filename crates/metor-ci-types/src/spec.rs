@@ -1,5 +1,5 @@
-//! JobSpecs (plan 14): the inputs a spec declares (D141, D142), the one check every run's
-//! arguments go through, and the tree of jobs a spec program returns (D130).
+//! JobSpecs: the inputs a spec declares, the one check every run's
+//! arguments go through, and the tree of jobs a spec program returns.
 //!
 //! The Starlark evaluator lives in `metor-ci-starlark`, which only the server and CLI build.
 //! These types are plain data, so the GUI can build a run dialog and check its fields with the
@@ -12,17 +12,17 @@ use crate::api::CreateJob;
 use crate::ids::{JobId, JobSpecId};
 use crate::object::{DeriveCtx, ObjectType, Spec};
 
-/// A named, versioned Starlark program that builds jobs (D131): `main(...)` takes the spec's
+/// A named, versioned Starlark program that builds jobs: `main(...)` takes the spec's
 /// inputs and returns a job or a list of jobs.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct JobSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     pub program: String,
-    /// Server-owned: read from `main`'s defaults whenever the program is saved (D141).
+    /// Server-owned: read from `main`'s defaults whenever the program is saved.
     #[serde(default)]
     pub inputs: Vec<Input>,
-    /// Server-owned: the number of the saved program, from 1 (D138).
+    /// Server-owned: the number of the saved program, from 1.
     #[serde(default)]
     pub revision: u32,
     /// Server-owned: the program's top-level `METADATA` dict, read whenever it is saved (D153).
@@ -38,7 +38,7 @@ impl Spec for JobSpec {
     fn derive(&self, _ctx: &DeriveCtx) {}
 }
 
-/// Which run of which spec created a job (D136). Server-set and immutable.
+/// Which run of which spec created a job. Server-set and immutable.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SpecRunRef {
     pub spec: JobSpecId,
@@ -61,7 +61,7 @@ pub struct SpecRun {
     pub created_at: chrono::DateTime<chrono::Utc>,
     /// The jobs it created, top-level jobs first.
     pub jobs: Vec<JobId>,
-    /// The run this one replayed or re-evaluated, if any (D135).
+    /// The run this one replayed or re-evaluated, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rerun_of: Option<u64>,
     /// Labels such as the commit it built: `main`'s, then merges (D153, D155).
@@ -70,12 +70,12 @@ pub struct SpecRun {
 }
 
 /// What started a spec run.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RunTrigger {
     /// Through the API, the CLI or the GUI.
     Manual,
-    /// A webhook delivery (D132).
+    /// A webhook delivery.
     Webhook {
         webhook_id: crate::ids::WebhookId,
         delivery_id: crate::ids::DeliveryId,
@@ -84,7 +84,7 @@ pub enum RunTrigger {
     Job { job_id: JobId },
 }
 
-/// One saved revision of a spec's program (D138).
+/// One saved revision of a spec's program.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct SpecRevision {
     pub revision: u32,
@@ -109,7 +109,7 @@ pub struct Input {
     pub description: Option<String>,
 }
 
-/// What an input holds, with its kind-specific rules (D142).
+/// What an input holds, with its kind-specific rules.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum InputKind {
@@ -182,7 +182,7 @@ impl Input {
                     return Err(format!("must be a string, not {value}"));
                 };
                 if let Some(p) = pattern {
-                    let re = regex::Regex::new(&format!("^(?:{p})$"))
+                    let re = regex::Regex::new(&format!(r"\A(?:{p})\z"))
                         .map_err(|e| format!("has a bad pattern: {e}"))?;
                     if !re.is_match(s) {
                         return Err(format!("must match {p}"));
@@ -277,7 +277,7 @@ pub struct ArgProblem {
     pub message: String,
 }
 
-/// Checks `args` against `inputs` (D141, D144): fills defaults, normalizes values, and refuses
+/// Checks `args` against `inputs`: fills defaults, normalizes values, and refuses
 /// unknown names. Every problem is reported, not just the first.
 pub fn check_args(
     inputs: &[Input],
@@ -311,8 +311,8 @@ pub fn check_args(
     }
 }
 
-/// What a spec program returned: a tree of jobs (D130), stored with its run so a re-run can
-/// replay it exactly (D135).
+/// What a spec program returned: a tree of jobs, stored with its run so a re-run can
+/// replay it exactly.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct SpecOutput {
     pub jobs: Vec<SpecJob>,

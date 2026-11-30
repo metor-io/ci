@@ -1,4 +1,4 @@
-//! The HTTP surface (plan 03 §11): the router and the handler modules.
+//! The HTTP surface: the router and the handler modules.
 
 mod access;
 mod extract;
@@ -18,7 +18,8 @@ use axum::http::header::{AUTHORIZATION, SEC_WEBSOCKET_PROTOCOL};
 use axum::routing::{delete, get, patch, post, put};
 use metor_ci_types::api::Ref;
 use metor_ci_types::api::routes::{LOGS, LOGS_WATCH, PREFIX};
-use metor_ci_types::{Job, JobId};
+use metor_ci_types::spec::JobSpec;
+use metor_ci_types::{IdentityProvider, Job, JobId, Queue, RoleBinding, Runner, Webhook};
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::sensitive_headers::SetSensitiveRequestHeadersLayer;
 use tower_http::trace::TraceLayer;
@@ -42,14 +43,14 @@ pub fn router(state: AppState) -> Router {
             "/jobs/{id}/tasks/{key}/metadata",
             patch(metadata::merge_task),
         )
-        .route("/runners/watch", get(watch::watch_runners))
-        .route("/runners/{id}/watch", get(watch::watch_runner))
+        .route("/runners/watch", get(watch::watch_collection::<Runner>))
+        .route("/runners/{id}/watch", get(watch::watch_named::<Runner>))
         .route(
             "/queues",
             get(objects::list_queues).post(objects::create_queue),
         )
-        .route("/queues/watch", get(watch::watch_queues))
-        .route("/queues/{id}/watch", get(watch::watch_queue))
+        .route("/queues/watch", get(watch::watch_collection::<Queue>))
+        .route("/queues/{id}/watch", get(watch::watch_named::<Queue>))
         .route(
             "/queues/{id}",
             get(objects::get_queue)
@@ -60,8 +61,8 @@ pub fn router(state: AppState) -> Router {
             "/webhooks",
             get(objects::list_webhooks).post(objects::create_webhook),
         )
-        .route("/webhooks/watch", get(watch::watch_webhooks))
-        .route("/webhooks/{id}/watch", get(watch::watch_webhook))
+        .route("/webhooks/watch", get(watch::watch_collection::<Webhook>))
+        .route("/webhooks/{id}/watch", get(watch::watch_named::<Webhook>))
         .route(
             "/webhooks/{id}",
             get(objects::get_webhook)
@@ -82,8 +83,8 @@ pub fn router(state: AppState) -> Router {
             get(specs::list_specs).post(specs::create_spec),
         )
         .route("/job_specs/check", post(specs::check_spec))
-        .route("/job_specs/watch", get(watch::watch_job_specs))
-        .route("/job_specs/{id}/watch", get(watch::watch_job_spec))
+        .route("/job_specs/watch", get(watch::watch_collection::<JobSpec>))
+        .route("/job_specs/{id}/watch", get(watch::watch_named::<JobSpec>))
         .route(
             "/job_specs/{id}",
             get(specs::get_spec)
@@ -108,11 +109,11 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             "/identity_providers/watch",
-            get(watch::watch_identity_providers),
+            get(watch::watch_collection::<IdentityProvider>),
         )
         .route(
             "/identity_providers/{id}/watch",
-            get(watch::watch_identity_provider),
+            get(watch::watch_named::<IdentityProvider>),
         )
         .route(
             "/identity_providers/{id}",
@@ -132,8 +133,14 @@ pub fn router(state: AppState) -> Router {
             "/role_bindings",
             get(access::list_bindings).post(access::create_binding),
         )
-        .route("/role_bindings/watch", get(watch::watch_role_bindings))
-        .route("/role_bindings/{id}/watch", get(watch::watch_role_binding))
+        .route(
+            "/role_bindings/watch",
+            get(watch::watch_collection::<RoleBinding>),
+        )
+        .route(
+            "/role_bindings/{id}/watch",
+            get(watch::watch_named::<RoleBinding>),
+        )
         .route(
             "/role_bindings/{id}",
             get(access::get_binding)
@@ -172,7 +179,7 @@ pub fn router(state: AppState) -> Router {
         .fallback(web::serve)
         .layer(RequestBodyLimitLayer::new(body_limit))
         .layer(TraceLayer::new_for_http())
-        // Both carry tokens (D67); sensitive values print as `Sensitive` in any trace.
+        // Both carry tokens; sensitive values print as `Sensitive` in any trace.
         .layer(SetSensitiveRequestHeadersLayer::new([
             AUTHORIZATION,
             SEC_WEBSOCKET_PROTOCOL,

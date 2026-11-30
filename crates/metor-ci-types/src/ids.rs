@@ -63,7 +63,7 @@ id_newtype!(
 );
 id_newtype!(
     /// The id of a waiting [`QueueEntry`](crate::QueueEntry): the seq of the write that enqueued
-    /// it, so it is unique across all queues (D85).
+    /// it, so it is unique across all queues.
     QueueEntryId
 );
 id_newtype!(
@@ -83,7 +83,7 @@ id_newtype!(
     RoleBindingId
 );
 id_newtype!(
-    /// The id of a sign-in session, from the `sessions` table (D109).
+    /// The id of a sign-in session, from the `sessions` table.
     SessionId
 );
 id_newtype!(

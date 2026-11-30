@@ -1,5 +1,4 @@
-//! Webhook bodies: create, secret, the delivery history and the `/hooks/{name}` response
-//! (plan 09 §2.4, D94–D96).
+//! Webhook bodies: creation, secret rotation, delivery history, and `/hooks/{name}` responses.
 
 use std::collections::BTreeMap;
 
@@ -17,7 +16,7 @@ use crate::webhook::{BodyFormat, Verify, Webhook};
 #[serde(deny_unknown_fields)]
 pub struct CreateWebhook {
     pub name: String,
-    /// The spec to run, by id or name (D132).
+    /// The spec to run, by id or name.
     pub spec: Ref<JobSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub args: Option<String>,
@@ -52,7 +51,7 @@ pub struct WebhookFilter {
     pub name: Option<String>,
 }
 
-/// `PUT /webhooks/{ref}/secret`: sets or rotates the secret. It is never readable (D94).
+/// `PUT /webhooks/{ref}/secret`: sets or rotates the secret. It is never readable.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct SetSecret {
@@ -66,7 +65,7 @@ impl std::fmt::Debug for SetSecret {
     }
 }
 
-/// One received request, as `GET /webhooks/{ref}/deliveries[/{id}]` reports it (D95).
+/// One received request, as `GET /webhooks/{ref}/deliveries[/{id}]` reports it.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Delivery {
     pub id: DeliveryId,
@@ -80,7 +79,7 @@ pub struct Delivery {
     #[serde(default)]
     pub body_encoding: BodyEncoding,
     pub outcome: DeliveryOutcome,
-    /// The spec run it started, if one was (D132).
+    /// The spec run it started, if one was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<u64>,
     /// The run's first job, if it created one.
@@ -120,19 +119,13 @@ pub enum DeliveryOutcome {
 }
 
 /// A page of deliveries, newest first.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct DeliveryList {
-    pub items: Vec<Delivery>,
-    /// Pass as `after` for the next page; `None` on the last.
-    #[serde(default)]
-    pub next_after: Option<i64>,
-}
+pub type DeliveryList = super::CursorPage<Delivery>;
 
 /// The body of a successful `POST /hooks/{name}`.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HookResponse {
     pub delivery_id: DeliveryId,
-    /// The spec run the delivery started (D132).
+    /// The spec run the delivery started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

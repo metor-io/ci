@@ -1,4 +1,4 @@
-//! The metor-ci runner (plan 05): one control loop, shared by every executor, that registers,
+//! The metor-ci runner: one control loop, shared by every executor, that registers,
 //! heartbeats, claims jobs, schedules their task DAGs and ships logs; and the [`Executor`] seam
 //! through which an executor prepares a job environment and runs tasks in it.
 //!

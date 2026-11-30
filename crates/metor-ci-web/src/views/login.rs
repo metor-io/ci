@@ -1,5 +1,5 @@
-//! The login page: sign in through an identity provider (plan 10 §7), or paste a token, checked
-//! with `GET /info` (D67).
+//! The login page: sign in through an identity provider, or paste a token, checked
+//! with `GET /info`.
 //!
 //! A provider sign-in leaves the app and comes back with the outcome in the URL fragment:
 //! `#token=…` signs in, `#error=MCI-…&message=…` shows why it didn't. The fragment is cleared at

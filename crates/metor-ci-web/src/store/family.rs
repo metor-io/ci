@@ -1,4 +1,4 @@
-//! A job's family (D120, D122): what `GET /jobs/{id}/family` returned, kept live by two
+//! A job's family: what `GET /jobs/{id}/family` returned, kept live by two
 //! watches. One watches every member by id. The other watches for jobs linked to a Down member,
 //! which are new children and dependents.
 

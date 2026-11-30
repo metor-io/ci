@@ -10,7 +10,7 @@ use metor_ci_types::api::{Ref, Resource, WatchFrame, WatchParams, routes};
 use metor_ci_types::{Code, Event, Object, Spec};
 use url::Url;
 
-use crate::ws::{self, Read};
+use crate::ws::{self, Handler, Step};
 use crate::{Api, Client, Error, Result};
 
 /// One item of [`Api::list_watch`].
@@ -152,89 +152,92 @@ fn run<R: Spec>(
     cursor: Arc<Cursor>,
     url: impl Fn(Option<i64>) -> Result<Url> + Send + 'static,
 ) -> impl Stream<Item = Result<WatchUpdate<R>>> {
-    async_stream::stream! {
-        let mut backoff = ws::backoff();
-        let mut lost = false;
-        loop {
-            let since = cursor.get();
-            let mut socket = match ws::connect(&client, url(since)).await {
-                Ok(s) => s,
-                Err(e) => {
-                    let e = with_cursor(e, since);
+    struct WatchHandler<R, F> {
+        cursor: Arc<Cursor>,
+        url: F,
+        lost: bool,
+        _spec: std::marker::PhantomData<fn() -> R>,
+    }
+
+    impl<R: Spec, F: Fn(Option<i64>) -> Result<Url>> Handler for WatchHandler<R, F> {
+        type Item = WatchUpdate<R>;
+
+        fn url(&mut self) -> Result<Url> {
+            (self.url)(self.cursor.get())
+        }
+
+        fn map_connect_err(&mut self, e: Error) -> Error {
+            with_cursor(e, self.cursor.get())
+        }
+
+        fn on_text(&mut self, text: &str) -> Step<Self::Item> {
+            let frame = match serde_json::from_str::<WatchFrame<R>>(text) {
+                Ok(f) => f,
+                Err(e) => return Step::Fail(e.into()),
+            };
+            match frame {
+                WatchFrame::CaughtUp { seq } => {
+                    self.cursor.advance(seq);
+                    if self.lost {
+                        self.lost = false;
+                        Step::YieldReset(WatchUpdate::Restored)
+                    } else {
+                        Step::Reset
+                    }
+                }
+                WatchFrame::Heartbeat { seq } => {
+                    self.cursor.advance(seq);
+                    Step::Continue
+                }
+                WatchFrame::Event { event } => {
+                    let seq = event.seq();
+                    if self.cursor.get().is_some_and(|c| seq <= c) {
+                        tracing::debug!(seq, "dropping replayed watch event");
+                        return Step::Continue;
+                    }
+                    self.cursor.set(seq);
+                    Step::Yield(WatchUpdate::Event(event))
+                }
+                WatchFrame::ResyncRequired { oldest_seq } => Step::Fail(Error::ResyncRequired {
+                    since: self.cursor.get(),
+                    oldest_seq,
+                }),
+                WatchFrame::Error { error } => {
+                    let e = with_cursor(
+                        Error::Api {
+                            status: error.http_status(),
+                            error,
+                        },
+                        self.cursor.get(),
+                    );
                     if ws::is_terminal(&e) {
-                        yield Err(e);
-                        return;
-                    }
-                    tracing::warn!(error = %e, ?since, "watch connect failed; retrying");
-                    if !lost {
-                        lost = true;
-                        yield Ok(WatchUpdate::Lost(e.to_string()));
-                    }
-                    backoff.sleep().await;
-                    continue;
-                }
-            };
-            let mut heard = false;
-            let reason = loop {
-                let text = match ws::read(&mut socket).await {
-                    Read::Text(t) => {
-                        heard = true;
-                        t
-                    }
-                    Read::Lost(reason) => break reason,
-                };
-                let frame = match serde_json::from_str::<WatchFrame<R>>(&text) {
-                    Ok(f) => f,
-                    Err(e) => {
-                        yield Err(e.into());
-                        return;
-                    }
-                };
-                match frame {
-                    WatchFrame::CaughtUp { seq } => {
-                        cursor.advance(seq);
-                        backoff.reset();
-                        if lost {
-                            lost = false;
-                            yield Ok(WatchUpdate::Restored);
-                        }
-                    }
-                    WatchFrame::Heartbeat { seq } => cursor.advance(seq),
-                    WatchFrame::Event { event } => {
-                        let seq = event.seq();
-                        if cursor.get().is_some_and(|c| seq <= c) {
-                            tracing::debug!(seq, "dropping replayed watch event");
-                            continue;
-                        }
-                        cursor.set(seq);
-                        yield Ok(WatchUpdate::Event(event));
-                    }
-                    WatchFrame::ResyncRequired { oldest_seq } => {
-                        yield Err(Error::ResyncRequired { since: cursor.get(), oldest_seq });
-                        return;
-                    }
-                    WatchFrame::Error { error } => {
-                        let e = with_cursor(Error::Api { status: error.http_status(), error }, cursor.get());
-                        if ws::is_terminal(&e) {
-                            yield Err(e);
-                            return;
-                        }
-                        break e.to_string();
+                        Step::Fail(e)
+                    } else {
+                        Step::Reconnect(e.to_string())
                     }
                 }
-            };
-            if !heard && let Some(e) = ws::rejected(&client).await {
-                yield Err(e);
-                return;
             }
-            tracing::warn!(%reason, since = ?cursor.get(), "watch disconnected; reconnecting");
-            if !lost {
-                lost = true;
-                yield Ok(WatchUpdate::Lost(reason));
+        }
+
+        fn on_lost(&mut self, reason: String) -> Option<Self::Item> {
+            if self.lost {
+                return None;
             }
-            backoff.sleep().await;
+            self.lost = true;
+            Some(WatchUpdate::Lost(reason))
         }
     }
+
+    ws::drive(
+        client,
+        "watch",
+        WatchHandler {
+            cursor,
+            url,
+            lost: false,
+            _spec: std::marker::PhantomData,
+        },
+    )
 }
 
 impl<R: Resource> Api<R> {
@@ -278,7 +281,7 @@ impl<R: Resource> Api<R> {
     ) -> impl Stream<Item = Result<ListWatchEvent<R>>> + 'static {
         let api = self.clone();
         async_stream::stream! {
-            let mut backoff = ws::backoff();
+            let mut backoff = crate::Backoff::default();
             'outer: loop {
                 let (items, as_of) = match api.snapshot(filter.clone()).await {
                     Ok(snapshot) => snapshot,

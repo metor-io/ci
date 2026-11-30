@@ -1,4 +1,4 @@
-//! A fake identity provider for sign-in tests (plan 10 §9): OIDC discovery, authorize, token and
+//! A fake identity provider for sign-in tests: OIDC discovery, authorize, token and
 //! JWKS endpoints that sign real RS256 ID tokens, GitHub's OAuth, `/user*` and `/users/{login}`
 //! routes, and Graph's
 //! `getMemberObjects`.

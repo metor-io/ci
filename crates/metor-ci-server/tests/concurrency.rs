@@ -13,7 +13,6 @@ use metor_ci_server::model;
 use metor_ci_server::testing::spawn_test_server;
 use metor_ci_types::*;
 use rand::{RngExt, SeedableRng};
-use sea_orm::DatabaseConnection;
 use sqlx::PgPool;
 use tokio::sync::Barrier;
 
@@ -88,7 +87,7 @@ enum End {
     Cancel,
 }
 
-async fn assert_no_stuck(db: &DatabaseConnection, ids: &[JobId]) -> HashMap<JobId, Object<Job>> {
+async fn assert_no_stuck(db: &PgPool, ids: &[JobId]) -> HashMap<JobId, Object<Job>> {
     let mut all = HashMap::new();
     for id in ids {
         all.insert(*id, db.get::<Job>(*id).await.unwrap());

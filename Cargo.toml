@@ -35,7 +35,7 @@ miette = { version = "7.6", default-features = false }
 tracing = "0.1"
 tokio = { version = "1.54", features = ["macros", "rt-multi-thread"] }
 sqlx = { version = "0.9.1", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-aws-lc-rs", "macros", "chrono", "json"] }
-sea-orm = { version = "2.0.4", default-features = false, features = ["sqlx-postgres", "runtime-tokio", "macros", "with-chrono", "with-json"] }
+sea-orm = { version = "2.0.4", default-features = false, features = ["sqlx-postgres", "runtime-tokio"] }
 sea-orm-migration = { version = "2.0.4", default-features = false, features = ["sqlx-postgres", "runtime-tokio", "cli"] }
 proptest = "1.12"
 reqwest = { version = "0.13.5", features = ["json", "query"] }

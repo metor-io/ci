@@ -84,11 +84,8 @@ fn button_frame(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
         .hover(move |s| s.bg(hover))
 }
 
-/// A choice between a few named options, drawn as the panel's sliding switch.
-///
-/// `pick` is called with the option clicked; the caller stores it and redraws with it chosen.
-/// A run's arguments as name and value, in the order the spec declares them: strings bare,
-/// lists of strings comma-joined, anything else as JSON.
+/// Formats a run's arguments as name/value pairs: bare strings, comma-joined string lists, and
+/// JSON for all other values.
 pub fn arg_pairs(
     args: &serde_json::Map<String, serde_json::Value>,
 ) -> Vec<(SharedString, SharedString)> {
@@ -121,7 +118,7 @@ pub fn arg_pills(args: &serde_json::Map<String, serde_json::Value>, cx: &App) ->
     )
 }
 
-/// The List/Table switch of a list page (D146), saved per page.
+/// The List/Table switch of a list page, saved per page.
 pub fn view_selector(page: &'static str, cx: &App) -> Stateful<Div> {
     let chosen = crate::settings::settings(cx).view(page);
     selector(
@@ -303,11 +300,16 @@ impl TimeStyle {
         }
     }
 
-    /// `at` as "3m ago" or as a date and time, against `now`.
+    /// `at` as "3m ago", "in 2h", or as a date and time, against `now`.
     pub fn format(self, at: DateTime<Utc>, now: DateTime<Utc>) -> String {
         if self.relative {
             let ago = now - at;
-            if ago < TimeDelta::seconds(5) {
+            if ago <= TimeDelta::seconds(-5) {
+                format!(
+                    "in {}",
+                    format_duration(-ago).split(' ').next().unwrap_or("")
+                )
+            } else if ago < TimeDelta::seconds(5) {
                 "just now".to_string()
             } else {
                 format!(
@@ -375,6 +377,12 @@ mod tests {
             "5m ago"
         );
         assert_eq!(relative.format(now - TimeDelta::hours(26), now), "1d ago");
+        assert_eq!(
+            relative.format(now + TimeDelta::seconds(2), now),
+            "just now"
+        );
+        assert_eq!(relative.format(now + TimeDelta::seconds(300), now), "in 5m");
+        assert_eq!(relative.format(now + TimeDelta::hours(26), now), "in 1d");
         let utc = TimeStyle {
             relative: false,
             offset: None,

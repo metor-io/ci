@@ -1,4 +1,4 @@
-//! One runner (D80): its header and metadata, active and recent jobs, and admin delete.
+//! One runner: its header and metadata, active and recent jobs, and admin delete.
 
 use std::sync::Arc;
 

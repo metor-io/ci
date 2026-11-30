@@ -1,4 +1,4 @@
-//! Home (D147): what is running and waiting now, then what finished recently.
+//! Home: what is running and waiting now, then what finished recently.
 //!
 //! A spec run is one row however many jobs it made; jobs outside specs get their own rows, and
 //! queue entries still waiting show beside them.

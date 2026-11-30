@@ -1,4 +1,4 @@
-//! Server-side timestamping (D28).
+//! Server-side timestamping.
 //!
 //! Clients may send any timestamps they like; the server overwrites them with its own clock
 //! before validation, so validators and the stored object only ever see server time.
@@ -16,11 +16,14 @@ use crate::task::TaskState;
 /// A state whose kind and non-time fields are unchanged keeps the old timestamps; any other
 /// state gets `now` in every timestamp. Tasks are matched by position, as validation requires.
 ///
-/// A PUT that leaves out `created_by` keeps the stored one, so minimal bodies stay valid; any
-/// other value is caught as an immutable-field change.
+/// A PUT that leaves out `created_by` or `spec_run` keeps the stored value, so minimal bodies
+/// stay valid; any other value is caught as an immutable-field change.
 pub fn stamp_job_update(old: &Job, new: &mut Job, now: DateTime<Utc>) {
     if new.created_by.is_none() {
         new.created_by.clone_from(&old.created_by);
+    }
+    if new.spec_run.is_none() {
+        new.spec_run.clone_from(&old.spec_run);
     }
     stamp_job_state(&old.state, &mut new.state, now);
     for (o, n) in old.tasks.iter().zip(&mut new.tasks) {
@@ -55,7 +58,7 @@ fn stamp_job_state(old: &JobState, new: &mut JobState, now: DateTime<Utc>) {
         *new = old.clone();
     } else {
         *new = with_job_times(new.clone(), now);
-        // A finished job keeps the runner and start of the run it finished (D78).
+        // A finished job keeps the runner and start of the run it finished.
         new.inherit_run(old);
     }
 }
@@ -66,7 +69,7 @@ fn stamp_task_state(old: &TaskState, new: &mut TaskState, now: DateTime<Utc>) {
         *new = old.clone();
     } else {
         *new = with_task_times(new.clone(), now);
-        // A finished task keeps the `started_at` of the run it finished (D62).
+        // A finished task keeps the `started_at` of the run it finished.
         set_task_started(new, old.started_at());
     }
 }

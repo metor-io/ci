@@ -37,6 +37,7 @@ pub struct SpecPage {
     /// The revision whose program the Revisions tab shows.
     shown: Option<u32>,
     dialog: Option<Entity<RunDialog>>,
+    dialog_sub: Option<Subscription>,
     error: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
@@ -53,6 +54,7 @@ impl SpecPage {
             revisions: None,
             shown: None,
             dialog: None,
+            dialog_sub: None,
             error: None,
             _subscriptions: subscriptions,
         };
@@ -140,12 +142,13 @@ impl SpecPage {
         let dialog = cx.new(|cx| RunDialog::new(spec, cx));
         let sub = cx.subscribe(&dialog, |this, _, event: &RunEvent, cx| {
             this.dialog = None;
+            this.dialog_sub = None;
             if let RunEvent::Ran(_) = event {
                 this.load_runs(cx);
             }
             cx.notify();
         });
-        self._subscriptions.push(sub);
+        self.dialog_sub = Some(sub);
         self.dialog = Some(dialog);
         cx.notify();
     }
@@ -153,6 +156,7 @@ impl SpecPage {
     /// `escape` closes the dialog.
     pub fn key(&mut self, key: &str, _window: &mut Window, cx: &mut Context<Self>) -> bool {
         if key == "escape" && self.dialog.take().is_some() {
+            self.dialog_sub = None;
             cx.notify();
             return true;
         }
@@ -194,7 +198,7 @@ impl SpecPage {
                     n => format!("{trigger} · {n} jobs"),
                 };
                 if let Some(n) = r.rerun_of {
-                    subtitle.push_str(&format!(" · again of #{n}"));
+                    subtitle.push_str(&format!(" · rerun of #{n}"));
                 }
                 let route = Route::SpecRun(name.clone(), r.number);
                 list.child(

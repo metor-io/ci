@@ -13,30 +13,25 @@ pub const LOGS_WATCH: &str = "/jobs/{id}/tasks/{key}/logs/watch";
 
 /// `/{collection}`: list and create.
 pub fn collection<R: Resource>() -> String {
-    format!("/{}", R::PATH)
+    format!("/{}", R::TYPE.url_segment())
 }
 
 /// `/{collection}/watch`: the collection WebSocket.
 pub fn collection_watch<R: Resource>() -> String {
-    format!("/{}/watch", R::PATH)
+    format!("/{}/watch", R::TYPE.url_segment())
 }
 
 /// `/{collection}/{id}`: get, put and delete.
 pub fn item<R: Resource>() -> String {
-    format!("/{}/{{id}}", R::PATH)
-}
-
-/// `/{collection}/{id}/watch`: the single-object WebSocket.
-pub fn item_watch<R: Resource>() -> String {
-    format!("/{}/{{id}}/watch", R::PATH)
+    format!("/{}/{{id}}", R::TYPE.url_segment())
 }
 
 pub fn item_path<R: Resource>(r: &Ref<R>) -> String {
-    format!("/{}/{r}", R::PATH)
+    format!("/{}/{r}", R::TYPE.url_segment())
 }
 
 pub fn item_watch_path<R: Resource>(r: &Ref<R>) -> String {
-    format!("/{}/{r}/watch", R::PATH)
+    format!("/{}/{r}/watch", R::TYPE.url_segment())
 }
 
 pub fn logs_path(job: JobId, key: &TaskKey) -> String {

@@ -16,9 +16,9 @@ pub struct ServerConfig {
     pub listen: SocketAddr,
     /// Overridden by `METOR_CI_DATABASE_URL`.
     pub database_url: String,
-    /// The server only verifies tokens, so it needs only the public key (D56).
+    /// The server only verifies tokens, so it needs only the public key.
     pub root_public_key_path: PathBuf,
-    /// A runner unseen for this long is offline, and the reaper fails its jobs (D7).
+    /// A runner unseen for this long is offline, and the reaper fails its jobs.
     #[serde(default = "defaults::runner_stale_after_secs")]
     pub runner_stale_after_secs: u64,
     #[serde(default = "defaults::reaper_interval_secs")]
@@ -28,7 +28,7 @@ pub struct ServerConfig {
     pub event_retention_hours: u64,
     #[serde(default = "defaults::prune_interval_secs")]
     pub prune_interval_secs: u64,
-    /// Webhook deliveries older than this are pruned (D95).
+    /// Webhook deliveries older than this are pruned.
     #[serde(default = "defaults::delivery_retention_hours")]
     pub delivery_retention_hours: u64,
     #[serde(default = "defaults::db_max_connections")]
@@ -36,7 +36,7 @@ pub struct ServerConfig {
     /// Events a slow watcher may fall behind before it is backfilled from the table.
     #[serde(default = "defaults::watch_buffer")]
     pub watch_buffer: usize,
-    /// How long a transaction may hold back watch delivery before `/healthz` reports it (D50).
+    /// How long a transaction may hold back watch delivery before `/healthz` reports it.
     #[serde(default = "defaults::watch_stall_warn_secs")]
     pub watch_stall_warn_secs: u64,
     #[serde(default = "defaults::max_log_chunk_bytes")]
@@ -46,7 +46,7 @@ pub struct ServerConfig {
     /// Whether `serve` migrates the database before listening.
     #[serde(default = "defaults::run_migrations")]
     pub run_migrations: bool,
-    /// The server's session key (D104). Set both this and `session_cert_path` to let people
+    /// The server's session key. Set both this and `session_cert_path` to let people
     /// sign in through identity providers.
     #[serde(default)]
     pub session_key_path: Option<PathBuf>,
@@ -57,7 +57,7 @@ pub struct ServerConfig {
     /// Redirect URIs are `{public_url}/auth/{provider}/callback`. Required for sign-in.
     #[serde(default)]
     pub public_url: Option<String>,
-    /// How long a session lasts before signing in again (D113).
+    /// How long a session lasts before signing in again.
     #[serde(default = "defaults::session_ttl_hours")]
     pub session_ttl_hours: u64,
     /// Where the GUI's files come from. Not a config key: always the embedded bundle, except in
@@ -140,9 +140,19 @@ impl ServerConfig {
         if let Ok(url) = std::env::var("METOR_CI_DATABASE_URL") {
             self.database_url = url;
         }
+        if self.reaper_interval_secs == 0 {
+            return Err(ServerError::Config(
+                "reaper_interval_secs must be > 0".into(),
+            ));
+        }
         if self.runner_stale_after_secs <= self.reaper_interval_secs {
             return Err(ServerError::Config(
                 "runner_stale_after_secs must exceed reaper_interval_secs".into(),
+            ));
+        }
+        if i64::try_from(self.runner_stale_after_secs).is_err() {
+            return Err(ServerError::Config(
+                "runner_stale_after_secs is too large".into(),
             ));
         }
         if self.watch_buffer == 0 || self.db_max_connections < 4 {
@@ -170,19 +180,21 @@ impl ServerConfig {
                 "sign-in needs public_url, which providers redirect back to".into(),
             ));
         }
-        if self.session_ttl_hours == 0 {
-            return Err(ServerError::Config("session_ttl_hours must be > 0".into()));
+        if self.session_ttl_hours == 0 || self.session_ttl_hours.checked_mul(3600).is_none() {
+            return Err(ServerError::Config(
+                "session_ttl_hours must be > 0 and not overflow".into(),
+            ));
         }
         Ok(self)
     }
 
-    /// The session lifetime (D113).
+    /// The session lifetime.
     pub fn session_ttl(&self) -> Duration {
         Duration::from_secs(self.session_ttl_hours * 3600)
     }
 
     /// Loads the session key and checks its certificate against `root`, or `None` when sign-in
-    /// isn't configured. A bad or expired certificate is a startup error (D104).
+    /// isn't configured. A bad or expired certificate is a startup error.
     pub fn load_signer(
         &self,
         root: &metor_ci_auth::PublicKey,

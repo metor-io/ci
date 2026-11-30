@@ -1,4 +1,4 @@
-//! Pure in-job scheduling (plan 05 §5.2): which tasks may start, and which terminal state a
+//! Pure in-job scheduling: which tasks may start, and which terminal state a
 //! finished process maps to.
 
 use std::collections::HashSet;
@@ -36,16 +36,7 @@ pub(crate) fn ready(job: &Job, local: &HashSet<TaskKey>) -> Vec<TaskKey> {
         .collect()
 }
 
-/// Pending tasks without dependencies.
-pub(crate) fn pending_roots(job: &Job) -> Vec<TaskKey> {
-    job.tasks
-        .iter()
-        .filter(|t| t.state == TaskState::Pending && t.depends_on.is_empty())
-        .map(|t| t.id.clone())
-        .collect()
-}
-
-/// A `runner_error` failure carrying `code` as its `MCI-4xxx` string (D47).
+/// A `runner_error` failure carrying `code` as its `MCI-4xxx` string.
 pub(crate) fn runner_error(code: Code, message: impl Into<String>) -> TaskFailure {
     TaskFailure::RunnerError {
         code: code.as_str().into(),
@@ -53,7 +44,7 @@ pub(crate) fn runner_error(code: Code, message: impl Into<String>) -> TaskFailur
     }
 }
 
-/// The task state for a finished process; timestamps are left for the server (D28).
+/// The task state for a finished process; timestamps are left for the server.
 pub(crate) fn map_result(
     killed_for: Option<KillReason>,
     res: &Result<ExitOutcome, ExecError>,
@@ -201,7 +192,6 @@ mod tests {
             task("a", &[]),
         ]));
         assert_eq!(ready(&j, &HashSet::new()), keys(&["z", "m", "a"]));
-        assert_eq!(pending_roots(&j), keys(&["z", "m", "a"]));
     }
 
     #[test]

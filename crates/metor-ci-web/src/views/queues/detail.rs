@@ -1,4 +1,4 @@
-//! One queue (plan 09 §1.5): its config, the jobs holding its slots, the waiting entries in
+//! One queue: its config, the jobs holding its slots, the waiting entries in
 //! order, and recent jobs. Users may remove entries; admins may also reorder them, pause or
 //! resume the queue, change its concurrency and delete it.
 
@@ -243,25 +243,35 @@ impl QueuePage {
                         }),
                     ),
                 )
-                .child(button("queue-less", "−", cx).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        if concurrency > 1 {
-                            this.edit(move |q| q.concurrency = concurrency - 1, cx);
-                        }
-                    },
-                )))
+                .child(
+                    button("queue-less", "−", cx).on_click(cx.listener(|this, _, _, cx| {
+                        this.edit(
+                            |q| {
+                                if q.concurrency > 1 {
+                                    q.concurrency -= 1;
+                                }
+                            },
+                            cx,
+                        );
+                    })),
+                )
                 .child(
                     div()
                         .text_color(muted(cx))
                         .child(format!("{concurrency} at a time")),
                 )
-                .child(button("queue-more", "+", cx).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        if concurrency < MAX_CONCURRENCY {
-                            this.edit(move |q| q.concurrency = concurrency + 1, cx);
-                        }
-                    },
-                )))
+                .child(
+                    button("queue-more", "+", cx).on_click(cx.listener(|this, _, _, cx| {
+                        this.edit(
+                            |q| {
+                                if q.concurrency < MAX_CONCURRENCY {
+                                    q.concurrency += 1;
+                                }
+                            },
+                            cx,
+                        );
+                    })),
+                )
                 .child(button("queue-delete", "Delete", cx).on_click(cx.listener(
                     |this, _, _, cx| {
                         this.confirm_delete = true;

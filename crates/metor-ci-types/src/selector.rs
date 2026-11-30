@@ -1,4 +1,4 @@
-//! Runner selectors: which runners may claim a job (D9, D10, D45).
+//! Runner selectors: which runners may claim a job.
 
 use std::collections::BTreeMap;
 

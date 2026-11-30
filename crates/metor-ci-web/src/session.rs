@@ -1,4 +1,4 @@
-//! Who the app talks to and as whom: the API URL, the token, and what `/info` said (D67).
+//! Who the app talks to and as whom: the API URL, the token, and what `/info` said.
 
 use chrono::{DateTime, TimeDelta, Utc};
 use gpui::{App, BorrowAppContext, Global};
@@ -28,6 +28,8 @@ pub struct Session {
     clock_skew: TimeDelta,
     /// Why the last session ended, for the sign-in page.
     pub notice: Option<String>,
+    /// Incremented on every sign-in and sign-out so stale background tasks ignore old sessions.
+    generation: u64,
 }
 
 impl Global for Session {}
@@ -37,7 +39,7 @@ impl Global for Session {}
 pub struct Health {
     /// `ok`, `degraded` or `down`.
     pub status: String,
-    /// Watch delivery is held back by a long transaction (D50).
+    /// Watch delivery is held back by a long transaction.
     pub watch_stalled: bool,
 }
 
@@ -54,6 +56,7 @@ impl Session {
             health: None,
             clock_skew: TimeDelta::zero(),
             notice: None,
+            generation: 0,
         };
         if let Some(token) = token {
             session.set_token(token);
@@ -71,6 +74,7 @@ impl Session {
             health: None,
             clock_skew: TimeDelta::zero(),
             notice: None,
+            generation: 0,
         };
         session.set_token(token.into());
         session
@@ -110,6 +114,10 @@ impl Session {
             .is_some_and(|info| matches!(info.caller, CallerInfo::Session { .. }))
     }
 
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
     /// Adopts a token that `/info` accepted, and saves it.
     pub fn sign_in(&mut self, api_url: String, token: String, info: ServerInfo) {
         if api_url != platform::origin() {
@@ -118,7 +126,9 @@ impl Session {
             platform::remove(API_URL_KEY);
         }
         platform::save(TOKEN_KEY, &token);
+        self.generation = self.generation.wrapping_add(1);
         self.notice = None;
+        self.health = None;
         self.api_url = api_url;
         self.set_token(token);
         self.set_info(info);
@@ -133,9 +143,12 @@ impl Session {
     /// Forgets the token, here and in `localStorage`.
     pub fn sign_out(&mut self) {
         platform::remove(TOKEN_KEY);
+        self.generation = self.generation.wrapping_add(1);
         self.token = None;
         self.client = None;
         self.info = None;
+        self.health = None;
+        self.clock_skew = TimeDelta::zero();
     }
 
     /// Signs out if `error` says the token is no longer accepted. Returns whether it did.
@@ -161,7 +174,7 @@ impl Session {
         self.clock_skew
     }
 
-    /// What recomputing `derived` fields needs (plan 08 §4).
+    /// What recomputing `derived` fields needs.
     pub fn derive_ctx(&self) -> DeriveCtx {
         let stale = self
             .info
@@ -203,12 +216,18 @@ impl Health {
     /// Fetches `/healthz` in the background and records it in the session. Failures leave the
     /// last answer in place.
     pub fn check(cx: &mut App) {
-        let api_url = session(cx).api_url.clone();
+        let s = session(cx);
+        let generation = s.generation();
+        let api_url = s.api_url.clone();
         cx.spawn(async move |cx| {
             let Ok(health) = Self::fetch(&api_url).await else {
                 return;
             };
-            cx.update_global::<Session, _>(|session, _| session.health = Some(health));
+            cx.update_global::<Session, _>(|session, _| {
+                if session.generation == generation && session.api_url == api_url {
+                    session.health = Some(health);
+                }
+            });
         })
         .detach();
     }
