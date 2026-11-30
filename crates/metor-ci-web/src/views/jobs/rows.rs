@@ -10,11 +10,12 @@ use gpui::{
 };
 use metor_ci_types::api::{JobSpecFilter, RunnerFilter};
 use metor_ci_types::spec::{JobSpec, SpecRunRef};
-use metor_ci_types::{Job, JobSpecId, Object, RunnerId, TaskCounts};
-use metor_gpui::{CONTROL_RADIUS, List, ListDelegate, ListRow, state_badge, theme};
+use metor_ci_types::{Job, JobSpecId, Object, ProjectId, RunnerId, TaskCounts};
+use metor_gpui::{CONTROL_RADIUS, List, ListDelegate, ListRow, MetaPill, state_badge, theme};
 
 use crate::app::navigate;
-use crate::route::{JobRoute, Route};
+use crate::project::{Here, Projects, here};
+use crate::route::{JobRoute, Route, Within};
 use crate::store::{Scope, Store, Stores};
 use crate::tone::Tone;
 use crate::views::common::{TimeStyle, button, format_duration, job_duration, muted};
@@ -23,6 +24,9 @@ use crate::views::jobs::JobsPage;
 use crate::views::jobs::table::{Children, JobList, JobNode};
 use crate::views::metadata::{nearest_repo, row_pills};
 
+/// The Octicons folder glyph (bundled Nerd Font) a project badge leads with.
+const PROJECT_GLYPH: &str = "\u{f413}";
+
 /// The names and clock a job's row is labelled with.
 #[derive(Clone)]
 pub struct JobLabels {
@@ -30,6 +34,14 @@ pub struct JobLabels {
     pub specs: HashMap<JobSpecId, String>,
     /// Each spec's `git.repo`, so commits and PRs without one of their own still link (D151).
     pub spec_repos: HashMap<JobSpecId, String>,
+    /// Each spec's project.
+    pub spec_projects: HashMap<JobSpecId, ProjectId>,
+    /// Project names, for the badges of the All view.
+    pub projects: HashMap<ProjectId, String>,
+    /// Each project's `git.repo`, the last link of the chain (plan 17 §7).
+    pub project_repos: HashMap<ProjectId, String>,
+    /// Whether rows carry their project's badge: in the All view, where projects mix.
+    pub show_projects: bool,
     pub now: DateTime<Utc>,
     pub time: TimeStyle,
     pub theme: std::sync::Arc<metor_gpui::Theme>,
@@ -103,19 +115,72 @@ impl JobLabels {
                 .iter()
                 .filter_map(|s| Some((s.id, nearest_repo([&s.spec.metadata])?)))
                 .collect(),
+            spec_projects: specs
+                .items
+                .iter()
+                .filter_map(|s| Some((s.id, s.project?)))
+                .collect(),
+            projects: Projects::list(cx)
+                .into_iter()
+                .map(|p| (p.id, p.name))
+                .collect(),
+            project_repos: Projects::list(cx)
+                .iter()
+                .filter_map(|p| Some((p.id, nearest_repo([&p.spec.metadata])?)))
+                .collect(),
+            show_projects: *here(cx) == Here::All,
             now: crate::session::session(cx).now(),
             time: TimeStyle::from_settings(cx),
             theme: theme(cx),
         }
     }
 
-    /// The repository an object's links use: its own `git.repo`, else its spec's.
+    /// The repository an object's links use: its own `git.repo`, else its spec's, else its
+    /// project's.
     pub fn repo(
         &self,
         metadata: &metor_ci_types::Metadata,
         run: Option<&SpecRunRef>,
+        project: Option<ProjectId>,
     ) -> Option<String> {
-        nearest_repo([metadata]).or_else(|| self.spec_repos.get(&run?.spec).cloned())
+        let project = project.or_else(|| self.spec_projects.get(&run?.spec).copied());
+        nearest_repo([metadata])
+            .or_else(|| self.spec_repos.get(&run?.spec).cloned())
+            .or_else(|| self.project_repos.get(&project?).cloned())
+    }
+
+    /// The project badge rows carry in the All view (D166), first among their pills.
+    pub fn project_pill(&self, project: Option<ProjectId>) -> Option<MetaPill> {
+        if !self.show_projects {
+            return None;
+        }
+        let id = project?;
+        Some(MetaPill {
+            glyph: Some(PROJECT_GLYPH.into()),
+            text: self
+                .projects
+                .get(&id)
+                .cloned()
+                .unwrap_or_else(|| format!("project {id}"))
+                .into(),
+            accent: None,
+            href: None,
+            tooltip: Some("project".into()),
+        })
+    }
+
+    /// Where the All view opens an object of `project`: in that project (D166). `None` keeps
+    /// the page's projects.
+    pub fn within(&self, project: Option<ProjectId>) -> Option<Within> {
+        if !self.show_projects {
+            return None;
+        }
+        Some(Within::Project(self.projects.get(&project?)?.clone()))
+    }
+
+    /// The project of a spec run, from its spec.
+    pub fn run_project(&self, run: &SpecRunRef) -> Option<ProjectId> {
+        self.spec_projects.get(&run.spec).copied()
     }
 
     /// A spec run as `release #3`, or `spec 4 #3` before the spec's name is known.
@@ -152,12 +217,16 @@ impl JobLabels {
         meta.push(self.time.format(at, now).into());
         ListRow {
             state: Some(kind.tone()),
-            tags: row_pills(
-                &job.spec.metadata,
-                self.repo(&job.spec.metadata, job.spec.spec_run.as_ref())
-                    .as_deref(),
-                &self.theme,
-            ),
+            tags: self
+                .project_pill(job.project)
+                .into_iter()
+                .chain(row_pills(
+                    &job.spec.metadata,
+                    self.repo(&job.spec.metadata, job.spec.spec_run.as_ref(), job.project)
+                        .as_deref(),
+                    &self.theme,
+                ))
+                .collect(),
             badge: job.spec.spec_run.as_ref().map(|r| self.run_label(r).into()),
             subtitle: Some(
                 format!(

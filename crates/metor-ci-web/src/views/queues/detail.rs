@@ -39,7 +39,13 @@ pub struct QueuePage {
 
 impl QueuePage {
     pub fn new(name: String, cx: &mut Context<Self>) -> Self {
-        let queues = Stores::open(Scope::All(QueueFilter::default()), cx);
+        let queues = Stores::open(
+            Scope::All(QueueFilter {
+                project: crate::project::here(cx).id(),
+                ..QueueFilter::default()
+            }),
+            cx,
+        );
         let subscriptions = vec![cx.observe(&queues, |this, _, cx| this.sync(cx))];
         let mut page = Self {
             names: Names::open(cx),

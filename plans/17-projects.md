@@ -139,8 +139,50 @@ POST        /hooks/{p}/{name}                               webhook deliveries
 
 ## Implementation notes
 
+P1–P4 are built on `projects`, rebased onto `main` after PR #13 (the sqlx migration).
+
 - **Routes:** the user chose nested routes with no default ones; `default` is reached at
   `/projects/default/…` like any other project. Webhook URLs configured before projects need
   updating to `/hooks/default/{name}`.
 - **A name on a flat route** fails with `project_required` rather than not found, so a script
   still using the old routes learns why.
+- **One router, mounted twice:** the job, spec, webhook and queue routes are mounted flat and
+  under `/projects/{project}`. A `Scope` extractor reads the project from the path; flat routes
+  have none. Log routes stay flat, by job id. The project item routes use the same `{project}`
+  parameter, since the router can't have two names at one position.
+- **Names:** project names follow the other names' rule, `[a-z0-9][a-z0-9_.-]{0,62}`, not all
+  digits and not `watch`, rather than the plan's narrower one.
+- **Who changes projects:** `project` is an access-like resource, so rights can't grant changes
+  to it; only admins create, update and delete. Every role may read and watch projects.
+- **Deleting:** the empty check runs under the project's row lock, and inserts into the project
+  take a key-share lock on that row through the foreign key, so nothing slips in between.
+- **`project/name` references** are a CLI convenience (`spec get|run|rerun|runs|revisions`).
+  Request bodies take bare names, looked up in the route's project, or ids. An id in another
+  project fails with `cross_project`.
+- **Tests and tools:** `model::job::create` creates in `default`, a shorthand for tests.
+- **Client:** `Client::project(p)` returns a `ProjectApi` with `jobs()`, `job_specs()`,
+  `queues()` and `webhooks()` on the nested routes; `Client::projects()` is the CRUD handle.
+  `hook_url` and `Api<Webhook>::deliver` take the project.
+- **Runner:** at each task start it reads the job's project name with a new
+  `ControlPlane::project`. A failed read logs and goes on without `METOR_CI_PROJECT`.
+- **CLI:**
+  - `job list` lists the current project's jobs; `--all-projects` spans every project with a
+    PROJECT column. The other lists are always the current project's.
+  - `project list` marks the current project with `*`.
+  - `project create` takes `-m KEY=VALUE` metadata. There is no `project update` yet.
+  - `config show` reports the project and where it came from.
+- **GUI:**
+  - The root resolves the project a URL names before it builds a page, into a `Here` global;
+    pages read it when they open their stores.
+  - Stores stay on the flat routes with the `project` filter, so the store keys and watches
+    need no change. Calls by name, such as a spec's runs, go through `Here::api`.
+  - Unprefixed `/`, `/jobs` and `/jobs/{id}` redirect into the last project. Other unprefixed
+    project pages show not found. A job page opened under another project moves to its own.
+  - In the All view, rows carry a project badge, a folder glyph and the name. Opening a run or
+    a queue entry from it switches to that project.
+  - The selector's menu also has **Project settings**. That page edits the description; the
+    metadata shows read-only.
+  - Collapsed, the sidebar shows the project's initial at the top and the collapse toggle at
+    the bottom of the rail.
+  - Runners, Access and Settings sit under a "Server" heading at the bottom of the sidebar.
+- **Not done:** editing project metadata in the GUI or the CLI after creation.

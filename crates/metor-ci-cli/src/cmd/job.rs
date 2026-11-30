@@ -183,13 +183,13 @@ async fn await_pop(
     cancel: bool,
 ) -> Result<Option<Object<Job>>> {
     let sp = ctx.p.spinner("waiting for a queue slot");
-    let queues = ctx.in_project(&client).queues();
+    let queues = ctx.in_project(client).queues();
     let waited = tokio::select! {
         r = queues.await_entry(e.queue_id, e.entry_id) => r?,
         () = follow::ctrl_c() => {
             drop(sp);
             if cancel {
-                ctx.in_project(&client).queues().remove_entries(e.queue_id, &[e.entry_id]).await?;
+                ctx.in_project(client).queues().remove_entries(e.queue_id, &[e.entry_id]).await?;
                 return Err(CliError::Interrupted(format!(
                     "interrupted; removed entry {} from the queue",
                     e.entry_id

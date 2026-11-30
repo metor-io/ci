@@ -123,7 +123,13 @@ pub struct SpecsPage {
 
 impl SpecsPage {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let specs = Stores::open(Scope::All(JobSpecFilter::default()), cx);
+        let specs = Stores::open(
+            Scope::All(JobSpecFilter {
+                project: crate::project::here(cx).id(),
+                ..JobSpecFilter::default()
+            }),
+            cx,
+        );
         let table = cx.new(|_| {
             Table::new(SpecRows {
                 rows: Vec::new(),
@@ -166,6 +172,7 @@ impl SpecsPage {
             .items
             .iter()
             .map(|s| Item {
+                within: None,
                 key: s.name.clone().into(),
                 route: Route::Spec(s.name.clone()),
                 lines: Vec::new(),

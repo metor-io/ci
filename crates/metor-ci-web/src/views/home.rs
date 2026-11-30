@@ -154,6 +154,7 @@ impl HomeData<'_> {
         match entry {
             Entry::Run(r, jobs) => self.run_item(r, jobs),
             Entry::Job(job) => Item {
+                within: None,
                 key: format!("job-{}", job.id).into(),
                 row: labels.row(job),
                 route: Route::Job(JobRoute::new(job.id)),
@@ -181,6 +182,7 @@ impl HomeData<'_> {
                     .clone()
                     .unwrap_or_else(|| format!("entry {}", e.id));
                 Item {
+                    within: labels.within(q.project),
                     key: format!("entry-{}", e.id).into(),
                     route: Route::Queue(q.name.clone()),
                     lines: Vec::new(),
@@ -244,6 +246,7 @@ impl HomeData<'_> {
             None => Route::Job(JobRoute::new(jobs[0].id)),
         };
         Item {
+            within: labels.within(labels.run_project(r)),
             key: format!("run-{}-{}", r.spec, r.number).into(),
             route,
             lines: jobs
@@ -266,14 +269,19 @@ impl HomeData<'_> {
                     .get(&(r.spec, r.number))
                     .map(|run| arg_pairs(&run.args))
                     .unwrap_or_default(),
-                tags: self
-                    .runs
-                    .get(&(r.spec, r.number))
-                    .map(|run| {
-                        let repo = labels.repo(&run.metadata, Some(r));
-                        row_pills(&run.metadata, repo.as_deref(), &labels.theme)
-                    })
-                    .unwrap_or_default(),
+                tags: labels
+                    .project_pill(labels.run_project(r))
+                    .into_iter()
+                    .chain(
+                        self.runs
+                            .get(&(r.spec, r.number))
+                            .map(|run| {
+                                let repo = labels.repo(&run.metadata, Some(r), None);
+                                row_pills(&run.metadata, repo.as_deref(), &labels.theme)
+                            })
+                            .unwrap_or_default(),
+                    )
+                    .collect(),
                 meta,
                 ..ListRow::new(labels.run_label(r))
             },
@@ -304,6 +312,7 @@ impl HomePage {
             Scope::All(JobFilter {
                 root: Some(true),
                 state: Some(ACTIVE.to_vec()),
+                project: crate::project::here(cx).id(),
                 ..JobFilter::default()
             }),
             cx,
@@ -312,12 +321,26 @@ impl HomePage {
             Scope::Paged(JobFilter {
                 root: Some(true),
                 state: Some(JobStateKind::TERMINAL.to_vec()),
+                project: crate::project::here(cx).id(),
                 ..JobFilter::default()
             }),
             cx,
         );
-        let queues = Stores::open(Scope::All(QueueFilter::default()), cx);
-        let specs = Stores::open(Scope::All(JobSpecFilter::default()), cx);
+        let project = crate::project::here(cx).id();
+        let queues = Stores::open(
+            Scope::All(QueueFilter {
+                project,
+                ..QueueFilter::default()
+            }),
+            cx,
+        );
+        let specs = Stores::open(
+            Scope::All(JobSpecFilter {
+                project,
+                ..JobSpecFilter::default()
+            }),
+            cx,
+        );
         let runners = Stores::open(Scope::All(RunnerFilter::default()), cx);
         let list = cx.new(|cx| {
             List::new(
@@ -453,9 +476,9 @@ impl HomePage {
                 let Some(ix) = list.selected() else {
                     return false;
                 };
-                let route = list.delegate().items().get(ix).map(|i| i.route.clone());
-                if let Some(route) = route {
-                    crate::app::navigate(route, cx);
+                let item = list.delegate().items().get(ix).cloned();
+                if let Some(item) = item {
+                    item.open(cx);
                 }
                 true
             }
@@ -529,6 +552,10 @@ mod tests {
             runners: HashMap::new(),
             specs: [(JobSpecId(1), "release".to_string())].into(),
             spec_repos: HashMap::new(),
+            spec_projects: HashMap::new(),
+            projects: HashMap::new(),
+            project_repos: HashMap::new(),
+            show_projects: false,
             now: DateTime::from_timestamp(1_800_000_100, 0).unwrap(),
             time: TimeStyle {
                 relative: true,

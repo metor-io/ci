@@ -132,7 +132,13 @@ pub struct QueuesPage {
 
 impl QueuesPage {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let queues = Stores::open(Scope::All(QueueFilter::default()), cx);
+        let queues = Stores::open(
+            Scope::All(QueueFilter {
+                project: crate::project::here(cx).id(),
+                ..QueueFilter::default()
+            }),
+            cx,
+        );
         let table = cx.new(|_| {
             Table::new(QueueRows {
                 rows: Vec::new(),
@@ -183,6 +189,7 @@ impl QueuesPage {
                     metor_gpui::StateTone::Active
                 };
                 Item {
+                    within: None,
                     key: q.name.clone().into(),
                     route: Route::Queue(q.name.clone()),
                     lines: q

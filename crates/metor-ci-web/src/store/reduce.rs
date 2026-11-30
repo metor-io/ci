@@ -55,24 +55,34 @@ impl Matches<Job> for JobFilter {
                 .spec_run
                 .is_none_or(|n| spec.spec_run.is_some_and(|r| r.number == n))
             && spec.metadata.matches(&self.meta)
+            && self.project.is_none_or(|p| job.project == Some(p))
     }
 }
 
 impl Matches<metor_ci_types::spec::JobSpec> for metor_ci_types::api::JobSpecFilter {
     fn matches(&self, spec: &Object<metor_ci_types::spec::JobSpec>) -> bool {
         self.name.as_ref().is_none_or(|name| spec.name == *name)
+            && self.project.is_none_or(|p| spec.project == Some(p))
     }
 }
 
 impl Matches<Webhook> for WebhookFilter {
     fn matches(&self, hook: &Object<Webhook>) -> bool {
         self.name.as_ref().is_none_or(|name| hook.name == *name)
+            && self.project.is_none_or(|p| hook.project == Some(p))
     }
 }
 
 impl Matches<Queue> for QueueFilter {
     fn matches(&self, queue: &Object<Queue>) -> bool {
         self.name.as_ref().is_none_or(|name| queue.name == *name)
+            && self.project.is_none_or(|p| queue.project == Some(p))
+    }
+}
+
+impl Matches<metor_ci_types::Project> for metor_ci_types::api::ProjectFilter {
+    fn matches(&self, p: &Object<metor_ci_types::Project>) -> bool {
+        self.name.as_ref().is_none_or(|name| p.name == *name)
     }
 }
 

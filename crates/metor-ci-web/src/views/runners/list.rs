@@ -257,6 +257,7 @@ impl RunnersPage {
                 };
                 let tags = metadata_summary(&r.spec.metadata);
                 Item {
+                    within: None,
                     key: r.name.clone().into(),
                     route: Route::Runner(r.name.clone()),
                     lines: row

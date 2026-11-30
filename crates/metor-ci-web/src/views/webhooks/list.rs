@@ -110,7 +110,13 @@ pub struct WebhooksPage {
 
 impl WebhooksPage {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let hooks = Stores::open(Scope::All(WebhookFilter::default()), cx);
+        let hooks = Stores::open(
+            Scope::All(WebhookFilter {
+                project: crate::project::here(cx).id(),
+                ..WebhookFilter::default()
+            }),
+            cx,
+        );
         let table = cx.new(|_| {
             Table::new(WebhookRows {
                 rows: Vec::new(),
@@ -153,6 +159,7 @@ impl WebhooksPage {
             .items
             .iter()
             .map(|h| Item {
+                within: None,
                 key: h.name.clone().into(),
                 route: Route::Webhook(h.name.clone()),
                 lines: Vec::new(),

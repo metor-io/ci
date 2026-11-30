@@ -219,8 +219,8 @@ impl Harness {
 
 /// Navigates the app to `location`.
 fn go(cx: &mut TestAppContext, location: &str) {
-    let route = crate::route::Route::from(location);
-    cx.update(|cx| crate::app::navigate(route, cx));
+    let location = location.to_owned();
+    cx.update(|cx| crate::app::visit(location, cx));
 }
 
 /// The job page's route and the line count of its open log.
@@ -228,7 +228,7 @@ fn job_page(root: &WindowHandle<Root>, cx: &mut TestAppContext) -> Option<(Strin
     root.update(cx, |root, _, cx| {
         let page = root.job_page()?.read(cx);
         let lines = page.log().map(|log| log.read(cx).line_count(cx));
-        Some((root.route().to_string(), lines))
+        Some((root.location(), lines))
     })
     .ok()
     .flatten()
@@ -363,7 +363,7 @@ async fn specs_run_from_a_dialog_built_from_their_inputs(pool: PgPool) {
         h.block(h.client.project("default").job_specs().create(&spec))
             .expect("create spec");
         let root = h.open();
-        go(&mut h.cx, "/specs");
+        go(&mut h.cx, "/projects/default/specs");
         h.wait("the spec listed", |cx| {
             root.update(cx, |root, _, cx| {
                 root.specs_page()
@@ -374,7 +374,7 @@ async fn specs_run_from_a_dialog_built_from_their_inputs(pool: PgPool) {
                 == ["release"]
         });
 
-        go(&mut h.cx, "/specs/release");
+        go(&mut h.cx, "/projects/default/specs/release");
         h.wait("the spec's page", |cx| {
             root.update(cx, |root, _, cx| {
                 root.spec_page()
@@ -438,7 +438,7 @@ async fn specs_run_from_a_dialog_built_from_their_inputs(pool: PgPool) {
         assert_eq!(job.spec.spec_run.map(|r| r.number), Some(1));
         assert_eq!(job.spec.tasks[0].cmds, ["echo 'main'"]);
 
-        go(&mut h.cx, "/specs/release");
+        go(&mut h.cx, "/projects/default/specs/release");
         h.wait("the run listed", |cx| {
             root.update(cx, |root, _, cx| {
                 root.spec_page()
@@ -714,12 +714,8 @@ async fn the_webhook_pages_show_deliveries(pool: PgPool) {
                       return job('echo', [task('a', 'echo ' + shell_quote(ref))])"
                 .into(),
         };
-        h.block(
-            h.client
-                .api::<metor_ci_types::spec::JobSpec>()
-                .create(&spec),
-        )
-        .expect("create spec");
+        h.block(h.client.project("default").job_specs().create(&spec))
+            .expect("create spec");
         let body: CreateWebhook = serde_json::from_value(serde_json::json!({
             "name": "gh",
             "spec": "echo",
@@ -845,7 +841,7 @@ async fn signing_in_through_a_provider(pool: PgPool) {
         assert!(
             opened
                 .last()
-                .is_some_and(|u| u.ends_with("/auth/github/login?return_to=%2F")),
+                .is_some_and(|u| u.ends_with("/auth/github/login?return_to=%2Fprojects%2Fdefault")),
             "{opened:?}"
         );
 
@@ -1010,6 +1006,83 @@ async fn metadata_shows_as_pills_and_filters_the_jobs_list(pool: PgPool) {
         h.wait("only the labelled job", |cx| {
             let ids = job_ids(&root, cx);
             ids.len() == 1 && !ids.contains(&other)
+        });
+    })
+    .await;
+}
+
+#[sqlx::test]
+async fn projects_scope_pages_and_the_all_view_mixes_them(pool: PgPool) {
+    use metor_ci_types::api::{CreateJobSpec, CreateProject};
+
+    Harness::run(pool, None, |h| {
+        h.block(h.client.projects().create(&CreateProject {
+            name: "fsw".into(),
+            description: None,
+            metadata: Default::default(),
+        }))
+        .expect("create project");
+        let program = "def main():\n    return job('build', [task('make', 'true')])\n";
+        for (project, name) in [("default", "release"), ("fsw", "flash")] {
+            h.block(
+                h.client
+                    .project(project)
+                    .job_specs()
+                    .create(&CreateJobSpec {
+                        name: name.into(),
+                        description: None,
+                        program: program.into(),
+                    }),
+            )
+            .expect("create spec");
+        }
+        let fsw_job = h
+            .block(
+                h.client
+                    .project("fsw")
+                    .jobs()
+                    .create(&spec("fsw-job", &[], None)),
+            )
+            .expect("create job")
+            .id;
+        let default_job = h.create_job("default-job");
+
+        let root = h.open();
+        let specs = |root: &WindowHandle<Root>, cx: &mut TestAppContext| {
+            root.update(cx, |root, _, cx| {
+                root.specs_page()
+                    .map(|p| p.read(cx).names(cx))
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default()
+        };
+        go(&mut h.cx, "/projects/fsw/specs");
+        h.wait("fsw's spec alone", |cx| specs(&root, cx) == ["flash"]);
+
+        // Switching keeps the kind of page, now in the other project.
+        h.cx.update(|cx| {
+            crate::app::navigate_in(
+                crate::route::Within::Project("default".into()),
+                crate::route::Route::Specs,
+                cx,
+            )
+        });
+        h.wait("default's spec alone", |cx| specs(&root, cx) == ["release"]);
+        assert_eq!(crate::platform::location(), "/projects/default/specs");
+
+        // The All view's jobs span both projects.
+        go(&mut h.cx, "/all/jobs");
+        h.wait("jobs of both projects", |cx| {
+            let mut ids = job_ids(&root, cx);
+            ids.sort();
+            ids == [fsw_job, default_job]
+        });
+
+        // Pages by name have no project to look in without a prefix.
+        go(&mut h.cx, "/specs/release");
+        h.wait("not found", |cx| {
+            root.update(cx, |root, _, _| root.not_found())
+                .unwrap_or_default()
         });
     })
     .await;

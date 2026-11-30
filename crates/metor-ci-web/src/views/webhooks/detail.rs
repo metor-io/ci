@@ -63,7 +63,13 @@ pub struct WebhookPage {
 
 impl WebhookPage {
     pub fn new(name: String, cx: &mut Context<Self>) -> Self {
-        let hooks = Stores::open(Scope::All(WebhookFilter::default()), cx);
+        let hooks = Stores::open(
+            Scope::All(WebhookFilter {
+                project: crate::project::here(cx).id(),
+                ..WebhookFilter::default()
+            }),
+            cx,
+        );
         let subscriptions = vec![cx.observe(&hooks, |this, _, cx| this.sync(cx))];
         let mut page = Self {
             names: Names::open(cx),
@@ -395,7 +401,8 @@ impl Render for WebhookPage {
         let admin = session(cx).is_admin();
         let url = session(cx)
             .client()
-            .map(|c| c.hook_url(metor_ci_types::DEFAULT_PROJECT, &h.name))
+            .zip(crate::project::here(cx).name())
+            .map(|(c, project)| c.hook_url(project, &h.name))
             .unwrap_or_default();
         let header = div()
             .flex()

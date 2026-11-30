@@ -44,7 +44,13 @@ pub struct SpecPage {
 
 impl SpecPage {
     pub fn new(name: String, cx: &mut Context<Self>) -> Self {
-        let specs = Stores::open(Scope::All(JobSpecFilter::default()), cx);
+        let specs = Stores::open(
+            Scope::All(JobSpecFilter {
+                project: crate::project::here(cx).id(),
+                ..JobSpecFilter::default()
+            }),
+            cx,
+        );
         let subscriptions = vec![cx.observe(&specs, |_, _, cx| cx.notify())];
         let mut page = Self {
             name,
@@ -85,7 +91,7 @@ impl SpecPage {
     }
 
     fn load_runs(&mut self, cx: &mut Context<Self>) {
-        let Some(client) = session(cx).client().cloned() else {
+        let Some(client) = crate::project::here(cx).api(cx) else {
             return;
         };
         let name = self.name.clone();
@@ -113,7 +119,7 @@ impl SpecPage {
     }
 
     fn load_revisions(&mut self, cx: &mut Context<Self>) {
-        let Some(client) = session(cx).client().cloned() else {
+        let Some(client) = crate::project::here(cx).api(cx) else {
             return;
         };
         let name = self.name.clone();
@@ -314,7 +320,10 @@ impl Render for SpecPage {
             .children(crate::views::metadata::section(
                 "spec-meta",
                 &spec.spec.metadata,
-                crate::views::metadata::nearest_repo([&spec.spec.metadata]).as_deref(),
+                crate::views::metadata::nearest_repo(
+                    std::iter::once(&spec.spec.metadata).chain(crate::project::here(cx).metadata()),
+                )
+                .as_deref(),
                 cx,
             ))
             .child(div().text_color(muted(cx)).child(if inputs.is_empty() {
