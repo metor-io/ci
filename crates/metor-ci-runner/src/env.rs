@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
-use metor_ci_types::{JobId, Trigger};
+use metor_ci_types::{JobId, Metadata, Trigger};
 
 use crate::error::RunnerError;
 
@@ -22,6 +22,21 @@ pub(crate) struct Injected {
     pub job_token: String,
     /// What created the job, for `METOR_CI_WEBHOOK_*` (D97).
     pub trigger: Option<Trigger>,
+    /// The run's, the job's and the task's metadata merged in that order, exported as
+    /// `METOR_CI_META_*` (D157).
+    pub metadata: Metadata,
+}
+
+/// The variable a metadata key is exported as: `git.commit` is `METOR_CI_META_GIT_COMMIT`.
+pub(crate) fn meta_var(key: &str) -> String {
+    let name: String = key
+        .chars()
+        .map(|c| match c {
+            '.' | '-' => '_',
+            c => c.to_ascii_uppercase(),
+        })
+        .collect();
+    format!("{METOR_CI_PREFIX}META_{name}")
 }
 
 /// Builds a task's environment from four layers, later ones winning: the host env minus
@@ -59,6 +74,14 @@ pub(crate) fn task_env(
         ]
         .map(|(k, v)| (k.to_owned(), v)),
     );
+    // Strings as they are, anything else as compact JSON.
+    env.extend(i.metadata.iter().map(|(k, v)| {
+        let value = match v {
+            serde_json::Value::String(s) => s.clone(),
+            v => v.to_string(),
+        };
+        (meta_var(k), value)
+    }));
     if let Some(Trigger::Webhook {
         webhook_id,
         delivery_id,
@@ -94,7 +117,24 @@ mod tests {
             workdir: "/w/jobs/7".into(),
             job_token: "tok".into(),
             trigger: None,
+            metadata: Metadata::default(),
         }
+    }
+
+    #[test]
+    fn metadata_is_exported_by_key() {
+        let mut i = injected();
+        i.metadata = [
+            ("git.commit".to_owned(), serde_json::json!("53ccffd")),
+            ("github.pr".to_owned(), serde_json::json!(42)),
+            ("build-info".to_owned(), serde_json::json!({"a": 1})),
+        ]
+        .into_iter()
+        .collect();
+        let env = task_env(Vec::new(), &[], &BTreeMap::new(), &BTreeMap::new(), &i);
+        assert_eq!(env["METOR_CI_META_GIT_COMMIT"], "53ccffd");
+        assert_eq!(env["METOR_CI_META_GITHUB_PR"], "42");
+        assert_eq!(env["METOR_CI_META_BUILD_INFO"], r#"{"a":1}"#);
     }
 
     #[test]

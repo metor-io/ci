@@ -69,6 +69,7 @@ pub async fn run(ctx: &Ctx, cmd: SpecCmd) -> Result<u8> {
             spec,
             limit,
             before,
+            meta,
         } => {
             let client = ctx.client()?;
             let spec = client.job_specs().get(Ref::parse(&spec)).await?;
@@ -79,7 +80,7 @@ pub async fn run(ctx: &Ctx, cmd: SpecCmd) -> Result<u8> {
                     &RunPage {
                         limit: Some(limit),
                         before,
-                        meta: Default::default(),
+                        meta: meta.into_iter().collect(),
                     },
                 )
                 .await?;

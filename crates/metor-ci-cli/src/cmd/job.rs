@@ -95,6 +95,7 @@ async fn list(ctx: &Ctx, a: JobListArgs) -> Result<u8> {
             }),
             None => None,
         },
+        meta: a.meta.into_iter().collect(),
         ..JobFilter::default()
     };
     let sp = ctx.p.spinner("listing jobs");

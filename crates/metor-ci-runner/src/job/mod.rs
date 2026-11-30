@@ -18,7 +18,7 @@ use futures_util::stream::FuturesUnordered;
 use futures_util::{FutureExt, StreamExt};
 use metor_ci_client::Error as ClientError;
 use metor_ci_types::{
-    Code, Coded, Job, JobId, JobState, JobStateKind, Object, RunnerId, TaskKey, TaskState,
+    Code, Coded, Job, JobId, JobState, JobStateKind, Metadata, Object, RunnerId, TaskKey, TaskState,
 };
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
@@ -503,6 +503,17 @@ impl<E: Executor, C: ControlPlane> JobActor<E, C> {
             self.ctx.log_config(),
         );
         let script = task.cmds.join("\n");
+        // The run's metadata, then the job's and the task's, later winning (D157). The run's
+        // is read now, so a task sees what earlier ones merged; failing that, it goes without.
+        let mut metadata = Metadata::default();
+        if let Some(run) = self.sync.job().spec.spec_run {
+            match self.ctx.cp.spec_run(run).await {
+                Ok(r) => metadata.merge(&r.metadata),
+                Err(e) => tracing::warn!(error = %e, "reading the run's metadata failed"),
+            }
+        }
+        metadata.merge(&self.sync.job().spec.metadata);
+        metadata.merge(&task.metadata);
         log.system(&format!(
             "[metor-ci] starting task {key}\n{}\n",
             shell_echo(&script)
@@ -515,6 +526,7 @@ impl<E: Executor, C: ControlPlane> JobActor<E, C> {
             workdir: env.workdir().to_string(),
             job_token: token.clone(),
             trigger: self.sync.job().spec.trigger,
+            metadata,
         };
         let vars = task_env(
             std::env::vars(),

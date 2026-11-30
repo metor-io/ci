@@ -452,6 +452,19 @@ impl ControlPlane for FakeCp {
             .boxed()
     }
 
+    async fn spec_run(
+        &self,
+        run: metor_ci_types::spec::SpecRunRef,
+    ) -> Result<metor_ci_types::spec::SpecRun, ClientError> {
+        Err(ClientError::Api {
+            status: 404,
+            error: metor_ci_types::api::ApiError::new(
+                metor_ci_types::Code::NotFound,
+                format!("run {}", run.number),
+            ),
+        })
+    }
+
     async fn job(&self, id: JobId) -> Result<Object<Job>, ClientError> {
         let mut st = self.lock();
         st.job_gets += 1;

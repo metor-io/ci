@@ -269,6 +269,9 @@ pub enum SpecCmd {
         /// Runs numbered below this one
         #[arg(long)]
         before: Option<u64>,
+        /// Metadata KEY=VALUE the run must hold (repeatable)
+        #[arg(short = 'm', long = "meta", value_name = "KEY=VALUE", value_parser = parse_meta)]
+        meta: Vec<(String, String)>,
     },
     /// A spec's saved programs, newest first
     Revisions {
@@ -604,8 +607,18 @@ pub struct JobListArgs {
     /// Webhook id or name whose deliveries created the job
     #[arg(long)]
     pub webhook: Option<String>,
+    /// Metadata KEY=VALUE the job must hold (repeatable), such as -m git.branch=main
+    #[arg(short = 'm', long = "meta", value_name = "KEY=VALUE", value_parser = parse_meta)]
+    pub meta: Vec<(String, String)>,
     #[command(flatten)]
     pub paging: Paging,
+}
+
+/// The clap value parser for a `-m KEY=VALUE` metadata filter.
+pub fn parse_meta(s: &str) -> Result<(String, String), String> {
+    s.split_once('=')
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .ok_or_else(|| format!("{s:?} isn't KEY=VALUE"))
 }
 
 /// A `--state` value: one state, or the group `active` or `done`.
