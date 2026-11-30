@@ -25,6 +25,7 @@ Base design: [`../DESIGN.md`](../DESIGN.md).
 | 13 | [One graph for jobs and tasks](13-unified-graph.md) | types, server, client, web, metor-gpui | 01–11 |
 | 14 | [JobSpecs and Starlark](14-job-specs.md) | all crates | 01–13 |
 | 15 | [Home, lists and run pages](15-home-and-lists.md) | web, metor-gpui, types, server | 01–14 |
+| 16 | [Metadata](16-metadata.md) | all crates | 01–15 |
 
 Plans 03 and 04 run in parallel. Both code against the contract and client from plan 02.
 
@@ -429,6 +430,20 @@ tasks running inside a job reach the API.
 | D147 | Home | A **home screen at `/`**; the jobs list moves to `/jobs`. It shows **Now**, then **Recently finished**. Now holds running and waiting spec runs, standalone root jobs, and queue entries still waiting. A spec run is one row, with its jobs hidden. It is live. |
 | D148 | Run page | A spec run has its own page, **`/specs/{name}/runs/{n}`**: its args, trigger and state, its jobs as the family graph (every job of the run, linked or not), and re-run buttons. A run row's chevron lists its top-level jobs. |
 | D149 | Plan shape | **Plan 15** on the stacked branch `home-and-lists` off `job-specs`. |
+
+### Metadata (plan 16)
+
+| # | Decision | Choice |
+|---|---|---|
+| D150 | Shape | `metadata` is a **JSON object** (`BTreeMap<String, Value>`), like a runner's. Rendering comes from **well-known keys** and from **typed values** recognized by shape; anything else is plain. |
+| D151 | Well-known keys | v1: `git.repo`, `git.commit`, `git.branch`, `git.tag`, `github.pr`, `github.issue`, `github.actor`, rendered as linked short SHAs, ref pills and `#42` PR links. |
+| D152 | Typed values | **Links** `{url, label?}` and **status values** `{value, unit?, label?, tone?}`, with the unit driving formatting and the tone the color. |
+| D153 | Where it lives | On **specs, spec runs, jobs and tasks**. |
+| D154 | Starlark | `main` may return **`run(jobs, metadata = {...})`**; `job()` and `task()` take `metadata =`. |
+| D155 | Writes | Set **at creation**, then **merged**: a running job's token may merge into **its job, its tasks and its spec run**, and users with `update` may too. Merges are live events. |
+| D156 | Filters | Jobs and runs **filter by metadata**, exact match on top-level keys (`?meta.git.branch=main`), watchable. |
+| D157 | Task env | Tasks see their run's, job's and own metadata as **`METOR_CI_META_*`** env vars at start. |
+| D158 | GUI | **Pills in list rows** for well-known and typed entries, and a **Metadata section** on run, job and spec pages listing everything. |
 
 The type sketches and the transition table near the top of this file are superseded by D25–D60 wherever they conflict. That includes If-Match (now D33), the "job role" (now D30) and the cancel forms (now D51).
 
