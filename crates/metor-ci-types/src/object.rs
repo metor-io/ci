@@ -18,11 +18,12 @@ pub enum ObjectType {
     IdentityProvider,
     RoleBinding,
     JobSpec,
+    Project,
 }
 
 impl ObjectType {
     /// Every object type.
-    pub const ALL: [ObjectType; 7] = [
+    pub const ALL: [ObjectType; 8] = [
         ObjectType::Job,
         ObjectType::Runner,
         ObjectType::Queue,
@@ -30,6 +31,7 @@ impl ObjectType {
         ObjectType::IdentityProvider,
         ObjectType::RoleBinding,
         ObjectType::JobSpec,
+        ObjectType::Project,
     ];
 
     /// The collection segment in API paths, such as `"jobs"`.
@@ -43,6 +45,7 @@ impl ObjectType {
             Self::IdentityProvider => "identity_providers",
             Self::RoleBinding => "role_bindings",
             Self::JobSpec => "job_specs",
+            Self::Project => "projects",
         }
     }
 
@@ -57,6 +60,7 @@ impl ObjectType {
             Self::IdentityProvider => "identity_provider",
             Self::RoleBinding => "role_binding",
             Self::JobSpec => "job_spec",
+            Self::Project => "project",
         }
     }
 
@@ -66,12 +70,26 @@ impl ObjectType {
         !matches!(self, Self::Job)
     }
 
-    /// Returns `true` if this type controls access itself.
+    /// Returns `true` if this type controls access itself, or sits above the objects access
+    /// covers.
     ///
-    /// Rights never reach access resources, so only the admin role can change them.
+    /// Rights never reach these, so only the admin role can change them (D161).
     #[must_use]
     pub const fn is_access(self) -> bool {
-        matches!(self, Self::IdentityProvider | Self::RoleBinding)
+        matches!(
+            self,
+            Self::IdentityProvider | Self::RoleBinding | Self::Project
+        )
+    }
+
+    /// Returns `true` if objects of this type belong to a project (D159): jobs, specs,
+    /// webhooks and queues. Their names are unique within the project.
+    #[must_use]
+    pub const fn in_project(self) -> bool {
+        matches!(
+            self,
+            Self::Job | Self::JobSpec | Self::Webhook | Self::Queue
+        )
     }
 }
 
@@ -118,6 +136,10 @@ pub trait Spec:
 pub struct Object<T: Spec> {
     pub id: T::Id,
     pub name: String,
+    /// The project the object belongs to: always set for the types where
+    /// [`ObjectType::in_project`] holds, and never for the others (D159).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<crate::ids::ProjectId>,
     /// The global version from the shared sequence; a PUT must quote it.
     pub version: i64,
     pub created_at: DateTime<Utc>,
@@ -141,6 +163,7 @@ impl<T: Spec> Object<T> {
 pub const ENVELOPE_FIELDS: &[&str] = &[
     "id",
     "name",
+    "project",
     "version",
     "created_at",
     "updated_at",

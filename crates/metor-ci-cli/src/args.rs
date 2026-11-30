@@ -611,6 +611,9 @@ pub struct JobListArgs {
     /// Metadata KEY=VALUE the job must hold (repeatable), such as -m git.branch=main
     #[arg(short = 'm', long = "meta", value_name = "KEY=VALUE", value_parser = parse_meta)]
     pub meta: Vec<(String, String)>,
+    /// Jobs in every project, with a PROJECT column, instead of the current project's
+    #[arg(long)]
+    pub all_projects: bool,
     #[command(flatten)]
     pub paging: Paging,
 }

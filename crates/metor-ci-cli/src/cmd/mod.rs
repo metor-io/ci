@@ -138,6 +138,7 @@ fn config(ctx: &Ctx, c: ConfigCmd) -> Result<u8> {
         }
         ConfigCmd::Show => {
             let (url, url_src) = ctx.api_url();
+            let (project, project_src) = ctx.project();
             let (tpath, tpath_src) = ctx.token_path();
             // Only the last six characters of the token, which identify it without leaking it.
             let token = match ctx.token()? {
@@ -162,6 +163,7 @@ fn config(ctx: &Ctx, c: ConfigCmd) -> Result<u8> {
                     tpath_src.as_str(),
                 ),
                 ("token", token.0, token.1.as_str()),
+                ("project", project, project_src.as_str()),
                 ("output", fmt.to_string(), ""),
             ] {
                 ctx.p.line(format!("{k}\t{v}\t{s}"))?;

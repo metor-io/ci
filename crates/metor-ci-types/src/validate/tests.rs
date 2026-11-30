@@ -58,6 +58,7 @@ fn job(tasks: Vec<Task>) -> Job {
 
 fn obj(spec: Job) -> Object<Job> {
     Object {
+        project: None,
         id: JobId(10),
         name: "ci".into(),
         version: 1,
@@ -789,6 +790,7 @@ fn task_skip_is_server_only() {
 
 fn runner_obj() -> Object<Runner> {
     Object {
+        project: None,
         id: R,
         name: "box".into(),
         version: 5,
@@ -1285,6 +1287,7 @@ fn entry(id: i64, parent: Option<i64>) -> QueueEntry {
 
 fn queue_obj(entries: Vec<QueueEntry>) -> Object<Queue> {
     Object {
+        project: None,
         id: QueueId(12),
         name: "bench".into(),
         version: 5,
@@ -1493,6 +1496,7 @@ mod webhooks {
     #[test]
     fn update_checks() {
         let old = Object {
+            project: None,
             id: crate::ids::WebhookId(5),
             name: "gh".into(),
             version: 3,
@@ -1748,6 +1752,7 @@ fn provider_url_rejects_userinfo_and_malformed_hosts() {
 #[test]
 fn runner_update_validates_metadata() {
     let old = Object {
+        project: None,
         id: R,
         name: "r1".into(),
         version: 1,

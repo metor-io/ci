@@ -1,12 +1,13 @@
 //! Paged, filtered reads over `objects`.
 
 use metor_ci_types::api::{
-    IdentityProviderFilter, JobFilter, JobSpecFilter, ListResponse, Order, PageParams, QueueFilter,
-    RoleBindingFilter, RunnerFilter, WebhookFilter,
+    IdentityProviderFilter, JobFilter, JobSpecFilter, ListResponse, Order, PageParams,
+    ProjectFilter, QueueFilter, RoleBindingFilter, RunnerFilter, WebhookFilter,
 };
 use metor_ci_types::spec::JobSpec;
 use metor_ci_types::{
-    IdentityProvider, Job, Object, ObjectType, Queue, RoleBinding, Runner, Spec, Webhook,
+    IdentityProvider, Job, Object, ObjectType, Project, ProjectId, Queue, RoleBinding, Runner,
+    Spec, Webhook,
 };
 use sqlx::{PgPool, Postgres, QueryBuilder};
 
@@ -95,6 +96,7 @@ pub async fn ids(pool: &PgPool, mut qb: QueryBuilder<Postgres>) -> Result<Vec<i6
 /// Builds a query selecting jobs matching `f`.
 pub fn job_query(f: &JobFilter) -> QueryBuilder<Postgres> {
     let mut qb = select_objects(ObjectType::Job);
+    push_project_where(&mut qb, f.project);
     push_job_where(&mut qb, f);
     qb
 }
@@ -102,6 +104,7 @@ pub fn job_query(f: &JobFilter) -> QueryBuilder<Postgres> {
 /// Builds a query selecting specs matching `f`.
 pub fn job_spec_query(f: &JobSpecFilter) -> QueryBuilder<Postgres> {
     let mut qb = select_objects(ObjectType::JobSpec);
+    push_project_where(&mut qb, f.project);
     push_name_where(&mut qb, f.name.as_deref());
     qb
 }
@@ -109,6 +112,7 @@ pub fn job_spec_query(f: &JobSpecFilter) -> QueryBuilder<Postgres> {
 /// Builds a query selecting webhooks matching `f`.
 pub fn webhook_query(f: &WebhookFilter) -> QueryBuilder<Postgres> {
     let mut qb = select_objects(ObjectType::Webhook);
+    push_project_where(&mut qb, f.project);
     push_name_where(&mut qb, f.name.as_deref());
     qb
 }
@@ -130,6 +134,7 @@ pub fn role_binding_query(f: &RoleBindingFilter) -> QueryBuilder<Postgres> {
 /// Builds a query selecting queues matching `f`.
 pub fn queue_query(f: &QueueFilter) -> QueryBuilder<Postgres> {
     let mut qb = select_objects(ObjectType::Queue);
+    push_project_where(&mut qb, f.project);
     push_name_where(&mut qb, f.name.as_deref());
     qb
 }
@@ -160,6 +165,30 @@ fn select_objects(ty: ObjectType) -> QueryBuilder<Postgres> {
 /// `as_str` returns one of a fixed set of identifiers, so the literal needs no escaping.
 fn push_type(qb: &mut QueryBuilder<Postgres>, ty: ObjectType) {
     qb.push("'").push(ty.as_str()).push("'::object_type");
+}
+
+/// Narrows a query to one project, when there is one (D165).
+pub(crate) fn push_project_where(qb: &mut QueryBuilder<Postgres>, project: Option<ProjectId>) {
+    if let Some(p) = project {
+        qb.push(" AND project_id = ").push_bind(p.0);
+    }
+}
+
+/// Builds a query selecting projects matching `f`.
+pub fn project_query(f: &ProjectFilter) -> QueryBuilder<Postgres> {
+    let mut qb = select_objects(ObjectType::Project);
+    push_name_where(&mut qb, f.name.as_deref());
+    qb
+}
+
+/// `GET /projects`: returns one page of projects matching `f`.
+pub async fn projects(
+    pool: &PgPool,
+    f: &ProjectFilter,
+    page: &PageParams,
+    as_of: i64,
+) -> Result<ListResponse<Object<Project>>> {
+    run(pool, project_query(f), page, as_of).await
 }
 
 pub(crate) fn push_name_where(qb: &mut QueryBuilder<Postgres>, name: Option<&str>) {

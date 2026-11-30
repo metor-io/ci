@@ -32,7 +32,7 @@ async fn db_jobs_and_tasks_carry_merge_and_filter_by_metadata(pool: PgPool) {
     let r = call(
         url,
         Method::POST,
-        "/api/v1/jobs",
+        "/api/v1/projects/default/jobs",
         admin,
         Some(job(json!({"Bad": 1}))),
     )
@@ -47,7 +47,7 @@ async fn db_jobs_and_tasks_carry_merge_and_filter_by_metadata(pool: PgPool) {
     let r = call(
         url,
         Method::POST,
-        "/api/v1/jobs",
+        "/api/v1/projects/default/jobs",
         admin,
         Some(job(json!({"team": "ci", "github.pr": 42}))),
     )
@@ -59,7 +59,7 @@ async fn db_jobs_and_tasks_carry_merge_and_filter_by_metadata(pool: PgPool) {
     let other = call(
         url,
         Method::POST,
-        "/api/v1/jobs",
+        "/api/v1/projects/default/jobs",
         admin,
         Some(job(json!({"team": "fsw"}))),
     )
@@ -68,7 +68,14 @@ async fn db_jobs_and_tasks_carry_merge_and_filter_by_metadata(pool: PgPool) {
 
     // Filters match strings exactly and numbers by their text (D156).
     let list = |q: &'static str| async move {
-        ids(&call(url, Method::GET, &format!("/api/v1/jobs?{q}"), admin, None).await)
+        ids(&call(
+            url,
+            Method::GET,
+            &format!("/api/v1/projects/default/jobs?{q}"),
+            admin,
+            None,
+        )
+        .await)
     };
     assert_eq!(list("meta.team=ci").await, [id]);
     assert_eq!(list("meta.github.pr=42").await, [id]);
@@ -81,7 +88,7 @@ async fn db_jobs_and_tasks_carry_merge_and_filter_by_metadata(pool: PgPool) {
     let r = call(
         url,
         Method::PATCH,
-        &format!("/api/v1/jobs/{id}/metadata"),
+        &format!("/api/v1/projects/default/jobs/{id}/metadata"),
         admin,
         Some(json!({"team": null, "git.commit": "53ccffd"})),
     )
@@ -95,7 +102,7 @@ async fn db_jobs_and_tasks_carry_merge_and_filter_by_metadata(pool: PgPool) {
     let r = call(
         url,
         Method::PATCH,
-        &format!("/api/v1/jobs/{id}/tasks/t/metadata"),
+        &format!("/api/v1/projects/default/jobs/{id}/tasks/t/metadata"),
         admin,
         Some(json!({"report": {"url": "https://ci.example/r", "label": "report"}})),
     )
@@ -106,7 +113,7 @@ async fn db_jobs_and_tasks_carry_merge_and_filter_by_metadata(pool: PgPool) {
     let r = call(
         url,
         Method::PATCH,
-        &format!("/api/v1/jobs/{id}/tasks/nope/metadata"),
+        &format!("/api/v1/projects/default/jobs/{id}/tasks/nope/metadata"),
         admin,
         Some(json!({"a": 1})),
     )
@@ -114,14 +121,20 @@ async fn db_jobs_and_tasks_carry_merge_and_filter_by_metadata(pool: PgPool) {
     assert_eq!(r.status, 404, "{}", r.body);
 
     // A PUT can't change metadata; merges do.
-    let mut current = call(url, Method::GET, &format!("/api/v1/jobs/{id}"), admin, None)
-        .await
-        .body;
+    let mut current = call(
+        url,
+        Method::GET,
+        &format!("/api/v1/projects/default/jobs/{id}"),
+        admin,
+        None,
+    )
+    .await
+    .body;
     current["metadata"]["team"] = json!("sneaky");
     let r = call(
         url,
         Method::PUT,
-        &format!("/api/v1/jobs/{id}"),
+        &format!("/api/v1/projects/default/jobs/{id}"),
         admin,
         Some(current),
     )
@@ -149,7 +162,7 @@ async fn db_spec_runs_carry_metadata_and_their_jobs_merge_into_them(pool: PgPool
     let r = call(
         url,
         Method::POST,
-        "/api/v1/job_specs",
+        "/api/v1/projects/default/job_specs",
         admin,
         Some(json!({"name": "release", "program": PROGRAM})),
     )
@@ -164,7 +177,7 @@ async fn db_spec_runs_carry_metadata_and_their_jobs_merge_into_them(pool: PgPool
         call(
             url,
             Method::POST,
-            "/api/v1/job_specs/release/runs",
+            "/api/v1/projects/default/job_specs/release/runs",
             admin,
             Some(json!({"args": {"ref": branch}})),
         )
@@ -180,7 +193,7 @@ async fn db_spec_runs_carry_metadata_and_their_jobs_merge_into_them(pool: PgPool
         let r = call(
             url,
             Method::GET,
-            &format!("/api/v1/job_specs/release/runs?{q}"),
+            &format!("/api/v1/projects/default/job_specs/release/runs?{q}"),
             admin,
             None,
         )
@@ -216,7 +229,7 @@ async fn db_spec_runs_carry_metadata_and_their_jobs_merge_into_them(pool: PgPool
             call(
                 url,
                 Method::PATCH,
-                &format!("/api/v1/job_specs/release/runs/{n}/metadata"),
+                &format!("/api/v1/projects/default/job_specs/release/runs/{n}/metadata"),
                 Some(&token),
                 Some(json!({"git.commit": "53ccffd"})),
             )
@@ -233,7 +246,7 @@ async fn db_spec_runs_carry_metadata_and_their_jobs_merge_into_them(pool: PgPool
     let r = call(
         url,
         Method::PATCH,
-        &format!("/api/v1/jobs/{}/metadata", job_id.0),
+        &format!("/api/v1/projects/default/jobs/{}/metadata", job_id.0),
         Some(&token),
         Some(json!({"coverage": {"value": 87.2, "unit": "%"}})),
     )
@@ -244,7 +257,7 @@ async fn db_spec_runs_carry_metadata_and_their_jobs_merge_into_them(pool: PgPool
     let r = call(
         url,
         Method::POST,
-        "/api/v1/job_specs/release/runs/1/rerun",
+        "/api/v1/projects/default/job_specs/release/runs/1/rerun",
         admin,
         None,
     )

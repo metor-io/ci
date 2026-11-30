@@ -83,6 +83,10 @@ id_newtype!(
     RoleBindingId
 );
 id_newtype!(
+    /// The id of a [`Project`](crate::Project).
+    ProjectId
+);
+id_newtype!(
     /// The id of a sign-in session, from the `sessions` table.
     SessionId
 );

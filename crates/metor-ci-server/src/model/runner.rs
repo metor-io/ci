@@ -23,7 +23,7 @@ pub async fn create(
     };
     validate_runner_create(&req.name, &runner, creator)?;
     stamp_runner_create(&mut runner, tx.now);
-    insert_named(tx, "runner", req.name, &runner).await
+    insert_named(tx, None, "runner", req.name, &runner).await
 }
 
 /// `PUT /runners/{ref}`: a heartbeat touch, a metadata change, or a no-op.

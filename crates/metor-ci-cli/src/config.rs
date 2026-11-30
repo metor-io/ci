@@ -23,6 +23,8 @@ pub struct CliConfig {
     pub token_path: Option<PathBuf>,
     pub output: Option<OutputFormat>,
     pub color: Option<ColorChoice>,
+    /// The project commands use when neither `--project` nor `$METOR_CI_PROJECT` names one.
+    pub project: Option<String>,
 }
 
 /// Errors loading the config file (52xx). Shared with the server and runner roles.

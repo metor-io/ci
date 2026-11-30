@@ -3,7 +3,9 @@
 use std::collections::HashMap;
 use std::io::{self, Write};
 
-use metor_ci_types::{Job, JobState, JobStateKind, Object, RunnerId, RunnerSelector, TaskState};
+use metor_ci_types::{
+    Job, JobState, JobStateKind, Object, ProjectId, RunnerId, RunnerSelector, TaskState,
+};
 
 use super::{Printer, Render, dash, write_table};
 use crate::style::{self, ACCENT, DIM};
@@ -15,6 +17,8 @@ pub type RunnerNames = HashMap<RunnerId, String>;
 pub struct JobList {
     pub jobs: Vec<Object<Job>>,
     pub runners: RunnerNames,
+    /// Project names by id, when the list spans every project; adds a PROJECT column.
+    pub projects: Option<HashMap<ProjectId, String>>,
 }
 
 /// The result of `job get`: one job with its tasks.
@@ -27,6 +31,14 @@ pub struct JobView {
 pub struct JobCreated(pub Object<Job>);
 
 fn runner_label(names: &RunnerNames, id: Option<RunnerId>) -> String {
+    match id {
+        Some(id) => names.get(&id).cloned().unwrap_or_else(|| format!("#{id}")),
+        None => "—".into(),
+    }
+}
+
+/// A project's name, or its id when the name isn't known.
+pub fn project_label(names: &HashMap<ProjectId, String>, id: Option<ProjectId>) -> String {
     match id {
         Some(id) => names.get(&id).cloned().unwrap_or_else(|| format!("#{id}")),
         None => "—".into(),
@@ -85,16 +97,24 @@ impl Render for JobList {
     }
 
     fn pretty(&self, p: &Printer, w: &mut dyn Write) -> io::Result<()> {
-        let mut t = p.table(&["ID", "NAME", "STATE", "TASKS", "RUNNER", "AGE"]);
+        let mut headers = vec!["ID"];
+        if self.projects.is_some() {
+            headers.push("PROJECT");
+        }
+        headers.extend(["NAME", "STATE", "TASKS", "RUNNER", "AGE"]);
+        let mut t = p.table(&headers);
         for j in &self.jobs {
-            t.add_row(vec![
-                p.paint_out(ACCENT, format!("#{}", j.id)),
+            let mut row = vec![p.paint_out(ACCENT, format!("#{}", j.id))];
+            if let Some(names) = &self.projects {
+                row.push(project_label(names, j.project));
+            }
+            t.add_row(row.into_iter().chain([
                 j.name.clone(),
                 style::job_state(p.color_out, &j.spec.state, j.spec.allow_failure),
                 task_progress(j),
                 runner_label(&self.runners, j.spec.state.ran_by()),
                 style::age(p.now, j.created_at),
-            ]);
+            ]));
         }
         write_table(w, &t)
     }

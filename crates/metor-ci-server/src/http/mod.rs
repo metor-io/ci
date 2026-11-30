@@ -7,6 +7,7 @@ mod info;
 mod logs;
 mod metadata;
 mod objects;
+mod projects;
 mod signin;
 mod specs;
 mod watch;
@@ -19,7 +20,7 @@ use axum::routing::{delete, get, patch, post, put};
 use metor_ci_types::api::Ref;
 use metor_ci_types::api::routes::{LOGS, LOGS_WATCH, PREFIX};
 use metor_ci_types::spec::JobSpec;
-use metor_ci_types::{IdentityProvider, Job, JobId, Queue, RoleBinding, Runner, Webhook};
+use metor_ci_types::{IdentityProvider, Job, JobId, Project, Queue, RoleBinding, Runner, Webhook};
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::sensitive_headers::SetSensitiveRequestHeadersLayer;
 use tower_http::trace::TraceLayer;
@@ -32,10 +33,17 @@ use crate::error::{Result, ServerError};
 
 /// The full router.
 pub fn router(state: AppState) -> Router {
-    let api = Router::new()
-        .route("/info", get(info::info))
+    // Jobs, specs, webhooks and queues: mounted flat, where ids work and lists span every
+    // project, and under `/projects/{project}`, where creates and names work (D165).
+    let projected = Router::new()
         .route("/jobs", get(objects::list_jobs).post(objects::create_job))
         .route("/jobs/watch", get(watch::watch_jobs))
+        .route(
+            "/jobs/{id}",
+            get(objects::get_job)
+                .put(objects::put_job)
+                .delete(objects::delete_job),
+        )
         .route("/jobs/{id}/watch", get(watch::watch_job))
         .route("/jobs/{id}/family", get(objects::job_family))
         .route("/jobs/{id}/metadata", patch(metadata::merge_job))
@@ -43,8 +51,6 @@ pub fn router(state: AppState) -> Router {
             "/jobs/{id}/tasks/{key}/metadata",
             patch(metadata::merge_task),
         )
-        .route("/runners/watch", get(watch::watch_collection::<Runner>))
-        .route("/runners/{id}/watch", get(watch::watch_named::<Runner>))
         .route(
             "/queues",
             get(objects::list_queues).post(objects::create_queue),
@@ -101,7 +107,25 @@ pub fn router(state: AppState) -> Router {
             "/job_specs/{id}/runs/{n}/metadata",
             patch(metadata::merge_run),
         )
-        .route("/job_specs/{id}/revisions", get(specs::list_revisions))
+        .route("/job_specs/{id}/revisions", get(specs::list_revisions));
+    let api = Router::new()
+        .route("/info", get(info::info))
+        .merge(projected.clone())
+        .nest("/projects/{project}", projected)
+        .route(
+            "/projects",
+            get(projects::list_projects).post(projects::create_project),
+        )
+        .route("/projects/watch", get(watch::watch_collection::<Project>))
+        .route(
+            "/projects/{project}",
+            get(projects::get_project)
+                .put(projects::put_project)
+                .delete(projects::delete_project),
+        )
+        .route("/projects/{project}/watch", get(watch::watch_project))
+        .route("/runners/watch", get(watch::watch_collection::<Runner>))
+        .route("/runners/{id}/watch", get(watch::watch_named::<Runner>))
         .route("/auth/providers", get(access::auth_providers))
         .route(
             "/identity_providers",
@@ -153,12 +177,6 @@ pub fn router(state: AppState) -> Router {
         .route(LOGS, get(logs::read).post(logs::append))
         .route(LOGS_WATCH, get(logs::tail))
         .route(
-            "/jobs/{id}",
-            get(objects::get_job)
-                .put(objects::put_job)
-                .delete(objects::delete_job),
-        )
-        .route(
             "/runners",
             get(objects::list_runners).post(objects::create_runner),
         )
@@ -172,7 +190,7 @@ pub fn router(state: AppState) -> Router {
     let body_limit = state.cfg.max_body_bytes;
     Router::new()
         .route("/healthz", get(info::healthz))
-        .route("/hooks/{name}", post(hooks::deliver))
+        .route("/hooks/{project}/{name}", post(hooks::deliver))
         .route("/auth/{provider}/login", get(signin::login))
         .route("/auth/{provider}/callback", get(signin::callback))
         .nest(PREFIX, api)

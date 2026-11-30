@@ -7,10 +7,10 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use metor_ci_auth::{Operation, ResourceKind};
-use metor_ci_types::api::Ref;
 use metor_ci_types::spec::{JobSpec, SpecRun};
 use metor_ci_types::{Actor, Job, JobId, Metadata, TaskKey};
 
+use super::extract::{Item, RunItem, Scope, TaskItem};
 use super::objects::object_response;
 use super::{ApiJson, job_id};
 use crate::AppState;
@@ -44,10 +44,12 @@ async fn authorize_job(s: &AppState, authed: &Authed, id: JobId) -> Result<()> {
 pub async fn merge_job(
     State(s): State<AppState>,
     authed: Authed,
-    Path(id): Path<String>,
+    scope: Scope,
+    Path(Item { id }): Path<Item>,
     ApiJson(patch): ApiJson<Metadata>,
 ) -> Result<Response> {
     let id = job_id(&id)?;
+    scope.holds::<Job>(&s.pool, id).await?;
     authorize_job(&s, &authed, id).await?;
     let job = with_retry(&s.pool, |tx| {
         let patch = patch.clone();
@@ -61,10 +63,12 @@ pub async fn merge_job(
 pub async fn merge_task(
     State(s): State<AppState>,
     authed: Authed,
-    Path((id, key)): Path<(String, String)>,
+    scope: Scope,
+    Path(TaskItem { id, key }): Path<TaskItem>,
     ApiJson(patch): ApiJson<Metadata>,
 ) -> Result<Response> {
     let id = job_id(&id)?;
+    scope.holds::<Job>(&s.pool, id).await?;
     let key = TaskKey::new(&key).map_err(|_| ServerError::not_found(format!("task {key:?}")))?;
     authorize_job(&s, &authed, id).await?;
     let job = with_retry(&s.pool, |tx| {
@@ -81,10 +85,11 @@ pub async fn merge_task(
 pub async fn merge_run(
     State(s): State<AppState>,
     authed: Authed,
-    Path((r, n)): Path<(String, u64)>,
+    scope: Scope,
+    Path(RunItem { id: r, n }): Path<RunItem>,
     ApiJson(patch): ApiJson<Metadata>,
 ) -> Result<Json<SpecRun>> {
-    let spec = s.pool.get_ref(&Ref::<JobSpec>::parse(&r)).await?;
+    let spec = scope.get::<JobSpec>(&s.pool, &r).await?;
     let request_parent = match authed.actor()? {
         Actor::Job(j) => {
             let job = s.pool.get::<Job>(j).await?;

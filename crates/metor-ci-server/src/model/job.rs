@@ -9,8 +9,8 @@ use metor_ci_types::validate::{
     UpdateOutcome, validate_job_create, validate_job_delete, validate_job_update,
 };
 use metor_ci_types::{
-    Actor, Job, JobId, JobState, Metadata, Object, Principal, Queue, QueueEntry, QueueEntryId,
-    Runner, TaskKey, Trigger, ValidationError, Violation,
+    Actor, Job, JobId, JobState, Metadata, Object, Principal, ProjectId, Queue, QueueEntry,
+    QueueEntryId, Runner, TaskKey, Trigger, ValidationError, Violation,
 };
 use serde_json::json;
 
@@ -48,20 +48,24 @@ pub struct Origin {
     pub spec_run: Option<metor_ci_types::spec::SpecRunRef>,
 }
 
-/// `POST /jobs`: validates, then inserts the job with its initial state from dependencies, or,
-/// for a job with a queue, admits it to a free slot or enqueues it.
-pub async fn create(tx: Tx, actor: &Actor, req: CreateJob) -> Result<Created> {
-    create_with(tx, actor, req, Origin::default()).await
+/// [`create_with`] in the `default` project, without an origin: a shorthand for tests and
+/// tools that don't care about projects.
+pub async fn create(mut tx: Tx, actor: &Actor, req: CreateJob) -> Result<Created> {
+    let project = super::project::default_id(tx.conn()).await?;
+    create_with(tx, project, actor, req, Origin::default()).await
 }
 
-/// [`create`], recording `origin`.
+/// `POST /projects/{p}/jobs`: validates, then inserts the job with its initial state from
+/// dependencies, or, for a job with a queue, admits it to a free slot or enqueues it. Its
+/// parent, dependencies and queue must all be in `project` (D162).
 pub async fn create_with(
     mut tx: Tx,
+    project: ProjectId,
     actor: &Actor,
     req: CreateJob,
     origin: Origin,
 ) -> Result<Created> {
-    let created = create_in(&mut tx, actor, req, origin).await?;
+    let created = create_in(&mut tx, project, actor, req, origin).await?;
     tx.commit().await?;
     Ok(created)
 }
@@ -69,6 +73,7 @@ pub async fn create_with(
 /// [`create_with`] inside the caller's transaction, which commits.
 pub async fn create_in(
     tx: &mut Tx,
+    project: ProjectId,
     actor: &Actor,
     mut req: CreateJob,
     origin: Origin,
@@ -77,9 +82,17 @@ pub async fn create_in(
     if let (Actor::Job(n), None) = (actor, req.parent) {
         req.parent = Some(*n);
     }
-    // The spec stores the queue by id.
+    // The spec stores the queue by id. A name is looked up in the project; an id from another
+    // project is refused as crossing (D162).
     if let Some(r) = &req.queue {
-        let id = match tx.conn().find_ref(r).await? {
+        let found = match r {
+            Ref::Id(_) => tx.conn().find_ref(r).await?,
+            Ref::Name(_) => tx.conn().find_ref_in(Some(project), r).await?,
+        };
+        let id = match found {
+            Some(q) if q.project != Some(project) => {
+                return Err(ValidationError::from(super::crossing("/queue", "queue", r)).into());
+            }
             Some(q) => q.id,
             None => {
                 let v = Violation::new("/queue", Code::UnknownQueue, format!("no queue {r}"));
@@ -132,6 +145,20 @@ pub async fn create_in(
             format!("no job {p}"),
         ));
     }
+    // Children and dependencies stay in their project (D162).
+    for (i, d) in job.depends_on.iter().enumerate() {
+        if jobs
+            .iter()
+            .any(|j| j.id == *d && j.project != Some(project))
+        {
+            missing.push(super::crossing(&format!("/depends_on/{i}"), "job", d));
+        }
+    }
+    if let Some(p) = job.parent
+        && jobs.iter().any(|j| j.id == p && j.project != Some(project))
+    {
+        missing.push(super::crossing("/parent", "job", &p));
+    }
     ValidationError::check(missing)?;
     check_no_ancestor_dependency(tx, &job).await?;
 
@@ -142,7 +169,7 @@ pub async fn create_in(
             .filter_map(|d| jobs.iter().find(|j| j.id == *d))
             .map(|j| &j.spec);
         job.apply_readiness(Readiness::of(deps), tx.now);
-        let job = tx.insert(name, &job).await?;
+        let job = tx.insert(Some(project), name, &job).await?;
         return Ok(Created::Job(Box::new(job)));
     };
 
@@ -151,11 +178,11 @@ pub async fn create_in(
         j.id == *n && j.spec.queue == Some(q.id) && !j.spec.state.is_terminal()
     }));
     if inherits {
-        let job = tx.insert(name, &job).await?;
+        let job = tx.insert(Some(project), name, &job).await?;
         return Ok(Created::Job(Box::new(job)));
     }
     if q.spec.admits_directly() {
-        let job = tx.insert(name, &job).await?;
+        let job = tx.insert(Some(project), name, &job).await?;
         let mut spec = q.spec.clone();
         spec.active.push(job.id);
         tx.update(&q, q.name.clone(), &spec).await?;

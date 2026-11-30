@@ -4,33 +4,34 @@ pub const ASSIGN_XID: &str = "SELECT pg_current_xact_id()::text::bigint";
 pub const NEXTVAL: &str = "SELECT nextval('metor_version_seq')";
 pub const NOTIFY_EVENTS: &str = "SELECT pg_notify('metor_events', $1)";
 
-pub const INSERT_OBJECT: &str = "INSERT INTO objects (type, name, payload, version) VALUES ($1::object_type, $2, $3, $4) \
-     RETURNING id, type::text AS type, name, version, payload, created_at, updated_at";
+pub const INSERT_OBJECT: &str = "INSERT INTO objects (type, name, payload, version, project_id) \
+     VALUES ($1::object_type, $2, $3, $4, $5) \
+     RETURNING id, type::text AS type, name, project_id, version, payload, created_at, updated_at";
 pub const UPDATE_OBJECT: &str = "UPDATE objects SET name = $2, payload = $3, version = $4, updated_at = now() WHERE id = $1 \
-     RETURNING id, type::text AS type, name, version, payload, created_at, updated_at";
+     RETURNING id, type::text AS type, name, project_id, version, payload, created_at, updated_at";
 pub const TOUCH_OBJECT: &str = "UPDATE objects SET payload = jsonb_set(payload, '{last_seen}', to_jsonb($2::timestamptz)), \
-     updated_at = $2 WHERE id = $1 RETURNING id, type::text AS type, name, version, payload, created_at, updated_at";
+     updated_at = $2 WHERE id = $1 RETURNING id, type::text AS type, name, project_id, version, payload, created_at, updated_at";
 pub const DELETE_OBJECT: &str = "DELETE FROM objects WHERE id = $1";
 pub const INSERT_EVENT: &str = "INSERT INTO events (seq, object_type, object_id, op, payload, prev_state) \
      VALUES ($1, $2::object_type, $3, $4, $5, $6)";
 
 pub const OBJECT_COLUMNS: &str =
-    "id, type::text AS type, name, version, payload, created_at, updated_at";
-pub const FIND_OBJECT_BY_ID: &str = "SELECT id, type::text AS type, name, version, payload, created_at, updated_at \
+    "id, type::text AS type, name, project_id, version, payload, created_at, updated_at";
+pub const FIND_OBJECT_BY_ID: &str = "SELECT id, type::text AS type, name, project_id, version, payload, created_at, updated_at \
      FROM objects WHERE id = $1 AND type = $2::object_type";
-pub const FIND_OBJECT_BY_NAME: &str = "SELECT id, type::text AS type, name, version, payload, created_at, updated_at \
-     FROM objects WHERE type = $1::object_type AND name = $2";
-pub const LOCK_OBJECT_SHARE: &str = "SELECT id, type::text AS type, name, version, payload, created_at, updated_at \
+pub const FIND_OBJECT_BY_NAME: &str = "SELECT id, type::text AS type, name, project_id, version, payload, created_at, updated_at \
+     FROM objects WHERE type = $1::object_type AND name = $2 AND project_id IS NOT DISTINCT FROM $3";
+pub const LOCK_OBJECT_SHARE: &str = "SELECT id, type::text AS type, name, project_id, version, payload, created_at, updated_at \
      FROM objects WHERE id = $1 AND type = $2::object_type FOR SHARE";
-pub const LOCK_OBJECT_NO_KEY_UPDATE: &str = "SELECT id, type::text AS type, name, version, payload, created_at, updated_at \
+pub const LOCK_OBJECT_NO_KEY_UPDATE: &str = "SELECT id, type::text AS type, name, project_id, version, payload, created_at, updated_at \
      FROM objects WHERE id = $1 AND type = $2::object_type FOR NO KEY UPDATE";
-pub const LOCK_OBJECT_UPDATE: &str = "SELECT id, type::text AS type, name, version, payload, created_at, updated_at \
+pub const LOCK_OBJECT_UPDATE: &str = "SELECT id, type::text AS type, name, project_id, version, payload, created_at, updated_at \
      FROM objects WHERE id = $1 AND type = $2::object_type FOR UPDATE";
-pub const LOCK_MANY_SHARE: &str = "SELECT id, type::text AS type, name, version, payload, created_at, updated_at \
+pub const LOCK_MANY_SHARE: &str = "SELECT id, type::text AS type, name, project_id, version, payload, created_at, updated_at \
      FROM objects WHERE id = ANY($1) AND type = $2::object_type ORDER BY id ASC FOR SHARE";
-pub const LOCK_MANY_NO_KEY_UPDATE: &str = "SELECT id, type::text AS type, name, version, payload, created_at, updated_at \
+pub const LOCK_MANY_NO_KEY_UPDATE: &str = "SELECT id, type::text AS type, name, project_id, version, payload, created_at, updated_at \
      FROM objects WHERE id = ANY($1) AND type = $2::object_type ORDER BY id ASC FOR NO KEY UPDATE";
-pub const LOCK_MANY_UPDATE: &str = "SELECT id, type::text AS type, name, version, payload, created_at, updated_at \
+pub const LOCK_MANY_UPDATE: &str = "SELECT id, type::text AS type, name, project_id, version, payload, created_at, updated_at \
      FROM objects WHERE id = ANY($1) AND type = $2::object_type ORDER BY id ASC FOR UPDATE";
 
 pub const EVENTS_RANGE: &str = "SELECT seq, object_type::text AS object_type, object_id, op, payload, prev_state, created_at \
@@ -150,6 +151,9 @@ pub const FILTER_JOB_METADATA: &str =
 
 /// List filter: jobs in queue `$1`. Uses the `objects_job_queue` index.
 pub const FILTER_QUEUE: &str = "(payload->>'queue')::bigint = $1";
+
+/// One object in project `$1`, if any (project delete guard).
+pub const PROJECT_MEMBER: &str = "SELECT id FROM objects WHERE project_id = $1 LIMIT 1";
 
 /// Jobs a runner owns (runner delete guard).
 pub const RUNNER_ACTIVE_JOBS: &str = "SELECT id FROM objects WHERE type = 'job' \

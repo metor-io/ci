@@ -52,16 +52,31 @@ async fn db_specs_run_into_numbered_trees_of_jobs(pool: PgPool) {
     let r = call(
         url,
         Method::POST,
-        "/api/v1/job_specs",
+        "/api/v1/projects/default/job_specs",
         Some(&user),
         Some(spec.clone()),
     )
     .await;
     assert_eq!(r.status, 403, "{}", r.body);
     let bad = json!({"name": "bad", "program": "def main(ref = 'main'):\n    return []"});
-    let r = call(url, Method::POST, "/api/v1/job_specs", admin, Some(bad)).await;
+    let r = call(
+        url,
+        Method::POST,
+        "/api/v1/projects/default/job_specs",
+        admin,
+        Some(bad),
+    )
+    .await;
     assert_eq!(codes(&r), ["/program MCI-1031"], "{}", r.body);
-    let r = call(url, Method::POST, "/api/v1/job_specs", admin, Some(spec)).await;
+    let r = call(
+        url,
+        Method::POST,
+        "/api/v1/projects/default/job_specs",
+        admin,
+        Some(spec),
+    )
+    .await;
+    let spec_id = r.body["id"].as_i64().unwrap();
     assert_eq!(r.status, 201, "{}", r.body);
     assert_eq!(r.body["revision"], 1);
     let inputs: Vec<&str> = r.body["inputs"]
@@ -80,7 +95,7 @@ async fn db_specs_run_into_numbered_trees_of_jobs(pool: PgPool) {
             call(
                 url,
                 Method::POST,
-                "/api/v1/job_specs/release/runs",
+                "/api/v1/projects/default/job_specs/release/runs",
                 Some(&user),
                 Some(json!({"args": args})),
             )
@@ -99,9 +114,15 @@ async fn db_specs_run_into_numbered_trees_of_jobs(pool: PgPool) {
         .collect();
     assert_eq!(jobs.len(), 6, "2 builds, test, 2 shards, report");
     let get = |id: i64| async move {
-        call(url, Method::GET, &format!("/api/v1/jobs/{id}"), admin, None)
-            .await
-            .body
+        call(
+            url,
+            Method::GET,
+            &format!("/api/v1/projects/default/jobs/{id}"),
+            admin,
+            None,
+        )
+        .await
+        .body
     };
     let test = get(jobs[2]).await;
     assert_eq!(test["name"], "test");
@@ -134,7 +155,7 @@ async fn db_specs_run_into_numbered_trees_of_jobs(pool: PgPool) {
     let r = call(
         url,
         Method::GET,
-        "/api/v1/jobs?spec=1&spec_run=2",
+        &format!("/api/v1/projects/default/jobs?spec={spec_id}&spec_run=2"),
         admin,
         None,
     )
@@ -149,7 +170,7 @@ async fn db_specs_run_into_numbered_trees_of_jobs(pool: PgPool) {
     let r = call(
         url,
         Method::POST,
-        "/api/v1/job_specs/release/runs/1/rerun",
+        "/api/v1/projects/default/job_specs/release/runs/1/rerun",
         Some(&user),
         None,
     )
@@ -163,15 +184,21 @@ async fn db_specs_run_into_numbered_trees_of_jobs(pool: PgPool) {
         (json!(3), json!(1))
     );
     assert_eq!(r.body["run"]["jobs"].as_array().unwrap().len(), 6);
-    let current = call(url, Method::GET, "/api/v1/job_specs/release", admin, None)
-        .await
-        .body;
+    let current = call(
+        url,
+        Method::GET,
+        "/api/v1/projects/default/job_specs/release",
+        admin,
+        None,
+    )
+    .await
+    .body;
     let mut put = current.clone();
     put["program"] = json!(PROGRAM.replace("echo \" + note", "echo v2 \" + note"));
     let r = call(
         url,
         Method::PUT,
-        "/api/v1/job_specs/release",
+        "/api/v1/projects/default/job_specs/release",
         admin,
         Some(put),
     )
@@ -185,7 +212,7 @@ async fn db_specs_run_into_numbered_trees_of_jobs(pool: PgPool) {
     let r = call(
         url,
         Method::POST,
-        "/api/v1/job_specs/release/runs/1/rerun?latest=true",
+        "/api/v1/projects/default/job_specs/release/runs/1/rerun?latest=true",
         Some(&user),
         None,
     )
@@ -206,7 +233,7 @@ async fn db_specs_run_into_numbered_trees_of_jobs(pool: PgPool) {
     let r = call(
         url,
         Method::GET,
-        "/api/v1/job_specs/release/revisions",
+        "/api/v1/projects/default/job_specs/release/revisions",
         admin,
         None,
     )
@@ -215,7 +242,7 @@ async fn db_specs_run_into_numbered_trees_of_jobs(pool: PgPool) {
     let r = call(
         url,
         Method::GET,
-        "/api/v1/job_specs/release/runs?limit=2",
+        "/api/v1/projects/default/job_specs/release/runs?limit=2",
         admin,
         None,
     )
@@ -234,15 +261,21 @@ async fn db_specs_run_into_numbered_trees_of_jobs(pool: PgPool) {
     // A failing program, and the check endpoint, which creates nothing.
     let failing = json!({"name": "broken", "program": "def main():\n    fail('no')"});
     assert_eq!(
-        call(url, Method::POST, "/api/v1/job_specs", admin, Some(failing))
-            .await
-            .status,
+        call(
+            url,
+            Method::POST,
+            "/api/v1/projects/default/job_specs",
+            admin,
+            Some(failing)
+        )
+        .await
+        .status,
         201
     );
     let r = call(
         url,
         Method::POST,
-        "/api/v1/job_specs/broken/runs",
+        "/api/v1/projects/default/job_specs/broken/runs",
         Some(&user),
         Some(json!({})),
     )
@@ -251,7 +284,7 @@ async fn db_specs_run_into_numbered_trees_of_jobs(pool: PgPool) {
     let r = call(
         url,
         Method::POST,
-        "/api/v1/job_specs/check",
+        "/api/v1/projects/default/job_specs/check",
         Some(&user),
         Some(json!({"program": PROGRAM, "args": {"ref": "x"}})),
     )
@@ -267,15 +300,21 @@ async fn db_job_tokens_run_specs_under_their_job(pool: PgPool) {
     let spec = json!({"name": "child", "program":
         "def main(n = integer(1)):\n    return [job('c%d' % i, [task('t', 'true')]) for i in range(n)]"});
     assert_eq!(
-        call(url, Method::POST, "/api/v1/job_specs", admin, Some(spec))
-            .await
-            .status,
+        call(
+            url,
+            Method::POST,
+            "/api/v1/projects/default/job_specs",
+            admin,
+            Some(spec)
+        )
+        .await
+        .status,
         201
     );
     let parent = call(
         url,
         Method::POST,
-        "/api/v1/jobs",
+        "/api/v1/projects/default/jobs",
         admin,
         Some(json!({"tasks": [{"id": "t", "cmds": ["true"]}]})),
     )
@@ -298,7 +337,7 @@ async fn db_job_tokens_run_specs_under_their_job(pool: PgPool) {
     let r = call(
         url,
         Method::POST,
-        "/api/v1/job_specs/child/runs",
+        "/api/v1/projects/default/job_specs/child/runs",
         Some(&token),
         Some(json!({"args": {"n": 2}})),
     )
@@ -309,7 +348,14 @@ async fn db_job_tokens_run_specs_under_their_job(pool: PgPool) {
         json!({"kind": "job", "job_id": parent_id.0})
     );
     for id in r.body["run"]["jobs"].as_array().unwrap() {
-        let job = call(url, Method::GET, &format!("/api/v1/jobs/{id}"), admin, None).await;
+        let job = call(
+            url,
+            Method::GET,
+            &format!("/api/v1/projects/default/jobs/{id}"),
+            admin,
+            None,
+        )
+        .await;
         assert_eq!(job.body["parent"], json!(parent_id.0));
     }
 }

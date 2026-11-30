@@ -128,7 +128,12 @@ impl Env {
     }
 
     async fn create(&self, j: CreateJob) -> Object<Job> {
-        self.admin.jobs().create(&j).await.unwrap()
+        self.admin
+            .project("default")
+            .jobs()
+            .create(&j)
+            .await
+            .unwrap()
     }
 
     async fn wait_for(
@@ -139,7 +144,7 @@ impl Env {
     ) -> Object<Job> {
         let deadline = Instant::now() + WAIT;
         loop {
-            let j = self.admin.jobs().get(id).await.unwrap();
+            let j = self.admin.project("default").jobs().get(id).await.unwrap();
             if f(&j) {
                 return j;
             }
@@ -426,7 +431,12 @@ async fn db_e2e_cancel_running_job(pool: PgPool) {
     }
     let pid = std::fs::read_to_string(&pid_file).unwrap();
     assert!(pid_alive(&pid));
-    env.admin.jobs().cancel(j.id).await.unwrap();
+    env.admin
+        .project("default")
+        .jobs()
+        .cancel(j.id)
+        .await
+        .unwrap();
     // Watch delivery can lag under load, so time from the runner acting on the cancel.
     env.wait_log(j.id, "a", "sending SIGTERM").await;
     let acted = Instant::now();
@@ -467,7 +477,12 @@ async fn db_e2e_term_ignoring_task_is_sigkilled(pool: PgPool) {
         .await;
     env.task_running(j.id, "a").await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    env.admin.jobs().cancel(j.id).await.unwrap();
+    env.admin
+        .project("default")
+        .jobs()
+        .cancel(j.id)
+        .await
+        .unwrap();
     env.wait_log(j.id, "a", "sending SIGTERM").await;
     let acted = Instant::now();
     let done = env.terminal(j.id).await;
@@ -514,12 +529,17 @@ async fn db_e2e_two_runners_claim_race(pool: PgPool) {
     let env = Env::new(pool).await;
     let as_of = env
         .admin
+        .project("default")
         .jobs()
         .list(&JobFilter::default(), &Default::default())
         .await
         .unwrap()
         .as_of;
-    let mut events = env.admin.jobs().watch(JobFilter::default(), Some(as_of));
+    let mut events = env
+        .admin
+        .project("default")
+        .jobs()
+        .watch(JobFilter::default(), Some(as_of));
     let mk = |name: &str| {
         let mut cfg = env.cfg(name);
         cfg.max_concurrent_jobs = 4;
@@ -585,7 +605,14 @@ async fn db_e2e_selector_mismatch_not_claimed(pool: PgPool) {
     assert!(matches!(done.spec.state, JobState::Succeeded { .. }));
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(
-        env.admin.jobs().get(other.id).await.unwrap().spec.state,
+        env.admin
+            .project("default")
+            .jobs()
+            .get(other.id)
+            .await
+            .unwrap()
+            .spec
+            .state,
         JobState::Pending
     );
     r.drain().await.unwrap();
@@ -596,12 +623,17 @@ async fn db_e2e_capacity_limit_respected(pool: PgPool) {
     let env = Env::new(pool).await;
     let as_of = env
         .admin
+        .project("default")
         .jobs()
         .list(&JobFilter::default(), &Default::default())
         .await
         .unwrap()
         .as_of;
-    let mut events = env.admin.jobs().watch(JobFilter::default(), Some(as_of));
+    let mut events = env
+        .admin
+        .project("default")
+        .jobs()
+        .watch(JobFilter::default(), Some(as_of));
     let mut cfg = env.cfg("cap-1");
     cfg.max_concurrent_jobs = 2;
     let r = env.runner(cfg, true);
@@ -693,7 +725,12 @@ async fn db_e2e_job_token_scoped(pool: PgPool) {
     let scoped = Client::new(&env.server.url, token).unwrap();
     let mut child = job(vec![t("x", &["true"], &[])]);
     child.runner_selector = RunnerSelector::exact("os", "plan9");
-    let child = scoped.jobs().create(&child).await.unwrap();
+    let child = scoped
+        .project("default")
+        .jobs()
+        .create(&child)
+        .await
+        .unwrap();
     assert_eq!(child.spec.parent, Some(j.id));
 
     let me = env.admin.runners().get("tok-1").await.unwrap();
@@ -702,7 +739,12 @@ async fn db_e2e_job_token_scoped(pool: PgPool) {
         runner_id: me.id,
         claimed_at: Default::default(),
     };
-    let err = scoped.jobs().update(&claim).await.unwrap_err();
+    let err = scoped
+        .project("default")
+        .jobs()
+        .update(&claim)
+        .await
+        .unwrap_err();
     assert_eq!(
         metor_ci_types::Coded::http_status(&err),
         403,
@@ -724,9 +766,15 @@ async fn db_e2e_job_token_scoped(pool: PgPool) {
         "log append with a job token: {err:?}"
     );
 
-    env.admin.jobs().cancel(j.id).await.unwrap();
+    env.admin
+        .project("default")
+        .jobs()
+        .cancel(j.id)
+        .await
+        .unwrap();
     env.terminal(j.id).await;
     let err = scoped
+        .project("default")
         .jobs()
         .create(&job(vec![t("y", &["true"], &[])]))
         .await
@@ -753,6 +801,7 @@ async fn db_e2e_restart_abandons_orphaned_jobs(pool: PgPool) {
         .create(job(vec![t("a", &["true"], &[]), t("b", &["true"], &["a"])]))
         .await;
     let claimed = dead
+        .project("default")
         .jobs()
         .retry_on_conflict(j.id, |o| {
             o.spec.state = JobState::Running {
@@ -763,7 +812,8 @@ async fn db_e2e_restart_abandons_orphaned_jobs(pool: PgPool) {
         })
         .await
         .unwrap();
-    dead.jobs()
+    dead.project("default")
+        .jobs()
         .retry_on_conflict_from(claimed, |o| {
             o.spec.tasks[0].state = TaskState::Running {
                 started_at: Default::default(),
@@ -855,14 +905,21 @@ async fn db_e2e_graceful_shutdown_drains(pool: PgPool) {
         .unwrap()
         .unwrap();
     assert_eq!(stopped, Stopped::Drained);
-    let done = env.admin.jobs().get(j.id).await.unwrap();
+    let done = env.admin.project("default").jobs().get(j.id).await.unwrap();
     assert!(
         matches!(done.spec.state, JobState::Succeeded { .. }),
         "{done:#?}"
     );
     assert_eq!(env.log_text(j.id, "a", LogStream::Stdout).await, "done\n");
     assert_eq!(
-        env.admin.jobs().get(later.id).await.unwrap().spec.state,
+        env.admin
+            .project("default")
+            .jobs()
+            .get(later.id)
+            .await
+            .unwrap()
+            .spec
+            .state,
         JobState::Pending
     );
 }
@@ -881,7 +938,7 @@ async fn db_e2e_abort_abandons_running_jobs(pool: PgPool) {
         .unwrap()
         .unwrap();
     assert_eq!(stopped, Stopped::Aborted);
-    let done = env.admin.jobs().get(j.id).await.unwrap();
+    let done = env.admin.project("default").jobs().get(j.id).await.unwrap();
     assert!(
         matches!(
             done.spec.state,
@@ -944,6 +1001,7 @@ async fn db_e2e_child_job_via_cli(pool: PgPool) {
     );
     let children = env
         .admin
+        .project("default")
         .jobs()
         .list(
             &JobFilter {
@@ -998,6 +1056,7 @@ async fn db_e2e_waiting_parent_frees_its_slot(pool: PgPool) {
     };
     let scoped = Client::new(&env.server.url, token).unwrap();
     let child = scoped
+        .project("default")
         .jobs()
         .create(&job(vec![t("work", &["sleep 0.5"], &[])]))
         .await
@@ -1051,7 +1110,7 @@ def main():
     return run([job("j", [record, read], metadata = {"team": "ci"})],
                metadata = {"git.branch": "main"})
 "#;
-    let specs = env.admin.job_specs();
+    let specs = env.admin.project("default").job_specs();
     specs
         .create(&metor_ci_types::api::CreateJobSpec {
             name: "meta".into(),

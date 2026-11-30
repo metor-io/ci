@@ -501,6 +501,7 @@ mod tests {
     fn job(id: i64, run: Option<u64>, state: JobState) -> Object<Job> {
         let at = DateTime::from_timestamp(1_800_000_000 + id, 0).unwrap();
         Object {
+            project: None,
             id: JobId(id),
             name: format!("j{id}"),
             version: 1,

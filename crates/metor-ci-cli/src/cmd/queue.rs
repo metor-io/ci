@@ -15,13 +15,25 @@ pub async fn run(ctx: &Ctx, cmd: QueueCmd) -> Result<u8> {
         QueueCmd::List { name, paging } => {
             let client = ctx.client()?;
             let sp = ctx.p.spinner("listing queues");
-            let queues = list_page(&client.queues(), QueueFilter { name }, &paging).await?;
+            let queues = list_page(
+                &ctx.in_project(&client).queues(),
+                QueueFilter {
+                    name,
+                    ..QueueFilter::default()
+                },
+                &paging,
+            )
+            .await?;
             drop(sp);
             ctx.p.print(&QueueList(queues))?;
             Ok(0)
         }
         QueueCmd::Get { queue } => {
-            let q = ctx.client()?.queues().get(Ref::parse(&queue)).await?;
+            let q = ctx
+                .in_project(&ctx.client()?)
+                .queues()
+                .get(Ref::parse(&queue))
+                .await?;
             ctx.p.print(&QueueView(q))?;
             Ok(0)
         }
@@ -35,7 +47,11 @@ pub async fn run(ctx: &Ctx, cmd: QueueCmd) -> Result<u8> {
                 concurrency,
                 paused,
             };
-            let q = ctx.client()?.queues().create(&body).await?;
+            let q = ctx
+                .in_project(&ctx.client()?)
+                .queues()
+                .create(&body)
+                .await?;
             ctx.p.print(&QueueView(q))?;
             Ok(0)
         }
@@ -64,7 +80,11 @@ pub async fn run(ctx: &Ctx, cmd: QueueCmd) -> Result<u8> {
         }
         QueueCmd::Remove { queue, entries } => {
             let client = ctx.client()?;
-            let q = client.queues().get(Ref::parse(&queue)).await?;
+            let q = ctx
+                .in_project(&client)
+                .queues()
+                .get(Ref::parse(&queue))
+                .await?;
             let missing: Vec<String> = entries
                 .iter()
                 .filter(|e| q.spec.position(**e).is_none())
@@ -74,7 +94,11 @@ pub async fn run(ctx: &Ctx, cmd: QueueCmd) -> Result<u8> {
                 ctx.p
                     .warn(format!("not waiting in {}: {}", q.name, missing.join(", ")));
             }
-            let q = client.queues().remove_entries(q.id, &entries).await?;
+            let q = ctx
+                .in_project(&client)
+                .queues()
+                .remove_entries(q.id, &entries)
+                .await?;
             ctx.p.print(&QueueView(q))?;
             Ok(0)
         }
@@ -91,7 +115,8 @@ pub async fn run(ctx: &Ctx, cmd: QueueCmd) -> Result<u8> {
 /// Applies `f` to the queue's spec and PUTs it, retrying on conflict.
 async fn edit(ctx: &Ctx, queue: &str, f: impl Fn(&mut Queue)) -> Result<Object<Queue>> {
     let client = ctx.client()?;
-    Ok(client
+    Ok(ctx
+        .in_project(&client)
         .queues()
         .retry_on_conflict(Ref::<Queue>::parse(queue), |q| {
             let before = q.spec.clone();
@@ -116,14 +141,19 @@ async fn move_entry(
         return Err(CliError::Usage("positions start at 1".into()));
     }
     let client = ctx.client()?;
-    let q = client.queues().get(Ref::<Queue>::parse(queue)).await?;
+    let q = ctx
+        .in_project(&client)
+        .queues()
+        .get(Ref::<Queue>::parse(queue))
+        .await?;
     if q.spec.position(entry).is_none() {
         return Err(CliError::Usage(format!(
             "entry {entry} is not waiting in {}",
             q.name
         )));
     }
-    Ok(client
+    Ok(ctx
+        .in_project(&client)
         .queues()
         .retry_on_conflict_from(q, |q| {
             let Some(from) = q.spec.position(entry) else {
@@ -145,8 +175,13 @@ async fn move_entry(
 
 async fn delete(ctx: &Ctx, refs: &[String], yes: bool) -> Result<u8> {
     let client = ctx.client()?;
-    super::delete_named(ctx, &client.queues(), refs, yes, "queue", |q| {
-        format!("delete queue {} (#{})?", q.name, q.id)
-    })
+    super::delete_named(
+        ctx,
+        &ctx.in_project(&client).queues(),
+        refs,
+        yes,
+        "queue",
+        |q| format!("delete queue {} (#{})?", q.name, q.id),
+    )
     .await
 }

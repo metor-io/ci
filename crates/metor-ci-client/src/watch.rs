@@ -256,18 +256,16 @@ impl<R: Resource> Api<R> {
         }
         let client = self.client.clone();
         let extra = R::extra_query(&filter);
+        let path = self.path(&routes::collection_watch::<R>());
         WatchStream::new(self.client.clone(), since, move |since| {
-            client.url_with_query(
-                &routes::collection_watch::<R>(),
-                &[&WatchParams { since }, &filter, &extra],
-            )
+            client.url_with_query(&path, &[&WatchParams { since }, &filter, &extra])
         })
     }
 
     /// Watches one object (`/{type}/{ref}/watch`). `since = obj.version` is a valid cursor here.
     pub fn watch_one(&self, r: impl Into<Ref<R>>, since: Option<i64>) -> WatchStream<R> {
         let client = self.client.clone();
-        let path = routes::item_watch_path(&r.into());
+        let path = self.path(&routes::item_watch_path(&r.into()));
         WatchStream::new(self.client.clone(), since, move |since| {
             client.url_with_query(&path, &[&WatchParams { since }])
         })

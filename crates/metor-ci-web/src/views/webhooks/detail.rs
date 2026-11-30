@@ -395,7 +395,7 @@ impl Render for WebhookPage {
         let admin = session(cx).is_admin();
         let url = session(cx)
             .client()
-            .map(|c| c.hook_url(&h.name))
+            .map(|c| c.hook_url(metor_ci_types::DEFAULT_PROJECT, &h.name))
             .unwrap_or_default();
         let header = div()
             .flex()

@@ -12,6 +12,8 @@ mod m20261129_000007_spec_type;
 mod m20261129_000008_job_specs;
 mod m20261129_000009_webhook_triggers;
 mod m20261130_000010_metadata;
+mod m20261201_000011_project_type;
+mod m20261201_000012_projects;
 
 pub struct Migrator;
 
@@ -29,6 +31,8 @@ impl MigratorTrait for Migrator {
             Box::new(m20261129_000008_job_specs::Migration),
             Box::new(m20261129_000009_webhook_triggers::Migration),
             Box::new(m20261130_000010_metadata::Migration),
+            Box::new(m20261201_000011_project_type::Migration),
+            Box::new(m20261201_000012_projects::Migration),
         ]
     }
 }

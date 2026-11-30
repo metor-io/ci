@@ -11,7 +11,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use metor_ci_types::api::ApiError;
 use metor_ci_types::codes::Code;
-use metor_ci_types::{Object, ObjectType, Spec};
+use metor_ci_types::{Object, ObjectType, ProjectId, Spec};
 use serde_json::Value;
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 
@@ -219,8 +219,20 @@ impl Tx {
         self.locked_max = self.locked_max.max(id);
     }
 
-    /// Inserts a new object and appends its `create` event.
-    pub async fn insert<T: Spec>(&mut self, name: String, spec: &T) -> Result<Object<T>> {
+    /// Inserts a new object and appends its `create` event. `project` must be set exactly for
+    /// the types that belong to one ([`ObjectType::in_project`]).
+    pub async fn insert<T: Spec>(
+        &mut self,
+        project: Option<ProjectId>,
+        name: String,
+        spec: &T,
+    ) -> Result<Object<T>> {
+        debug_assert_eq!(
+            project.is_some(),
+            T::TYPE.in_project(),
+            "{:?} project",
+            T::TYPE
+        );
         let payload = serde_json::to_value(spec).map_err(ConvertError::Payload)?;
         let seq = self.next_seq().await?;
         let row = sqlx::query_as::<_, ObjectRow>(sql::INSERT_OBJECT)
@@ -228,6 +240,7 @@ impl Tx {
             .bind(&name)
             .bind(&payload)
             .bind(seq)
+            .bind(project.map(|p| p.0))
             .fetch_optional(&mut *self.txn)
             .await?
             .ok_or_else(|| ServerError::api(Code::NotFound, "object vanished"))?;

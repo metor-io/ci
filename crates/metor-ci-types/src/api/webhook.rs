@@ -49,6 +49,9 @@ pub struct WebhookFilter {
     /// Exact match.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Only objects in this project. Nested routes set it from the path (D165).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<crate::ids::ProjectId>,
 }
 
 /// `PUT /webhooks/{ref}/secret`: sets or rotates the secret. It is never readable.

@@ -109,7 +109,7 @@ impl Harness {
     }
 
     pub fn create(&self, body: CreateJob) -> JobId {
-        self.block(self.client.jobs().create(&body))
+        self.block(self.client.project("default").jobs().create(&body))
             .expect("create job")
             .id
     }
@@ -144,10 +144,15 @@ impl Harness {
     // `retry_on_conflict` closures return the client's large `Error`.
     #[allow(clippy::result_large_err)]
     fn put(&self, id: JobId, f: impl Fn(&mut Object<Job>)) {
-        self.block(self.runner.jobs().retry_on_conflict(id, |job| {
-            f(job);
-            Ok(Mutate::Write)
-        }))
+        self.block(
+            self.runner
+                .project("default")
+                .jobs()
+                .retry_on_conflict(id, |job| {
+                    f(job);
+                    Ok(Mutate::Write)
+                }),
+        )
         .expect("update job");
     }
 
@@ -236,7 +241,10 @@ async fn the_job_page_tails_a_log_and_opens_the_failed_task(pool: PgPool) {
         h.start(id);
         h.append(id, "main", 1, "hello\nwor");
         let root = h.open();
-        go(&mut h.cx, &format!("/jobs/{id}/tasks/main"));
+        go(
+            &mut h.cx,
+            &format!("/projects/default/jobs/{id}/tasks/main"),
+        );
         // The partial second line waits for its newline.
         h.wait("the first log line", |cx| {
             job_page(&root, cx).and_then(|(_, lines)| lines) == Some(1)
@@ -247,13 +255,14 @@ async fn the_job_page_tails_a_log_and_opens_the_failed_task(pool: PgPool) {
         });
 
         // Closing the task, then failing the job, opens the failed task by itself.
-        go(&mut h.cx, &format!("/jobs/{id}/tasks"));
+        go(&mut h.cx, &format!("/projects/default/jobs/{id}/tasks"));
         h.wait("the closed task", |cx| {
-            job_page(&root, cx) == Some((format!("/jobs/{id}/tasks"), None))
+            job_page(&root, cx) == Some((format!("/projects/default/jobs/{id}/tasks"), None))
         });
         h.fail(id, 3);
         h.wait("the failed task's log", |cx| {
-            job_page(&root, cx) == Some((format!("/jobs/{id}/tasks/main"), Some(2)))
+            job_page(&root, cx)
+                == Some((format!("/projects/default/jobs/{id}/tasks/main"), Some(2)))
         });
     })
     .await;
@@ -275,7 +284,7 @@ fn job_ids(root: &WindowHandle<Root>, cx: &mut TestAppContext) -> Vec<JobId> {
 async fn the_jobs_table_updates_a_cancelled_job_in_place(pool: PgPool) {
     Harness::run(pool, None, |h| {
         let id = h.create_job("first");
-        crate::platform::replace("/jobs");
+        crate::platform::replace("/projects/default/jobs");
         let root = h.open();
         let state = |root: &WindowHandle<Root>, cx: &mut TestAppContext| {
             root.update(cx, |root, _, cx| {
@@ -289,7 +298,8 @@ async fn the_jobs_table_updates_a_cancelled_job_in_place(pool: PgPool) {
         h.wait("the job listed", |cx| job_ids(&root, cx) == [id]);
 
         // The watch delivers the cancel, and the job stays where it is, finished.
-        h.block(h.client.jobs().cancel(id)).expect("cancel");
+        h.block(h.client.project("default").jobs().cancel(id))
+            .expect("cancel");
         h.wait("the job cancelled in place", |cx| {
             job_ids(&root, cx) == [id] && state(&root, cx).is_some_and(|s| s.is_terminal())
         });
@@ -306,7 +316,7 @@ async fn a_waiting_parent_stays_active_until_its_child_finishes(pool: PgPool) {
     Harness::run(pool, None, |h| {
         let parent = h.create_job("parent");
         let child = h.create(spec("child", &[], Some(parent)));
-        crate::platform::replace("/jobs");
+        crate::platform::replace("/projects/default/jobs");
         let root = h.open();
         let state = |root: &WindowHandle<Root>, cx: &mut TestAppContext| {
             root.update(cx, |root, _, cx| {
@@ -350,7 +360,7 @@ async fn specs_run_from_a_dialog_built_from_their_inputs(pool: PgPool) {
                       return job('deploy-' + env, [task('go', 'echo ' + shell_quote(ref))])"
                 .into(),
         };
-        h.block(h.client.job_specs().create(&spec))
+        h.block(h.client.project("default").job_specs().create(&spec))
             .expect("create spec");
         let root = h.open();
         go(&mut h.cx, "/specs");
@@ -417,7 +427,7 @@ async fn specs_run_from_a_dialog_built_from_their_inputs(pool: PgPool) {
             .unwrap_or(false)
         });
         let jobs = h
-            .block(h.client.jobs().list(
+            .block(h.client.project("default").jobs().list(
                 &metor_ci_types::api::JobFilter::default(),
                 &Default::default(),
             ))
@@ -478,7 +488,7 @@ async fn filters_come_from_the_url_and_children_expand(pool: PgPool) {
         let parent = h.create_job("parent");
         let child = h.create(spec("child", &[], Some(parent)));
         let other = h.create_job("other");
-        crate::platform::replace("/jobs");
+        crate::platform::replace("/projects/default/jobs");
         let root = h.open();
         // This test reads the table's rows, which it only lays out while it shows.
         h.cx.update(|cx| {
@@ -490,7 +500,10 @@ async fn filters_come_from_the_url_and_children_expand(pool: PgPool) {
         // Children never show at the top level.
         h.wait("root jobs", |cx| job_ids(&root, cx) == [other, parent]);
 
-        go(&mut h.cx, "/jobs?name=parent&state=pending");
+        go(
+            &mut h.cx,
+            "/projects/default/jobs?name=parent&state=pending",
+        );
         h.wait("the filtered list", |cx| job_ids(&root, cx) == [parent]);
 
         root.update(&mut h.cx, |root, _, cx| {
@@ -521,7 +534,7 @@ async fn filters_come_from_the_url_and_children_expand(pool: PgPool) {
         });
 
         // Back to the unfiltered list.
-        go(&mut h.cx, "/jobs");
+        go(&mut h.cx, "/projects/default/jobs");
         h.wait("all root jobs", |cx| job_ids(&root, cx) == [other, parent]);
     })
     .await;
@@ -543,7 +556,7 @@ async fn the_graph_tab_shows_the_whole_family_live(pool: PgPool) {
         h.succeed(upstream);
 
         let root = h.open();
-        go(&mut h.cx, &format!("/jobs/{anchor}"));
+        go(&mut h.cx, &format!("/projects/default/jobs/{anchor}"));
         let members = |root: &WindowHandle<Root>, cx: &mut TestAppContext| -> Vec<JobId> {
             root.update(cx, |root, _, cx| {
                 let page = root.job_page()?.read(cx);
@@ -623,7 +636,7 @@ async fn the_queue_pages_follow_entries_live(pool: PgPool) {
     use metor_ci_types::api::{CreateQueue, Ref};
 
     Harness::run(pool, None, |h| {
-        h.block(h.client.queues().create(&CreateQueue {
+        h.block(h.client.project("default").queues().create(&CreateQueue {
             name: "bench".into(),
             concurrency: 1,
             paused: false,
@@ -631,12 +644,15 @@ async fn the_queue_pages_follow_entries_live(pool: PgPool) {
         .expect("create queue");
         let mut body = spec("flash", &[], None);
         body.queue = Some(Ref::Name("bench".into()));
-        let submit = |h: &Harness| h.block(h.client.jobs().submit(&body)).expect("submit");
+        let submit = |h: &Harness| {
+            h.block(h.client.project("default").jobs().submit(&body))
+                .expect("submit")
+        };
         let CreateJobOutcome::Created(holder) = submit(h) else {
             panic!("the first job takes the slot");
         };
         let root = h.open();
-        go(&mut h.cx, "/queues");
+        go(&mut h.cx, "/projects/default/queues");
         let rows = |root: &WindowHandle<Root>, cx: &mut TestAppContext| {
             root.update(cx, |root, _, cx| {
                 root.queues_page()
@@ -659,7 +675,7 @@ async fn the_queue_pages_follow_entries_live(pool: PgPool) {
             rows(&root, cx) == [("bench".to_string(), 1, 2)]
         });
 
-        go(&mut h.cx, "/queues/bench");
+        go(&mut h.cx, "/projects/default/queues/bench");
         let entries = |root: &WindowHandle<Root>, cx: &mut TestAppContext| {
             root.update(cx, |root, _, cx| {
                 root.queue_page()
@@ -679,7 +695,8 @@ async fn the_queue_pages_follow_entries_live(pool: PgPool) {
         })
         .unwrap();
         h.wait("the removal", |cx| entries(&root, cx) == [first]);
-        h.block(h.client.jobs().cancel(holder.id)).expect("cancel");
+        h.block(h.client.project("default").jobs().cancel(holder.id))
+            .expect("cancel");
         h.wait("the pop", |cx| entries(&root, cx).is_empty());
     })
     .await;
@@ -710,10 +727,11 @@ async fn the_webhook_pages_show_deliveries(pool: PgPool) {
             "when": "'ref' in body",
         }))
         .unwrap();
-        h.block(h.client.webhooks().create(&body))
+        h.block(h.client.project("default").webhooks().create(&body))
             .expect("create webhook");
         let send = |h: &Harness, payload: &str| {
-            h.block(h.client.webhooks().deliver(
+            h.block(h.client.project("default").webhooks().deliver(
+                "default",
                 "gh",
                 &[],
                 payload.as_bytes().to_vec(),
@@ -726,7 +744,7 @@ async fn the_webhook_pages_show_deliveries(pool: PgPool) {
         assert!(created.job_id.is_some() && skipped.skipped);
 
         let root = h.open();
-        go(&mut h.cx, "/webhooks");
+        go(&mut h.cx, "/projects/default/webhooks");
         h.wait("the webhook listed", |cx| {
             root.update(cx, |root, _, cx| {
                 root.webhooks_page()
@@ -737,7 +755,7 @@ async fn the_webhook_pages_show_deliveries(pool: PgPool) {
                 == [("gh".to_string(), false)]
         });
 
-        go(&mut h.cx, "/webhooks/gh");
+        go(&mut h.cx, "/projects/default/webhooks/gh");
         let ids = |root: &WindowHandle<Root>, cx: &mut TestAppContext| {
             root.update(cx, |root, _, cx| {
                 root.webhook_page()
@@ -832,7 +850,7 @@ async fn signing_in_through_a_provider(pool: PgPool) {
         );
 
         // Coming back with the token in the fragment signs in and clears it from the URL.
-        crate::platform::replace(&format!("/jobs#token={token}"));
+        crate::platform::replace(&format!("/projects/default/jobs#token={token}"));
         h.open();
         h.wait("the session", |cx| {
             cx.read(|cx| {
@@ -840,7 +858,7 @@ async fn signing_in_through_a_provider(pool: PgPool) {
                 s.is_signed_in() && s.is_session()
             })
         });
-        assert_eq!(crate::platform::location(), "/jobs");
+        assert_eq!(crate::platform::location(), "/projects/default/jobs");
     })
     .await;
 }
@@ -910,10 +928,15 @@ async fn home_shows_a_spec_run_as_one_row_beside_loose_jobs(pool: PgPool) {
                       return [job('a', [task('go', 'true')]), job('b', [task('go', 'true')])]"
                 .into(),
         };
-        h.block(h.client.job_specs().create(&spec))
+        h.block(h.client.project("default").job_specs().create(&spec))
             .expect("create spec");
-        h.block(h.client.job_specs().run("release", Default::default()))
-            .expect("run spec");
+        h.block(
+            h.client
+                .project("default")
+                .job_specs()
+                .run("release", Default::default()),
+        )
+        .expect("run spec");
         h.create_job("loose");
         let root = h.open();
         let titles = |root: &WindowHandle<Root>, cx: &mut TestAppContext| {
@@ -951,8 +974,8 @@ async fn metadata_shows_as_pills_and_filters_the_jobs_list(pool: PgPool) {
                       metadata = {'git.commit': '53ccffd9a1', 'git.branch': 'main'})"
                 .into(),
         };
-        h.block(h.client.job_specs().create(&spec)).expect("create spec");
-        h.block(h.client.job_specs().run("release", Default::default()))
+        h.block(h.client.project("default").job_specs().create(&spec)).expect("create spec");
+        h.block(h.client.project("default").job_specs().run("release", Default::default()))
             .expect("run spec");
         let other = h.create_job("other");
         let root = h.open();
@@ -983,7 +1006,7 @@ async fn metadata_shows_as_pills_and_filters_the_jobs_list(pool: PgPool) {
             .unwrap_or(false)
         });
 
-        go(&mut h.cx, "/jobs?meta.team=ci");
+        go(&mut h.cx, "/projects/default/jobs?meta.team=ci");
         h.wait("only the labelled job", |cx| {
             let ids = job_ids(&root, cx);
             ids.len() == 1 && !ids.contains(&other)

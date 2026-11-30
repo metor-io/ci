@@ -77,25 +77,38 @@ async fn list(ctx: &Ctx, a: JobListArgs) -> Result<u8> {
         ran_by,
         name: a.name,
         queue: match &a.queue {
-            Some(q) => Some(super::resolve_id(&client.queues(), q).await?),
+            Some(q) => Some(super::resolve_id(&ctx.in_project(&client).queues(), q).await?),
             None => None,
         },
         webhook: match &a.webhook {
-            Some(w) => Some(super::resolve_id(&client.webhooks(), w).await?),
+            Some(w) => Some(super::resolve_id(&ctx.in_project(&client).webhooks(), w).await?),
             None => None,
         },
         meta: a.meta.into_iter().collect(),
         ..JobFilter::default()
     };
     let sp = ctx.p.spinner("listing jobs");
-    let jobs = list_page(&client.jobs(), filter, &a.paging).await?;
+    let api = if a.all_projects {
+        client.jobs()
+    } else {
+        ctx.in_project(&client).jobs()
+    };
+    let jobs = list_page(&api, filter, &a.paging).await?;
     let runners = if ctx.p.is_pretty() {
         ctx.runner_names(&client).await
     } else {
         HashMap::new()
     };
+    let projects = match a.all_projects && ctx.p.is_pretty() {
+        true => Some(ctx.project_names(&client).await),
+        false => None,
+    };
     drop(sp);
-    let list = JobList { jobs, runners };
+    let list = JobList {
+        jobs,
+        runners,
+        projects,
+    };
     ctx.p.print(&list)?;
     ctx.p.status(ctx.p.paint_err(DIM, list.summary()));
     Ok(0)
@@ -127,7 +140,7 @@ async fn submit(ctx: &Ctx, mut spec: CreateJob, no_parent: bool, f: FollowOpts) 
     }
     input::validate_local(&spec)?;
     let client = ctx.client()?;
-    let job = match client.jobs().submit(&spec).await? {
+    let job = match ctx.in_project(&client).jobs().submit(&spec).await? {
         CreateJobOutcome::Created(job) => {
             ctx.p.print(&JobCreated((*job).clone()))?;
             if !f.follow && !f.wait {
@@ -170,13 +183,13 @@ async fn await_pop(
     cancel: bool,
 ) -> Result<Option<Object<Job>>> {
     let sp = ctx.p.spinner("waiting for a queue slot");
-    let queues = client.queues();
+    let queues = ctx.in_project(&client).queues();
     let waited = tokio::select! {
         r = queues.await_entry(e.queue_id, e.entry_id) => r?,
         () = follow::ctrl_c() => {
             drop(sp);
             if cancel {
-                client.queues().remove_entries(e.queue_id, &[e.entry_id]).await?;
+                ctx.in_project(&client).queues().remove_entries(e.queue_id, &[e.entry_id]).await?;
                 return Err(CliError::Interrupted(format!(
                     "interrupted; removed entry {} from the queue",
                     e.entry_id

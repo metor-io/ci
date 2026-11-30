@@ -34,6 +34,7 @@
 1033 bad_spec_output
 1034 unknown_spec
 1035 bad_metadata
+1036 cross_project
 1100 immutable_field
 1101 illegal_transition
 1102 server_only_transition
@@ -85,6 +86,9 @@
 3023 spec_failed
 3024 spec_limit
 3025 spec_in_use
+3026 project_not_empty
+3027 project_required
+3028 default_project
 3090 internal
 3091 unavailable
 3095 db_wrong_object_type

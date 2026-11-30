@@ -227,7 +227,13 @@ impl Fixture {
     async fn job(&self, parent: Option<JobId>) -> JobId {
         let mut req = create_job(&[("a", &[]), ("b", &["a"])], &[]);
         req.parent = parent;
-        self.admin.jobs().create(&req).await.unwrap().id
+        self.admin
+            .project("default")
+            .jobs()
+            .create(&req)
+            .await
+            .unwrap()
+            .id
     }
 
     async fn world(&self) -> World {
@@ -245,7 +251,7 @@ impl Fixture {
             reason: JobFailure::RunnerLost,
             finished_at: Default::default(),
         };
-        self.a.jobs().update(&t).await.unwrap();
+        self.a.project("default").jobs().update(&t).await.unwrap();
         World {
             ra: self.a.runners().get(self.ra.id).await.unwrap(),
             rb: self.b.runners().get(self.rb.id).await.unwrap(),
@@ -324,12 +330,21 @@ async fn get_json(f: &Fixture, path: &str) -> Value {
 /// Runs `op` as `token` against `w`; `cell` makes names unique.
 async fn run(f: &Fixture, w: &World, t: Tok, op: Op, token: Option<&str>, cell: usize) -> Resp {
     let base = &f.server.url;
-    let job_path = |id: JobId| format!("/api/v1/jobs/{id}");
+    let job_path = |id: JobId| format!("/api/v1/projects/default/jobs/{id}");
     let put = |path: String, body: Value| async move {
         call(base, Method::PUT, &path, token, Some(body)).await
     };
     match op {
-        Op::ListJobs => call(base, Method::GET, "/api/v1/jobs", token, None).await,
+        Op::ListJobs => {
+            call(
+                base,
+                Method::GET,
+                "/api/v1/projects/default/jobs",
+                token,
+                None,
+            )
+            .await
+        }
         Op::GetJob => call(base, Method::GET, &job_path(w.job_a), token, None).await,
         Op::ListRunners => call(base, Method::GET, "/api/v1/runners", token, None).await,
         Op::Info => call(base, Method::GET, "/api/v1/info", token, None).await,
@@ -339,7 +354,13 @@ async fn run(f: &Fixture, w: &World, t: Tok, op: Op, token: Option<&str>, cell: 
                 .into_iter()
                 .flatten()
                 .collect();
-            let r = ws_upgrade(base, "/api/v1/jobs/watch", None, &protocols).await;
+            let r = ws_upgrade(
+                base,
+                "/api/v1/projects/default/jobs/watch",
+                None,
+                &protocols,
+            )
+            .await;
             if r.status == 101 {
                 assert_eq!(r.headers["sec-websocket-protocol"], WS_PROTOCOL);
             }
@@ -349,7 +370,7 @@ async fn run(f: &Fixture, w: &World, t: Tok, op: Op, token: Option<&str>, cell: 
             call(
                 base,
                 Method::POST,
-                "/api/v1/jobs",
+                "/api/v1/projects/default/jobs",
                 token,
                 Some(job_body(None)),
             )
@@ -357,7 +378,14 @@ async fn run(f: &Fixture, w: &World, t: Tok, op: Op, token: Option<&str>, cell: 
         }
         Op::CreateJobOtherParent => {
             let body = job_body(Some(w.job_b));
-            call(base, Method::POST, "/api/v1/jobs", token, Some(body)).await
+            call(
+                base,
+                Method::POST,
+                "/api/v1/projects/default/jobs",
+                token,
+                Some(body),
+            )
+            .await
         }
         Op::Claim => {
             let rid = if t == Tok::RunnerB { w.rb.id } else { w.ra.id };
@@ -467,6 +495,7 @@ async fn db_job_token_create_fills_parent(pool: PgPool) {
     let w = f.world().await;
     let job = client(&f.server, &f.token(Tok::Job, &w).unwrap());
     let child = job
+        .project("default")
         .jobs()
         .create(&create_job(&[("a", &[])], &[]))
         .await
@@ -475,7 +504,12 @@ async fn db_job_token_create_fills_parent(pool: PgPool) {
     // An explicit parent other than the scope is denied by the policy.
     let mut req = create_job(&[("a", &[])], &[]);
     req.parent = Some(w.child);
-    let err = job.jobs().create(&req).await.unwrap_err();
+    let err = job
+        .project("default")
+        .jobs()
+        .create(&req)
+        .await
+        .unwrap_err();
     assert!(err.is(codes::Code::Forbidden), "{err}");
 }
 
@@ -484,25 +518,30 @@ async fn db_job_token_cannot_claim_or_touch(pool: PgPool) {
     let f = Fixture::new(pool).await;
     let w = f.world().await;
     let job = client(&f.server, &f.token(Tok::Job, &w).unwrap());
-    let mut p = job.jobs().get(w.pending).await.unwrap();
+    let mut p = job.project("default").jobs().get(w.pending).await.unwrap();
     p.spec.state = JobState::Claimed {
         runner_id: w.ra.id,
         claimed_at: Default::default(),
     };
-    let err = job.jobs().update(&p).await.unwrap_err();
+    let err = job.project("default").jobs().update(&p).await.unwrap_err();
     assert!(err.is(codes::Code::Forbidden), "{err}");
     let err = job.runners().touch(&w.ra).await.unwrap_err();
     assert!(err.is(codes::Code::Forbidden), "{err}");
     // Once the job is terminal the token is dead (D31), even for reads.
-    let mut j = f.a.jobs().get(w.job_a).await.unwrap();
+    let mut j = f.a.project("default").jobs().get(w.job_a).await.unwrap();
     j.spec.state = JobState::Failed {
         runner_id: None,
         started_at: None,
         reason: JobFailure::RunnerLost,
         finished_at: Default::default(),
     };
-    f.a.jobs().update(&j).await.unwrap();
-    let err = job.jobs().get(w.job_a).await.unwrap_err();
+    f.a.project("default").jobs().update(&j).await.unwrap();
+    let err = job
+        .project("default")
+        .jobs()
+        .get(w.job_a)
+        .await
+        .unwrap_err();
     assert!(err.is(codes::Code::TokenScopeInvalid), "{err}");
 }
 

@@ -14,9 +14,17 @@ use serde_json::{Value, json};
 fn native_streams_are_send() {
     fn send<T: Send>(_: T) {}
     let c = Client::new("http://127.0.0.1:1", TOKEN).unwrap();
-    send(c.jobs().watch(JobFilter::default(), None));
-    send(c.jobs().list_watch(JobFilter::default()));
-    send(c.jobs().list_all(JobFilter::default(), Default::default()));
+    send(
+        c.project("default")
+            .jobs()
+            .watch(JobFilter::default(), None),
+    );
+    send(c.project("default").jobs().list_watch(JobFilter::default()));
+    send(
+        c.project("default")
+            .jobs()
+            .list_all(JobFilter::default(), Default::default()),
+    );
     send(c.logs(JobId(1), TaskKey::new("a").unwrap()).tail(None));
 }
 
@@ -74,7 +82,7 @@ async fn watch_resumes_without_loss_or_duplicates() {
         state: Some(vec![JobStateKind::Pending]),
         ..Default::default()
     };
-    let mut w = client.jobs().watch(filter, None);
+    let mut w = client.project("default").jobs().watch(filter, None);
     let seqs: Vec<i64> = take(&mut w, 5)
         .await
         .into_iter()
@@ -85,9 +93,9 @@ async fn watch_resumes_without_loss_or_duplicates() {
     assert_eq!(
         server.targets(),
         [
-            "/api/v1/jobs/watch?state=pending",
-            "/api/v1/jobs/watch?since=12&state=pending",
-            "/api/v1/jobs/watch?since=20&state=pending",
+            "/api/v1/projects/default/jobs/watch?state=pending",
+            "/api/v1/projects/default/jobs/watch?since=12&state=pending",
+            "/api/v1/projects/default/jobs/watch?since=20&state=pending",
         ]
     );
     let seen = server.seen.lock().unwrap();
@@ -102,7 +110,10 @@ async fn watch_one_uses_item_path_and_reconnects_after_close() {
     ])
     .await;
     let client = Client::new(&server.url, TOKEN).unwrap();
-    let mut w = client.jobs().watch_one(JobId(42), Some(7));
+    let mut w = client
+        .project("default")
+        .jobs()
+        .watch_one(JobId(42), Some(7));
     let seqs: Vec<i64> = take(&mut w, 2)
         .await
         .into_iter()
@@ -112,8 +123,8 @@ async fn watch_one_uses_item_path_and_reconnects_after_close() {
     assert_eq!(
         server.targets(),
         [
-            "/api/v1/jobs/42/watch?since=7",
-            "/api/v1/jobs/42/watch?since=8"
+            "/api/v1/projects/default/jobs/42/watch?since=7",
+            "/api/v1/projects/default/jobs/42/watch?since=8"
         ]
     );
 }
@@ -126,7 +137,11 @@ async fn with_status_reports_a_lost_and_restored_connection() {
     ])
     .await;
     let client = Client::new(&server.url, TOKEN).unwrap();
-    let w = client.jobs().watch_one(JobId(42), Some(7)).with_status();
+    let w = client
+        .project("default")
+        .jobs()
+        .watch_one(JobId(42), Some(7))
+        .with_status();
     let updates: Vec<String> = w
         .take(4)
         .map(|u| match u.unwrap() {
@@ -147,7 +162,10 @@ async fn http_410_is_resync_required() {
     )])
     .await;
     let client = Client::new(&server.url, TOKEN).unwrap();
-    let mut w = client.jobs().watch(JobFilter::default(), Some(5));
+    let mut w = client
+        .project("default")
+        .jobs()
+        .watch(JobFilter::default(), Some(5));
     let e = end(&mut w).await.unwrap().unwrap_err();
     assert!(
         matches!(
@@ -171,7 +189,10 @@ async fn resync_frame_is_terminal() {
     ])])
     .await;
     let client = Client::new(&server.url, TOKEN).unwrap();
-    let mut w = client.jobs().watch(JobFilter::default(), None);
+    let mut w = client
+        .project("default")
+        .jobs()
+        .watch(JobFilter::default(), None);
     assert_eq!(end(&mut w).await.unwrap().unwrap().seq(), 6);
     let e = end(&mut w).await.unwrap().unwrap_err();
     assert!(matches!(
@@ -192,7 +213,10 @@ async fn unauthorized_is_terminal() {
     )])
     .await;
     let client = Client::new(&server.url, TOKEN).unwrap();
-    let mut w = client.jobs().watch(JobFilter::default(), None);
+    let mut w = client
+        .project("default")
+        .jobs()
+        .watch(JobFilter::default(), None);
     let e = end(&mut w).await.unwrap().unwrap_err();
     assert!(matches!(e, Error::Api { status: 401, .. }));
     assert!(end(&mut w).await.is_none());
@@ -224,7 +248,12 @@ async fn list_watch_resnapshots_after_410() {
     ])
     .await;
     let client = Client::new(&server.url, TOKEN).unwrap();
-    let mut s = Box::pin(client.jobs().list_watch(JobFilter::default()));
+    let mut s = Box::pin(
+        client
+            .project("default")
+            .jobs()
+            .list_watch(JobFilter::default()),
+    );
     let items = take(&mut s, 3).await;
     let items: Vec<ListWatchEvent<Job>> = items.into_iter().map(Result::unwrap).collect();
     assert!(matches!(&items[0], ListWatchEvent::Snapshot { items, as_of: 10 } if items.len() == 1));
@@ -233,10 +262,10 @@ async fn list_watch_resnapshots_after_410() {
     assert_eq!(
         server.targets(),
         [
-            "/api/v1/jobs?limit=1000&order=asc",
-            "/api/v1/jobs/watch?since=10",
-            "/api/v1/jobs?limit=1000&order=asc",
-            "/api/v1/jobs/watch?since=50",
+            "/api/v1/projects/default/jobs?limit=1000&order=asc",
+            "/api/v1/projects/default/jobs/watch?since=10",
+            "/api/v1/projects/default/jobs?limit=1000&order=asc",
+            "/api/v1/projects/default/jobs/watch?since=50",
         ]
     );
 }

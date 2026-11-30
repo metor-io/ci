@@ -30,7 +30,7 @@ pub async fn create_provider(
 ) -> Result<Object<IdentityProvider>> {
     let (name, provider) = req.into_parts();
     validate_identity_provider_create(&name, &provider)?;
-    insert_named(tx, "identity provider", name, &provider).await
+    insert_named(tx, None, "identity provider", name, &provider).await
 }
 
 /// `PUT /identity_providers/{ref}`: admins only.
@@ -210,7 +210,7 @@ pub async fn create_binding(mut tx: Tx, req: CreateRoleBinding) -> Result<Object
     let (name, mut binding) = req.into_parts();
     with_when(validate_role_binding_create(&name, &binding), &binding)?;
     resolve_provider(&mut tx, &mut binding).await?;
-    insert_named(tx, "role binding", name, &binding).await
+    insert_named(tx, None, "role binding", name, &binding).await
 }
 
 /// `PUT /role_bindings/{ref}`: admins only; the provider can't change.

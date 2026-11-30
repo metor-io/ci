@@ -140,7 +140,11 @@ async fn watch_named<R: NameAddressable>(
 
 pub async fn jobs(ctx: &Ctx, a: JobWatchArgs) -> Result<u8> {
     let client = ctx.client()?;
-    let api = client.jobs();
+    // One job is found by id anywhere; the collection is the project's.
+    let api = match a.id {
+        Some(_) => client.jobs(),
+        None => ctx.in_project(&client).jobs(),
+    };
     let runners = if ctx.p.is_pretty() {
         ctx.runner_names(&client).await
     } else {
@@ -195,6 +199,7 @@ pub async fn jobs(ctx: &Ctx, a: JobWatchArgs) -> Result<u8> {
                         &JobList {
                             jobs,
                             runners: runners.clone(),
+                            projects: None,
                         },
                     )
                 }),
@@ -249,7 +254,7 @@ pub async fn runners(ctx: &Ctx, runner: Option<String>, since: Option<i64>) -> R
 pub async fn queues(ctx: &Ctx, queue: Option<String>, since: Option<i64>) -> Result<u8> {
     watch_named(
         ctx,
-        ctx.client()?.queues(),
+        ctx.in_project(&ctx.client()?).queues(),
         queue,
         since,
         |q| {
@@ -274,7 +279,7 @@ pub async fn webhooks(ctx: &Ctx, webhook: Option<String>, since: Option<i64>) ->
     let client = ctx.client()?;
     watch_named(
         ctx,
-        client.webhooks(),
+        ctx.in_project(&client).webhooks(),
         webhook,
         since,
         |h| {
@@ -285,7 +290,7 @@ pub async fn webhooks(ctx: &Ctx, webhook: Option<String>, since: Option<i64>) ->
             }
         },
         |obj| {
-            let url = client.hook_url(&obj.name);
+            let url = client.hook_url(&ctx.project().0, &obj.name);
             Box::new(move |p, mut v| {
                 render(
                     p,

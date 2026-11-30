@@ -233,6 +233,7 @@ mod tests {
 
     fn job(id: i64, version: i64, state: JobState) -> Object<Job> {
         Object {
+            project: None,
             id: JobId(id),
             name: format!("job-{id}"),
             version,

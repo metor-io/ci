@@ -3,7 +3,7 @@
     "note": "create job p1",
     "request": {
       "method": "POST",
-      "path": "/api/v1/jobs",
+      "path": "/api/v1/projects/default/jobs",
       "headers": {
         "authorization": "$token:user"
       },
@@ -79,7 +79,7 @@
     "note": "create job p2",
     "request": {
       "method": "POST",
-      "path": "/api/v1/jobs",
+      "path": "/api/v1/projects/default/jobs",
       "headers": {
         "authorization": "$token:user"
       },
@@ -155,7 +155,7 @@
     "note": "create job p3",
     "request": {
       "method": "POST",
-      "path": "/api/v1/jobs",
+      "path": "/api/v1/projects/default/jobs",
       "headers": {
         "authorization": "$token:user"
       },

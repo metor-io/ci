@@ -155,6 +155,7 @@ impl FakeRunner {
         for _ in 0..200 {
             let page = self
                 .c
+                .project("default")
                 .jobs()
                 .list(&filter, &PageParams::default())
                 .await
@@ -169,6 +170,7 @@ impl FakeRunner {
 
     async fn put(&self, id: JobId, f: impl Fn(&mut Object<metor_ci_types::Job>)) {
         self.c
+            .project("default")
             .jobs()
             .retry_on_conflict(id, |j| {
                 f(j);
@@ -196,7 +198,7 @@ impl FakeRunner {
             }
         })
         .await;
-        let job = self.c.jobs().get(id).await.unwrap();
+        let job = self.c.project("default").jobs().get(id).await.unwrap();
         for t in &job.spec.tasks {
             let chunks = [
                 LogChunkIn {
@@ -471,8 +473,20 @@ async fn db_job_wait_exit_codes(pool: PgPool) {
     let env = Env::new(pool).await;
     let runner = FakeRunner::new(&env).await;
     let c = env.client();
-    let ok = c.jobs().create(&spec(&["a", "b"])).await.unwrap().id;
-    let bad = c.jobs().create(&spec(&["a"])).await.unwrap().id;
+    let ok = c
+        .project("default")
+        .jobs()
+        .create(&spec(&["a", "b"]))
+        .await
+        .unwrap()
+        .id;
+    let bad = c
+        .project("default")
+        .jobs()
+        .create(&spec(&["a"]))
+        .await
+        .unwrap()
+        .id;
     let (ok_s, bad_s) = (ok.to_string(), bad.to_string());
 
     let wait_ok = env.run_with(env.cmd(Some(&env.server.admin_token), &["job", "wait", &ok_s]));
@@ -494,7 +508,14 @@ async fn db_job_wait_exit_codes(pool: PgPool) {
     let (out, ()) = tokio::join!(wait_bad, drive);
     assert_eq!(out.code(), 20, "worst result wins: {}", out.stderr());
 
-    let pending = c.jobs().create(&spec(&["a"])).await.unwrap().id.to_string();
+    let pending = c
+        .project("default")
+        .jobs()
+        .create(&spec(&["a"]))
+        .await
+        .unwrap()
+        .id
+        .to_string();
     env.admin(&["job", "wait", &pending, "--timeout", "500ms"])
         .await
         .fails(24, "MCI-5107");
@@ -591,7 +612,13 @@ async fn db_queue_commands(pool: PgPool) {
     let drive = async {
         // Let the CLI enqueue before the slot frees.
         for _ in 0..200 {
-            let q = env.client().queues().get("bench").await.unwrap();
+            let q = env
+                .client()
+                .project("default")
+                .queues()
+                .get("bench")
+                .await
+                .unwrap();
             if !q.spec.entries.is_empty() {
                 break;
             }
@@ -605,7 +632,13 @@ async fn db_queue_commands(pool: PgPool) {
     let (out, popped) = tokio::join!(run, drive);
     assert_eq!(out.code(), 0, "{}", out.stderr());
     assert!(out.stdout().starts_with("entry:"), "{}", out.stdout());
-    let job = env.client().jobs().get(popped).await.unwrap();
+    let job = env
+        .client()
+        .project("default")
+        .jobs()
+        .get(popped)
+        .await
+        .unwrap();
     assert!(job.spec.queue_entry.is_some());
 
     // Enqueue behind a running holder, then remove the entry.
@@ -667,7 +700,8 @@ async fn db_webhook_commands(pool: PgPool) {
             .into(),
     };
     env.client()
-        .api::<metor_ci_types::spec::JobSpec>()
+        .project("default")
+        .job_specs()
         .create(&spec)
         .await
         .unwrap();
@@ -796,7 +830,7 @@ verify = { kind = "github" }
         .admin(&["-o", "pretty", "webhook", "get", "gh"])
         .await
         .ok();
-    assert!(pretty.contains("/hooks/gh"), "{pretty}");
+    assert!(pretty.contains("/hooks/default/gh"), "{pretty}");
     env.admin(&["webhook", "delete", "gh", "--yes"]).await.ok();
 }
 

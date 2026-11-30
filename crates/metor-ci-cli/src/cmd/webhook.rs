@@ -29,21 +29,33 @@ pub async fn run(ctx: &Ctx, cmd: WebhookCmd) -> Result<u8> {
         WebhookCmd::List { name, paging } => {
             let client = ctx.client()?;
             let sp = ctx.p.spinner("listing webhooks");
-            let hooks = list_page(&client.webhooks(), WebhookFilter { name }, &paging).await?;
+            let hooks = list_page(
+                &ctx.in_project(&client).webhooks(),
+                WebhookFilter {
+                    name,
+                    ..WebhookFilter::default()
+                },
+                &paging,
+            )
+            .await?;
             drop(sp);
             ctx.p.print(&WebhookList(hooks))?;
             Ok(0)
         }
         WebhookCmd::Get { webhook } => {
             let client = ctx.client()?;
-            let hook = client.webhooks().get(Ref::parse(&webhook)).await?;
+            let hook = ctx
+                .in_project(&client)
+                .webhooks()
+                .get(Ref::parse(&webhook))
+                .await?;
             show(ctx, &client, hook)
         }
         WebhookCmd::Create { file, format } => {
             let body: CreateWebhook = input::parse_doc(&file, input::read_source(&file)?, format)?;
             check_local(ctx, &body)?;
             let client = ctx.client()?;
-            let hook = client.webhooks().create(&body).await?;
+            let hook = ctx.in_project(&client).webhooks().create(&body).await?;
             show(ctx, &client, hook)
         }
         WebhookCmd::Update {
@@ -59,7 +71,11 @@ pub async fn run(ctx: &Ctx, cmd: WebhookCmd) -> Result<u8> {
         }) => set_secret(ctx, &webhook, generate, stdin).await,
         WebhookCmd::Secret(SecretCmd::Clear { webhook }) => {
             let client = ctx.client()?;
-            let hook = client.webhooks().clear_secret(Ref::parse(&webhook)).await?;
+            let hook = ctx
+                .in_project(&client)
+                .webhooks()
+                .clear_secret(Ref::parse(&webhook))
+                .await?;
             show(ctx, &client, hook)
         }
         WebhookCmd::Deliveries { webhook, limit } => {
@@ -115,7 +131,7 @@ pub async fn run(ctx: &Ctx, cmd: WebhookCmd) -> Result<u8> {
 }
 
 fn show(ctx: &Ctx, client: &Client, hook: Object<Webhook>) -> Result<u8> {
-    let url = client.hook_url(&hook.name);
+    let url = client.hook_url(&ctx.project().0, &hook.name);
     ctx.p.print(&WebhookView { hook, url })?;
     Ok(0)
 }
@@ -144,7 +160,11 @@ async fn update(
     let body: CreateWebhook = input::parse_doc(file, input::read_source(file)?, format)?;
     check_local(ctx, &body)?;
     let client = ctx.client()?;
-    let current = client.webhooks().get(Ref::parse(webhook)).await?;
+    let current = ctx
+        .in_project(&client)
+        .webhooks()
+        .get(Ref::parse(webhook))
+        .await?;
     if body.name != current.name {
         return Err(CliError::Usage(format!(
             "the file names webhook {:?}, not {:?}; names can't change",
@@ -152,7 +172,8 @@ async fn update(
         )));
     }
     let (_, spec) = body.into_parts();
-    let hook = client
+    let hook = ctx
+        .in_project(&client)
         .webhooks()
         .retry_on_conflict_from(current, |h| {
             let next = Webhook {
@@ -171,12 +192,19 @@ async fn update(
 
 async fn delete(ctx: &Ctx, refs: &[String], yes: bool) -> Result<u8> {
     let client = ctx.client()?;
-    super::delete_named(ctx, &client.webhooks(), refs, yes, "webhook", |h| {
-        format!(
-            "delete webhook {} (#{}) with its secret and deliveries?",
-            h.name, h.id
-        )
-    })
+    super::delete_named(
+        ctx,
+        &ctx.in_project(&client).webhooks(),
+        refs,
+        yes,
+        "webhook",
+        |h| {
+            format!(
+                "delete webhook {} (#{}) with its secret and deliveries?",
+                h.name, h.id
+            )
+        },
+    )
     .await
 }
 
@@ -195,7 +223,8 @@ async fn set_secret(ctx: &Ctx, webhook: &str, generate: bool, stdin: bool) -> Re
         ));
     };
     let client = ctx.client()?;
-    let hook = client
+    let hook = ctx
+        .in_project(&client)
         .webhooks()
         .set_secret(Ref::parse(webhook), &secret)
         .await?;
@@ -233,7 +262,11 @@ async fn test(
     let query: BTreeMap<String, String> =
         query.iter().map(|q| parse_kv(q)).collect::<Result<_>>()?;
     let client = ctx.client()?;
-    let hook = client.webhooks().get(Ref::parse(webhook)).await?;
+    let hook = ctx
+        .in_project(&client)
+        .webhooks()
+        .get(Ref::parse(webhook))
+        .await?;
 
     if send {
         if let (Some(secret), Some(scheme)) = (secret, hook.spec.verify.scheme()) {
@@ -242,9 +275,10 @@ async fn test(
         }
         let headers: Vec<(String, String)> = headers.into_iter().collect();
         let query: Vec<(String, String)> = query.into_iter().collect();
-        let resp = client
+        let resp = ctx
+            .in_project(&client)
             .webhooks()
-            .deliver(&hook.name, &query, body, &headers)
+            .deliver(&ctx.project().0, &hook.name, &query, body, &headers)
             .await?;
         ctx.p.print(&HookSent(resp))?;
         return Ok(0);

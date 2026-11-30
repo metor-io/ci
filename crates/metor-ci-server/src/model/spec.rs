@@ -18,7 +18,7 @@ use metor_ci_types::spec::{
 use metor_ci_types::validate::{
     UpdateOutcome, ValidationError, Violation, validate_job_spec_create, validate_job_spec_update,
 };
-use metor_ci_types::{Actor, JobId, JobSpecId, Metadata, Object, Principal, Trigger};
+use metor_ci_types::{Actor, JobId, JobSpecId, Metadata, Object, Principal, ProjectId, Trigger};
 use serde_json::{Map, Value as Json, json};
 use sqlx::{PgExecutor, PgPool, Row, postgres::PgRow};
 
@@ -68,9 +68,10 @@ pub async fn describe(program: &str) -> Result<starlark::Described> {
     blocking(move || starlark::describe(&program)).await
 }
 
-/// `POST /job_specs`, with the program already described.
+/// `POST /projects/{p}/job_specs`, with the program already described.
 pub async fn create(
     mut tx: Tx,
+    project: ProjectId,
     req: CreateJobSpec,
     described: starlark::Described,
     saved_by: Principal,
@@ -80,7 +81,7 @@ pub async fn create(
     spec.inputs = described.inputs;
     spec.metadata = described.metadata;
     spec.revision = 1;
-    let obj = super::insert_named_in(&mut tx, "spec", name, &spec).await?;
+    let obj = super::insert_named_in(&mut tx, Some(project), "spec", name, &spec).await?;
     save_revision(&mut tx, &obj, &saved_by).await?;
     tx.commit().await?;
     Ok(obj)
@@ -304,7 +305,10 @@ async fn finish_run(
             number,
         }),
     };
-    let jobs = create_tree(&mut tx, output, origin.parent(), &job_origin).await?;
+    let project = spec
+        .project
+        .ok_or_else(|| ServerError::api(Code::Internal, "spec has no project"))?;
+    let jobs = create_tree(&mut tx, project, output, origin.parent(), &job_origin).await?;
     let created_at: DateTime<Utc> = sqlx::query_scalar(sql::INSERT_SPEC_RUN)
         .bind(spec.id.0)
         .bind(i64::try_from(number).unwrap_or(i64::MAX))
@@ -349,6 +353,7 @@ fn to_json<T: serde::Serialize>(v: &T) -> Json {
 /// children or dependents in the run.
 async fn create_tree(
     tx: &mut Tx,
+    project: ProjectId,
     output: &SpecOutput,
     parent: Option<JobId>,
     origin: &Origin,
@@ -408,7 +413,7 @@ async fn create_tree(
         // The parent and dependencies are usually jobs this loop just inserted.
         tx.restart_lock_order();
         let creator = req.parent.map_or(Actor::Server, Actor::Job);
-        let id = match job::create_in(tx, &creator, req, origin.clone()).await? {
+        let id = match job::create_in(tx, project, &creator, req, origin.clone()).await? {
             Created::Job(job) => Some(job.id),
             Created::Enqueued(_) => None,
         };

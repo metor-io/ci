@@ -155,6 +155,7 @@ impl FakeCp {
         st.seq += 1;
         let now = Utc::now();
         let obj = Object {
+            project: None,
             id: JobId(st.seq),
             name: "job".into(),
             version: st.seq,
@@ -181,6 +182,7 @@ impl FakeCp {
         st.seq += 1;
         let now = Utc::now();
         let obj = Object {
+            project: None,
             id: RunnerId(st.seq),
             name: name.into(),
             version: st.seq,

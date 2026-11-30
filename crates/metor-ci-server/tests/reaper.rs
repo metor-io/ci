@@ -61,15 +61,15 @@ async fn db_stale_runner_jobs_failed_runner_lost(pool: PgPool) {
         .await
         .unwrap();
     let req = create_job(&[("a", &[]), ("b", &["a"])], &[]);
-    let lost = admin.jobs().create(&req).await.unwrap();
-    let kept = admin.jobs().create(&req).await.unwrap();
+    let lost = admin.project("default").jobs().create(&req).await.unwrap();
+    let kept = admin.project("default").jobs().create(&req).await.unwrap();
     http_claim_running(&stale_c, lost.id, stale.id).await;
     http_claim_running(&fresh_c, kept.id, fresh.id).await;
     make_stale(&pool, stale.id).await;
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     let reaped = loop {
-        let j = admin.jobs().get(lost.id).await.unwrap();
+        let j = admin.project("default").jobs().get(lost.id).await.unwrap();
         if j.spec.state.is_terminal() {
             break j;
         }
@@ -90,7 +90,7 @@ async fn db_stale_runner_jobs_failed_runner_lost(pool: PgPool) {
     );
     // Give the loop another tick: the fresh runner's job is left alone.
     tokio::time::sleep(Duration::from_millis(1500)).await;
-    let kept = admin.jobs().get(kept.id).await.unwrap();
+    let kept = admin.project("default").jobs().get(kept.id).await.unwrap();
     assert!(matches!(kept.spec.state, JobState::Running { .. }));
 }
 
@@ -298,6 +298,7 @@ async fn db_prune_loop_runs(pool: PgPool) {
     .await;
     let admin = client(&server, &server.admin_token);
     let job = admin
+        .project("default")
         .jobs()
         .create(&create_job(&[("a", &[])], &[]))
         .await

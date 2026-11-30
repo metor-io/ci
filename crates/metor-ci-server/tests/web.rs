@@ -79,7 +79,11 @@ async fn db_precompressed_siblings(pool: PgPool) {
 async fn db_spa_fallback_and_reserved_paths(pool: PgPool) {
     let server = fixture_server(pool).await;
     let index = get(&server, "/", &[]).await.body;
-    for path in ["/jobs/42", "/runners", "/settings/appearance"] {
+    for path in [
+        "/projects/default/jobs/42",
+        "/runners",
+        "/settings/appearance",
+    ] {
         let r = get(&server, path, &[]).await;
         assert_eq!((r.status, &r.body), (200, &index), "{path}");
         assert_eq!(header(&r, "cache-control"), "no-cache", "{path}");
@@ -110,7 +114,10 @@ async fn db_not_built_page(pool: PgPool) {
     assert_eq!(r.status, 200);
     assert!(header(&r, "content-type").starts_with("text/html"));
     assert!(r.body.as_str().unwrap().contains("just build-web"));
-    assert_eq!(get(&server, "/jobs/42", &[]).await.status, 404);
+    assert_eq!(
+        get(&server, "/projects/default/jobs/42", &[]).await.status,
+        404
+    );
     let r = get(&server, "/api/v1/nope", &[]).await;
     assert_eq!((r.status, r.code()), (404, "MCI-3004"));
 }
@@ -128,7 +135,7 @@ async fn db_embedded_bundle_keeps_api_errors(pool: PgPool) {
     if option_env!("METOR_CI_WEB_DIST").is_some_and(|d| d.ends_with("tests/fixtures/dist")) {
         let r = get(&server, JS, &[("accept-encoding", "br")]).await;
         assert_eq!((r.status, header(&r, "content-encoding")), (200, "br"));
-        let r = get(&server, "/jobs/42", &[]).await;
+        let r = get(&server, "/projects/default/jobs/42", &[]).await;
         assert!(r.body.as_str().unwrap().contains("fixture"));
     }
 }
