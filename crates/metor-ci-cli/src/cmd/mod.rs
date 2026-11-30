@@ -4,6 +4,7 @@ mod access;
 mod auth;
 mod job;
 mod meta;
+mod project;
 mod queue;
 pub mod runner;
 mod spec;
@@ -26,6 +27,7 @@ pub async fn run(ctx: &Ctx, cmd: Command) -> Result<u8> {
     match cmd {
         Command::Job(c) => job::run(ctx, c).await,
         Command::Queue(c) => queue::run(ctx, c).await,
+        Command::Project(c) => project::run(ctx, c).await,
         Command::Webhook(c) => webhook::run(ctx, c).await,
         Command::Spec(c) => spec::run(ctx, c).await,
         Command::Meta(c) => meta::run(ctx, c).await,

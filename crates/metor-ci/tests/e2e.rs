@@ -42,6 +42,7 @@ impl Env {
             .env_remove("METOR_CI_CONFIG")
             .env_remove("METOR_CI_OUTPUT")
             .env_remove("METOR_CI_JOB_ID")
+            .env_remove("METOR_CI_PROJECT")
             .env_remove("METOR_CI_TOKEN")
             .stdin(Stdio::null());
         if let Some(t) = token {
@@ -685,6 +686,55 @@ async fn db_queue_commands(pool: PgPool) {
 
     runner.run(holder, "z", 0).await;
     env.admin(&["queue", "delete", "bench", "--yes"]).await.ok();
+}
+
+#[sqlx::test(migrations = false)]
+async fn db_project_commands_and_the_project_chain(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let created = env
+        .admin(&[
+            "project",
+            "create",
+            "fsw",
+            "--description",
+            "Flight software",
+        ])
+        .await;
+    assert_eq!(created.code(), 0, "{}", created.stderr());
+    let names = |out: Out| -> Vec<String> {
+        out.json()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(
+        names(env.admin(&["-o", "json", "project", "list"]).await),
+        ["fsw", "default"]
+    );
+
+    // `--project` picks the project; without it, `default`.
+    let q = env.admin(&["-p", "fsw", "queue", "create", "bench"]).await;
+    assert_eq!(q.code(), 0, "{}", q.stderr());
+    assert!(names(env.admin(&["-o", "json", "queue", "list"]).await).is_empty());
+    assert_eq!(
+        names(
+            env.admin(&["-o", "json", "-p", "fsw", "queue", "list"])
+                .await
+        ),
+        ["bench"]
+    );
+
+    // `$METOR_CI_PROJECT`, which every task has, does the same.
+    let mut c = env.cmd(Some(&env.server.admin_token), &["queue", "get", "bench"]);
+    c.env("METOR_CI_PROJECT", "fsw");
+    assert_eq!(env.run_with(c).await.code(), 0);
+
+    // A project holding objects can't be deleted.
+    let d = env.admin(&["project", "delete", "fsw", "-y"]).await;
+    assert_ne!(d.code(), 0);
+    assert!(d.stderr().contains("MCI-3026"), "{}", d.stderr());
 }
 
 #[sqlx::test(migrations = false)]

@@ -84,7 +84,7 @@ pub async fn run(ctx: &Ctx, cmd: WebhookCmd) -> Result<u8> {
                 ..Default::default()
             };
             let list = ctx
-                .client()?
+                .in_project(&ctx.client()?)
                 .webhooks()
                 .deliveries(Ref::parse(&webhook), &page)
                 .await?;
@@ -93,7 +93,7 @@ pub async fn run(ctx: &Ctx, cmd: WebhookCmd) -> Result<u8> {
         }
         WebhookCmd::Delivery { webhook, id, body } => {
             let d = ctx
-                .client()?
+                .in_project(&ctx.client()?)
                 .webhooks()
                 .delivery(Ref::parse(&webhook), id)
                 .await?;

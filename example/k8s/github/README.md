@@ -85,7 +85,7 @@ On GitHub, in the repository's Settings → Webhooks → Add webhook:
 
 | Field | Value |
 | --- | --- |
-| Payload URL | `https://ci.metor.io/hooks/github` |
+| Payload URL | `https://ci.metor.io/hooks/default/github` |
 | Content type | `application/json` |
 | Secret | the secret from `secret set` |
 | Events | **Just the push event** |

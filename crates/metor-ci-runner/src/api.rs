@@ -8,7 +8,7 @@ use futures_util::stream::{BoxStream, StreamExt};
 use metor_ci_client::{Backoff, Client, Error as ClientError};
 use metor_ci_types::api::{JobFilter, Order, PageParams, Ref, ServerInfo, list};
 use metor_ci_types::spec::{SpecRun, SpecRunRef};
-use metor_ci_types::{Event, Job, JobId, Object, Runner};
+use metor_ci_types::{Event, Job, JobId, Object, Project, ProjectId, Runner};
 use serde_json::Value;
 
 use crate::logs::LogSink;
@@ -56,6 +56,11 @@ pub trait ControlPlane: LogSink {
         &self,
         run: SpecRunRef,
     ) -> impl Future<Output = Result<SpecRun, ClientError>> + Send;
+    /// `GET /projects/{id}`, for the name a task's `METOR_CI_PROJECT` carries (D167).
+    fn project(
+        &self,
+        id: ProjectId,
+    ) -> impl Future<Output = Result<Object<Project>, ClientError>> + Send;
 }
 
 impl ControlPlane for Client {
@@ -113,6 +118,10 @@ impl ControlPlane for Client {
 
     async fn spec_run(&self, run: SpecRunRef) -> Result<SpecRun, ClientError> {
         self.job_specs().spec_run(run.spec, run.number).await
+    }
+
+    async fn project(&self, id: ProjectId) -> Result<Object<Project>, ClientError> {
+        self.projects().get(id).await
     }
 }
 

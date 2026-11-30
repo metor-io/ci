@@ -85,7 +85,7 @@ pub async fn run(ctx: &Ctx, cmd: SpecCmd) -> Result<u8> {
             let client = ctx.client()?;
             let (specs, name) = ctx.locate(&client, &spec);
             let spec = specs.job_specs().get(Ref::parse(name)).await?;
-            let runs = client
+            let runs = specs
                 .job_specs()
                 .runs(
                     spec.id,
@@ -104,12 +104,8 @@ pub async fn run(ctx: &Ctx, cmd: SpecCmd) -> Result<u8> {
         }
         SpecCmd::Revisions { spec, show } => {
             let client = ctx.client()?;
-            let revisions = ctx
-                .in_project(&client)
-                .job_specs()
-                .revisions(Ref::parse(&spec))
-                .await?
-                .items;
+            let (specs, name) = ctx.locate(&client, &spec);
+            let revisions = specs.job_specs().revisions(Ref::parse(name)).await?.items;
             match show {
                 Some(n) => {
                     let rev = revisions
