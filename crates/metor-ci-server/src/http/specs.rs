@@ -70,9 +70,9 @@ pub async fn create_spec(
         },
     )?;
     too_big(&req.program)?;
-    let inputs = model::spec::read_inputs(&req.program).await?;
+    let described = model::spec::describe(&req.program).await?;
     let spec =
-        model::spec::create(Tx::begin(&s.db).await?, req, inputs, authed.principal()).await?;
+        model::spec::create(Tx::begin(&s.db).await?, req, described, authed.principal()).await?;
     Ok(object_response(&s, StatusCode::CREATED, spec))
 }
 
@@ -98,15 +98,15 @@ pub async fn put_spec(
     authed.authorize(Operation::Update, ResourceKind::JobSpec, target(&current))?;
     let actor = authed.actor()?;
     too_big(&put.spec.program)?;
-    let inputs = if put.spec.program != current.spec.program {
-        Some(model::spec::read_inputs(&put.spec.program).await?)
+    let described = if put.spec.program != current.spec.program {
+        Some(model::spec::describe(&put.spec.program).await?)
     } else {
         None
     };
     let by = authed.principal();
     let updated = with_retry(&s.db, |tx| {
-        let (put, inputs, by) = (put.clone(), inputs.clone(), by.clone());
-        async move { model::spec::update(tx, &actor, current.id, put, inputs, by).await }
+        let (put, described, by) = (put.clone(), described.clone(), by.clone());
+        async move { model::spec::update(tx, &actor, current.id, put, described, by).await }
     })
     .await
     .map_err(|e| e.with_derived_current::<JobSpec>(&s.derive_ctx()))?;

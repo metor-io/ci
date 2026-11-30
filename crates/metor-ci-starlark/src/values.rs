@@ -75,6 +75,25 @@ impl<'v> StarlarkValue<'v> for JobValue {
     }
 }
 
+/// What `run()` builds: jobs and the run's metadata (D154).
+#[derive(Clone, Debug, ProvidesStaticType, Allocative, Serialize)]
+pub struct RunValue {
+    pub jobs: Vec<JobValue>,
+    #[allocative(skip)]
+    pub metadata: metor_ci_types::Metadata,
+}
+
+impl fmt::Display for RunValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "run({} jobs)", self.jobs.len())
+    }
+}
+
+starlark_simple_value!(RunValue);
+
+#[starlark_value(type = "run", skip_vtable)]
+impl<'v> StarlarkValue<'v> for RunValue {}
+
 /// A task built by `task()`.
 #[derive(Clone, Debug, ProvidesStaticType, Allocative, Serialize)]
 pub struct TaskValue(#[allocative(skip)] pub CreateTask);

@@ -12,7 +12,7 @@ use metor_ci_starlark as starlark;
 use metor_ci_types::api::{CreateJobSpec, Put, RunCreated, SpecChecked};
 use metor_ci_types::codes::Code;
 use metor_ci_types::spec::{
-    Input, JobSpec, RunTrigger, SpecJob, SpecOutput, SpecRevision, SpecRun, SpecRunRef,
+    JobSpec, RunTrigger, SpecJob, SpecOutput, SpecRevision, SpecRun, SpecRunRef,
 };
 use metor_ci_types::validate::{
     SpecUpdate, ValidationError, Violation, validate_job_spec_create, validate_job_spec_update,
@@ -61,22 +61,24 @@ async fn blocking<R: Send + 'static>(
         .map_err(starlark_error)
 }
 
-/// Reads a program's inputs: it parses, defines `main`, and every parameter is an input.
-pub async fn read_inputs(program: &str) -> Result<Vec<Input>> {
+/// Reads what saving a program records: its inputs and its `METADATA` (D141, D153). Fails
+/// unless it parses, defines `main`, and every parameter is an input.
+pub async fn describe(program: &str) -> Result<starlark::Described> {
     let program = program.to_owned();
-    blocking(move || starlark::inputs(&program)).await
+    blocking(move || starlark::describe(&program)).await
 }
 
-/// `POST /job_specs`, with the inputs already read from the program.
+/// `POST /job_specs`, with the program already described.
 pub async fn create(
     mut tx: Tx,
     req: CreateJobSpec,
-    inputs: Vec<Input>,
+    described: starlark::Described,
     saved_by: Principal,
 ) -> Result<Object<JobSpec>> {
     let (name, mut spec) = req.into_parts();
     validate_job_spec_create(&name, &spec)?;
-    spec.inputs = inputs;
+    spec.inputs = described.inputs;
+    spec.metadata = described.metadata;
     spec.revision = 1;
     if let Some(existing) = tx
         .conn()
@@ -119,13 +121,14 @@ async fn save_revision(tx: &mut Tx, spec: &Object<JobSpec>, by: &Principal) -> R
 }
 
 /// `PUT /job_specs/{ref}`: admins only. A changed program gets the next revision, with the
-/// inputs read from it; the body's `inputs` and `revision` are the server's to set.
+/// inputs and metadata read from it; the body's `inputs`, `revision` and `metadata` are the
+/// server's to set.
 pub async fn update(
     mut tx: Tx,
     actor: &Actor,
     id: JobSpecId,
     put: Put<JobSpec>,
-    inputs: Option<Vec<Input>>,
+    described: Option<starlark::Described>,
     saved_by: Principal,
 ) -> Result<Object<JobSpec>> {
     let expected = put.version.ok_or_else(|| {
@@ -143,9 +146,9 @@ pub async fn update(
         return Ok(old);
     }
     let changed = spec.program != old.spec.program;
-    spec.inputs = match (changed, inputs) {
-        (true, Some(inputs)) => inputs,
-        _ => old.spec.inputs.clone(),
+    (spec.inputs, spec.metadata) = match (changed, described) {
+        (true, Some(d)) => (d.inputs, d.metadata),
+        _ => (old.spec.inputs.clone(), old.spec.metadata.clone()),
     };
     spec.revision = old.spec.revision + u32::from(changed);
     let new = tx.update(&old, name, &spec).await?;
@@ -561,7 +564,7 @@ pub async fn revisions(db: &DatabaseConnection, spec: JobSpecId) -> Result<Vec<S
 /// `POST /job_specs/check`: what a program declares and, with `args`, what it would create.
 pub async fn check(program: String, args: Map<String, Json>) -> Result<SpecChecked> {
     blocking(move || {
-        let inputs = starlark::inputs(&program)?;
+        let inputs = starlark::describe(&program)?.inputs;
         let ctx = json!({"spec": {"name": "check", "revision": 0}, "run": {"number": 0},
                          "trigger": {"kind": "manual"}});
         let run = starlark::run(&program, &args, &ctx)?;

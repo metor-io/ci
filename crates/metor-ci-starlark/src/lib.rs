@@ -25,7 +25,7 @@ use starlark::values::list::ListRef;
 use starlark::values::tuple::TupleRef;
 
 pub use builtins::BadArgument;
-use values::{JobValue, input_from_repr, to_value};
+use values::{JobValue, RunValue, input_from_repr, to_value};
 
 /// The name a spec's entry point must have.
 pub const MAIN: &str = "main";
@@ -199,9 +199,22 @@ fn read_inputs(main: Value) -> Result<(Vec<Input>, bool), Error> {
     Ok((inputs, takes_ctx))
 }
 
-/// Checks a spec program and returns its inputs: it parses, defines `main`, and every parameter
-/// of `main` is an input or `ctx`. Runs the module's top level, within [`Limits::SPEC`].
-pub fn inputs(program: &str) -> Result<Vec<Input>, Error> {
+/// The name of a spec program's top-level metadata dict (D153).
+pub const METADATA: &str = "METADATA";
+
+/// What saving a spec program reads from it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Described {
+    /// `main`'s inputs (D141).
+    pub inputs: Vec<Input>,
+    /// The top-level `METADATA` dict, if the program has one (D153).
+    pub metadata: metor_ci_types::Metadata,
+}
+
+/// Checks a spec program and describes it: it parses, defines `main`, every parameter of
+/// `main` is an input or `ctx`, and a top-level `METADATA` is a dict of valid metadata. Runs
+/// the module's top level, within [`Limits::SPEC`].
+pub fn describe(program: &str) -> Result<Described, Error> {
     let ast = parse("spec.star", program)?;
     let printed = Printed::default();
     with_eval(Limits::SPEC, &printed, |module, eval| {
@@ -209,7 +222,21 @@ pub fn inputs(program: &str) -> Result<Vec<Input>, Error> {
         let main = module
             .get(MAIN)
             .ok_or_else(|| Error::Invalid(format!("the program defines no {MAIN}()")))?;
-        read_inputs(main).map(|(inputs, _)| inputs)
+        let (inputs, _) = read_inputs(main)?;
+        let metadata = match module.get(METADATA) {
+            None => metor_ci_types::Metadata::default(),
+            Some(v) => {
+                let Ok(Json::Object(map)) = v.to_json_value() else {
+                    return Err(Error::Invalid(format!("{METADATA} must be a dict")));
+                };
+                let m = metor_ci_types::Metadata(map.into_iter().collect());
+                if let Some(p) = m.problem() {
+                    return Err(Error::Invalid(format!("{METADATA}: {p}")));
+                }
+                m
+            }
+        };
+        Ok(Described { inputs, metadata })
     })
 }
 
@@ -254,8 +281,13 @@ pub fn run(program: &str, args: &Map<String, Json>, ctx: &Json) -> Result<Run, E
     })
 }
 
-/// The jobs a program returned: one `job()`, or a list or tuple of them.
+/// The jobs a program returned: one `job()`, a list or tuple of them, or a `run()`.
 fn output_of(returned: Value) -> Result<SpecOutput, Error> {
+    if let Some(run) = RunValue::from_value(returned) {
+        let mut output = renumber(&run.jobs)?;
+        output.metadata = run.metadata.clone();
+        return Ok(output);
+    }
     let roots: Vec<Value> = if let Some(list) = ListRef::from_value(returned) {
         list.content().to_vec()
     } else if let Some(tuple) = TupleRef::from_value(returned) {
@@ -267,7 +299,7 @@ fn output_of(returned: Value) -> Result<SpecOutput, Error> {
     for v in roots {
         let job = JobValue::from_value(v).ok_or_else(|| {
             Error::Output(format!(
-                "{MAIN} must return a job() or a list of them, not {}",
+                "{MAIN} must return a job(), a list of them or a run(), not {}",
                 v.get_type()
             ))
         })?;

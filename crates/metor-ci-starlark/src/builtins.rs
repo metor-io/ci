@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use metor_ci_types::api::{CreateJob, CreateTask, Ref};
 use metor_ci_types::spec::{Input, InputKind};
-use metor_ci_types::{Queue, RunnerSelector, TaskKey};
+use metor_ci_types::{Metadata, Queue, RunnerSelector, TaskKey};
 use serde_json::Value as Json;
 use starlark::environment::GlobalsBuilder;
 use starlark::starlark_module;
@@ -14,7 +14,7 @@ use starlark::values::Value;
 use starlark::values::list::ListRef;
 use starlark::values::tuple::{TupleRef, UnpackTuple};
 
-use crate::values::{InputValue, JobValue, SelectorValue, TaskValue, job_id};
+use crate::values::{RunValue, InputValue, JobValue, SelectorValue, TaskValue, job_id};
 
 /// A builtin's argument was wrong.
 #[derive(Debug, thiserror::Error)]
@@ -52,6 +52,21 @@ fn strings(v: Value, what: &str) -> anyhow::Result<Vec<String>> {
 fn json(v: Value) -> anyhow::Result<Json> {
     v.to_json_value()
         .map_err(|e| bad(format!("{} can't be used here: {e}", v.get_type())))
+}
+
+/// A `metadata = {...}` argument, checked like any object's metadata (D154).
+fn metadata_arg(v: Option<Value>, of: &str) -> anyhow::Result<Metadata> {
+    let Some(v) = v.filter(|v| !v.is_none()) else {
+        return Ok(Metadata::default());
+    };
+    let Json::Object(map) = json(v)? else {
+        return Err(bad(format!("{of} metadata must be a dict")));
+    };
+    let m = Metadata(map.into_iter().collect());
+    match m.problem() {
+        Some(p) => Err(bad(format!("{of} metadata: {p}"))),
+        None => Ok(m),
+    }
 }
 
 fn task_key(id: &str) -> anyhow::Result<TaskKey> {
@@ -97,6 +112,7 @@ pub fn builtins(builder: &mut GlobalsBuilder) {
         #[starlark(require = named)] name: Option<&str>,
         #[starlark(require = named)] timeout: Option<i32>,
         #[starlark(require = named, default = false)] allow_failure: bool,
+        #[starlark(require = named)] metadata: Option<Value<'v>>,
     ) -> anyhow::Result<TaskValue> {
         let depends_on = match depends_on {
             Some(d) => strings(d, "task depends_on")?
@@ -130,7 +146,7 @@ pub fn builtins(builder: &mut GlobalsBuilder) {
             None => None,
         };
         Ok(TaskValue(CreateTask {
-            metadata: Default::default(),
+            metadata: metadata_arg(metadata, &format!("task {id:?}"))?,
             id: task_key(id)?,
             name: name.map(str::to_owned),
             env_vars,
@@ -140,6 +156,26 @@ pub fn builtins(builder: &mut GlobalsBuilder) {
             allow_failure,
             state: None,
         }))
+    }
+
+    /// A run of jobs with metadata of its own, such as the commit it builds (D154). `main`
+    /// returns this, or the jobs alone.
+    fn run<'v>(
+        jobs: Value<'v>,
+        #[starlark(require = named)] metadata: Option<Value<'v>>,
+    ) -> anyhow::Result<RunValue> {
+        let jobs = items(jobs)
+            .into_iter()
+            .map(|j| {
+                JobValue::from_value(j)
+                    .cloned()
+                    .ok_or_else(|| bad(format!("run takes job() values, not {}", j.get_type())))
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        Ok(RunValue {
+            jobs,
+            metadata: metadata_arg(metadata, "run")?,
+        })
     }
 
     /// A job: a DAG of `tasks` that one runner runs. `depends_on` takes jobs of the same
@@ -152,6 +188,7 @@ pub fn builtins(builder: &mut GlobalsBuilder) {
         #[starlark(require = named)] runner: Option<Value<'v>>,
         #[starlark(require = named)] queue: Option<&str>,
         #[starlark(require = named, default = false)] allow_failure: bool,
+        #[starlark(require = named)] metadata: Option<Value<'v>>,
     ) -> anyhow::Result<JobValue> {
         let tasks = items(tasks)
             .into_iter()
@@ -198,7 +235,7 @@ pub fn builtins(builder: &mut GlobalsBuilder) {
         };
         Ok(JobValue::new(
             CreateJob {
-                metadata: Default::default(),
+                metadata: metadata_arg(metadata, &format!("job {name:?}"))?,
                 name: Some(name.to_owned()),
                 tasks,
                 depends_on: existing,

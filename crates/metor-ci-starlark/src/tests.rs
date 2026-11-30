@@ -38,7 +38,7 @@ def main(
 
 #[test]
 fn inputs_come_from_mains_defaults() {
-    let inputs = inputs(RELEASE).unwrap();
+    let inputs = inputs_of(RELEASE).unwrap();
     let names: Vec<&str> = inputs.iter().map(|i| i.name.as_str()).collect();
     assert_eq!(names, ["env", "platforms", "shards", "dry_run", "ref"]);
     assert_eq!(
@@ -61,7 +61,7 @@ fn inputs_come_from_mains_defaults() {
 
 #[test]
 fn specs_need_main_and_input_defaults() {
-    let invalid = |src: &str| match inputs(src) {
+    let invalid = |src: &str| match inputs_of(src) {
         Err(Error::Invalid(m)) => m,
         other => panic!("{other:?}"),
     };
@@ -69,14 +69,14 @@ fn specs_need_main_and_input_defaults() {
     assert!(invalid("def main(ref = 'main'):\n    return []").contains("`ref`"));
     assert!(invalid("def main(*args):\n    return []").contains("*args"));
     // A default that breaks its own rules is caught when the spec is saved.
-    match inputs("def main(n = integer(20, max = 10)):\n    return []") {
+    match inputs_of("def main(n = integer(20, max = 10)):\n    return []") {
         Err(Error::Failed(m)) => assert!(m.contains("at most 10"), "{m}"),
         other => panic!("{other:?}"),
     }
-    assert!(matches!(inputs("def main(:"), Err(Error::Syntax(_))));
+    assert!(matches!(inputs_of("def main(:"), Err(Error::Syntax(_))));
     assert!(
         matches!(
-            inputs("load('x.star', 'y')\ndef main():\n    return []"),
+            inputs_of("load('x.star', 'y')\ndef main():\n    return []"),
             Err(Error::Syntax(_))
         ),
         "no load() (D134)"
@@ -282,7 +282,7 @@ fn the_github_example_runs_for_a_push_only() {
         assert_eq!(eval_when(when, &skipped), Ok(false));
     }
     let args = eval_args(args, &vars).unwrap();
-    let inputs = inputs(program).unwrap();
+    let inputs = inputs_of(program).unwrap();
     assert_eq!(inputs.len(), 3);
     let out = run(program, &args, &Json::Null).unwrap().output;
     let job = &out.jobs[0].job;
@@ -292,4 +292,36 @@ fn the_github_example_runs_for_a_push_only() {
         job.tasks[0].cmds.iter().all(|c| !c.contains(sha)),
         "cmds stay literal"
     );
+}
+
+fn inputs_of(program: &str) -> Result<Vec<Input>, Error> {
+    describe(program).map(|d| d.inputs)
+}
+
+#[test]
+fn metadata_labels_runs_jobs_tasks_and_specs() {
+    let program = "METADATA = {'git.repo': 'https://github.com/metor-io/ci'}\n\
+        def main(sha = string('abc')):\n    \
+            t = task('make', 'make', metadata = {'artifact': {'url': 'https://x/a', 'label': 'a'}})\n    \
+            j = job('build', [t], metadata = {'git.commit': sha})\n    \
+            return run([j], metadata = {'git.branch': 'main'})";
+    let described = describe(program).unwrap();
+    assert_eq!(
+        described.metadata.get("git.repo"),
+        Some(&serde_json::json!("https://github.com/metor-io/ci"))
+    );
+    let out = run(program, &Default::default(), &serde_json::json!({})).unwrap().output;
+    assert_eq!(out.metadata.get("git.branch"), Some(&serde_json::json!("main")));
+    let job = &out.jobs[0].job;
+    assert_eq!(job.metadata.get("git.commit"), Some(&serde_json::json!("abc")));
+    assert!(job.tasks[0].metadata.get("artifact").is_some());
+
+    // Bad keys fail where they are written.
+    let bad = "def main():\n    return job('j', [task('t', 'true')], metadata = {'Bad': 1})";
+    let err = run(bad, &Default::default(), &serde_json::json!({})).unwrap_err();
+    assert!(err.to_string().contains("job \"j\" metadata"), "{err}");
+    assert!(matches!(
+        describe("METADATA = [1]\ndef main():\n    return []"),
+        Err(Error::Invalid(_))
+    ));
 }

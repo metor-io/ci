@@ -89,8 +89,43 @@ When `main` has a `ctx` parameter, it receives:
 - `shell_quote(s)` quotes `s` as one shell word. Use it when a value from arguments or a
   payload goes into `cmds`, or pass the value in through `env`.
 
-`main` returns a job or a list of jobs. Each job may appear once. The server creates them all
-in one transaction, numbered as one run (D130, D136).
+`main` returns a job, a list of jobs, or `run(jobs, metadata = {...})`. Each job may appear
+once. The server creates them all in one transaction, numbered as one run (D130, D136).
+
+### Metadata
+
+Specs, runs, jobs and tasks carry metadata: a dict of labels such as the commit a run builds
+(plan 16).
+
+- `job(..., metadata = {...})` and `task(..., metadata = {...})` label a job or a task.
+- `run(jobs, metadata = {...})` labels the run itself, for Home and the run page.
+- A top-level `METADATA = {...}` labels the spec. It is read when the spec is saved.
+- Keys are 1–64 characters of `[a-z0-9_.-]`, and each object holds at most 64 keys and 16 KiB.
+
+Some keys and value shapes render specially in the GUI:
+
+| Key or shape | Example | Shows as |
+|---|---|---|
+| `git.repo` | `"https://github.com/metor-io/ci"` | `metor-io/ci`, linked |
+| `git.commit` | `"53ccffd9a1…"` | `53ccffd`, linked to the commit |
+| `git.branch`, `git.tag` | `"main"` | a ref pill, linked |
+| `github.pr`, `github.issue` | `42` or `{"number": 42, "title": "…"}` | `#42 …`, linked |
+| `github.actor` | `"octocat"` | `@octocat`, linked |
+| any key: `{url, label}` | `{"url": "https://…", "label": "Grafana"}` | a link |
+| any key: `{value, unit, label, tone}` | `{"value": 87.2, "unit": "%", "tone": "success"}` | `87.2%` in green |
+
+- **Repository links:** commit, ref and PR links use the nearest `git.repo`: the object's own,
+  then its job's, run's or spec's.
+- **Status values:** units `%`, `bytes`, `s` and `ms` are formatted, and any other unit is
+  written after the number. Tones are `success`, `failure`, `warning` and `neutral`.
+
+```python
+METADATA = {"git.repo": "https://github.com/metor-io/ci"}
+
+def main(ref = string("main"), sha = string(None)):
+    build = job("build", [task("make", "make")], metadata = {"git.commit": sha})
+    return run([build], metadata = {"git.branch": ref, "git.commit": sha})
+```
 
 ## Expressions
 
