@@ -4,7 +4,7 @@
 parallel and reports its own status. Run it anywhere else to print the jobs instead.
 """
 
-from metor_ci import submit
+from metor_ci import submit, task
 from steps import nix_job, nix_task
 
 # The runner's work dir is <work_dir>/jobs/<id>; the target dir sits beside the jobs, so it
@@ -22,29 +22,75 @@ def cargo(id, script, **kw):
     return nix_task(id, f"{CARGO}\n{script}", **kw)
 
 
+# Pushes the server and runner images to one Docker Hub repository, tagged
+# server-<short sha> and runner-<short sha>. DOCKERHUB_USERNAME and DOCKERHUB_TOKEN come from
+# the runner's environment (example/k8s/github/setup.sh); without them the task says so and
+# succeeds, so the pipeline still runs elsewhere. skopeo comes from the flake's own nixpkgs
+# and logs in through a job-local auth file, so the token stays off argv.
+DOCKERHUB_REPOSITORY = "sphw/metor-ci"
+PUBLISH = """\
+if [ -z "${DOCKERHUB_TOKEN:-}" ]; then
+    echo "no DOCKERHUB_TOKEN on this runner: not publishing"
+    exit 0
+fi
+cd src
+nix build --out-link server .#server-image
+nix build --out-link runner .#runner-image
+tag=${GITHUB_SHA:0:7}
+auth="$METOR_CI_WORKDIR/dockerhub-auth.json"
+policy="$METOR_CI_WORKDIR/policy.json"
+trap 'rm -f "$auth"' EXIT
+echo '{"default": [{"type": "insecureAcceptAnything"}]}' > "$policy"
+skopeo() { nix shell --inputs-from . nixpkgs#skopeo -c skopeo "$@"; }
+skopeo login --authfile "$auth" --username "$DOCKERHUB_USERNAME" --password-stdin docker.io \\
+    <<< "$DOCKERHUB_TOKEN"
+for image in server runner; do
+    dest="docker://docker.io/$DOCKERHUB_REPOSITORY:$image-$tag"
+    skopeo copy --authfile "$auth" --policy "$policy" "docker-archive:$image" "$dest"
+    echo "pushed ${dest#docker://}"
+done
+"""
+
+build = nix_job(
+    "build",
+    [
+        cargo("build", "cargo build --workspace --all-targets --locked"),
+        cargo(
+            "clippy",
+            "cargo clippy --workspace --all-targets --locked",
+            depends_on=["build"],
+        ),
+        # The suite must not see this job's token or the live server's URL, and it
+        # starts its own Postgres in the checkout.
+        cargo(
+            "test",
+            "unset $(compgen -e | grep '^METOR_CI_')\n"
+            "just db-up\n"
+            "trap 'just db-down' EXIT\n"
+            "cargo nextest run --workspace --locked --no-fail-fast",
+            depends_on=["clippy"],
+        ),
+    ],
+)
+
 submit(
     [
-        nix_job(
-            "build",
-            [
-                cargo("build", "cargo build --workspace --all-targets --locked"),
-                cargo(
-                    "clippy",
-                    "cargo clippy --workspace --all-targets --locked",
-                    depends_on=["build"],
-                ),
-                # The suite must not see this job's token or the live server's URL, and it
-                # starts its own Postgres in the checkout.
-                cargo(
-                    "test",
-                    "unset $(compgen -e | grep '^METOR_CI_')\n"
-                    "just db-up\n"
-                    "trap 'just db-down' EXIT\n"
-                    "cargo nextest run --workspace --locked --no-fail-fast",
-                    depends_on=["clippy"],
-                ),
-            ],
-        ),
+        build,
         nix_job("web", [cargo("web", "just web\nls -lh dist")]),
+        # After `build`, so publishing never competes with the test suite for the disk, and
+        # only commits that pass get images.
+        nix_job(
+            "images",
+            [
+                task(
+                    "publish",
+                    [PUBLISH],
+                    depends_on=["checkout"],
+                    env={"DOCKERHUB_REPOSITORY": DOCKERHUB_REPOSITORY},
+                )
+            ],
+            depends_on=[build],
+        ),
     ]
 )
+

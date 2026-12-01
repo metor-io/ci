@@ -383,3 +383,25 @@ providers. The overlay now configures sign-in:
   `public_url = "https://ci.metor.io"` and the session paths. The server reads only `[server]`,
   and runners keep the base config, so sign-in changes don't restart runners. The shared
   `[server]` settings are duplicated and must stay in step with the base.
+
+### Publishing images to Docker Hub
+
+The user wanted each push to publish the container images, tagged with the commit's short
+hash, and chose Docker Hub over GHCR (a Docker Hub token reaches nothing on GitHub) and a token
+on the existing runner over a separate publishing runner or a publisher pod. Only the owner
+pushes to this repository, so a credential every task can read was judged acceptable.
+
+- `.ci/pipeline.py` adds an `images` job that depends on `build`. It runs `nix build` for
+  `.#server-image` and `.#runner-image`, then `skopeo copy` from the docker archives to
+  `docker.io/sphw/metor-ci:{server,runner}-<short sha>` (one repository, at the user's
+  request, so the image goes in the tag).
+- skopeo comes from `nix shell --inputs-from . nixpkgs#skopeo`, so it follows the flake's
+  pin and the runner image doesn't change. It logs in with `--password-stdin` to a job-local
+  auth file, so the token never appears on a command line, and takes an explicit
+  accept-anything policy, since the runner image has no `/etc/containers/policy.json`.
+- Without `DOCKERHUB_TOKEN`, the task prints that it isn't publishing and succeeds.
+- The overlay's `setup.sh` writes `secrets/dockerhub.env`, a `dockerhub` Secret, and
+  `runner-dockerhub.yaml` adds it to the runner's `envFrom` as optional. That patch repeats
+  the base's `metor-ci-runner-env` entry, because a strategic merge replaces `envFrom`.
+- Every push publishes, not only `main`. Limiting it is a condition in `pipeline.py` on
+  `GITHUB_REF`.

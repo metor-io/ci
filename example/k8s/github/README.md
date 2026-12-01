@@ -12,6 +12,9 @@ An overlay on [`example/k8s/base`](../README.md) that runs this repository's CI 
   runs `.ci/pipeline.py`, which creates the build jobs.
 - The **reporter** ([`reporter.sh`](reporter.sh)) posts every job's state to the commit as a
   status, `metor-ci/<job name>`, whose Details link opens the job in the GUI. It holds the GitHub token; the runners never see it.
+- The pipeline's **`images` job** runs once `build` passes. It builds the server and runner
+  images with Nix and pushes them to Docker Hub as `sphw/metor-ci:server-<short sha>` and
+  `sphw/metor-ci:runner-<short sha>`, using a Docker Hub token in the runner's environment.
 
 Only pushes run. The GitHub hook sends push events alone, and the webhook's `when` skips
 anything else, so code from forks never runs here (plan 12 §6).
@@ -58,6 +61,19 @@ server's session key with a certificate from the root key, capped at `admin`, fo
 server gets its own config, [`server.toml`](server.toml): the base `[server]` block plus
 `public_url = "https://ci.metor.io"` and the session key paths.
 Run it again with a new `GITHUB_TOKEN` to replace the token, then re-apply.
+
+To publish images, create a Docker Hub personal access token (Account settings → Personal
+access tokens) with **Read & Write** access, store it, and restart the runner:
+
+```sh
+DOCKERHUB_TOKEN=dckr_pat_... example/k8s/github/setup.sh   # DOCKERHUB_USERNAME defaults to sphw
+kubectl apply -k example/k8s/github
+kubectl -n metor-ci rollout restart sts/metor-ci-runner
+```
+
+It lands in `secrets/dockerhub.env`, which [`runner-dockerhub.yaml`](runner-dockerhub.yaml)
+adds to the runner's environment. Without it, `images` prints that it isn't publishing and
+passes.
 
 Check the tunnel: `curl -i https://ci.metor.io/healthz` answers 200, and
 <https://ci.metor.io/> shows the GUI's login. Sign in with a `user` token rather than the
@@ -112,7 +128,8 @@ metor-ci job list --webhook github
 kubectl -n metor-ci logs deploy/github-reporter
 ```
 
-The commit shows `metor-ci/github`, `metor-ci/pipeline`, `metor-ci/build` and `metor-ci/web`.
+The commit shows `metor-ci/github`, `metor-ci/pipeline`, `metor-ci/build`, `metor-ci/web` and,
+once `build` passes, `metor-ci/images`.
 To try the pipeline without a push:
 
 ```sh
@@ -133,6 +150,13 @@ python3 .ci/pipeline.py      # outside a job: prints the jobs it would create
   `synchronous_commit = off` keep that from failing jobs as runner lost (plan 12).
 - **Concurrent test runs on one runner collide.** The test task starts Postgres on port 54329
   in its checkout; two `build` jobs testing at once on the same runner pod contend for it.
+- **Every task sees the Docker Hub token.** Tasks inherit the runner's environment (D38), so
+  the test suite, crate build scripts and any branch's `.ci/` can read `DOCKERHUB_TOKEN`. Only
+  the repository's owner can push here, so the risk left is third-party code in the build.
+  Keep the token's scope at Read & Write and nothing more.
+- **Images build after tests, every push.** `images` waits for `build`, so it never competes
+  with the test suite for the disk, but each push adds a release build of both images. The
+  Nix store lives in the runner container, so the first one after a runner restart is cold.
 - **The API is public too.** The GUI calls the API from the same origin, so the tunnel
   forwards all of it. Tokens guard every route except `/healthz`, `/hooks/` and the GUI's
   files. Tokens can't be revoked one at a time: a leaked token works from anywhere until it

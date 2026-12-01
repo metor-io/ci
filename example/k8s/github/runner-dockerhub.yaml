@@ -1,0 +1,19 @@
+# Gives the runner DOCKERHUB_USERNAME and DOCKERHUB_TOKEN, which the pipeline's `images` job
+# pushes with. Every task on the runner inherits them (D38), so use a token scoped to
+# Read & Write on Docker Hub alone. envFrom is replaced as a whole, so this repeats the base's
+# entry. The secret is optional: without it, `images` skips publishing.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: metor-ci-runner
+spec:
+  template:
+    spec:
+      containers:
+        - name: runner
+          envFrom:
+            - secretRef:
+                name: metor-ci-runner-env
+            - secretRef:
+                name: dockerhub
+                optional: true

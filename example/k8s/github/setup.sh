@@ -6,10 +6,13 @@
 #   reporter.env       METOR_CI_TOKEN (minted here, role user) and GITHUB_TOKEN
 #   session.key        the server's session key, for sign-in through identity providers
 #   session.cert       its certificate from the root key, capped at the admin role
+#   dockerhub.env      DOCKERHUB_USERNAME and DOCKERHUB_TOKEN, for the runner to push images
 #
 # Run ../setup.sh first: minting needs its root key. Existing files are kept, so re-running it
-# only fills in what's missing. Set GITHUB_TOKEN to store or replace the reporter's token:
+# only fills in what's missing. Set GITHUB_TOKEN to store or replace the reporter's token, and
+# DOCKERHUB_TOKEN (with DOCKERHUB_USERNAME, default sphw) to store or replace the image pusher's:
 #   CLOUDFLARED_CREDENTIALS=~/.cloudflared/<id>.json GITHUB_TOKEN=github_pat_... example/k8s/github/setup.sh
+#   DOCKERHUB_TOKEN=dckr_pat_... example/k8s/github/setup.sh
 #
 # Uses `metor-ci` from PATH, or builds it with Nix.
 set -euo pipefail
@@ -49,6 +52,14 @@ if [ ! -f "$dir/session.key" ]; then
     "${mci[@]}" auth delegate --session-pub "$dir/session.pub" --max-role admin \
         --private-key "$root_key" > "$dir/session.cert"
 fi
+
+touch "$dir/dockerhub.env"
+if [ -n "${DOCKERHUB_TOKEN:-}" ]; then
+    printf 'DOCKERHUB_USERNAME=%s\nDOCKERHUB_TOKEN=%s\n' "${DOCKERHUB_USERNAME:-sphw}" \
+        "$DOCKERHUB_TOKEN" > "$dir/dockerhub.env"
+fi
+grep -q '^DOCKERHUB_TOKEN=.' "$dir/dockerhub.env" ||
+    echo "no DOCKERHUB_TOKEN yet: the images job will skip publishing" >&2
 
 chmod 600 "$dir"/*
 echo "wrote $dir"
