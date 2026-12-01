@@ -399,8 +399,9 @@ pushes to this repository, so a credential every task can read was judged accept
   pin and the runner image doesn't change. It logs in with `--password-stdin` to a job-local
   auth file, so the token never appears on a command line, and takes an explicit
   accept-anything policy, since the runner image has no `/etc/containers/policy.json`.
-  `TMPDIR` points into the job's work dir: skopeo unpacks the archive there, and its default,
-  `/var/tmp`, doesn't exist in the runner image (the first run failed on it).
+  `--tmpdir` points into the job's work dir: skopeo unpacks the archive there, and its default,
+  `/var/tmp`, doesn't exist in the runner image. The first two runs failed on it; skopeo 1.20
+  ignores `TMPDIR`.
 - Without `DOCKERHUB_TOKEN`, the task prints that it isn't publishing and succeeds.
 - The overlay's `setup.sh` writes `secrets/dockerhub.env`, a `dockerhub` Secret, and
   `runner-dockerhub.yaml` adds it to the runner's `envFrom` as optional. That patch repeats

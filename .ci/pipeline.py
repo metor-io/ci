@@ -40,11 +40,12 @@ tag=${GITHUB_SHA:0:7}
 auth="$METOR_CI_WORKDIR/dockerhub-auth.json"
 policy="$METOR_CI_WORKDIR/policy.json"
 trap 'rm -f "$auth"' EXIT
-# skopeo unpacks the archive under $TMPDIR, default /var/tmp, which the runner image lacks.
-export TMPDIR="$METOR_CI_WORKDIR/tmp"
-mkdir -p "$TMPDIR"
+# skopeo unpacks the archive in /var/tmp unless told otherwise (it ignores TMPDIR), and the
+# runner image has no /var/tmp.
+tmp="$METOR_CI_WORKDIR/tmp"
+mkdir -p "$tmp"
 echo '{"default": [{"type": "insecureAcceptAnything"}]}' > "$policy"
-skopeo() { nix shell --inputs-from . nixpkgs#skopeo -c skopeo "$@"; }
+skopeo() { nix shell --inputs-from . nixpkgs#skopeo -c skopeo --tmpdir "$tmp" "$@"; }
 skopeo login --authfile "$auth" --username "$DOCKERHUB_USERNAME" --password-stdin docker.io \\
     <<< "$DOCKERHUB_TOKEN"
 for image in server runner; do
