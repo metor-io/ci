@@ -198,7 +198,11 @@ fn bodies_match_the_contract_types() {
         for (i, s) in steps.iter().enumerate() {
             let what = format!("{name} step {i}");
             let path = s.request.path.trim_start_matches(routes::PREFIX);
-            let segs: Vec<&str> = path.split('?').next().unwrap().split('/').skip(1).collect();
+            let mut segs: Vec<&str> = path.split('?').next().unwrap().split('/').skip(1).collect();
+            // A project's routes take the same bodies as the flat ones (D165).
+            if segs.first() == Some(&"projects") && segs.len() > 2 {
+                segs.drain(..2);
+            }
             let rs = s.response.status;
             let malformed = rs == 400;
             match (s.request.method.as_str(), segs.as_slice(), &s.request.body) {

@@ -34,6 +34,8 @@ pub struct Settings {
     pub log_timestamps: bool,
     /// Wrap long log lines.
     pub log_wrap: bool,
+    /// The project last worked in, which `/` opens (D166).
+    pub last_project: Option<String>,
 }
 
 impl Default for Settings {
@@ -49,6 +51,7 @@ impl Default for Settings {
             views: std::collections::BTreeMap::new(),
             log_timestamps: false,
             log_wrap: false,
+            last_project: None,
         }
     }
 }

@@ -12,6 +12,8 @@ pub struct ObjectRow {
     #[sqlx(rename = "type")]
     pub ty: String,
     pub name: String,
+    /// The project of a job, spec, webhook or queue (D159); `None` for every other type.
+    pub project_id: Option<i64>,
     pub version: i64,
     pub payload: Value,
     pub created_at: DateTime<Utc>,
@@ -69,6 +71,7 @@ pub fn parse_object_type(s: &str) -> Result<ObjectType, ConvertError> {
         "identity_provider" => Ok(ObjectType::IdentityProvider),
         "role_binding" => Ok(ObjectType::RoleBinding),
         "job_spec" => Ok(ObjectType::JobSpec),
+        "project" => Ok(ObjectType::Project),
         other => Err(ConvertError::UnknownType(other.to_owned())),
     }
 }
@@ -94,6 +97,7 @@ impl<T: Spec> TryFrom<ObjectRow> for Object<T> {
         Ok(Object {
             id: m.id.into(),
             name: m.name,
+            project: m.project_id.map(Into::into),
             version: m.version,
             created_at: m.created_at,
             updated_at: m.updated_at,
@@ -136,6 +140,9 @@ pub fn event_payload(row: &ObjectRow) -> Value {
     };
     m.insert("id".into(), row.id.into());
     m.insert("name".into(), row.name.clone().into());
+    if let Some(p) = row.project_id {
+        m.insert("project".into(), p.into());
+    }
     m.insert("version".into(), row.version.into());
     m.insert(
         "created_at".into(),

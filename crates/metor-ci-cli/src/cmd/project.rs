@@ -1,0 +1,50 @@
+//! `project` commands (plan 17 §6).
+
+use metor_ci_types::Project;
+use metor_ci_types::api::{CreateProject, ProjectFilter, Ref};
+
+use super::{delete_named, list_page};
+use crate::args::ProjectCmd;
+use crate::ctx::Ctx;
+use crate::error::Result;
+use crate::output::{ProjectList, ProjectView};
+
+pub async fn run(ctx: &Ctx, cmd: ProjectCmd) -> Result<u8> {
+    let client = ctx.client()?;
+    match cmd {
+        ProjectCmd::List { paging } => {
+            let sp = ctx.p.spinner("listing projects");
+            let projects = list_page(&client.projects(), ProjectFilter::default(), &paging).await?;
+            drop(sp);
+            ctx.p.print(&ProjectList {
+                projects,
+                current: ctx.project().0,
+            })?;
+        }
+        ProjectCmd::Get { project } => {
+            let name = project.unwrap_or_else(|| ctx.project().0);
+            let p = client.projects().get(Ref::<Project>::parse(&name)).await?;
+            ctx.p.print(&ProjectView(p))?;
+        }
+        ProjectCmd::Create {
+            name,
+            description,
+            metadata,
+        } => {
+            let body = CreateProject {
+                name,
+                description,
+                metadata: super::meta::parse_entries(&metadata)?,
+            };
+            let p = client.projects().create(&body).await?;
+            ctx.p.print(&ProjectView(p))?;
+        }
+        ProjectCmd::Delete { projects, yes } => {
+            return delete_named(ctx, &client.projects(), &projects, yes, "project", |p| {
+                format!("delete project {}?", p.name)
+            })
+            .await;
+        }
+    }
+    Ok(0)
+}

@@ -295,6 +295,11 @@ impl JobPage {
     /// Updates the tab widgets after the job changed, and opens the first failed task once a
     /// job has finished with failures.
     fn job_changed(&mut self, cx: &mut Context<Self>) {
+        let Some(project) = self.job(cx).map(|j| j.project) else {
+            cx.notify();
+            return;
+        };
+        follow_project(project, cx);
         let Some(job) = self.job(cx).map(|j| j.spec.clone()) else {
             cx.notify();
             return;
@@ -657,5 +662,22 @@ impl Render for JobPage {
             ));
         }
         page
+    }
+}
+
+/// Moves a job page opened under another project's prefix to its own project's, since a job
+/// has one (D166). The All view shows any job where it is.
+fn follow_project(project: Option<metor_ci_types::ProjectId>, cx: &mut gpui::App) {
+    let (Some(project), Some(here)) = (project, crate::project::here(cx).id()) else {
+        return;
+    };
+    if project == here {
+        return;
+    }
+    let Some(name) = crate::project::Projects::name(project, cx) else {
+        return;
+    };
+    if let Some((route, _)) = crate::app::current(cx) {
+        crate::app::redirect_in(crate::route::Within::Project(name), route, cx);
     }
 }

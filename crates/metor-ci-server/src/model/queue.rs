@@ -7,7 +7,7 @@
 use metor_ci_types::api::{ApiError, CreateQueue, Put};
 use metor_ci_types::codes::Code;
 use metor_ci_types::validate::{UpdateOutcome, validate_queue_create, validate_queue_update};
-use metor_ci_types::{Actor, Job, JobId, Object, Queue, QueueId};
+use metor_ci_types::{Actor, Job, JobId, Object, ProjectId, Queue, QueueId};
 use serde_json::json;
 
 use super::{insert_named, precondition};
@@ -15,10 +15,10 @@ use crate::db::{LockMode, Tx};
 use crate::error::Result;
 
 /// `POST /queues`: 409 `already_exists` if the name is taken.
-pub async fn create(tx: Tx, req: CreateQueue) -> Result<Object<Queue>> {
+pub async fn create(tx: Tx, project: ProjectId, req: CreateQueue) -> Result<Object<Queue>> {
     let (name, queue) = req.into_parts();
     validate_queue_create(&name, &queue)?;
-    insert_named(tx, "queue", name, &queue).await
+    insert_named(tx, Some(project), "queue", name, &queue).await
 }
 
 /// `PUT /queues/{ref}`: entry removal, reordering and config changes, then pops into any
@@ -127,7 +127,7 @@ pub(crate) async fn settle(
         job.trigger = entry.trigger;
         job.created_by = entry.created_by;
         job.spec_run = entry.spec_run;
-        let job = tx.insert::<Job>(name, &job).await?;
+        let job = tx.insert::<Job>(old.project, name, &job).await?;
         spec.active.push(job.id);
     }
     if spec == old.spec {

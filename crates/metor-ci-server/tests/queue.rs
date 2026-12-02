@@ -23,7 +23,8 @@ async fn new_queue(db: &PgPool, name: &str, concurrency: u32) -> Object<Queue> {
         concurrency,
         paused: false,
     };
-    model::queue::create(Tx::begin(db).await.unwrap(), req)
+    let project = model::project::default_id(db).await.unwrap();
+    model::queue::create(Tx::begin(db).await.unwrap(), project, req)
         .await
         .unwrap()
 }
@@ -454,7 +455,7 @@ async fn db_http_queue_crud_and_enqueue(pool: PgPool) {
     let r = call(
         url,
         Method::POST,
-        "/api/v1/queues",
+        "/api/v1/projects/default/queues",
         Some(&user),
         Some(body.clone()),
     )
@@ -463,7 +464,7 @@ async fn db_http_queue_crud_and_enqueue(pool: PgPool) {
     let r = call(
         url,
         Method::POST,
-        "/api/v1/queues",
+        "/api/v1/projects/default/queues",
         Some(&admin),
         Some(body.clone()),
     )
@@ -475,7 +476,7 @@ async fn db_http_queue_crud_and_enqueue(pool: PgPool) {
     let r = call(
         url,
         Method::POST,
-        "/api/v1/queues",
+        "/api/v1/projects/default/queues",
         Some(&admin),
         Some(body),
     )
@@ -486,7 +487,7 @@ async fn db_http_queue_crud_and_enqueue(pool: PgPool) {
     let r = call(
         url,
         Method::POST,
-        "/api/v1/jobs",
+        "/api/v1/projects/default/jobs",
         Some(&user),
         Some(job.clone()),
     )
@@ -494,19 +495,33 @@ async fn db_http_queue_crud_and_enqueue(pool: PgPool) {
     assert_eq!(r.status, 201, "{:?}", r.body);
     assert_eq!(r.body["queue"], qid);
     let first = r.body["id"].as_i64().unwrap();
-    let r = call(url, Method::POST, "/api/v1/jobs", Some(&user), Some(job)).await;
+    let r = call(
+        url,
+        Method::POST,
+        "/api/v1/projects/default/jobs",
+        Some(&user),
+        Some(job),
+    )
+    .await;
     assert_eq!(r.status, 202, "{:?}", r.body);
     assert_eq!(r.body["queue_id"], qid);
     assert_eq!(r.body["position"], 1);
 
-    let r = call(url, Method::GET, "/api/v1/queues/bench", Some(&user), None).await;
+    let r = call(
+        url,
+        Method::GET,
+        "/api/v1/projects/default/queues/bench",
+        Some(&user),
+        None,
+    )
+    .await;
     assert_eq!(r.status, 200);
     assert_eq!(r.body["active"], json!([first]));
     assert_eq!(r.body["derived"]["waiting"], 1);
     let r = call(
         url,
         Method::GET,
-        &format!("/api/v1/jobs?queue={qid}"),
+        &format!("/api/v1/projects/default/jobs?queue={qid}"),
         Some(&user),
         None,
     )
@@ -516,7 +531,7 @@ async fn db_http_queue_crud_and_enqueue(pool: PgPool) {
     let r = call(
         url,
         Method::DELETE,
-        "/api/v1/queues/bench",
+        "/api/v1/projects/default/queues/bench",
         Some(&admin),
         None,
     )
@@ -525,13 +540,20 @@ async fn db_http_queue_crud_and_enqueue(pool: PgPool) {
     assert_eq!(r.body["details"]["entries"], 1);
 
     // A user removes the waiting entry with a PUT.
-    let r = call(url, Method::GET, "/api/v1/queues/bench", Some(&user), None).await;
+    let r = call(
+        url,
+        Method::GET,
+        "/api/v1/projects/default/queues/bench",
+        Some(&user),
+        None,
+    )
+    .await;
     let mut put: Value = r.body.clone();
     put["entries"] = json!([]);
     let r = call(
         url,
         Method::PUT,
-        "/api/v1/queues/bench",
+        "/api/v1/projects/default/queues/bench",
         Some(&user),
         Some(put),
     )
@@ -542,7 +564,7 @@ async fn db_http_queue_crud_and_enqueue(pool: PgPool) {
     let r = call(
         url,
         Method::GET,
-        "/api/v1/queues?name=bench",
+        "/api/v1/projects/default/queues?name=bench",
         Some(&user),
         None,
     )
@@ -558,6 +580,7 @@ async fn db_client_await_entry(pool: PgPool) {
     let server = spawn_test_server(pool.clone()).await;
     let admin = client(&server, &server.admin_token);
     let q = admin
+        .project("default")
         .queues()
         .create(&CreateQueue {
             name: "bench".into(),
@@ -568,21 +591,29 @@ async fn db_client_await_entry(pool: PgPool) {
         .unwrap();
     let mut req = create_job(&[("a", &[])], &[]);
     req.queue = Some(Ref::Name("bench".into()));
-    let CreateJobOutcome::Created(holder) = admin.jobs().submit(&req).await.unwrap() else {
+    let CreateJobOutcome::Created(holder) =
+        admin.project("default").jobs().submit(&req).await.unwrap()
+    else {
         panic!("the first job takes the free slot");
     };
     let entry = |o| match o {
         CreateJobOutcome::Enqueued(e) => e.entry_id,
         CreateJobOutcome::Created(j) => panic!("job {} was not enqueued", j.id),
     };
-    let first = entry(admin.jobs().submit(&req).await.unwrap());
-    let second = entry(admin.jobs().submit(&req).await.unwrap());
+    let first = entry(admin.project("default").jobs().submit(&req).await.unwrap());
+    let second = entry(admin.project("default").jobs().submit(&req).await.unwrap());
 
     let waiter = {
         let c = admin.clone();
-        tokio::spawn(async move { c.queues().await_entry(q.id, second).await })
+        tokio::spawn(async move {
+            c.project("default")
+                .queues()
+                .await_entry(q.id, second)
+                .await
+        })
     };
     admin
+        .project("default")
         .queues()
         .remove_entries(q.id, &[second])
         .await
@@ -591,9 +622,14 @@ async fn db_client_await_entry(pool: PgPool) {
 
     let waiter = {
         let c = admin.clone();
-        tokio::spawn(async move { c.queues().await_entry(q.id, first).await })
+        tokio::spawn(async move { c.project("default").queues().await_entry(q.id, first).await })
     };
-    admin.jobs().cancel(holder.id).await.unwrap();
+    admin
+        .project("default")
+        .jobs()
+        .cancel(holder.id)
+        .await
+        .unwrap();
     let EntryOutcome::Popped(job) = waiter.await.unwrap().unwrap() else {
         panic!("the entry should have been popped");
     };

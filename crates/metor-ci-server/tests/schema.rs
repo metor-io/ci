@@ -47,6 +47,7 @@ async fn insert_object(
         .bind(name)
         .bind(payload)
         .bind(version)
+        .bind(None::<i64>)
         .fetch_one(pool)
         .await
 }
@@ -112,6 +113,7 @@ async fn db_commit_sql_bumps_version(pool: PgPool) -> R {
         .bind("j")
         .bind(serde_json::to_value(&job)?)
         .bind(v1)
+        .bind(None::<i64>)
         .fetch_one(&mut *txn)
         .await?;
     let payload = event_payload(&row);

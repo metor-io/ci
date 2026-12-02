@@ -10,6 +10,7 @@ pub mod actions;
 pub mod app;
 pub mod log;
 pub mod platform;
+pub mod project;
 pub mod route;
 pub mod session;
 pub mod settings;

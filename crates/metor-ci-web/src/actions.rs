@@ -139,6 +139,7 @@ mod tests {
     #[test]
     fn a_rerun_drops_dependencies_parent_and_state() {
         let job = Object {
+            project: None,
             id: JobId(9),
             name: "nightly".into(),
             version: 3,

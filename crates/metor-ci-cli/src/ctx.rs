@@ -8,9 +8,9 @@ use std::io::IsTerminal;
 use std::path::PathBuf;
 
 use futures_util::TryStreamExt;
-use metor_ci_client::Client;
-use metor_ci_types::api::{Order, RunnerFilter};
-use metor_ci_types::{JobId, RunnerId};
+use metor_ci_client::{Client, ProjectApi};
+use metor_ci_types::api::{Order, ProjectFilter, RunnerFilter};
+use metor_ci_types::{DEFAULT_PROJECT, JobId, ProjectId, RunnerId};
 use url::Url;
 
 use crate::config::{self, ConfigError, ENV_JOB_ID};
@@ -129,6 +129,37 @@ impl Ctx {
         Ok(None)
     }
 
+    /// The project commands act in (D167): `--project`, then `$METOR_CI_PROJECT` (which the
+    /// runner sets in every task), then the config file, then `default`.
+    pub fn project(&self) -> (String, Source) {
+        if let Some(p) = &self.global.project {
+            let src = if self.global.project_from_env {
+                Source::Env
+            } else {
+                Source::Flag
+            };
+            return (p.clone(), src);
+        }
+        match &self.cfg.project {
+            Some(p) => (p.clone(), Source::File),
+            None => (DEFAULT_PROJECT.to_owned(), Source::Default),
+        }
+    }
+
+    /// The resolved project's collections on `client`.
+    pub fn in_project(&self, client: &Client) -> ProjectApi {
+        client.project(&self.project().0)
+    }
+
+    /// Splits a `project/name` reference (D160) into the project's collections and the bare
+    /// name. A reference without a project uses the resolved one; an id stays as it is.
+    pub fn locate<'r>(&self, client: &Client, r: &'r str) -> (ProjectApi, &'r str) {
+        match r.split_once('/') {
+            Some((project, name)) => (client.project(project), name),
+            None => (self.in_project(client), r),
+        }
+    }
+
     /// A client for the resolved URL with no token, for sign-in.
     pub fn anonymous_client(&self) -> Result<Client> {
         Ok(Client::builder(self.api_url().0.as_str())
@@ -156,6 +187,17 @@ impl Ctx {
             .ok()?
             .job_scope
             .map(JobId)
+    }
+
+    /// Project names by id, for tables. Best effort: failures yield an empty map.
+    pub async fn project_names(&self, client: &Client) -> HashMap<ProjectId, String> {
+        client
+            .projects()
+            .list_all(ProjectFilter::default(), Order::Asc)
+            .map_ok(|p| (p.id, p.name))
+            .try_collect()
+            .await
+            .unwrap_or_default()
     }
 
     /// Runner names by id, for tables. Best effort: failures yield an empty map.

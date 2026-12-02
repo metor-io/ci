@@ -34,32 +34,81 @@ pub enum Mutate {
     Skip,
 }
 
-/// Typed access to one resource collection, such as `/jobs`.
+/// One project's collections, from [`Client::project`]: every path is under
+/// `/projects/{project}` (D165).
+#[derive(Clone, Debug)]
+pub struct ProjectApi {
+    pub(crate) client: Client,
+    pub(crate) prefix: String,
+}
+
+impl ProjectApi {
+    /// The project's jobs.
+    pub fn jobs(&self) -> Api<Job> {
+        self.api()
+    }
+
+    /// The project's JobSpecs.
+    pub fn job_specs(&self) -> Api<metor_ci_types::spec::JobSpec> {
+        self.api()
+    }
+
+    /// The project's queues.
+    pub fn queues(&self) -> Api<Queue> {
+        self.api()
+    }
+
+    /// The project's webhooks.
+    pub fn webhooks(&self) -> Api<Webhook> {
+        self.api()
+    }
+
+    /// Any collection under the project's prefix.
+    pub fn api<R: Resource>(&self) -> Api<R> {
+        Api::new(self.client.clone(), self.prefix.clone())
+    }
+}
+
+/// Typed access to one resource collection: a flat one such as `/jobs`, or one project's such
+/// as `/projects/ci/jobs` (D165).
 pub struct Api<R: Resource> {
     pub(crate) client: Client,
+    /// Prepended to every path: empty for the flat routes, `/projects/{p}` for a project's.
+    pub(crate) prefix: String,
     _r: PhantomData<fn() -> R>,
 }
 
 impl<R: Resource> Clone for Api<R> {
     fn clone(&self) -> Self {
-        Self::new(self.client.clone())
+        Self::new(self.client.clone(), self.prefix.clone())
     }
 }
 
 impl<R: Resource> std::fmt::Debug for Api<R> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Api")
+            .field("prefix", &self.prefix)
             .field("path", &R::TYPE.url_segment())
             .finish()
     }
 }
 
 impl<R: Resource> Api<R> {
-    pub(crate) fn new(client: Client) -> Self {
+    pub(crate) fn new(client: Client, prefix: String) -> Self {
         Self {
             client,
+            prefix,
             _r: PhantomData,
         }
+    }
+
+    /// Returns `path` under this handle's prefix.
+    pub(crate) fn path(&self, path: &str) -> String {
+        format!("{}{path}", self.prefix)
+    }
+
+    fn req(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
+        self.client.request(method, &self.path(path))
     }
 
     /// One page of the collection.
@@ -69,8 +118,7 @@ impl<R: Resource> Api<R> {
         page: &PageParams,
     ) -> Result<ListResponse<Object<R>>> {
         let req = self
-            .client
-            .request(Method::GET, &routes::collection::<R>())
+            .req(Method::GET, &routes::collection::<R>())
             .query(page)
             .query(filter)
             .query(&R::extra_query(filter));
@@ -129,17 +177,14 @@ impl<R: Resource> Api<R> {
 
     /// `GET /{type}/{ref}`.
     pub async fn get(&self, r: impl Into<Ref<R>>) -> Result<Object<R>> {
-        let req = self
-            .client
-            .request(Method::GET, &routes::item_path(&r.into()));
+        let req = self.req(Method::GET, &routes::item_path(&r.into()));
         self.client.send(req).await
     }
 
     /// `POST /{type}`.
     pub async fn create(&self, body: &R::Create) -> Result<Object<R>> {
         let req = self
-            .client
-            .request(Method::POST, &routes::collection::<R>())
+            .req(Method::POST, &routes::collection::<R>())
             .json(body);
         self.client.send(req).await
     }
@@ -147,8 +192,7 @@ impl<R: Resource> Api<R> {
     /// `PUT /{type}/{id}` with the body `version` and a matching `If-Match`.
     pub async fn update(&self, obj: &Object<R>) -> Result<Object<R>> {
         let req = self
-            .client
-            .request(Method::PUT, &routes::item_path::<R>(&Ref::Id(obj.id)))
+            .req(Method::PUT, &routes::item_path::<R>(&Ref::Id(obj.id)))
             .header(reqwest::header::IF_MATCH, headers::etag(obj.version))
             .json(&Put::from(obj));
         self.client.send(req).await
@@ -156,17 +200,14 @@ impl<R: Resource> Api<R> {
 
     /// `DELETE /{type}/{ref}` without a version check.
     pub async fn delete(&self, r: impl Into<Ref<R>>) -> Result<()> {
-        let req = self
-            .client
-            .request(Method::DELETE, &routes::item_path(&r.into()));
+        let req = self.req(Method::DELETE, &routes::item_path(&r.into()));
         self.client.send_empty(req).await
     }
 
     /// `DELETE /{type}/{id}?version=N`: fails with `version_conflict` if `obj` is stale.
     pub async fn delete_if(&self, obj: &Object<R>) -> Result<()> {
         let req = self
-            .client
-            .request(Method::DELETE, &routes::item_path::<R>(&Ref::Id(obj.id)))
+            .req(Method::DELETE, &routes::item_path::<R>(&Ref::Id(obj.id)))
             .query(&[("version", obj.version)]);
         self.client.send_empty(req).await
     }
@@ -242,7 +283,7 @@ impl Api<Job> {
     pub async fn merge_metadata(&self, id: JobId, patch: &Metadata) -> Result<Object<Job>> {
         let path = format!("{}/metadata", routes::item_path(&Ref::<Job>::Id(id)));
         self.client
-            .send(self.client.request(Method::PATCH, &path).json(patch))
+            .send(self.req(Method::PATCH, &path).json(patch))
             .await
     }
 
@@ -259,7 +300,7 @@ impl Api<Job> {
             task.as_str()
         );
         self.client
-            .send(self.client.request(Method::PATCH, &path).json(patch))
+            .send(self.req(Method::PATCH, &path).json(patch))
             .await
     }
 
@@ -267,9 +308,7 @@ impl Api<Job> {
     /// from.
     pub async fn family(&self, id: JobId) -> Result<JobFamily> {
         let path = format!("{}/family", routes::item_path(&Ref::<Job>::Id(id)));
-        self.client
-            .send(self.client.request(Method::GET, &path))
-            .await
+        self.client.send(self.req(Method::GET, &path)).await
     }
 
     /// `POST /jobs`, accepting both answers: the created job, or the queue entry it became.
@@ -278,8 +317,7 @@ impl Api<Job> {
     /// that may name a queue.
     pub async fn submit(&self, body: &CreateJob) -> Result<CreateJobOutcome> {
         let req = self
-            .client
-            .request(Method::POST, &routes::collection::<Job>())
+            .req(Method::POST, &routes::collection::<Job>())
             .json(body);
         let (status, bytes) = self.client.send_status(req).await?;
         Ok(if status == reqwest::StatusCode::ACCEPTED {
@@ -365,7 +403,7 @@ impl Api<Queue> {
     /// A pop and the queue write that records it share a transaction, so once a queue event
     /// shows the entry gone, its job (if any) is visible too.
     pub async fn await_entry(&self, queue: QueueId, entry: QueueEntryId) -> Result<EntryOutcome> {
-        let jobs = self.client.jobs();
+        let jobs = Api::<Job>::new(self.client.clone(), self.prefix.clone());
         loop {
             let current = match self.get(queue).await {
                 Ok(q) => q,
@@ -419,16 +457,13 @@ impl<R: Resource> Api<R> {
             secret: secret.into(),
         };
         let req = self
-            .client
-            .request(Method::PUT, &format!("{}/secret", routes::item_path(&r)))
+            .req(Method::PUT, &format!("{}/secret", routes::item_path(&r)))
             .json(&body);
         self.client.send(req).await
     }
 
     async fn delete_secret(&self, r: Ref<R>) -> Result<Object<R>> {
-        let req = self
-            .client
-            .request(Method::DELETE, &format!("{}/secret", routes::item_path(&r)));
+        let req = self.req(Method::DELETE, &format!("{}/secret", routes::item_path(&r)));
         self.client.send(req).await
     }
 }
@@ -456,8 +491,7 @@ impl Api<Webhook> {
         page: &PageParams,
     ) -> Result<DeliveryList> {
         let req = self
-            .client
-            .request(
+            .req(
                 Method::GET,
                 &format!("{}/deliveries", routes::item_path(&r.into())),
             )
@@ -467,17 +501,18 @@ impl Api<Webhook> {
 
     /// One delivery, with its body.
     pub async fn delivery(&self, r: impl Into<Ref<Webhook>>, id: DeliveryId) -> Result<Delivery> {
-        let req = self.client.request(
+        let req = self.req(
             Method::GET,
             &format!("{}/deliveries/{id}", routes::item_path(&r.into())),
         );
         self.client.send(req).await
     }
 
-    /// POSTs a delivery to `/hooks/{name}` as an outside service would: no bearer token, only
-    /// the given headers.
+    /// POSTs a delivery to `/hooks/{project}/{name}` as an outside service would: no bearer
+    /// token, only the given headers.
     pub async fn deliver(
         &self,
+        project: &str,
         name: &str,
         query: &[(String, String)],
         body: Vec<u8>,
@@ -485,7 +520,7 @@ impl Api<Webhook> {
     ) -> Result<HookResponse> {
         let mut req = self
             .client
-            .unauthenticated(Method::POST, &self.client.hook_url(name))
+            .unauthenticated(Method::POST, &self.client.hook_url(project, name))
             .query(query);
         for (k, v) in headers {
             req = req.header(k, v);
@@ -520,8 +555,7 @@ impl Api<IdentityProvider> {
         page: &PageParams,
     ) -> Result<LoginAttemptList> {
         let req = self
-            .client
-            .request(
+            .req(
                 Method::GET,
                 &format!("{}/attempts", routes::item_path(&r.into())),
             )
@@ -593,7 +627,7 @@ impl Api<metor_ci_types::spec::JobSpec> {
         let path = Self::spec_path(&r.into(), "/runs");
         let body = metor_ci_types::api::RunSpec { args };
         self.client
-            .send(self.client.request(Method::POST, &path).json(&body))
+            .send(self.req(Method::POST, &path).json(&body))
             .await
     }
 
@@ -607,8 +641,7 @@ impl Api<metor_ci_types::spec::JobSpec> {
     ) -> Result<metor_ci_types::api::RunCreated> {
         let path = Self::spec_path(&r.into(), &format!("/runs/{number}/rerun"));
         let req = self
-            .client
-            .request(Method::POST, &path)
+            .req(Method::POST, &path)
             .query(&metor_ci_types::api::RerunParams { latest });
         self.client.send(req).await
     }
@@ -621,8 +654,7 @@ impl Api<metor_ci_types::spec::JobSpec> {
     ) -> Result<metor_ci_types::api::SpecRunList> {
         let path = Self::spec_path(&r.into(), "/runs");
         let req = self
-            .client
-            .request(Method::GET, &path)
+            .req(Method::GET, &path)
             .query(page)
             .query(&page.meta.pairs());
         self.client.send(req).await
@@ -635,9 +667,7 @@ impl Api<metor_ci_types::spec::JobSpec> {
         number: u64,
     ) -> Result<metor_ci_types::spec::SpecRun> {
         let path = Self::spec_path(&r.into(), &format!("/runs/{number}"));
-        self.client
-            .send(self.client.request(Method::GET, &path))
-            .await
+        self.client.send(self.req(Method::GET, &path)).await
     }
 
     /// `PATCH /job_specs/{ref}/runs/{n}/metadata`: merges `patch` into the run's metadata.
@@ -649,7 +679,7 @@ impl Api<metor_ci_types::spec::JobSpec> {
     ) -> Result<metor_ci_types::spec::SpecRun> {
         let path = Self::spec_path(&r.into(), &format!("/runs/{number}/metadata"));
         self.client
-            .send(self.client.request(Method::PATCH, &path).json(patch))
+            .send(self.req(Method::PATCH, &path).json(patch))
             .await
     }
 
@@ -659,9 +689,7 @@ impl Api<metor_ci_types::spec::JobSpec> {
         r: impl Into<Ref<metor_ci_types::spec::JobSpec>>,
     ) -> Result<metor_ci_types::api::SpecRevisionList> {
         let path = Self::spec_path(&r.into(), "/revisions");
-        self.client
-            .send(self.client.request(Method::GET, &path))
-            .await
+        self.client.send(self.req(Method::GET, &path)).await
     }
 
     /// `POST /job_specs/check`: evaluates a program without saving it.
@@ -675,8 +703,7 @@ impl Api<metor_ci_types::spec::JobSpec> {
             args,
         };
         let req = self
-            .client
-            .request(
+            .req(
                 Method::POST,
                 &format!(
                     "{}/check",

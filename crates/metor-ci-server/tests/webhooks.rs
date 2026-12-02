@@ -1,4 +1,4 @@
-//! Plan 09 §2 and plan 14 §4: webhook CRUD, secrets, deliveries through `/hooks/{name}` that
+//! Plan 09 §2 and plan 14 §4: webhook CRUD, secrets, deliveries through `/hooks/default/{name}` that
 //! run a spec (D132), and their history.
 
 mod common;
@@ -23,12 +23,12 @@ fn sign(body: &[u8]) -> String {
     format!("sha256={}", hex::encode(mac.finalize().into_bytes()))
 }
 
-/// POSTs `body` to `/hooks/{name}` with `headers`.
+/// POSTs `body` to `/hooks/default/{name}` with `headers`.
 async fn hook(server: &TestServer, name: &str, body: &Value, headers: &[(&str, &str)]) -> Resp {
     let raw = serde_json::to_vec(body).unwrap();
     let http = reqwest::Client::new();
     let mut rb = http
-        .post(format!("{}/hooks/{name}", server.url))
+        .post(format!("{}/hooks/default/{name}", server.url))
         .header("content-type", "application/json")
         .body(raw);
     for (k, v) in headers {
@@ -50,7 +50,7 @@ async fn spec(server: &TestServer, name: &str, program: &str) {
     let r = call(
         &server.url,
         Method::POST,
-        "/api/v1/job_specs",
+        "/api/v1/projects/default/job_specs",
         Some(&server.admin_token),
         Some(json!({"name": name, "program": program})),
     )
@@ -81,7 +81,7 @@ async fn github_hook(server: &TestServer, with_secret: bool) {
     let r = call(
         &server.url,
         Method::POST,
-        "/api/v1/webhooks",
+        "/api/v1/projects/default/webhooks",
         Some(admin),
         Some(body),
     )
@@ -92,7 +92,7 @@ async fn github_hook(server: &TestServer, with_secret: bool) {
         let r = call(
             &server.url,
             Method::PUT,
-            "/api/v1/webhooks/gh/secret",
+            "/api/v1/projects/default/webhooks/gh/secret",
             Some(admin),
             Some(json!({"secret": SECRET})),
         )
@@ -107,7 +107,7 @@ async fn deliveries(server: &TestServer, name: &str) -> Vec<Value> {
     let r = call(
         &server.url,
         Method::GET,
-        &format!("/api/v1/webhooks/{name}/deliveries"),
+        &format!("/api/v1/projects/default/webhooks/{name}/deliveries"),
         Some(&server.admin_token),
         None,
     )
@@ -141,7 +141,7 @@ async fn db_github_push_creates_a_job(pool: PgPool) {
     let job = call(
         &server.url,
         Method::GET,
-        &format!("/api/v1/jobs/{job_id}"),
+        &format!("/api/v1/projects/default/jobs/{job_id}"),
         Some(&server.admin_token),
         None,
     )
@@ -160,7 +160,7 @@ async fn db_github_push_creates_a_job(pool: PgPool) {
     let listed = call(
         &server.url,
         Method::GET,
-        &format!("/api/v1/jobs?webhook={hook_id}"),
+        &format!("/api/v1/projects/default/jobs?webhook={hook_id}"),
         Some(&server.admin_token),
         None,
     )
@@ -180,7 +180,7 @@ async fn db_github_push_creates_a_job(pool: PgPool) {
     let one = call(
         &server.url,
         Method::GET,
-        &format!("/api/v1/webhooks/gh/deliveries/{delivery}"),
+        &format!("/api/v1/projects/default/webhooks/gh/deliveries/{delivery}"),
         Some(&server.admin_token),
         None,
     )
@@ -203,7 +203,7 @@ async fn db_rejections_are_recorded_without_bodies(pool: PgPool) {
     call(
         &server.url,
         Method::PUT,
-        "/api/v1/webhooks/gh/secret",
+        "/api/v1/projects/default/webhooks/gh/secret",
         Some(&server.admin_token),
         Some(json!({"secret": SECRET})),
     )
@@ -230,7 +230,7 @@ async fn db_rejections_are_recorded_without_bodies(pool: PgPool) {
     let one = call(
         &server.url,
         Method::GET,
-        &format!("/api/v1/webhooks/gh/deliveries/{id}"),
+        &format!("/api/v1/projects/default/webhooks/gh/deliveries/{id}"),
         Some(&server.admin_token),
         None,
     )
@@ -286,7 +286,7 @@ async fn db_when_render_and_validation_outcomes(pool: PgPool) {
     let put = call(
         &server.url,
         Method::GET,
-        "/api/v1/webhooks/gh",
+        "/api/v1/projects/default/webhooks/gh",
         Some(admin),
         None,
     )
@@ -297,7 +297,7 @@ async fn db_when_render_and_validation_outcomes(pool: PgPool) {
     let r = call(
         &server.url,
         Method::PUT,
-        "/api/v1/webhooks/gh",
+        "/api/v1/projects/default/webhooks/gh",
         Some(admin),
         Some(put),
     )
@@ -325,7 +325,7 @@ async fn db_gitlab_token_into_a_queue(pool: PgPool) {
     call(
         &server.url,
         Method::POST,
-        "/api/v1/queues",
+        "/api/v1/projects/default/queues",
         Some(admin),
         Some(json!({"name": "deploy"})),
     )
@@ -347,7 +347,7 @@ async fn db_gitlab_token_into_a_queue(pool: PgPool) {
     let r = call(
         &server.url,
         Method::POST,
-        "/api/v1/webhooks",
+        "/api/v1/projects/default/webhooks",
         Some(admin),
         Some(body),
     )
@@ -356,7 +356,7 @@ async fn db_gitlab_token_into_a_queue(pool: PgPool) {
     call(
         &server.url,
         Method::PUT,
-        "/api/v1/webhooks/gl/secret",
+        "/api/v1/projects/default/webhooks/gl/secret",
         Some(admin),
         Some(json!({"secret": "s3cret"})),
     )
@@ -378,7 +378,7 @@ async fn db_gitlab_token_into_a_queue(pool: PgPool) {
     let q = call(
         &server.url,
         Method::GET,
-        "/api/v1/queues/deploy",
+        "/api/v1/projects/default/queues/deploy",
         Some(admin),
         None,
     )
@@ -413,7 +413,7 @@ async fn db_secrets_stay_secret_and_admin_only(pool: PgPool) {
     let r = call(
         &server.url,
         Method::GET,
-        "/api/v1/webhooks/gh",
+        "/api/v1/projects/default/webhooks/gh",
         Some(&user),
         None,
     )
@@ -431,14 +431,18 @@ async fn db_secrets_stay_secret_and_admin_only(pool: PgPool) {
     for (method, path, body) in [
         (
             Method::PUT,
-            "/api/v1/webhooks/gh/secret",
+            "/api/v1/projects/default/webhooks/gh/secret",
             Some(json!({"secret": "x"})),
         ),
-        (Method::DELETE, "/api/v1/webhooks/gh/secret", None),
-        (Method::DELETE, "/api/v1/webhooks/gh", None),
+        (
+            Method::DELETE,
+            "/api/v1/projects/default/webhooks/gh/secret",
+            None,
+        ),
+        (Method::DELETE, "/api/v1/projects/default/webhooks/gh", None),
         (
             Method::POST,
-            "/api/v1/webhooks",
+            "/api/v1/projects/default/webhooks",
             Some(json!({"name": "x", "spec": "build"})),
         ),
     ] {
@@ -454,7 +458,7 @@ async fn db_secrets_stay_secret_and_admin_only(pool: PgPool) {
     let cleared = call(
         &server.url,
         Method::DELETE,
-        "/api/v1/webhooks/gh/secret",
+        "/api/v1/projects/default/webhooks/gh/secret",
         Some(&server.admin_token),
         None,
     )
@@ -481,7 +485,7 @@ async fn db_bad_templates_and_cleanup(pool: PgPool) {
     let r = call(
         &server.url,
         Method::POST,
-        "/api/v1/webhooks",
+        "/api/v1/projects/default/webhooks",
         Some(admin),
         Some(bad),
     )
@@ -491,7 +495,7 @@ async fn db_bad_templates_and_cleanup(pool: PgPool) {
     let r = call(
         &server.url,
         Method::POST,
-        "/api/v1/webhooks",
+        "/api/v1/projects/default/webhooks",
         Some(admin),
         Some(missing),
     )
@@ -502,7 +506,7 @@ async fn db_bad_templates_and_cleanup(pool: PgPool) {
     let r = call(
         &server.url,
         Method::POST,
-        "/api/v1/webhooks",
+        "/api/v1/projects/default/webhooks",
         Some(admin),
         Some(open),
     )
@@ -529,7 +533,7 @@ async fn db_bad_templates_and_cleanup(pool: PgPool) {
     let r = call(
         &server.url,
         Method::DELETE,
-        "/api/v1/job_specs/echo",
+        "/api/v1/projects/default/job_specs/echo",
         Some(admin),
         None,
     )
@@ -538,7 +542,7 @@ async fn db_bad_templates_and_cleanup(pool: PgPool) {
     let r = call(
         &server.url,
         Method::DELETE,
-        "/api/v1/webhooks/open",
+        "/api/v1/projects/default/webhooks/open",
         Some(admin),
         None,
     )
@@ -548,7 +552,7 @@ async fn db_bad_templates_and_cleanup(pool: PgPool) {
     let r = call(
         &server.url,
         Method::DELETE,
-        "/api/v1/job_specs/echo",
+        "/api/v1/projects/default/job_specs/echo",
         Some(admin),
         None,
     )

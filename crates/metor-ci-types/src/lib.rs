@@ -21,6 +21,7 @@ pub mod log;
 pub mod metadata;
 pub mod object;
 pub mod principal;
+pub mod project;
 pub mod queue;
 pub mod runner;
 pub mod selector;
@@ -42,14 +43,15 @@ pub use identity::{
     MatchOutcome, ProviderKind, RoleBinding, Subject,
 };
 pub use ids::{
-    DeliveryId, IdentityProviderId, JobId, JobSpecId, LoginAttemptId, QueueEntryId, QueueId,
-    RoleBindingId, RunnerId, SessionId, TaskKey, WebhookId,
+    DeliveryId, IdentityProviderId, JobId, JobSpecId, LoginAttemptId, ProjectId, QueueEntryId,
+    QueueId, RoleBindingId, RunnerId, SessionId, TaskKey, WebhookId,
 };
 pub use job::{Job, JobDerived, JobFailure, JobState, JobStateKind, TaskCounts, UnknownJobState};
 pub use log::{LogStream, UnknownLogStream};
 pub use metadata::Metadata;
 pub use object::{DeriveCtx, Object, ObjectType, Spec};
 pub use principal::Principal;
+pub use project::{DEFAULT_PROJECT, Project};
 pub use queue::{Queue, QueueDerived, QueueEntry};
 pub use runner::{Runner, RunnerDerived};
 pub use selector::RunnerSelector;

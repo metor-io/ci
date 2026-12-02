@@ -24,6 +24,8 @@ pub(crate) struct Injected {
     /// The run's, the job's and the task's metadata merged in that order, exported as
     /// `METOR_CI_META_*` (D157).
     pub metadata: Metadata,
+    /// The job's project, as `METOR_CI_PROJECT`, so the CLI in a task stays in it (D167).
+    pub project: Option<String>,
 }
 
 /// The variable a metadata key is exported as: `git.commit` is `METOR_CI_META_GIT_COMMIT`.
@@ -81,6 +83,9 @@ pub(crate) fn task_env(
         };
         (meta_var(k), value)
     }));
+    if let Some(p) = &i.project {
+        env.insert("METOR_CI_PROJECT".into(), p.clone());
+    }
     if let Some(Trigger::Webhook {
         webhook_id,
         delivery_id,
@@ -117,6 +122,7 @@ mod tests {
             job_token: "tok".into(),
             trigger: None,
             metadata: Metadata::default(),
+            project: Some("ci".into()),
         }
     }
 
@@ -132,6 +138,7 @@ mod tests {
         .collect();
         let env = task_env(Vec::new(), &[], &BTreeMap::new(), &BTreeMap::new(), &i);
         assert_eq!(env["METOR_CI_META_GIT_COMMIT"], "53ccffd");
+        assert_eq!(env["METOR_CI_PROJECT"], "ci");
         assert_eq!(env["METOR_CI_META_GITHUB_PR"], "42");
         assert_eq!(env["METOR_CI_META_BUILD_INFO"], r#"{"a":1}"#);
     }
@@ -230,6 +237,7 @@ mod tests {
             ("METOR_CI_RUNNER_NAME", "r1"),
             ("METOR_CI_WORKDIR", "/w/jobs/7"),
             ("METOR_CI_TOKEN", "tok"),
+            ("METOR_CI_PROJECT", "ci"),
         ]);
         assert_eq!(env, want);
     }

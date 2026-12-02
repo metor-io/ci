@@ -1,5 +1,5 @@
 # Routing for the tunnel. All of ci.metor.io goes to the server: the GUI, the API it calls, and
-# /hooks/. Every API route needs a metor-ci token; /hooks/{name} has no bearer auth and verifies
+# /hooks/. Every API route needs a metor-ci token; /hooks/{project}/{name} has no bearer auth and verifies
 # each delivery itself (D93, D96). Other hostnames answer 404 at Cloudflare.
 credentials-file: /etc/cloudflared/credentials.json
 metrics: 0.0.0.0:2000

@@ -81,30 +81,57 @@ async fn db_family_endpoint_and_id_filters(pool: PgPool) {
         req.parent = parent;
         req
     };
-    let root = client.jobs().create(&mk(None, vec![])).await.unwrap().id;
+    let root = client
+        .project("default")
+        .jobs()
+        .create(&mk(None, vec![]))
+        .await
+        .unwrap()
+        .id;
     let child = client
+        .project("default")
         .jobs()
         .create(&mk(Some(root), vec![]))
         .await
         .unwrap()
         .id;
     let dep = client
+        .project("default")
         .jobs()
         .create(&mk(None, vec![root]))
         .await
         .unwrap()
         .id;
-    let other = client.jobs().create(&mk(None, vec![])).await.unwrap().id;
+    let other = client
+        .project("default")
+        .jobs()
+        .create(&mk(None, vec![]))
+        .await
+        .unwrap()
+        .id;
 
-    let f = client.jobs().family(child).await.unwrap();
+    let f = client
+        .project("default")
+        .jobs()
+        .family(child)
+        .await
+        .unwrap();
     assert_eq!((f.root, ids(&f)), (root, vec![root, child, dep]));
-    let r = call(url, Method::GET, "/api/v1/jobs/999999/family", admin, None).await;
+    let r = call(
+        url,
+        Method::GET,
+        "/api/v1/projects/default/jobs/999999/family",
+        admin,
+        None,
+    )
+    .await;
     assert_eq!(r.status, 404);
 
     let list = |f: JobFilter| {
         let client = client.clone();
         async move {
             let mut got: Vec<JobId> = client
+                .project("default")
                 .jobs()
                 .list(&f, &Default::default())
                 .await
@@ -133,7 +160,7 @@ async fn db_family_endpoint_and_id_filters(pool: PgPool) {
     let r = call(
         url,
         Method::GET,
-        &format!("/api/v1/jobs?ids={}", many.join(",")),
+        &format!("/api/v1/projects/default/jobs?ids={}", many.join(",")),
         admin,
         None,
     )

@@ -233,7 +233,7 @@ pub async fn http_claim_running(
     job: JobId,
     r: RunnerId,
 ) -> Object<Job> {
-    let jobs = runner.jobs();
+    let jobs = runner.project("default").jobs();
     let mut j = jobs.get(job).await.unwrap();
     j.spec.state = JobState::Claimed {
         runner_id: r,

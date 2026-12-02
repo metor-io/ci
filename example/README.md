@@ -174,6 +174,20 @@ metor-ci spec rerun release 1                     # the same jobs again, as a ne
 metor-ci spec check -f example/specs/release.star -a dry_run=true   # evaluate locally
 ```
 
+Specs, jobs, webhooks and queues live in a **project** (plan 17). Everything above went into
+`default`, which the server creates. Commands use `--project`, else `$METOR_CI_PROJECT` (which
+every task has), else `project` in the `[cli]` config, else `default`:
+
+```sh
+metor-ci project create fsw --description "Flight software"
+metor-ci -p fsw spec apply -f example/specs/release.star   # the same name, in another project
+metor-ci spec run fsw/release -a ref=main                  # or name the project in the reference
+metor-ci project list                                      # * marks the current project
+metor-ci job list --all-projects                           # with a PROJECT column
+```
+
+A webhook in project `fsw` takes deliveries at `/hooks/fsw/{name}`.
+
 In the GUI, the **Specs** page lists them, and a spec's **Run** button opens a dialog built
 from its inputs. Webhooks run specs too: a webhook names a spec, and a Starlark `args` turns
 the delivery into its arguments. [`docs/starlark.md`](../docs/starlark.md) lists the

@@ -26,7 +26,7 @@ use reqwest::{Method, RequestBuilder, Response};
 use serde::de::DeserializeOwned;
 use url::Url;
 
-pub use api::{Api, CreateJobOutcome, EntryOutcome, Mutate};
+pub use api::{Api, CreateJobOutcome, EntryOutcome, Mutate, ProjectApi};
 pub use backoff::Backoff;
 pub use error::{Error, Result};
 pub use logs::LogsApi;
@@ -197,7 +197,22 @@ impl Client {
         Self::new(var(ENV_API_URL)?, var(ENV_TOKEN)?)
     }
 
-    /// The jobs collection.
+    /// One project's jobs, specs, webhooks and queues, on its nested routes (D165). Creates and
+    /// lookups by name go through here.
+    pub fn project(&self, name: &str) -> ProjectApi {
+        ProjectApi {
+            client: self.clone(),
+            prefix: routes::project_prefix(name),
+        }
+    }
+
+    /// The projects collection.
+    pub fn projects(&self) -> Api<metor_ci_types::Project> {
+        self.api()
+    }
+
+    /// Every project's jobs, by id or in lists that span projects. Creating a job takes a
+    /// [`project`](Self::project).
     pub fn jobs(&self) -> Api<Job> {
         self.api()
     }
@@ -240,13 +255,10 @@ impl Client {
             .unwrap_or(&self.inner.base)
     }
 
-    /// The URL outside services post deliveries to: `/hooks/{name}` at the server root.
-    pub fn hook_url(&self, name: &str) -> String {
-        format!(
-            "{}/hooks/{}",
-            self.root_url(),
-            Ref::<Webhook>::Name(name.into())
-        )
+    /// The URL outside services post deliveries to: `/hooks/{project}/{name}` at the server
+    /// root.
+    pub fn hook_url(&self, project: &str, name: &str) -> String {
+        format!("{}{}", self.root_url(), routes::hook_path(project, name))
     }
 
     /// Returns the URL where a browser starts signing in through `provider`, returning to
@@ -288,7 +300,7 @@ impl Client {
 
     /// Any resource collection.
     pub fn api<R: Resource>(&self) -> Api<R> {
-        Api::new(self.clone())
+        Api::new(self.clone(), String::new())
     }
 
     /// Logs of one task.

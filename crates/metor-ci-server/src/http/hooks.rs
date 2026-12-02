@@ -1,4 +1,4 @@
-//! `POST /hooks/{name}`: webhook deliveries. There is no bearer token here; the webhook's
+//! `POST /hooks/{project}/{name}`: webhook deliveries. There is no bearer token here; the webhook's
 //! verify mode authenticates the sender.
 
 use std::collections::BTreeMap;
@@ -15,7 +15,7 @@ use crate::model::webhook::{self, Incoming};
 
 pub async fn deliver(
     State(s): State<AppState>,
-    Path(name): Path<String>,
+    Path((project, name)): Path<(String, String)>,
     RawQuery(query): RawQuery,
     headers: HeaderMap,
     body: Bytes,
@@ -33,6 +33,7 @@ pub async fn deliver(
         .map(|q| form_urlencoded::parse(q.as_bytes()).into_owned().collect())
         .unwrap_or_default();
     let inc = Incoming {
+        project,
         name,
         headers,
         query,

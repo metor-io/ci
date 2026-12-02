@@ -52,7 +52,7 @@
     "note": "create the two-task job \"ci\"",
     "request": {
       "method": "POST",
-      "path": "/api/v1/jobs",
+      "path": "/api/v1/projects/default/jobs",
       "headers": {
         "authorization": "$token:user"
       },
@@ -154,7 +154,7 @@
     "note": "a dependent job starts blocked",
     "request": {
       "method": "POST",
-      "path": "/api/v1/jobs",
+      "path": "/api/v1/projects/default/jobs",
       "headers": {
         "authorization": "$token:user"
       },

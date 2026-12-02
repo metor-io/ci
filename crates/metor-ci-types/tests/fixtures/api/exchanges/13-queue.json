@@ -3,7 +3,7 @@
     "note": "an admin creates queue bench (concurrency 1)",
     "request": {
       "method": "POST",
-      "path": "/api/v1/queues",
+      "path": "/api/v1/projects/default/queues",
       "headers": {
         "authorization": "$token:admin"
       },
@@ -37,7 +37,7 @@
     "note": "the first job takes the free slot at once: 201",
     "request": {
       "method": "POST",
-      "path": "/api/v1/jobs",
+      "path": "/api/v1/projects/default/jobs",
       "headers": {
         "authorization": "$token:user"
       },
@@ -114,7 +114,7 @@
     "note": "the second waits as an entry: 202 with its position",
     "request": {
       "method": "POST",
-      "path": "/api/v1/jobs",
+      "path": "/api/v1/projects/default/jobs",
       "headers": {
         "authorization": "$token:user"
       },
@@ -145,7 +145,7 @@
     "note": "a queue with entries or active jobs can't be deleted",
     "request": {
       "method": "DELETE",
-      "path": "/api/v1/queues/bench",
+      "path": "/api/v1/projects/default/queues/bench",
       "headers": {
         "authorization": "$token:admin"
       }
@@ -254,7 +254,7 @@
     "note": "in the same write the entry was popped into a job holding the slot",
     "request": {
       "method": "GET",
-      "path": "/api/v1/queues/bench",
+      "path": "/api/v1/projects/default/queues/bench",
       "headers": {
         "authorization": "$token:user"
       }

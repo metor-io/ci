@@ -72,7 +72,7 @@ pub async fn run(ctx: &Ctx, cmd: MetaCmd) -> Result<u8> {
 }
 
 /// `KEY=VALUE` arguments as a patch: values that parse as JSON are JSON, others strings.
-fn parse_entries(entries: &[String]) -> Result<Metadata> {
+pub(super) fn parse_entries(entries: &[String]) -> Result<Metadata> {
     entries
         .iter()
         .map(|e| {

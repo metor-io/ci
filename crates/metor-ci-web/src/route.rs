@@ -40,10 +40,69 @@ pub enum Route {
     Access(AccessTab),
     /// `/access/providers/{name}`.
     Provider(String),
-    /// `/settings`.
+    /// `/settings`: this browser's preferences.
     Settings,
+    /// `/projects/{p}/settings`: the project's description and metadata.
+    ProjectSettings,
     /// Any other path, kept so the page can show it.
     NotFound(String),
+}
+
+/// Which projects a page shows (D166): one, under `/projects/{p}`, or all, under `/all`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Within {
+    Project(String),
+    All,
+}
+
+impl Within {
+    /// The path prefix of the pages within: `/projects/{p}` or `/all`.
+    pub fn prefix(&self) -> String {
+        match self {
+            Self::Project(p) => format!("/projects/{}", Segment(p)),
+            Self::All => "/all".to_owned(),
+        }
+    }
+
+    /// The project's name, unless this is every project.
+    pub fn project(&self) -> Option<&str> {
+        match self {
+            Self::Project(p) => Some(p),
+            Self::All => None,
+        }
+    }
+
+    /// Splits a location into the projects its prefix names and the rest, which [`Route`]
+    /// parses. Locations without a prefix name none.
+    pub fn split(location: &str) -> (Option<Self>, String) {
+        let rest = |r: &str| {
+            if r.is_empty() {
+                "/".to_owned()
+            } else {
+                r.to_owned()
+            }
+        };
+        if let Some(r) = location.strip_prefix("/projects/") {
+            let end = r.find(['/', '?', '#']).unwrap_or(r.len());
+            return match decode_segment(&r[..end]) {
+                Some(p) if !p.is_empty() => (Some(Self::Project(p)), rest(&r[end..])),
+                _ => (None, location.to_owned()),
+            };
+        }
+        match location.strip_prefix("/all") {
+            Some(r) if r.is_empty() || r.starts_with(['/', '?', '#']) => (Some(Self::All), rest(r)),
+            _ => (None, location.to_owned()),
+        }
+    }
+}
+
+/// One URL path segment, percent-encoded as it is displayed.
+struct Segment<'a>(&'a str);
+
+impl fmt::Display for Segment<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write_segment(f, self.0)
+    }
 }
 
 /// The tabs of the Access page.
@@ -199,6 +258,7 @@ impl Route {
             Self::Access(AccessTab::Sessions) => "Sessions".to_string(),
             Self::Provider(name) => name.clone(),
             Self::Settings => "Settings".to_string(),
+            Self::ProjectSettings => "Project settings".to_string(),
             Self::NotFound(_) => "Not found".to_string(),
         };
         format!("{page} · metor-ci")
@@ -215,6 +275,47 @@ impl Route {
             Self::Webhooks | Self::Webhook(_) => Section::Webhooks,
             Self::Access(_) | Self::Provider(_) => Section::Access,
             Self::Settings => Section::Settings,
+            Self::ProjectSettings => Section::Project,
+        }
+    }
+
+    /// Whether the page lives under a project's prefix. Runners, Access and Settings are the
+    /// server's (D166).
+    pub fn in_project(&self) -> bool {
+        !matches!(
+            self,
+            Self::Runners | Self::Runner(_) | Self::Access(_) | Self::Provider(_) | Self::Settings
+        )
+    }
+
+    /// Whether the All projects view has the page: Home, Jobs and jobs (D166).
+    pub fn in_all(&self) -> bool {
+        matches!(self, Self::Home | Self::Jobs(_) | Self::Job(_))
+    }
+
+    /// The page to show after switching project: the same kind of page, with a detail page
+    /// replaced by its list, since its object belongs to the old project.
+    pub fn after_switch(&self, to: &Within) -> Self {
+        let page = match self {
+            Self::Job(_) => Self::jobs(),
+            Self::Jobs(filter) => Self::Jobs(filter.clone()),
+            Self::Spec(_) | Self::SpecRun(..) => Self::Specs,
+            Self::Queue(_) => Self::Queues,
+            Self::Webhook(_) => Self::Webhooks,
+            Self::NotFound(_) => Self::Home,
+            other => other.clone(),
+        };
+        match to {
+            Within::All if page.in_project() && !page.in_all() => Self::Home,
+            Within::Project(_) | Within::All => page,
+        }
+    }
+
+    /// Reads a location under a project's prefix, where `/settings` is the project's.
+    pub fn within(location: &str) -> Self {
+        match Self::from(location) {
+            Self::Settings => Self::ProjectSettings,
+            route => route,
         }
     }
 }
@@ -230,6 +331,8 @@ pub enum Section {
     Queues,
     Access,
     Settings,
+    /// The project's own settings page, reached from the project selector.
+    Project,
 }
 
 impl From<&str> for Route {
@@ -382,7 +485,7 @@ impl fmt::Display for Route {
                 f.write_str("/access/providers/")?;
                 write_segment(f, name)
             }
-            Self::Settings => f.write_str("/settings"),
+            Self::Settings | Self::ProjectSettings => f.write_str("/settings"),
             Self::NotFound(path) => f.write_str(path),
         }
     }
@@ -580,5 +683,31 @@ mod tests {
         assert_eq!(encoded, "/runners/gpu%201%23a%2Fb%3Fc");
         assert_eq!(Route::from(encoded.as_str()), route);
         assert!(matches!(Route::from("/runners/%ZZ"), Route::NotFound(_)));
+    }
+
+    #[test]
+    fn project_prefixes_split_off_the_page() {
+        assert_eq!(
+            Within::split("/projects/fsw/specs/release"),
+            (Some(Within::Project("fsw".into())), "/specs/release".into())
+        );
+        assert_eq!(
+            Within::split("/projects/fsw"),
+            (Some(Within::Project("fsw".into())), "/".into())
+        );
+        assert_eq!(
+            Within::split("/all/jobs?state=running"),
+            (Some(Within::All), "/jobs?state=running".into())
+        );
+        assert_eq!(Within::split("/allegro"), (None, "/allegro".into()));
+        assert_eq!(Within::split("/runners"), (None, "/runners".into()));
+        assert_eq!(Within::Project("a b".into()).prefix(), "/projects/a%20b");
+        assert_eq!(Route::within("/settings"), Route::ProjectSettings);
+        assert!(!Route::Runners.in_project() && Route::Specs.in_project());
+        assert_eq!(
+            Route::Spec("release".into()).after_switch(&Within::Project("fsw".into())),
+            Route::Specs
+        );
+        assert_eq!(Route::Specs.after_switch(&Within::All), Route::Home);
     }
 }

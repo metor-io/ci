@@ -190,6 +190,7 @@ mod grant_tests {
         T::Derived: Default,
     {
         Object {
+            project: None,
             id,
             name: name.into(),
             version: 1,

@@ -15,7 +15,8 @@ use metor_gpui::{
 };
 
 use crate::platform;
-use crate::route::{AccessTab, Route};
+use crate::project::{Here, Projects, here};
+use crate::route::{AccessTab, Route, Within};
 use crate::session::{Health, Session, session};
 use crate::settings::{SIDEBAR_WIDTH, Settings, settings};
 use crate::store::{Links, Stores};
@@ -25,6 +26,7 @@ use crate::views::home::HomePage;
 use crate::views::job::JobPage;
 use crate::views::jobs::JobsPage;
 use crate::views::login::LoginPage;
+use crate::views::project::{ProjectPage, ProjectPicker};
 use crate::views::queues::{QueuePage, QueuesPage};
 use crate::views::runners::{RunnerPage, RunnersPage};
 use crate::views::settings::SettingsPage;
@@ -41,20 +43,56 @@ pub enum History {
     Replace,
 }
 
-/// Opens `route` as a new history entry.
+/// Opens `route` as a new history entry, in the projects the current page shows.
 pub fn navigate(route: Route, cx: &mut App) {
     navigate_with(route, History::Push, cx);
 }
 
 /// Opens `route`, changing the history as `history` says.
 pub fn navigate_with(route: Route, history: History, cx: &mut App) {
+    with_root(cx, move |root, cx| root.open(None, route, history, cx));
+}
+
+/// Opens `route` in `within`'s projects, such as after picking another project.
+pub fn navigate_in(within: Within, route: Route, cx: &mut App) {
+    with_root(cx, move |root, cx| {
+        root.open(Some(within), route, History::Push, cx)
+    });
+}
+
+/// Shows `route` in `within`'s projects in place of the current history entry, for a page that
+/// turns out to belong to another project.
+pub fn redirect_in(within: Within, route: Route, cx: &mut App) {
+    with_root(cx, move |root, cx| {
+        root.open(Some(within), route, History::Replace, cx)
+    });
+}
+
+/// Opens the page at `location`, a path such as `/projects/ci/specs`, as a new history entry.
+pub fn visit(location: String, cx: &mut App) {
+    with_root(cx, move |root, cx| {
+        if location != platform::location() {
+            platform::push(&location);
+        }
+        root.show_location(&location, cx);
+    });
+}
+
+/// The page showing now and the projects it shows.
+pub fn current(cx: &App) -> Option<(Route, Within)> {
+    let root = cx.try_global::<RootHandle>()?.0.upgrade()?;
+    let root = root.read(cx);
+    Some((root.route.clone(), root.within.clone()))
+}
+
+fn with_root(cx: &mut App, f: impl FnOnce(&mut Root, &mut Context<Root>) + 'static) {
     let Some(root) = cx.try_global::<RootHandle>().map(|r| r.0.clone()) else {
         return;
     };
     // Defer, since the caller is usually inside an update of the page this may replace.
     cx.defer(move |cx| {
         if let Some(root) = root.upgrade() {
-            root.update(cx, |root, cx| root.open(route, history, cx));
+            root.update(cx, f);
         }
     });
 }
@@ -82,7 +120,10 @@ enum Page {
     Access(Entity<AccessPage>),
     Provider(Entity<ProviderPage>),
     Settings(Entity<SettingsPage>),
+    Project(Entity<ProjectPage>),
     NotFound(String),
+    /// The project the URL names is loading.
+    Loading,
     /// Nothing, while the page is being replaced.
     Empty,
 }
@@ -90,7 +131,14 @@ enum Page {
 /// The window's root view.
 pub struct Root {
     route: Route,
+    /// The projects project pages show; kept while a server page is open.
+    within: Within,
+    /// The [`Here`] the current page was built for, so a switch rebuilds it.
+    built_for: Here,
     page: Page,
+    picker: Entity<ProjectPicker>,
+    /// Loads the project a URL names.
+    resolving: Option<Task<()>>,
     focus: FocusHandle,
     /// `g` was pressed and the next key picks a section.
     chord: bool,
@@ -112,7 +160,7 @@ impl Root {
         let mut pops = platform::pops();
         let pops = cx.spawn(async move |this, cx| {
             while let Some(location) = pops.next().await {
-                let alive = this.update(cx, |root, cx| root.show(Route::from(&*location), cx));
+                let alive = this.update(cx, |root, cx| root.show_location(&location, cx));
                 if alive.is_err() {
                     return;
                 }
@@ -128,13 +176,20 @@ impl Root {
         if crate::views::login::Handoff::take(&platform::location()).is_some() {
             cx.update_global::<Session, _>(|s, _| s.sign_out());
         }
-        let route = Route::from(&*platform::location());
         let collapsed = cx
             .try_global::<Settings>()
             .is_some_and(|s| s.sidebar_collapsed);
+        let last = cx
+            .try_global::<Settings>()
+            .and_then(|s| s.last_project.clone())
+            .unwrap_or_else(|| metor_ci_types::DEFAULT_PROJECT.to_owned());
         let mut root = Self {
-            route: route.clone(),
+            route: Route::Home,
+            within: Within::Project(last),
+            built_for: Here::Nowhere,
             page: Page::Empty,
+            picker: cx.new(ProjectPicker::new),
+            resolving: None,
             focus,
             chord: false,
             resizing: None,
@@ -144,13 +199,23 @@ impl Root {
             _pops: pops,
             refresh_task: None,
         };
-        root.show(route, cx);
+        root.show_location(&platform::location(), cx);
         root.refresh_info(cx);
         root
     }
 
     pub fn route(&self) -> &Route {
         &self.route
+    }
+
+    /// The location of the page showing now, with its projects' prefix.
+    pub fn location(&self) -> String {
+        self.location_of(&self.route)
+    }
+
+    /// Whether the page showing is the "nothing here" one.
+    pub fn not_found(&self) -> bool {
+        matches!(self.page, Page::NotFound(_))
     }
 
     /// Whether the login page is showing.
@@ -260,9 +325,40 @@ impl Root {
         }
     }
 
-    /// Navigates to `route`, updating the URL bar and history.
-    fn open(&mut self, route: Route, history: History, cx: &mut Context<Self>) {
-        let location = route.to_string();
+    /// The location of `route`: under the projects' prefix for a project page (D166).
+    fn location_of(&self, route: &Route) -> String {
+        if !route.in_project() {
+            return route.to_string();
+        }
+        let path = route.to_string();
+        let prefix = self.within.prefix();
+        match path.strip_prefix('/') {
+            Some("") => prefix,
+            _ => format!("{prefix}{path}"),
+        }
+    }
+
+    /// Navigates to `route` in `within`, or in the current projects, updating the URL bar and
+    /// history.
+    fn open(
+        &mut self,
+        within: Option<Within>,
+        route: Route,
+        history: History,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(w) = within {
+            self.within = w;
+        }
+        // The All view has Home and Jobs only; the rest open in the last project.
+        if self.within == Within::All && route.in_project() && !route.in_all() {
+            let last = settings(cx)
+                .last_project
+                .clone()
+                .unwrap_or_else(|| metor_ci_types::DEFAULT_PROJECT.to_owned());
+            self.within = Within::Project(last);
+        }
+        let location = self.location_of(&route);
         if location != platform::location() {
             match history {
                 History::Push => platform::push(&location),
@@ -272,7 +368,39 @@ impl Root {
         self.show(route, cx);
     }
 
-    /// Shows `route` without touching the history.
+    /// Shows the page at `location`, without touching the history unless the location is an
+    /// old one that redirects.
+    fn show_location(&mut self, location: &str, cx: &mut Context<Self>) {
+        let (within, rest) = Within::split(location);
+        match within {
+            Some(w) => {
+                self.within = w;
+                self.show(Route::within(&rest), cx);
+            }
+            None => {
+                let route = Route::from(location);
+                // Before projects, Home and the jobs lead to the last project's; a job keeps
+                // its id, so its page is the same page. Pages by name are gone.
+                match route {
+                    Route::Home | Route::Jobs(_) | Route::Job(_) => {
+                        self.open(None, route, History::Replace, cx)
+                    }
+                    route if route.in_project() => {
+                        self.show(Route::NotFound(location.to_owned()), cx)
+                    }
+                    route => self.show(route, cx),
+                }
+            }
+        }
+    }
+
+    /// Re-shows the current page, such as after signing in.
+    fn reshow(&mut self, cx: &mut Context<Self>) {
+        self.show(self.route.clone(), cx);
+    }
+
+    /// Shows `route` in `self.within` without touching the history, loading the project first
+    /// when it isn't loaded.
     fn show(&mut self, route: Route, cx: &mut Context<Self>) {
         platform::set_title(&route.title());
         self.route = route.clone();
@@ -282,6 +410,33 @@ impl Root {
             }
             cx.notify();
             return;
+        }
+        Projects::open(cx);
+        if route.in_project() && !matches!(route, Route::NotFound(_)) {
+            match &self.within {
+                Within::All if !route.in_all() => {
+                    self.page = Page::NotFound(self.location_of(&route));
+                    cx.notify();
+                    return;
+                }
+                Within::All => crate::project::set(Here::All, cx),
+                Within::Project(name) if here(cx).name() == Some(name) => {}
+                Within::Project(name) => {
+                    self.resolve(name.clone(), cx);
+                    return;
+                }
+            }
+            if let Within::Project(name) = &self.within
+                && settings(cx).last_project.as_ref() != Some(name)
+            {
+                let name = name.clone();
+                Settings::update(cx, move |s| s.last_project = Some(name));
+            }
+        }
+        // Pages built for another project start over.
+        if *here(cx) != self.built_for {
+            self.built_for = here(cx).clone();
+            self.page = Page::Empty;
         }
         self.page = match (route, &self.page) {
             (Route::Home, Page::Home(page)) => Page::Home(page.clone()),
@@ -335,9 +490,42 @@ impl Root {
             (Route::Provider(name), _) => Page::Provider(cx.new(|cx| ProviderPage::new(name, cx))),
             (Route::Settings, Page::Settings(page)) => Page::Settings(page.clone()),
             (Route::Settings, _) => Page::Settings(cx.new(SettingsPage::new)),
+            (Route::ProjectSettings, Page::Project(page)) => Page::Project(page.clone()),
+            (Route::ProjectSettings, _) => Page::Project(cx.new(ProjectPage::new)),
             (Route::NotFound(path), _) => Page::NotFound(path),
         };
         cx.notify();
+    }
+
+    /// Loads project `name`, then shows the current page in it.
+    fn resolve(&mut self, name: String, cx: &mut Context<Self>) {
+        let Some(client) = session(cx).client().cloned() else {
+            return;
+        };
+        self.page = Page::Loading;
+        cx.notify();
+        self.resolving = Some(cx.spawn(async move |root, cx| {
+            let result = client.projects().get(name.as_str()).await;
+            root.update(cx, |root, cx| {
+                root.resolving = None;
+                if root.within.project() != Some(name.as_str()) {
+                    return;
+                }
+                match result {
+                    Ok(project) => {
+                        crate::project::set(Here::Project(project), cx);
+                        root.reshow(cx);
+                    }
+                    Err(e) => {
+                        if !Session::expire(&e, cx) {
+                            root.page = Page::NotFound(format!("project {name}"));
+                            cx.notify();
+                        }
+                    }
+                }
+            })
+            .ok();
+        }));
     }
 
     fn session_changed(&mut self, cx: &mut Context<Self>) {
@@ -346,11 +534,13 @@ impl Root {
         if signed_in == on_login {
             if !signed_in {
                 self.refresh_task = None;
+                Projects::close(cx);
+                crate::project::set(Here::Nowhere, cx);
                 Stores::clear(cx);
             }
             // Login and the page swap; the route the user asked for is kept.
             self.page = Page::Empty;
-            self.show(self.route.clone(), cx);
+            self.reshow(cx);
             if signed_in && session(cx).info.is_none() {
                 self.refresh_info(cx);
             }
@@ -461,7 +651,15 @@ impl Root {
             Page::Access(page) => page.clone().into_any_element(),
             Page::Provider(page) => page.clone().into_any_element(),
             Page::Settings(page) => page.clone().into_any_element(),
+            Page::Project(page) => page.clone().into_any_element(),
             Page::Empty => div().into_any_element(),
+            Page::Loading => div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child("Loading the project…")
+                .into_any_element(),
             Page::NotFound(path) => div()
                 .size_full()
                 .flex()
@@ -559,7 +757,7 @@ impl Render for Root {
                 .h_full()
                 .border_r_1()
                 .border_color(theme.border_primary)
-                .child(sidebar(self.route.section(), compact, cx))
+                .child(sidebar(self.route.section(), compact, &self.picker, cx))
                 .when(!collapsed, |column| {
                     column.child(
                         div()
@@ -590,5 +788,6 @@ impl Render for Root {
                 .children(self.banner(cx))
                 .child(div().flex_1().min_h_0().child(self.page_element(cx))),
         )
+        .children(self.picker.read(cx).dialog())
     }
 }
