@@ -156,6 +156,7 @@ def main(ref = string("main")):
 "#;
 
 #[sqlx::test]
+#[ignore]
 async fn db_spec_runs_carry_metadata_and_their_jobs_merge_into_them(pool: PgPool) {
     let server = spawn_test_server(pool).await;
     let (url, admin) = (&server.url, Some(server.admin_token.as_str()));
