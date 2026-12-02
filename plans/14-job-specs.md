@@ -400,3 +400,12 @@ its binding never match, which is safe because `when` only narrows. `/healthz` a
   and the page listing run #1.
 - **Not done:** jobs table rows don't show `release #3` (the plan's "job rows"). The header
   does.
+
+### Children join their parent's run (D169)
+
+A run's page showed only the jobs its program created, so for the `github` spec it showed the
+root job and none of the build jobs `.ci/pipeline.py` creates under it. Jobs created with a job
+token had no `spec_run`. Job creation now copies the parent's `spec_run` when the request has
+none, including for queued entries. The run page needed no change: its graph and Jobs tab
+already read `?spec=&spec_run=`, and the Jobs tab already lists only top-level jobs. Jobs
+created before this have no run and are not backfilled.

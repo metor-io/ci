@@ -3,6 +3,7 @@
 //! child.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use gpui::{
@@ -126,17 +127,8 @@ pub enum FamilyEvent {
     TaskClicked(JobId, TaskKey),
 }
 
-/// Where a [`FamilyGraph`] gets its jobs.
-enum Source {
-    /// The family of the anchor job, from the family endpoint.
-    Family,
-    /// Every job of a spec run, linked or not.
-    Run,
-}
-
 /// The Graph tab.
 pub struct FamilyGraph {
-    source: Source,
     /// The job being viewed; none for a run.
     anchor: JobId,
     family: Option<Family>,
@@ -149,6 +141,7 @@ pub struct FamilyGraph {
     _watching: Vec<Subscription>,
     _subscriptions: Vec<Subscription>,
     _fetch: Task<()>,
+    _tick: Task<()>,
 }
 
 impl EventEmitter<FamilyEvent> for FamilyGraph {}
@@ -183,7 +176,6 @@ impl FamilyGraph {
             this.rebuild(cx);
         })];
         Self {
-            source: Source::Run,
             anchor: JobId(0),
             family: None,
             error: None,
@@ -193,12 +185,12 @@ impl FamilyGraph {
             _watching: watching,
             _subscriptions: Vec::new(),
             _fetch: Task::ready(()),
+            _tick: Self::tick(cx),
         }
     }
 
     pub fn new(anchor: JobId, cx: &mut Context<Self>) -> Self {
         let mut view = Self {
-            source: Source::Family,
             anchor,
             family: None,
             error: None,
@@ -208,8 +200,9 @@ impl FamilyGraph {
             _watching: Vec::new(),
             _subscriptions: Vec::new(),
             _fetch: Task::ready(()),
+            _tick: Self::tick(cx),
         };
-        view.refresh(cx);
+        view.fetch(cx);
         view
     }
 
@@ -236,14 +229,30 @@ impl FamilyGraph {
         })
     }
 
-    /// Fetches the family again.
-    pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        if let Source::Run = self.source {
-            for store in &self.watches {
-                store.update(cx, |s, cx| s.refresh(cx));
+    /// Redraws every second while some job is unfinished, so durations count up between
+    /// updates.
+    fn tick(cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let alive = this.update(cx, |this, cx| {
+                    let running = this
+                        .family
+                        .as_ref()
+                        .is_some_and(|f| f.jobs.values().any(|j| !j.spec.state.is_terminal()));
+                    if running {
+                        this.rebuild(cx);
+                    }
+                });
+                if alive.is_err() {
+                    return;
+                }
             }
-            return;
-        }
+        })
+    }
+
+    /// Fetches the family; the watches keep it live from then on.
+    fn fetch(&mut self, cx: &mut Context<Self>) {
         let Some(client) = session(cx).client().cloned() else {
             return;
         };
@@ -377,10 +386,6 @@ impl FamilyGraph {
                     graph.update(cx, |g, cx| g.fit(cx));
                 }
             }))
-            .child(
-                button("family-refresh", "Refresh", cx)
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-            )
     }
 }
 

@@ -11,7 +11,11 @@ An overlay on [`example/k8s/base`](../README.md) that runs this repository's CI 
   spec's job creates [`.ci/main.toml`](../../../.ci/main.toml) from the pushed commit, which
   runs `.ci/pipeline.py`, which creates the build jobs.
 - The **reporter** ([`reporter.sh`](reporter.sh)) posts every job's state to the commit as a
-  status, `metor-ci/<job name>`, whose Details link opens the job in the GUI. It holds the GitHub token; the runners never see it.
+  status, `metor-ci/<job name>`, whose Details link opens the job in the GUI. It also posts the
+  root `github` job as **`metor-ci`**: a parent finishes only after its children, and fails if
+  any of them failed, so that context is the push's whole result. Require it in branch
+  protection rather than the per-job contexts, which a failure upstream can leave unposted. The
+  reporter is its own Deployment and holds the GitHub token; the runners never see it.
 
 Only pushes run. The GitHub hook sends push events alone, and the webhook's `when` skips
 anything else, so code from forks never runs here (plan 12 §6).

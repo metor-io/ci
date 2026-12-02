@@ -445,6 +445,16 @@ tasks running inside a job reach the API.
 | D157 | Task env | Tasks see their run's, job's and own metadata as **`METOR_CI_META_*`** env vars at start. |
 | D158 | GUI | **Pills in list rows** for well-known and typed entries, and a **Metadata section** on run, job and spec pages listing everything. |
 
+### Runs, GitHub statuses and the runner image
+
+D159–D168 are taken by plan 17 (projects), still on its own branch.
+
+| # | Decision | Choice |
+|---|---|---|
+| D169 | Run membership (amends D148) | A job created under a parent that belongs to a spec run **joins that run**, so the run's graph, Jobs tab and `?spec_run=` lists hold every job below the ones it created. New jobs only; nothing is backfilled. |
+| D170 | GitHub statuses | Besides `metor-ci/<job>`, the reporter posts each **root job as `metor-ci`**, the push's whole result (D117), to require in branch protection. Reporting stays in `reporter.sh`; moving it into the server is deferred. |
+| D171 | Runner image | **Debian (trixie-slim) pinned by digest** as `fromImage`, with Nix layers for metor-ci, tini, Nix and the tools slim lacks, linked into `/usr/local/bin`. |
+
 The type sketches and the transition table near the top of this file are superseded by D25–D60 wherever they conflict. That includes If-Match (now D33), the "job role" (now D30) and the cancel forms (now D51).
 
 ## Error code allocation (authoritative; plan 01 §3 holds the registry)

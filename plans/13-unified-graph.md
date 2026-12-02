@@ -224,3 +224,10 @@ git dependency at the new rev.
   the graph on. Tasks call `metor-ci`, so the runner needs `target/debug` first on `PATH`, as
   the example README says.
 - **Not done:** checking it in a browser.
+
+### Live durations, no Refresh
+
+The Graph tab's durations only moved when some job changed, so a parent waiting on long
+children looked frozen. The family view now rebuilds its model every second while any member
+is unfinished; the graph keeps its layout when only labels change. The Refresh button is gone:
+the two watches already keep the family live, and the fetch runs once when the tab opens.
