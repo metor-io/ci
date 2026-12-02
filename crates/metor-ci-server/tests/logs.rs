@@ -241,7 +241,12 @@ async fn db_job_delete_removes_logs(pool: PgPool) {
     .unwrap();
     f.finish_task("b").await;
     assert!(f.job.spec.state.is_terminal());
-    f.client().jobs().delete(f.job.id).await.unwrap();
+    f.client()
+        .project("default")
+        .jobs()
+        .delete(f.job.id)
+        .await
+        .unwrap();
     assert!(f.stored().await.is_empty());
     let resp = reqwest::Client::new()
         .get(f.url("a"))

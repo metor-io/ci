@@ -34,6 +34,21 @@ pub fn item_watch_path<R: Resource>(r: &Ref<R>) -> String {
     format!("/{}/{r}/watch", R::TYPE.url_segment())
 }
 
+/// `/projects/{p}`: the prefix of one project's collections (D165). Jobs, specs, webhooks and
+/// queues are created and named under it.
+pub fn project_prefix(project: &str) -> String {
+    format!(
+        "/projects/{}",
+        Ref::<crate::project::Project>::Name(project.to_owned())
+    )
+}
+
+/// `/hooks/{p}/{name}`, relative to the server root: where a webhook takes deliveries.
+pub fn hook_path(project: &str, name: &str) -> String {
+    let seg = |s: &str| Ref::<crate::project::Project>::Name(s.to_owned()).to_string();
+    format!("/hooks/{}/{}", seg(project), seg(name))
+}
+
 pub fn logs_path(job: JobId, key: &TaskKey) -> String {
     format!("/jobs/{job}/tasks/{key}/logs")
 }

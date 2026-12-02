@@ -109,6 +109,7 @@ codes! {
     BadSpecOutput = 1033, "bad_spec_output", 422, "main must return job() values: each once, depending only on jobs it also returns or that already exist";
     UnknownSpec = 1034, "unknown_spec", 422, "no spec by that name or id; create it with `metor-ci spec apply`";
     BadMetadata = 1035, "bad_metadata", 422, "metadata keys are 1-64 characters of [a-z0-9_.-]; at most 64 keys and 16 KiB per object";
+    CrossProject = 1036, "cross_project", 422, "references stay within one project: children, dependencies, queues and specs must be in the job's, run's or webhook's project";
     // 1100–1199: update / transition validation
     ImmutableField = 1100, "immutable_field", 422, "only state and task states may change after creation";
     IllegalTransition = 1101, "illegal_transition", 422, "this state change is not allowed; see the transition table";
@@ -164,6 +165,9 @@ codes! {
     SpecFailed = 3023, "spec_failed", 422, "the spec's program raised an error; see the message for where";
     SpecLimit = 3024, "spec_limit", 422, "the spec's program ran out of steps, memory or time";
     SpecInUse = 3025, "spec_in_use", 409, "webhooks still run this spec; point them elsewhere or delete them first";
+    ProjectNotEmpty = 3026, "project_not_empty", 409, "delete the project's jobs, specs, webhooks and queues first";
+    ProjectRequired = 3027, "project_required", 400, "names are unique per project: use /api/v1/projects/{project}/... or pass --project";
+    DefaultProject = 3028, "default_project", 409, "the default project can't be deleted";
     Internal = 3090, "internal", 500, "an internal server error occurred; see the server logs";
     Unavailable = 3091, "unavailable", 503, "the server is temporarily unavailable; retry";
     // 3095–3099: database

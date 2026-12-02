@@ -55,7 +55,13 @@ pub struct RunPage {
 
 impl RunPage {
     pub fn new(name: String, number: u64, cx: &mut Context<Self>) -> Self {
-        let specs = Stores::open(Scope::All(JobSpecFilter::default()), cx);
+        let specs = Stores::open(
+            Scope::All(JobSpecFilter {
+                project: crate::project::here(cx).id(),
+                ..JobSpecFilter::default()
+            }),
+            cx,
+        );
         let runners = Stores::open(Scope::All(RunnerFilter::default()), cx);
         let list = cx.new(|cx| List::new(Items::new("This run made no jobs."), cx));
         let subscriptions = vec![
@@ -95,7 +101,7 @@ impl RunPage {
 
     /// Fetches the run again, keeping its graph and jobs.
     fn refetch(&mut self, cx: &mut Context<Self>) {
-        let Some(client) = session(cx).client().cloned() else {
+        let Some(client) = crate::project::here(cx).api(cx) else {
             return;
         };
         let (name, number) = (self.name.clone(), self.number);
@@ -116,7 +122,7 @@ impl RunPage {
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
-        let Some(client) = session(cx).client().cloned() else {
+        let Some(client) = crate::project::here(cx).api(cx) else {
             return;
         };
         let (name, number) = (self.name.clone(), self.number);
@@ -197,6 +203,7 @@ impl RunPage {
             .top_level(cx)
             .iter()
             .map(|job| Item {
+                within: None,
                 key: format!("job-{}", job.id).into(),
                 route: Route::Job(JobRoute::new(job.id)),
                 lines: task_order(&job.spec)
@@ -331,7 +338,9 @@ impl RunPage {
                     .find(|s| s.id == run.spec)
                     .map(|s| s.spec.metadata.clone());
                 let repo = crate::views::metadata::nearest_repo(
-                    std::iter::once(&run.metadata).chain(spec_meta.as_ref()),
+                    std::iter::once(&run.metadata)
+                        .chain(spec_meta.as_ref())
+                        .chain(crate::project::here(cx).metadata()),
                 );
                 crate::views::metadata::section("run-meta", &run.metadata, repo.as_deref(), cx)
             })

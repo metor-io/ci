@@ -11,6 +11,7 @@ fn t(s: &str) -> DateTime<Utc> {
 
 fn sample_job() -> Object<Job> {
     Object {
+        project: None,
         id: JobId(42),
         name: "ci".into(),
         version: 1031,

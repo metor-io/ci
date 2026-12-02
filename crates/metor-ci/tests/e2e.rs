@@ -42,6 +42,7 @@ impl Env {
             .env_remove("METOR_CI_CONFIG")
             .env_remove("METOR_CI_OUTPUT")
             .env_remove("METOR_CI_JOB_ID")
+            .env_remove("METOR_CI_PROJECT")
             .env_remove("METOR_CI_TOKEN")
             .stdin(Stdio::null());
         if let Some(t) = token {
@@ -155,6 +156,7 @@ impl FakeRunner {
         for _ in 0..200 {
             let page = self
                 .c
+                .project("default")
                 .jobs()
                 .list(&filter, &PageParams::default())
                 .await
@@ -169,6 +171,7 @@ impl FakeRunner {
 
     async fn put(&self, id: JobId, f: impl Fn(&mut Object<metor_ci_types::Job>)) {
         self.c
+            .project("default")
             .jobs()
             .retry_on_conflict(id, |j| {
                 f(j);
@@ -196,7 +199,7 @@ impl FakeRunner {
             }
         })
         .await;
-        let job = self.c.jobs().get(id).await.unwrap();
+        let job = self.c.project("default").jobs().get(id).await.unwrap();
         for t in &job.spec.tasks {
             let chunks = [
                 LogChunkIn {
@@ -471,8 +474,20 @@ async fn db_job_wait_exit_codes(pool: PgPool) {
     let env = Env::new(pool).await;
     let runner = FakeRunner::new(&env).await;
     let c = env.client();
-    let ok = c.jobs().create(&spec(&["a", "b"])).await.unwrap().id;
-    let bad = c.jobs().create(&spec(&["a"])).await.unwrap().id;
+    let ok = c
+        .project("default")
+        .jobs()
+        .create(&spec(&["a", "b"]))
+        .await
+        .unwrap()
+        .id;
+    let bad = c
+        .project("default")
+        .jobs()
+        .create(&spec(&["a"]))
+        .await
+        .unwrap()
+        .id;
     let (ok_s, bad_s) = (ok.to_string(), bad.to_string());
 
     let wait_ok = env.run_with(env.cmd(Some(&env.server.admin_token), &["job", "wait", &ok_s]));
@@ -494,7 +509,14 @@ async fn db_job_wait_exit_codes(pool: PgPool) {
     let (out, ()) = tokio::join!(wait_bad, drive);
     assert_eq!(out.code(), 20, "worst result wins: {}", out.stderr());
 
-    let pending = c.jobs().create(&spec(&["a"])).await.unwrap().id.to_string();
+    let pending = c
+        .project("default")
+        .jobs()
+        .create(&spec(&["a"]))
+        .await
+        .unwrap()
+        .id
+        .to_string();
     env.admin(&["job", "wait", &pending, "--timeout", "500ms"])
         .await
         .fails(24, "MCI-5107");
@@ -591,7 +613,13 @@ async fn db_queue_commands(pool: PgPool) {
     let drive = async {
         // Let the CLI enqueue before the slot frees.
         for _ in 0..200 {
-            let q = env.client().queues().get("bench").await.unwrap();
+            let q = env
+                .client()
+                .project("default")
+                .queues()
+                .get("bench")
+                .await
+                .unwrap();
             if !q.spec.entries.is_empty() {
                 break;
             }
@@ -605,7 +633,13 @@ async fn db_queue_commands(pool: PgPool) {
     let (out, popped) = tokio::join!(run, drive);
     assert_eq!(out.code(), 0, "{}", out.stderr());
     assert!(out.stdout().starts_with("entry:"), "{}", out.stdout());
-    let job = env.client().jobs().get(popped).await.unwrap();
+    let job = env
+        .client()
+        .project("default")
+        .jobs()
+        .get(popped)
+        .await
+        .unwrap();
     assert!(job.spec.queue_entry.is_some());
 
     // Enqueue behind a running holder, then remove the entry.
@@ -655,6 +689,55 @@ async fn db_queue_commands(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
+async fn db_project_commands_and_the_project_chain(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let created = env
+        .admin(&[
+            "project",
+            "create",
+            "fsw",
+            "--description",
+            "Flight software",
+        ])
+        .await;
+    assert_eq!(created.code(), 0, "{}", created.stderr());
+    let names = |out: Out| -> Vec<String> {
+        out.json()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(
+        names(env.admin(&["-o", "json", "project", "list"]).await),
+        ["fsw", "default"]
+    );
+
+    // `--project` picks the project; without it, `default`.
+    let q = env.admin(&["-p", "fsw", "queue", "create", "bench"]).await;
+    assert_eq!(q.code(), 0, "{}", q.stderr());
+    assert!(names(env.admin(&["-o", "json", "queue", "list"]).await).is_empty());
+    assert_eq!(
+        names(
+            env.admin(&["-o", "json", "-p", "fsw", "queue", "list"])
+                .await
+        ),
+        ["bench"]
+    );
+
+    // `$METOR_CI_PROJECT`, which every task has, does the same.
+    let mut c = env.cmd(Some(&env.server.admin_token), &["queue", "get", "bench"]);
+    c.env("METOR_CI_PROJECT", "fsw");
+    assert_eq!(env.run_with(c).await.code(), 0);
+
+    // A project holding objects can't be deleted.
+    let d = env.admin(&["project", "delete", "fsw", "-y"]).await;
+    assert_ne!(d.code(), 0);
+    assert!(d.stderr().contains("MCI-3026"), "{}", d.stderr());
+}
+
+#[sqlx::test(migrations = false)]
 async fn db_webhook_commands(pool: PgPool) {
     let env = Env::new(pool).await;
     let dir = env.home.path();
@@ -667,7 +750,8 @@ async fn db_webhook_commands(pool: PgPool) {
             .into(),
     };
     env.client()
-        .api::<metor_ci_types::spec::JobSpec>()
+        .project("default")
+        .job_specs()
         .create(&spec)
         .await
         .unwrap();
@@ -796,7 +880,7 @@ verify = { kind = "github" }
         .admin(&["-o", "pretty", "webhook", "get", "gh"])
         .await
         .ok();
-    assert!(pretty.contains("/hooks/gh"), "{pretty}");
+    assert!(pretty.contains("/hooks/default/gh"), "{pretty}");
     env.admin(&["webhook", "delete", "gh", "--yes"]).await.ok();
 }
 

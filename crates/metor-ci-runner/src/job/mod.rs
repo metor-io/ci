@@ -559,6 +559,16 @@ impl<E: Executor, C: ControlPlane> JobActor<E, C> {
         }
         metadata.merge(&self.sync.job().spec.metadata);
         metadata.merge(&task.metadata);
+        let project = match self.sync.job().project {
+            Some(id) => match self.ctx.cp.project(id).await {
+                Ok(p) => Some(p.name),
+                Err(e) => {
+                    tracing::warn!(error = %e, "reading the job's project failed");
+                    None
+                }
+            },
+            None => None,
+        };
         log.system(&format!(
             "[metor-ci] starting task {key}\n{}\n",
             shell_echo(&script)
@@ -572,6 +582,7 @@ impl<E: Executor, C: ControlPlane> JobActor<E, C> {
             job_token: token.clone(),
             trigger: self.sync.job().spec.trigger,
             metadata,
+            project,
         };
         let vars = task_env(
             std::env::vars_os()

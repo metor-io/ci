@@ -8,6 +8,7 @@ mod auth;
 mod job;
 mod logs;
 mod meta;
+mod project;
 mod queue;
 mod runner;
 mod spec;
@@ -31,6 +32,7 @@ pub use auth::{DelegateOut, KeygenOut, MintOut, TokenOut};
 pub use job::{JobCreated, JobList, JobView};
 pub use logs::LogPrinter;
 pub use meta::MetaOut;
+pub use project::{ProjectList, ProjectView};
 pub use queue::{JobEnqueued, QueueList, QueueView};
 pub use runner::{RunnerList, RunnerView};
 pub use spec::{RevisionsOut, RunOut, RunsOut, SpecCheckOut, SpecList, SpecView};
@@ -280,12 +282,20 @@ mod snapshots {
 
     #[test]
     fn job_list() {
-        let list = JobList {
+        let mut list = JobList {
             jobs: jobs(),
             runners: runner_names(),
+            projects: None,
         };
         insta::assert_snapshot!("job_list_120", all_formats(&list, 120));
         insta::assert_snapshot!("job_list_80", all_formats(&list, 80));
+        list.projects = Some([(metor_ci_types::ProjectId(1), "default".to_owned())].into());
+        for (i, j) in list.jobs.iter_mut().enumerate() {
+            j.project = (i % 2 == 0).then_some(metor_ci_types::ProjectId(1));
+        }
+        insta::assert_snapshot!("job_list_projects_120", all_formats(&list, 120));
+        list.projects = None;
+        list.jobs = jobs();
         assert_eq!(list.summary(), "13 jobs · 1 running · 1 waiting · 4 failed");
         let back: Vec<Object<Job>> =
             serde_json::from_value(serde_json::to_value(list.json()).unwrap()).unwrap();

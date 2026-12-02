@@ -47,6 +47,7 @@ fn job(id: i64, name: &str, state: JobState, tasks: Vec<Task>) -> Object<Job> {
         allow_failure: false,
     };
     Object {
+        project: None,
         id: JobId(id),
         name: name.into(),
         version: id * 10,
@@ -348,6 +349,7 @@ pub fn runner_names() -> HashMap<RunnerId, String> {
 
 pub fn runners() -> Vec<Object<Runner>> {
     let r = |id: i64, name: &str, online: bool, seen: i64, meta: serde_json::Value| Object {
+        project: None,
         id: RunnerId(id),
         name: name.into(),
         version: id,
@@ -394,6 +396,7 @@ pub fn queues() -> Vec<Object<Queue>> {
         enqueued_at: ago(waited),
     };
     let q = |id: i64, name: &str, spec: Queue| Object {
+        project: None,
         id: QueueId(id),
         name: name.into(),
         version: id * 10,

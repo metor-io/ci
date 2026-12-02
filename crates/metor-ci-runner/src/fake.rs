@@ -155,6 +155,7 @@ impl FakeCp {
         st.seq += 1;
         let now = Utc::now();
         let obj = Object {
+            project: None,
             id: JobId(st.seq),
             name: "job".into(),
             version: st.seq,
@@ -181,6 +182,7 @@ impl FakeCp {
         st.seq += 1;
         let now = Utc::now();
         let obj = Object {
+            project: None,
             id: RunnerId(st.seq),
             name: name.into(),
             version: st.seq,
@@ -461,6 +463,19 @@ impl ControlPlane for FakeCp {
             error: metor_ci_types::api::ApiError::new(
                 metor_ci_types::Code::NotFound,
                 format!("run {}", run.number),
+            ),
+        })
+    }
+
+    async fn project(
+        &self,
+        id: metor_ci_types::ProjectId,
+    ) -> Result<Object<metor_ci_types::Project>, ClientError> {
+        Err(ClientError::Api {
+            status: 404,
+            error: metor_ci_types::api::ApiError::new(
+                metor_ci_types::Code::NotFound,
+                format!("project {id}"),
             ),
         })
     }

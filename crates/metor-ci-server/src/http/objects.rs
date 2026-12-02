@@ -17,6 +17,7 @@ use metor_ci_types::codes::Code;
 use metor_ci_types::{DeliveryId, Job, Object, Queue, Runner, Spec, Webhook};
 use serde::Deserialize;
 
+use super::extract::{DeliveryItem, Item, Scope};
 use super::{ApiJson, ApiQuery, job_id};
 use crate::AppState;
 use crate::auth::{Authed, Target};
@@ -117,11 +118,13 @@ pub(super) fn expected_version(headers: &HeaderMap, query: Option<i64>) -> Resul
 pub async fn list_jobs(
     State(s): State<AppState>,
     authed: Authed,
+    scope: Scope,
     ApiQuery(page): ApiQuery<PageParams>,
     ApiQuery(mut filter): ApiQuery<JobFilter>,
     axum::extract::RawQuery(raw): axum::extract::RawQuery,
 ) -> Result<Response> {
     authed.authorize(Operation::Read, ResourceKind::Job, Target::default())?;
+    scope.narrow::<Job>(&mut filter);
     filter.meta = metor_ci_types::metadata::MetaFilter::from_query(raw.as_deref().unwrap_or(""));
     filter.check()?;
     let as_of = s.hub.head();
@@ -132,8 +135,10 @@ pub async fn list_jobs(
 pub async fn create_job(
     State(s): State<AppState>,
     authed: Authed,
+    scope: Scope,
     ApiJson(req): ApiJson<CreateJob>,
 ) -> Result<Response> {
+    let project = scope.require()?;
     authed.authorize(
         Operation::Create,
         ResourceKind::Job,
@@ -150,7 +155,7 @@ pub async fn create_job(
     };
     let created = with_retry(&s.pool, |tx| {
         let (req, origin) = (req.clone(), origin.clone());
-        async move { model::job::create_with(tx, &actor, req, origin).await }
+        async move { model::job::create_with(tx, project, &actor, req, origin).await }
     })
     .await?;
     Ok(match created {
@@ -162,9 +167,11 @@ pub async fn create_job(
 pub async fn get_job(
     State(s): State<AppState>,
     authed: Authed,
-    Path(id): Path<String>,
+    scope: Scope,
+    Path(Item { id }): Path<Item>,
 ) -> Result<Response> {
     let id = job_id(&id)?;
+    scope.holds::<Job>(&s.pool, id).await?;
     authed.authorize(Operation::Read, ResourceKind::Job, Target::object(id.0))?;
     let job = s.pool.get::<Job>(id).await?;
     Ok(object_response(&s, StatusCode::OK, job))
@@ -174,9 +181,11 @@ pub async fn get_job(
 pub async fn job_family(
     State(s): State<AppState>,
     authed: Authed,
-    Path(id): Path<String>,
+    scope: Scope,
+    Path(Item { id }): Path<Item>,
 ) -> Result<Json<JobFamily>> {
     let id = job_id(&id)?;
+    scope.holds::<Job>(&s.pool, id).await?;
     authed.authorize(Operation::Read, ResourceKind::Job, Target::object(id.0))?;
     let as_of = s.hub.head();
     let ctx = s.derive_ctx();
@@ -192,11 +201,13 @@ pub async fn job_family(
 pub async fn put_job(
     State(s): State<AppState>,
     authed: Authed,
-    Path(id): Path<String>,
+    scope: Scope,
+    Path(Item { id }): Path<Item>,
     headers: HeaderMap,
     ApiJson(put): ApiJson<Put<Job>>,
 ) -> Result<Response> {
     let id = job_id(&id)?;
+    scope.holds::<Job>(&s.pool, id).await?;
     check_put(&headers, &put, id)?;
     let current = s.pool.get::<Job>(id).await?;
     authed.authorize(
@@ -220,11 +231,13 @@ pub async fn put_job(
 pub async fn delete_job(
     State(s): State<AppState>,
     authed: Authed,
-    Path(id): Path<String>,
+    scope: Scope,
+    Path(Item { id }): Path<Item>,
     headers: HeaderMap,
     ApiQuery(q): ApiQuery<DeleteParams>,
 ) -> Result<StatusCode> {
     let id = job_id(&id)?;
+    scope.holds::<Job>(&s.pool, id).await?;
     authed.authorize(Operation::Delete, ResourceKind::Job, Target::object(id.0))?;
     let expected = expected_version(&headers, q.version)?;
     with_retry(&s.pool, |tx| model::job::delete(tx, id, expected))
@@ -343,10 +356,12 @@ pub async fn delete_runner(
 pub async fn list_queues(
     State(s): State<AppState>,
     authed: Authed,
+    scope: Scope,
     ApiQuery(page): ApiQuery<PageParams>,
-    ApiQuery(filter): ApiQuery<QueueFilter>,
+    ApiQuery(mut filter): ApiQuery<QueueFilter>,
 ) -> Result<Response> {
     authed.authorize(Operation::Read, ResourceKind::Queue, Target::default())?;
+    scope.narrow::<Queue>(&mut filter);
     let as_of = s.hub.head();
     let list = model::list::queues(&s.pool, &filter, &page, as_of).await?;
     Ok(list_response(&s, list))
@@ -356,8 +371,10 @@ pub async fn list_queues(
 pub async fn create_queue(
     State(s): State<AppState>,
     authed: Authed,
+    scope: Scope,
     ApiJson(req): ApiJson<CreateQueue>,
 ) -> Result<Response> {
+    let project = scope.require()?;
     authed.authorize(
         Operation::Create,
         ResourceKind::Queue,
@@ -367,16 +384,17 @@ pub async fn create_queue(
         },
     )?;
     let tx = Tx::begin(&s.pool).await?;
-    let queue = model::queue::create(tx, req).await?;
+    let queue = model::queue::create(tx, project, req).await?;
     Ok(object_response(&s, StatusCode::CREATED, queue))
 }
 
 pub async fn get_queue(
     State(s): State<AppState>,
     authed: Authed,
-    Path(r): Path<String>,
+    scope: Scope,
+    Path(Item { id: r }): Path<Item>,
 ) -> Result<Response> {
-    let queue = s.pool.get_ref(&Ref::<Queue>::parse(&r)).await?;
+    let queue = scope.get::<Queue>(&s.pool, &r).await?;
     authed.authorize(Operation::Read, ResourceKind::Queue, Target::named(&queue))?;
     Ok(object_response(&s, StatusCode::OK, queue))
 }
@@ -384,11 +402,12 @@ pub async fn get_queue(
 pub async fn put_queue(
     State(s): State<AppState>,
     authed: Authed,
-    Path(r): Path<String>,
+    scope: Scope,
+    Path(Item { id: r }): Path<Item>,
     headers: HeaderMap,
     ApiJson(put): ApiJson<Put<Queue>>,
 ) -> Result<Response> {
-    let current = s.pool.get_ref(&Ref::<Queue>::parse(&r)).await?;
+    let current = scope.get::<Queue>(&s.pool, &r).await?;
     check_put(&headers, &put, current.id)?;
     authed.authorize(
         Operation::Update,
@@ -408,11 +427,12 @@ pub async fn put_queue(
 pub async fn delete_queue(
     State(s): State<AppState>,
     authed: Authed,
-    Path(r): Path<String>,
+    scope: Scope,
+    Path(Item { id: r }): Path<Item>,
     headers: HeaderMap,
     ApiQuery(q): ApiQuery<DeleteParams>,
 ) -> Result<StatusCode> {
-    let current = s.pool.get_ref(&Ref::<Queue>::parse(&r)).await?;
+    let current = scope.get::<Queue>(&s.pool, &r).await?;
     authed.authorize(
         Operation::Delete,
         ResourceKind::Queue,
@@ -430,10 +450,12 @@ pub async fn delete_queue(
 pub async fn list_webhooks(
     State(s): State<AppState>,
     authed: Authed,
+    scope: Scope,
     ApiQuery(page): ApiQuery<PageParams>,
-    ApiQuery(filter): ApiQuery<WebhookFilter>,
+    ApiQuery(mut filter): ApiQuery<WebhookFilter>,
 ) -> Result<Response> {
     authed.authorize(Operation::Read, ResourceKind::Webhook, Target::default())?;
+    scope.narrow::<Webhook>(&mut filter);
     let as_of = s.hub.head();
     let list = model::list::webhooks(&s.pool, &filter, &page, as_of).await?;
     Ok(list_response(&s, list))
@@ -443,8 +465,10 @@ pub async fn list_webhooks(
 pub async fn create_webhook(
     State(s): State<AppState>,
     authed: Authed,
+    scope: Scope,
     ApiJson(req): ApiJson<CreateWebhook>,
 ) -> Result<Response> {
+    let project = scope.require()?;
     authed.authorize(
         Operation::Create,
         ResourceKind::Webhook,
@@ -454,16 +478,17 @@ pub async fn create_webhook(
         },
     )?;
     let tx = Tx::begin(&s.pool).await?;
-    let hook = model::webhook::create(tx, req).await?;
+    let hook = model::webhook::create(tx, project, req).await?;
     Ok(object_response(&s, StatusCode::CREATED, hook))
 }
 
 pub async fn get_webhook(
     State(s): State<AppState>,
     authed: Authed,
-    Path(r): Path<String>,
+    scope: Scope,
+    Path(Item { id: r }): Path<Item>,
 ) -> Result<Response> {
-    let hook = s.pool.get_ref(&Ref::<Webhook>::parse(&r)).await?;
+    let hook = scope.get::<Webhook>(&s.pool, &r).await?;
     authed.authorize(Operation::Read, ResourceKind::Webhook, Target::named(&hook))?;
     Ok(object_response(&s, StatusCode::OK, hook))
 }
@@ -471,11 +496,12 @@ pub async fn get_webhook(
 pub async fn put_webhook(
     State(s): State<AppState>,
     authed: Authed,
-    Path(r): Path<String>,
+    scope: Scope,
+    Path(Item { id: r }): Path<Item>,
     headers: HeaderMap,
     ApiJson(put): ApiJson<Put<Webhook>>,
 ) -> Result<Response> {
-    let current = s.pool.get_ref(&Ref::<Webhook>::parse(&r)).await?;
+    let current = scope.get::<Webhook>(&s.pool, &r).await?;
     check_put(&headers, &put, current.id)?;
     authed.authorize(
         Operation::Update,
@@ -499,11 +525,12 @@ pub async fn put_webhook(
 pub async fn delete_webhook(
     State(s): State<AppState>,
     authed: Authed,
-    Path(r): Path<String>,
+    scope: Scope,
+    Path(Item { id: r }): Path<Item>,
     headers: HeaderMap,
     ApiQuery(q): ApiQuery<DeleteParams>,
 ) -> Result<StatusCode> {
-    let current = s.pool.get_ref(&Ref::<Webhook>::parse(&r)).await?;
+    let current = scope.get::<Webhook>(&s.pool, &r).await?;
     authed.authorize(
         Operation::Delete,
         ResourceKind::Webhook,
@@ -523,28 +550,31 @@ pub async fn delete_webhook(
 pub async fn put_webhook_secret(
     State(s): State<AppState>,
     authed: Authed,
-    Path(r): Path<String>,
+    scope: Scope,
+    Path(Item { id: r }): Path<Item>,
     ApiJson(body): ApiJson<SetSecret>,
 ) -> Result<Response> {
-    secret(s, authed, r, Some(body.secret)).await
+    secret(s, authed, scope, r, Some(body.secret)).await
 }
 
 /// `DELETE /webhooks/{ref}/secret`.
 pub async fn delete_webhook_secret(
     State(s): State<AppState>,
     authed: Authed,
-    Path(r): Path<String>,
+    scope: Scope,
+    Path(Item { id: r }): Path<Item>,
 ) -> Result<Response> {
-    secret(s, authed, r, None).await
+    secret(s, authed, scope, r, None).await
 }
 
 async fn secret(
     s: AppState,
     authed: Authed,
+    scope: Scope,
     r: String,
     secret: Option<String>,
 ) -> Result<Response> {
-    let current = s.pool.get_ref(&Ref::<Webhook>::parse(&r)).await?;
+    let current = scope.get::<Webhook>(&s.pool, &r).await?;
     authed.authorize(
         Operation::Update,
         ResourceKind::Webhook,
@@ -562,10 +592,11 @@ async fn secret(
 pub async fn list_deliveries(
     State(s): State<AppState>,
     authed: Authed,
-    Path(r): Path<String>,
+    scope: Scope,
+    Path(Item { id: r }): Path<Item>,
     ApiQuery(page): ApiQuery<PageParams>,
 ) -> Result<Json<DeliveryList>> {
-    let hook = s.pool.get_ref(&Ref::<Webhook>::parse(&r)).await?;
+    let hook = scope.get::<Webhook>(&s.pool, &r).await?;
     authed.authorize(Operation::Read, ResourceKind::Webhook, Target::named(&hook))?;
     Ok(Json(
         model::webhook::deliveries(&s.pool, hook.id, &page).await?,
@@ -576,9 +607,13 @@ pub async fn list_deliveries(
 pub async fn get_delivery(
     State(s): State<AppState>,
     authed: Authed,
-    Path((r, id)): Path<(String, i64)>,
+    scope: Scope,
+    Path(DeliveryItem {
+        id: r,
+        delivery: id,
+    }): Path<DeliveryItem>,
 ) -> Result<Json<Delivery>> {
-    let hook = s.pool.get_ref(&Ref::<Webhook>::parse(&r)).await?;
+    let hook = scope.get::<Webhook>(&s.pool, &r).await?;
     authed.authorize(Operation::Read, ResourceKind::Webhook, Target::named(&hook))?;
     Ok(Json(
         model::webhook::delivery(&s.pool, hook.id, DeliveryId(id)).await?,

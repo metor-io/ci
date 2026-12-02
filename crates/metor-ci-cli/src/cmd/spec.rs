@@ -20,13 +20,22 @@ pub async fn run(ctx: &Ctx, cmd: SpecCmd) -> Result<u8> {
     match cmd {
         SpecCmd::List { name, paging } => {
             let client = ctx.client()?;
-            let specs = list_page(&client.job_specs(), JobSpecFilter { name }, &paging).await?;
+            let specs = list_page(
+                &ctx.in_project(&client).job_specs(),
+                JobSpecFilter {
+                    name,
+                    ..JobSpecFilter::default()
+                },
+                &paging,
+            )
+            .await?;
             ctx.p.print(&SpecList(specs))?;
             Ok(0)
         }
         SpecCmd::Get { spec, program } => {
             let client = ctx.client()?;
-            let spec = client.job_specs().get(Ref::parse(&spec)).await?;
+            let (specs, name) = ctx.locate(&client, &spec);
+            let spec = specs.job_specs().get(Ref::parse(name)).await?;
             ctx.p.print(&SpecView { spec, program })?;
             Ok(0)
         }
@@ -37,16 +46,22 @@ pub async fn run(ctx: &Ctx, cmd: SpecCmd) -> Result<u8> {
         } => apply(ctx, &file, name, description).await,
         SpecCmd::Delete { specs, yes } => {
             let client = ctx.client()?;
-            super::delete_named(ctx, &client.job_specs(), &specs, yes, "spec", |s| {
-                format!("delete spec {} (#{})?", s.name, s.id)
-            })
+            super::delete_named(
+                ctx,
+                &ctx.in_project(&client).job_specs(),
+                &specs,
+                yes,
+                "spec",
+                |s| format!("delete spec {} (#{})?", s.name, s.id),
+            )
             .await
         }
         SpecCmd::Run { spec, args, follow } => {
             let client = ctx.client()?;
-            let spec = client.job_specs().get(Ref::parse(&spec)).await?;
+            let (specs, name) = ctx.locate(&client, &spec);
+            let spec = specs.job_specs().get(Ref::parse(name)).await?;
             let args = collect_args(ctx, &spec.spec.inputs, &args)?;
-            let created = client.job_specs().run(spec.id, args).await?;
+            let created = specs.job_specs().run(spec.id, args).await?;
             finish(ctx, &client, &spec.name, created, follow).await
         }
         SpecCmd::Rerun {
@@ -56,8 +71,9 @@ pub async fn run(ctx: &Ctx, cmd: SpecCmd) -> Result<u8> {
             follow,
         } => {
             let client = ctx.client()?;
-            let spec = client.job_specs().get(Ref::parse(&spec)).await?;
-            let created = client.job_specs().rerun(spec.id, run, latest).await?;
+            let (specs, name) = ctx.locate(&client, &spec);
+            let spec = specs.job_specs().get(Ref::parse(name)).await?;
+            let created = specs.job_specs().rerun(spec.id, run, latest).await?;
             finish(ctx, &client, &spec.name, created, follow).await
         }
         SpecCmd::Runs {
@@ -67,8 +83,9 @@ pub async fn run(ctx: &Ctx, cmd: SpecCmd) -> Result<u8> {
             meta,
         } => {
             let client = ctx.client()?;
-            let spec = client.job_specs().get(Ref::parse(&spec)).await?;
-            let runs = client
+            let (specs, name) = ctx.locate(&client, &spec);
+            let spec = specs.job_specs().get(Ref::parse(name)).await?;
+            let runs = specs
                 .job_specs()
                 .runs(
                     spec.id,
@@ -87,7 +104,8 @@ pub async fn run(ctx: &Ctx, cmd: SpecCmd) -> Result<u8> {
         }
         SpecCmd::Revisions { spec, show } => {
             let client = ctx.client()?;
-            let revisions = client.job_specs().revisions(Ref::parse(&spec)).await?.items;
+            let (specs, name) = ctx.locate(&client, &spec);
+            let revisions = specs.job_specs().revisions(Ref::parse(name)).await?.items;
             match show {
                 Some(n) => {
                     let rev = revisions
@@ -149,7 +167,7 @@ async fn apply(
     metor_ci_starlark::describe(&program)?;
     let name = spec_name(file, name);
     let client = ctx.client()?;
-    let specs = client.job_specs();
+    let specs = ctx.in_project(&client).job_specs();
     let spec = match specs.get(Ref::parse(&name)).await {
         Ok(current) => {
             specs

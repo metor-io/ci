@@ -394,3 +394,28 @@ fails `child_failed` if any of them failed (D117), so this one context is the pu
 result and is the one to require in branch protection. `child_failed` maps to `failure`, like
 `task_failed`. The per-job contexts stay as detail. Moving reporting into the server, so it
 needs no separate Deployment, is left for later.
+
+### Publishing images to Docker Hub
+
+The user wanted each push to publish the container images, tagged with the commit's short
+hash, and chose Docker Hub over GHCR (a Docker Hub token reaches nothing on GitHub) and a token
+on the existing runner over a separate publishing runner or a publisher pod. Only the owner
+pushes to this repository, so a credential every task can read was judged acceptable.
+
+- `.ci/pipeline.py` adds an `images` job that depends on `build`. It runs `nix build` for
+  `.#server-image` and `.#runner-image`, then `skopeo copy` from the docker archives to
+  `docker.io/sphw/metor-ci:{server,runner}-<short sha>` (one repository, at the user's
+  request, so the image goes in the tag).
+- skopeo comes from `nix shell --inputs-from . nixpkgs#skopeo`, so it follows the flake's
+  pin and the runner image doesn't change. It logs in with `--password-stdin` to a job-local
+  auth file, so the token never appears on a command line, and takes an explicit
+  accept-anything policy, since the runner image has no `/etc/containers/policy.json`.
+  `--tmpdir` points into the job's work dir: skopeo unpacks the archive there, and its default,
+  `/var/tmp`, doesn't exist in the runner image. The first two runs failed on it; skopeo 1.20
+  ignores `TMPDIR`.
+- Without `DOCKERHUB_TOKEN`, the task prints that it isn't publishing and succeeds.
+- The overlay's `setup.sh` writes `secrets/dockerhub.env`, a `dockerhub` Secret, and
+  `runner-dockerhub.yaml` adds it to the runner's `envFrom` as optional. That patch repeats
+  the base's `metor-ci-runner-env` entry, because a strategic merge replaces `envFrom`.
+- Every push publishes, not only `main`. Limiting it is a condition in `pipeline.py` on
+  `GITHUB_REF`.

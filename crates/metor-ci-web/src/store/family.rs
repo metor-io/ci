@@ -119,6 +119,7 @@ mod tests {
             ..serde_json::from_value(serde_json::json!({"tasks": []})).unwrap()
         };
         Object {
+            project: None,
             id: JobId(id),
             name: format!("j{id}"),
             version,

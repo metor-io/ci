@@ -86,6 +86,9 @@ pub struct GlobalOpts {
     /// Read the bearer token from this file
     #[arg(long, global = true)]
     pub token_file: Option<PathBuf>,
+    /// Project for jobs, specs, webhooks and queues [default: from the config, else `default`]
+    #[arg(short = 'p', long, global = true, env = "METOR_CI_PROJECT")]
+    pub project: Option<String>,
     /// Never prompt (implied when stdin or stderr isn't a TTY)
     #[arg(long, global = true)]
     pub no_input: bool,
@@ -93,6 +96,9 @@ pub struct GlobalOpts {
     /// can't tell the two apart, so [`GlobalOpts::record_sources`] fills this in.
     #[arg(skip)]
     pub api_url_from_env: bool,
+    /// Whether `project` came from `$METOR_CI_PROJECT`, filled in like `api_url_from_env`.
+    #[arg(skip)]
+    pub project_from_env: bool,
 }
 
 impl GlobalOpts {
@@ -100,6 +106,7 @@ impl GlobalOpts {
     /// options were parsed from.
     pub fn record_sources(&mut self, matches: &ArgMatches) {
         self.api_url_from_env = matches.value_source("api_url") == Some(ValueSource::EnvVariable);
+        self.project_from_env = matches.value_source("project") == Some(ValueSource::EnvVariable);
     }
 
     /// The format asked for explicitly: flag or env, then the config file.

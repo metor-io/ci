@@ -156,7 +156,7 @@ async fn db_validation_failure_rolls_back(pool: PgPool) {
         .await
         .unwrap_err();
     assert_eq!(err.code(), Code::TaskCycle);
-    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM objects")
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM objects WHERE type <> 'project'")
         .fetch_one(&pool)
         .await
         .unwrap();

@@ -115,8 +115,14 @@ impl JobPage {
                 })
                 // The task's labels, linked through its own or its job's repository (D158).
                 .children({
-                    let repo =
-                        crate::views::metadata::nearest_repo([&task.metadata, &job.spec.metadata]);
+                    let project_meta = job
+                        .project
+                        .and_then(|p| crate::project::Projects::metadata(p, cx));
+                    let repo = crate::views::metadata::nearest_repo(
+                        [&task.metadata, &job.spec.metadata]
+                            .into_iter()
+                            .chain(project_meta.as_ref()),
+                    );
                     crate::views::metadata::row_pills(&task.metadata, repo.as_deref(), &theme)
                         .into_iter()
                         .enumerate()

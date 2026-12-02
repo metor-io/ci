@@ -38,6 +38,9 @@ pub trait Resource: Spec {
     fn extra_query(_: &Self::Filter) -> Vec<(String, String)> {
         Vec::new()
     }
+
+    /// Narrows a filter to one project. A no-op for the types outside projects (D165).
+    fn set_project(_: &mut Self::Filter, _: crate::ids::ProjectId) {}
 }
 
 /// Resources whose objects can be addressed by name as well as by id.
@@ -53,6 +56,10 @@ impl Resource for Job {
 
     fn extra_query(f: &JobFilter) -> Vec<(String, String)> {
         f.meta.pairs()
+    }
+
+    fn set_project(f: &mut JobFilter, p: crate::ids::ProjectId) {
+        f.project = Some(p);
     }
 }
 
@@ -77,6 +84,10 @@ impl NameAddressable for Runner {}
 impl Resource for Queue {
     type Create = CreateQueue;
     type Filter = QueueFilter;
+
+    fn set_project(f: &mut QueueFilter, p: crate::ids::ProjectId) {
+        f.project = Some(p);
+    }
 }
 
 impl NameAddressable for Queue {}
@@ -84,6 +95,10 @@ impl NameAddressable for Queue {}
 impl Resource for Webhook {
     type Create = CreateWebhook;
     type Filter = WebhookFilter;
+
+    fn set_project(f: &mut WebhookFilter, p: crate::ids::ProjectId) {
+        f.project = Some(p);
+    }
 }
 
 impl NameAddressable for Webhook {}
@@ -91,9 +106,20 @@ impl NameAddressable for Webhook {}
 impl Resource for JobSpec {
     type Create = super::CreateJobSpec;
     type Filter = super::list::JobSpecFilter;
+
+    fn set_project(f: &mut super::list::JobSpecFilter, p: crate::ids::ProjectId) {
+        f.project = Some(p);
+    }
 }
 
 impl NameAddressable for JobSpec {}
+
+impl Resource for crate::project::Project {
+    type Create = super::CreateProject;
+    type Filter = super::ProjectFilter;
+}
+
+impl NameAddressable for crate::project::Project {}
 
 impl Resource for IdentityProvider {
     type Create = CreateIdentityProvider;
@@ -273,6 +299,12 @@ impl From<IdentityProviderId> for Ref<IdentityProvider> {
 
 impl From<RoleBindingId> for Ref<RoleBinding> {
     fn from(id: RoleBindingId) -> Self {
+        Self::Id(id)
+    }
+}
+
+impl From<crate::ids::ProjectId> for Ref<crate::project::Project> {
+    fn from(id: crate::ids::ProjectId) -> Self {
         Self::Id(id)
     }
 }

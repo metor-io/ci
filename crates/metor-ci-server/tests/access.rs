@@ -262,13 +262,27 @@ async fn sessions_identify_record_and_end(pool: PgPool) {
 
     // Jobs record who created them.
     let job = json!({"tasks": [{"id": "a", "cmds": ["true"]}]});
-    let r = call(url, Method::POST, "/api/v1/jobs", me, Some(job.clone())).await;
+    let r = call(
+        url,
+        Method::POST,
+        "/api/v1/projects/default/jobs",
+        me,
+        Some(job.clone()),
+    )
+    .await;
     assert_eq!(r.status, 201, "{}", r.body);
     assert_eq!(
         r.body["created_by"],
         json!({"kind": "session", "provider": "github", "subject": "583231", "name": "Ada"})
     );
-    let r = call(url, Method::POST, "/api/v1/jobs", admin, Some(job)).await;
+    let r = call(
+        url,
+        Method::POST,
+        "/api/v1/projects/default/jobs",
+        admin,
+        Some(job),
+    )
+    .await;
     assert_eq!(
         r.body["created_by"],
         json!({"kind": "token", "role": "admin"})
@@ -278,7 +292,7 @@ async fn sessions_identify_record_and_end(pool: PgPool) {
     let r = call(
         url,
         Method::DELETE,
-        &format!("/api/v1/jobs/{}", r.body["id"]),
+        &format!("/api/v1/projects/default/jobs/{}", r.body["id"]),
         me,
         None,
     )
@@ -353,7 +367,7 @@ async fn rights_reach_only_matching_objects(pool: PgPool) {
         let r = call(
             url,
             Method::POST,
-            "/api/v1/queues",
+            "/api/v1/projects/default/queues",
             admin,
             Some(json!({"name": name})),
         )
@@ -380,24 +394,57 @@ async fn rights_reach_only_matching_objects(pool: PgPool) {
     let me = Some(token.as_str());
 
     // The right covers bench-1's config, as an admin's would.
-    let mut q = call(url, Method::GET, "/api/v1/queues/bench-1", me, None)
-        .await
-        .body;
+    let mut q = call(
+        url,
+        Method::GET,
+        "/api/v1/projects/default/queues/bench-1",
+        me,
+        None,
+    )
+    .await
+    .body;
     q["concurrency"] = json!(3);
-    let r = call(url, Method::PUT, "/api/v1/queues/bench-1", me, Some(q)).await;
+    let r = call(
+        url,
+        Method::PUT,
+        "/api/v1/projects/default/queues/bench-1",
+        me,
+        Some(q),
+    )
+    .await;
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(r.body["concurrency"], 3);
 
     // Not prod, and nothing it doesn't name.
-    let mut q = call(url, Method::GET, "/api/v1/queues/prod", me, None)
-        .await
-        .body;
+    let mut q = call(
+        url,
+        Method::GET,
+        "/api/v1/projects/default/queues/prod",
+        me,
+        None,
+    )
+    .await
+    .body;
     q["concurrency"] = json!(3);
-    let r = call(url, Method::PUT, "/api/v1/queues/prod", me, Some(q)).await;
+    let r = call(
+        url,
+        Method::PUT,
+        "/api/v1/projects/default/queues/prod",
+        me,
+        Some(q),
+    )
+    .await;
     assert_eq!(r.status, 403);
-    let r = call(url, Method::GET, "/api/v1/jobs", me, None).await;
+    let r = call(url, Method::GET, "/api/v1/projects/default/jobs", me, None).await;
     assert_eq!(r.status, 403);
-    let r = call(url, Method::DELETE, "/api/v1/queues/bench-1", me, None).await;
+    let r = call(
+        url,
+        Method::DELETE,
+        "/api/v1/projects/default/queues/bench-1",
+        me,
+        None,
+    )
+    .await;
     assert_eq!(r.status, 403);
 }
 

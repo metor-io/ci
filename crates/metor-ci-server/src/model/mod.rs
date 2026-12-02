@@ -10,6 +10,7 @@ pub mod family;
 pub mod identity;
 pub mod job;
 pub mod list;
+pub mod project;
 pub mod queue;
 pub mod runner;
 pub mod session;
@@ -18,10 +19,9 @@ pub mod spec;
 pub mod webhook;
 
 use chrono::{DateTime, Utc};
-use metor_ci_types::Object;
-use metor_ci_types::Spec;
 use metor_ci_types::api::{ApiError, CursorPage, NameAddressable, Put, Ref};
 use metor_ci_types::codes::Code;
+use metor_ci_types::{Object, ProjectId, Spec, Violation};
 use serde_json::json;
 
 use crate::db::{LockMode, ObjectQueries, Tx};
@@ -42,9 +42,20 @@ where
     .into()
 }
 
-/// Inserts `spec` named `name` inside `tx`, returning 409 `already_exists` if the name is taken.
+/// The violation for a reference to an object in another project (D162).
+pub(crate) fn crossing(path: &str, what: &str, r: &dyn std::fmt::Display) -> Violation {
+    Violation::new(
+        path,
+        Code::CrossProject,
+        format!("{what} {r} is in another project"),
+    )
+}
+
+/// Inserts `spec` named `name` into `project` inside `tx`, returning 409 `already_exists` if
+/// the name is taken there (D160).
 pub(super) async fn insert_named_in<T>(
     tx: &mut Tx,
+    project: Option<ProjectId>,
     what: &str,
     name: String,
     spec: &T,
@@ -53,10 +64,11 @@ where
     T: NameAddressable,
     T::Id: serde::Serialize,
 {
-    if let Some(existing) = tx.conn().find_ref(&Ref::<T>::Name(name.clone())).await? {
+    let named = Ref::<T>::Name(name.clone());
+    if let Some(existing) = tx.conn().find_ref_in(project, &named).await? {
         return Err(already_exists::<T>(what, &name, Some(existing.id)));
     }
-    match tx.insert(name.clone(), spec).await {
+    match tx.insert(project, name.clone(), spec).await {
         Ok(o) => Ok(o),
         Err(e) if e.is_unique_violation() => Err(already_exists::<T>(what, &name, None)),
         Err(e) => Err(e),
@@ -66,6 +78,7 @@ where
 /// Inserts `spec` named `name` and commits `tx`, returning 409 `already_exists` if taken.
 pub(super) async fn insert_named<T>(
     mut tx: Tx,
+    project: Option<ProjectId>,
     what: &str,
     name: String,
     spec: &T,
@@ -74,7 +87,7 @@ where
     T: NameAddressable,
     T::Id: serde::Serialize,
 {
-    let obj = insert_named_in(&mut tx, what, name, spec).await?;
+    let obj = insert_named_in(&mut tx, project, what, name, spec).await?;
     tx.commit().await?;
     Ok(obj)
 }

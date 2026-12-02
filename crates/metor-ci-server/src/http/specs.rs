@@ -6,18 +6,19 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use metor_ci_auth::{Operation, ResourceKind};
 use metor_ci_types::api::{
-    CheckSpec, CreateJobSpec, JobSpecFilter, PageParams, Put, Ref, RerunParams, RunCreated,
-    RunPage, RunSpec, SpecChecked, SpecRevisionList, SpecRunList,
+    CheckSpec, CreateJobSpec, JobSpecFilter, PageParams, Put, RerunParams, RunCreated, RunPage,
+    RunSpec, SpecChecked, SpecRevisionList, SpecRunList,
 };
 use metor_ci_types::spec::{JobSpec, RunTrigger, SpecRun};
 use metor_ci_types::validate::MAX_PROGRAM;
 use metor_ci_types::{Actor, Object};
 
+use super::extract::{Item, RunItem, Scope};
 use super::objects::{DeleteParams, check_put, expected_version, list_response, object_response};
 use super::{ApiJson, ApiQuery};
 use crate::AppState;
 use crate::auth::{Authed, Target};
-use crate::db::{ObjectQueries, Tx, with_retry};
+use crate::db::{Tx, with_retry};
 use crate::error::{Result, ServerError};
 use crate::model;
 use crate::model::spec::RunOrigin;
@@ -33,17 +34,19 @@ fn too_big(program: &str) -> Result<()> {
     ))
 }
 
-async fn spec(s: &AppState, r: &str) -> Result<Object<JobSpec>> {
-    s.pool.get_ref(&Ref::<JobSpec>::parse(r)).await
+async fn spec(s: &AppState, scope: &Scope, r: &str) -> Result<Object<JobSpec>> {
+    scope.get::<JobSpec>(&s.pool, r).await
 }
 
 pub async fn list_specs(
     State(s): State<AppState>,
     authed: Authed,
+    scope: Scope,
     ApiQuery(page): ApiQuery<PageParams>,
-    ApiQuery(filter): ApiQuery<JobSpecFilter>,
+    ApiQuery(mut filter): ApiQuery<JobSpecFilter>,
 ) -> Result<Response> {
     authed.authorize(Operation::Read, ResourceKind::JobSpec, Target::default())?;
+    scope.narrow::<JobSpec>(&mut filter);
     let list = model::list::job_specs(&s.pool, &filter, &page, s.hub.head()).await?;
     Ok(list_response(&s, list))
 }
@@ -51,8 +54,10 @@ pub async fn list_specs(
 pub async fn create_spec(
     State(s): State<AppState>,
     authed: Authed,
+    scope: Scope,
     ApiJson(req): ApiJson<CreateJobSpec>,
 ) -> Result<Response> {
+    let project = scope.require()?;
     authed.authorize(
         Operation::Create,
         ResourceKind::JobSpec,
@@ -65,6 +70,7 @@ pub async fn create_spec(
     let described = model::spec::describe(&req.program).await?;
     let spec = model::spec::create(
         Tx::begin(&s.pool).await?,
+        project,
         req,
         described,
         authed.principal(),
@@ -76,9 +82,10 @@ pub async fn create_spec(
 pub async fn get_spec(
     State(s): State<AppState>,
     authed: Authed,
-    Path(r): Path<String>,
+    scope: Scope,
+    Path(Item { id: r }): Path<Item>,
 ) -> Result<Response> {
-    let spec = spec(&s, &r).await?;
+    let spec = spec(&s, &scope, &r).await?;
     authed.authorize(Operation::Read, ResourceKind::JobSpec, Target::named(&spec))?;
     Ok(object_response(&s, StatusCode::OK, spec))
 }
@@ -86,11 +93,12 @@ pub async fn get_spec(
 pub async fn put_spec(
     State(s): State<AppState>,
     authed: Authed,
-    Path(r): Path<String>,
+    scope: Scope,
+    Path(Item { id: r }): Path<Item>,
     headers: HeaderMap,
     ApiJson(put): ApiJson<Put<JobSpec>>,
 ) -> Result<Response> {
-    let current = spec(&s, &r).await?;
+    let current = spec(&s, &scope, &r).await?;
     check_put(&headers, &put, current.id)?;
     authed.authorize(
         Operation::Update,
@@ -121,11 +129,12 @@ pub async fn put_spec(
 pub async fn delete_spec(
     State(s): State<AppState>,
     authed: Authed,
-    Path(r): Path<String>,
+    scope: Scope,
+    Path(Item { id: r }): Path<Item>,
     headers: HeaderMap,
     ApiQuery(q): ApiQuery<DeleteParams>,
 ) -> Result<StatusCode> {
-    let current = spec(&s, &r).await?;
+    let current = spec(&s, &scope, &r).await?;
     authed.authorize(
         Operation::Delete,
         ResourceKind::JobSpec,
@@ -154,10 +163,11 @@ fn origin(authed: &Authed) -> Result<RunOrigin> {
 pub async fn run_spec(
     State(s): State<AppState>,
     authed: Authed,
-    Path(r): Path<String>,
+    scope: Scope,
+    Path(Item { id: r }): Path<Item>,
     ApiJson(body): ApiJson<RunSpec>,
 ) -> Result<(StatusCode, Json<RunCreated>)> {
-    let spec = spec(&s, &r).await?;
+    let spec = spec(&s, &scope, &r).await?;
     authed.authorize(Operation::Run, ResourceKind::JobSpec, Target::named(&spec))?;
     let origin = origin(&authed)?;
     let created = with_retry(&s.pool, |tx| {
@@ -172,10 +182,11 @@ pub async fn run_spec(
 pub async fn rerun_spec(
     State(s): State<AppState>,
     authed: Authed,
-    Path((r, n)): Path<(String, u64)>,
+    scope: Scope,
+    Path(RunItem { id: r, n }): Path<RunItem>,
     ApiQuery(q): ApiQuery<RerunParams>,
 ) -> Result<(StatusCode, Json<RunCreated>)> {
-    let spec = spec(&s, &r).await?;
+    let spec = spec(&s, &scope, &r).await?;
     authed.authorize(Operation::Run, ResourceKind::JobSpec, Target::named(&spec))?;
     let origin = origin(&authed)?;
     let created = with_retry(&s.pool, |tx| {
@@ -189,11 +200,12 @@ pub async fn rerun_spec(
 pub async fn list_runs(
     State(s): State<AppState>,
     authed: Authed,
-    Path(r): Path<String>,
+    scope: Scope,
+    Path(Item { id: r }): Path<Item>,
     ApiQuery(page): ApiQuery<RunPage>,
     axum::extract::RawQuery(raw): axum::extract::RawQuery,
 ) -> Result<Json<SpecRunList>> {
-    let spec = spec(&s, &r).await?;
+    let spec = spec(&s, &scope, &r).await?;
     authed.authorize(Operation::Read, ResourceKind::JobSpec, Target::named(&spec))?;
     let limit = page.limit.unwrap_or(50).clamp(1, 500);
     let meta = metor_ci_types::metadata::MetaFilter::from_query(raw.as_deref().unwrap_or(""));
@@ -205,9 +217,10 @@ pub async fn list_runs(
 pub async fn get_run(
     State(s): State<AppState>,
     authed: Authed,
-    Path((r, n)): Path<(String, u64)>,
+    scope: Scope,
+    Path(RunItem { id: r, n }): Path<RunItem>,
 ) -> Result<Json<SpecRun>> {
-    let spec = spec(&s, &r).await?;
+    let spec = spec(&s, &scope, &r).await?;
     authed.authorize(Operation::Read, ResourceKind::JobSpec, Target::named(&spec))?;
     Ok(Json(model::spec::get_run(&s.pool, spec.id, n).await?))
 }
@@ -215,9 +228,10 @@ pub async fn get_run(
 pub async fn list_revisions(
     State(s): State<AppState>,
     authed: Authed,
-    Path(r): Path<String>,
+    scope: Scope,
+    Path(Item { id: r }): Path<Item>,
 ) -> Result<Json<SpecRevisionList>> {
-    let spec = spec(&s, &r).await?;
+    let spec = spec(&s, &scope, &r).await?;
     authed.authorize(Operation::Read, ResourceKind::JobSpec, Target::named(&spec))?;
     Ok(Json(SpecRevisionList {
         items: model::spec::revisions(&s.pool, spec.id).await?,

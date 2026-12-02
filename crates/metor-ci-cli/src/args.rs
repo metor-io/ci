@@ -16,6 +16,9 @@ pub enum Command {
     /// Create, inspect, follow and cancel jobs
     #[command(subcommand)]
     Job(JobCmd),
+    /// Projects: the groups jobs, specs, webhooks and queues live in (admin only to change)
+    #[command(subcommand)]
+    Project(ProjectCmd),
     /// Create and manage queues, and their waiting entries
     #[command(subcommand)]
     Queue(QueueCmd),
@@ -133,6 +136,35 @@ impl Paging {
     pub fn order(&self) -> Order {
         if self.asc { Order::Asc } else { Order::Desc }
     }
+}
+
+/// `project` commands.
+#[derive(Subcommand, Debug)]
+pub enum ProjectCmd {
+    /// List projects, marking the one commands use now
+    List {
+        #[command(flatten)]
+        paging: Paging,
+    },
+    /// Show a project [default: the one commands use now]
+    Get { project: Option<String> },
+    /// Create a project (admin only)
+    Create {
+        name: String,
+        #[arg(long)]
+        description: Option<String>,
+        /// Metadata KEY=VALUE (repeatable); values are JSON when they parse, else strings
+        #[arg(short = 'm', long = "meta", value_name = "KEY=VALUE")]
+        metadata: Vec<String>,
+    },
+    /// Delete empty projects (admin only)
+    Delete {
+        #[arg(required = true)]
+        projects: Vec<String>,
+        /// Don't ask for confirmation
+        #[arg(short, long)]
+        yes: bool,
+    },
 }
 
 /// `queue` commands.
@@ -611,6 +643,9 @@ pub struct JobListArgs {
     /// Metadata KEY=VALUE the job must hold (repeatable), such as -m git.branch=main
     #[arg(short = 'm', long = "meta", value_name = "KEY=VALUE", value_parser = parse_meta)]
     pub meta: Vec<(String, String)>,
+    /// Jobs in every project, with a PROJECT column, instead of the current project's
+    #[arg(long)]
+    pub all_projects: bool,
     #[command(flatten)]
     pub paging: Paging,
 }

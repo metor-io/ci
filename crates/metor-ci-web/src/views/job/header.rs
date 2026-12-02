@@ -283,8 +283,13 @@ impl JobPage {
                         .find(|s| s.id == run.spec)
                         .map(|s| s.spec.metadata.clone())
                 });
+                let project_meta = job
+                    .project
+                    .and_then(|p| crate::project::Projects::metadata(p, cx));
                 let repo = crate::views::metadata::nearest_repo(
-                    std::iter::once(&job.spec.metadata).chain(spec_meta.as_ref()),
+                    std::iter::once(&job.spec.metadata)
+                        .chain(spec_meta.as_ref())
+                        .chain(project_meta.as_ref()),
                 );
                 crate::views::metadata::section("job-meta", &job.spec.metadata, repo.as_deref(), cx)
             })

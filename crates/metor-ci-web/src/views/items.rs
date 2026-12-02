@@ -7,8 +7,8 @@ use std::rc::Rc;
 use gpui::{AnyElement, App, Context, IntoElement, SharedString, Window, div, prelude::*, px};
 use metor_gpui::{CONTROL_RADIUS, List, ListDelegate, ListRow, StateTone, state_badge, theme};
 
-use crate::app::navigate;
-use crate::route::Route;
+use crate::app::{navigate, navigate_in};
+use crate::route::{Route, Within};
 use crate::views::common::{button, muted};
 
 /// One line of an expanded row, such as a run's job or a queue's entry.
@@ -55,8 +55,21 @@ pub struct Item {
     pub key: SharedString,
     pub row: ListRow,
     pub route: Route,
+    /// The projects to open `route` in, when the row's object belongs to another project than
+    /// the page's, as in the All view (D166).
+    pub within: Option<Within>,
     /// The expanded row's lines; a row without lines has no chevron.
     pub lines: Vec<Line>,
+}
+
+impl Item {
+    /// Opens the row's page, in its own project when it names one.
+    pub fn open(&self, cx: &mut App) {
+        match &self.within {
+            Some(within) => navigate_in(within.clone(), self.route.clone(), cx),
+            None => navigate(self.route.clone(), cx),
+        }
+    }
 }
 
 /// A "Load more" button under the last row.
@@ -99,7 +112,7 @@ impl Items {
     /// Opens row `ix`'s page, as `enter` does.
     pub fn open_row(&self, ix: usize, cx: &mut App) {
         if let Some(item) = self.items.get(ix) {
-            navigate(item.route.clone(), cx);
+            item.open(cx);
         }
     }
 

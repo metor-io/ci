@@ -57,6 +57,7 @@ async fn db_list_order_filters_pagination(pool: PgPool) {
     for _ in 0..5 {
         ids.push(
             admin
+                .project("default")
                 .jobs()
                 .create(&create_job(&[("a", &[])], &[]))
                 .await
@@ -71,7 +72,7 @@ async fn db_list_order_filters_pagination(pool: PgPool) {
             call(
                 &url,
                 Method::GET,
-                &format!("/api/v1/jobs{q}"),
+                &format!("/api/v1/projects/default/jobs{q}"),
                 Some(&tok),
                 None,
             )
@@ -100,7 +101,7 @@ async fn db_list_order_filters_pagination(pool: PgPool) {
     let second = call(
         &server.url,
         Method::GET,
-        &format!("/api/v1/jobs?limit=2&after={after}"),
+        &format!("/api/v1/projects/default/jobs?limit=2&after={after}"),
         Some(&server.admin_token),
         None,
     )
@@ -145,6 +146,7 @@ async fn db_derived_not_persisted(pool: PgPool) {
 
     let admin = client(&server, &server.admin_token);
     let job = admin
+        .project("default")
         .jobs()
         .create(&create_job(&[("a", &[])], &[]))
         .await
@@ -155,7 +157,7 @@ async fn db_derived_not_persisted(pool: PgPool) {
     let r = call(
         &server.url,
         Method::PUT,
-        &format!("/api/v1/jobs/{}", job.id),
+        &format!("/api/v1/projects/default/jobs/{}", job.id),
         Some(&server.admin_token),
         Some(body),
     )
@@ -271,6 +273,7 @@ async fn db_info_caller(pool: PgPool) {
     );
 
     let job = client(&server, &server.admin_token)
+        .project("default")
         .jobs()
         .create(&create_job(&[("a", &[])], &[]))
         .await
@@ -294,7 +297,7 @@ async fn db_unknown_queue_422(pool: PgPool) {
     let r = call(
         &server.url,
         Method::POST,
-        "/api/v1/jobs",
+        "/api/v1/projects/default/jobs",
         Some(&server.admin_token),
         Some(body),
     )
@@ -325,13 +328,14 @@ async fn db_if_match_mismatch_400(pool: PgPool) {
     let server = spawn_test_server(pool).await;
     let admin = client(&server, &server.admin_token);
     let job = admin
+        .project("default")
         .jobs()
         .create(&create_job(&[("a", &[])], &[]))
         .await
         .unwrap();
     let mut body = serde_json::to_value(&job).unwrap();
     body["state"] = json!({"state": "cancelled"});
-    let path = format!("/api/v1/jobs/{}", job.id);
+    let path = format!("/api/v1/projects/default/jobs/{}", job.id);
     let other = format!("\"{}\"", job.version + 1);
     let r = call_with(
         &server.url,
@@ -345,7 +349,16 @@ async fn db_if_match_mismatch_400(pool: PgPool) {
     assert_eq!((r.status, r.code()), (400, "MCI-3002"), "{:?}", r.body);
     assert_eq!(r.body["name"], "if_match_mismatch");
     // Unchanged.
-    assert_eq!(admin.jobs().get(job.id).await.unwrap().version, job.version);
+    assert_eq!(
+        admin
+            .project("default")
+            .jobs()
+            .get(job.id)
+            .await
+            .unwrap()
+            .version,
+        job.version
+    );
     let r = call_with(
         &server.url,
         Method::DELETE,
@@ -375,7 +388,7 @@ async fn db_unknown_json_field_400(pool: PgPool) {
     let server = spawn_test_server(pool).await;
     for (path, body) in [
         (
-            "/api/v1/jobs",
+            "/api/v1/projects/default/jobs",
             json!({"tasks": [{"id": "a", "cmds": ["true"]}], "bogus": 1}),
         ),
         ("/api/v1/runners", json!({"name": "r", "bogus": 1})),
@@ -399,7 +412,7 @@ async fn db_unknown_json_field_400(pool: PgPool) {
     let r = call_with(
         &server.url,
         Method::POST,
-        "/api/v1/jobs",
+        "/api/v1/projects/default/jobs",
         Some(&server.admin_token),
         None,
         &[("content-type", "application/json")],
@@ -415,7 +428,7 @@ async fn db_error_body_code_name_message(pool: PgPool) {
     let r = call(
         &server.url,
         Method::GET,
-        "/api/v1/jobs/999999",
+        "/api/v1/projects/default/jobs/999999",
         Some(&server.admin_token),
         None,
     )
@@ -427,6 +440,7 @@ async fn db_error_body_code_name_message(pool: PgPool) {
 
     // A version conflict carries `{expected, current}` with `derived` filled in.
     let job = admin
+        .project("default")
         .jobs()
         .create(&create_job(&[("a", &[])], &[]))
         .await
@@ -437,7 +451,7 @@ async fn db_error_body_code_name_message(pool: PgPool) {
     let r = call(
         &server.url,
         Method::PUT,
-        &format!("/api/v1/jobs/{}", job.id),
+        &format!("/api/v1/projects/default/jobs/{}", job.id),
         Some(&server.admin_token),
         Some(body),
     )
@@ -452,7 +466,7 @@ async fn db_error_body_code_name_message(pool: PgPool) {
     let r = call(
         &server.url,
         Method::POST,
-        "/api/v1/jobs",
+        "/api/v1/projects/default/jobs",
         Some(&server.admin_token),
         Some(json!({"tasks": []})),
     )
@@ -462,7 +476,14 @@ async fn db_error_body_code_name_message(pool: PgPool) {
     assert!(!r.body["name"].as_str().unwrap().is_empty());
 
     // The body is JSON for auth failures too.
-    let r = call(&server.url, Method::GET, "/api/v1/jobs", None, None).await;
+    let r = call(
+        &server.url,
+        Method::GET,
+        "/api/v1/projects/default/jobs",
+        None,
+        None,
+    )
+    .await;
     assert_eq!(r.body["code"], "MCI-2001");
     assert_eq!(r.body["name"], "unauthenticated");
 }

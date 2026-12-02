@@ -28,13 +28,18 @@ async fn db_concurrent_task_updates_serialize_with_cas(pool: PgPool) {
         .unwrap();
     let keys: Vec<String> = (0..8).map(|i| format!("t{i}")).collect();
     let tasks: Vec<(&str, &[&str])> = keys.iter().map(|k| (k.as_str(), &[][..])).collect();
-    let job = admin.jobs().create(&create_job(&tasks, &[])).await.unwrap();
+    let job = admin
+        .project("default")
+        .jobs()
+        .create(&create_job(&tasks, &[]))
+        .await
+        .unwrap();
     http_claim_running(&runner, job.id, me.id).await;
 
     // Each worker moves its own task pending -> running -> succeeded, retrying on conflict.
     let barrier = Arc::new(Barrier::new(keys.len()));
     let workers = keys.iter().cloned().map(|k| {
-        let jobs = runner.jobs();
+        let jobs = runner.project("default").jobs();
         let barrier = barrier.clone();
         let id = job.id;
         async move {
@@ -63,7 +68,7 @@ async fn db_concurrent_task_updates_serialize_with_cas(pool: PgPool) {
     });
     futures_util::future::join_all(workers).await;
 
-    let done = admin.jobs().get(job.id).await.unwrap();
+    let done = admin.project("default").jobs().get(job.id).await.unwrap();
     assert!(
         done.spec
             .tasks

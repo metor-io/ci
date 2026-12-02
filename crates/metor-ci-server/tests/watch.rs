@@ -97,7 +97,7 @@ async fn setup(pool: PgPool) -> (TestServer, PgPool) {
 async fn create_job_http(server: &TestServer) -> i64 {
     let body = json!({"name": "ci", "tasks": [{"id": "a", "cmds": ["true"]}]});
     let resp: Value = reqwest::Client::new()
-        .post(format!("{}/api/v1/jobs", server.url))
+        .post(format!("{}/api/v1/projects/default/jobs", server.url))
         .bearer_auth(&server.admin_token)
         .json(&body)
         .send()
@@ -126,9 +126,13 @@ async fn hold_seq(pool: &PgPool) -> (sqlx::Transaction<'static, sqlx::Postgres>,
 #[sqlx::test(migrations = false)]
 async fn db_horizon_holds_back_until_lower_seq_commits(pool: PgPool) {
     let (server, _db) = setup(pool.clone()).await;
-    let mut sock = ws(&server, "/jobs/watch", Some(&server.admin_token))
-        .await
-        .unwrap();
+    let mut sock = ws(
+        &server,
+        "/projects/default/jobs/watch",
+        Some(&server.admin_token),
+    )
+    .await
+    .unwrap();
     caught_up(&mut sock).await;
     let (mut held, low) = hold_seq(&pool).await;
     let high = create_job_http(&server).await;
@@ -172,9 +176,13 @@ async fn db_horizon_holds_back_until_lower_seq_commits(pool: PgPool) {
 #[sqlx::test(migrations = false)]
 async fn db_horizon_skips_rolled_back_seq(pool: PgPool) {
     let (server, _db) = setup(pool.clone()).await;
-    let mut sock = ws(&server, "/jobs/watch", Some(&server.admin_token))
-        .await
-        .unwrap();
+    let mut sock = ws(
+        &server,
+        "/projects/default/jobs/watch",
+        Some(&server.admin_token),
+    )
+    .await
+    .unwrap();
     let start = caught_up(&mut sock).await;
     let (held, low) = hold_seq(&pool).await;
     assert!(low > start);
@@ -192,7 +200,7 @@ async fn db_horizon_skips_rolled_back_seq(pool: PgPool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     let as_of = loop {
         let resp = reqwest::Client::new()
-            .get(format!("{}/api/v1/jobs", server.url))
+            .get(format!("{}/api/v1/projects/default/jobs", server.url))
             .bearer_auth(&server.admin_token)
             .send()
             .await
@@ -465,9 +473,13 @@ async fn db_prev_state_filter_departures(pool: PgPool) {
     let (server, db) = setup(pool.clone()).await;
     let r = new_runner(&db, "r").await;
     let token = server.mint(Role::User, None);
-    let mut sock = ws(&server, "/jobs/watch?state=running", Some(&token))
-        .await
-        .unwrap();
+    let mut sock = ws(
+        &server,
+        "/projects/default/jobs/watch?state=running",
+        Some(&token),
+    )
+    .await
+    .unwrap();
     let start = caught_up(&mut sock).await;
     new_job(&db, &[]).await;
     let job = new_job(&db, &[]).await;
@@ -532,9 +544,12 @@ async fn db_unauthorized_rejected_before_upgrade(pool: PgPool) {
         Ok(_) => 101,
         Err(e) => panic!("{e}"),
     };
-    assert_eq!(status(ws(&server, "/jobs/watch", None).await), 401);
     assert_eq!(
-        status(ws(&server, "/jobs/watch", Some("garbage")).await),
+        status(ws(&server, "/projects/default/jobs/watch", None).await),
+        401
+    );
+    assert_eq!(
+        status(ws(&server, "/projects/default/jobs/watch", Some("garbage")).await),
         401
     );
     let other_root = metor_ci_auth::KeyPair::new();
@@ -550,7 +565,14 @@ async fn db_unauthorized_rejected_before_upgrade(pool: PgPool) {
         401
     );
     assert_eq!(
-        status(ws(&server, "/jobs/999999/watch", Some(&server.admin_token)).await),
+        status(
+            ws(
+                &server,
+                "/projects/default/jobs/999999/watch",
+                Some(&server.admin_token)
+            )
+            .await
+        ),
         404
     );
     assert_eq!(
@@ -565,7 +587,14 @@ async fn db_unauthorized_rejected_before_upgrade(pool: PgPool) {
         400
     );
     assert_eq!(
-        status(ws(&server, "/jobs/watch", Some(&server.admin_token)).await),
+        status(
+            ws(
+                &server,
+                "/projects/default/jobs/watch",
+                Some(&server.admin_token)
+            )
+            .await
+        ),
         101
     );
 }
@@ -573,9 +602,13 @@ async fn db_unauthorized_rejected_before_upgrade(pool: PgPool) {
 #[sqlx::test(migrations = false)]
 async fn db_long_tx_stall_flags_health_then_releases(pool: PgPool) {
     let server = spawn_test_server_with(pool.clone(), |c| c.watch_stall_warn_secs = 1).await;
-    let mut sock = ws(&server, "/jobs/watch", Some(&server.admin_token))
-        .await
-        .unwrap();
+    let mut sock = ws(
+        &server,
+        "/projects/default/jobs/watch",
+        Some(&server.admin_token),
+    )
+    .await
+    .unwrap();
     caught_up(&mut sock).await;
     let mut long = pool.begin().await.unwrap();
     sqlx::query(sql::ASSIGN_XID)
@@ -616,9 +649,13 @@ async fn db_long_tx_stall_flags_health_then_releases(pool: PgPool) {
 #[sqlx::test(migrations = false)]
 async fn db_ws_close_1001_on_shutdown(pool: PgPool) {
     let (server, _db) = setup(pool).await;
-    let mut sock = ws(&server, "/jobs/watch", Some(&server.admin_token))
-        .await
-        .unwrap();
+    let mut sock = ws(
+        &server,
+        "/projects/default/jobs/watch",
+        Some(&server.admin_token),
+    )
+    .await
+    .unwrap();
     caught_up(&mut sock).await;
     drop(server);
     loop {
@@ -704,13 +741,20 @@ async fn db_client_watch_resumes_across_disconnect(pool: PgPool) {
 #[sqlx::test(migrations = false)]
 async fn db_horizon_holds_back_open_insert_only_tx(pool: PgPool) {
     let (server, db) = setup(pool.clone()).await;
-    let mut sock = ws(&server, "/jobs/watch", Some(&server.admin_token))
-        .await
-        .unwrap();
+    let mut sock = ws(
+        &server,
+        "/projects/default/jobs/watch",
+        Some(&server.admin_token),
+    )
+    .await
+    .unwrap();
     caught_up(&mut sock).await;
     let mut tx = metor_ci_server::db::Tx::begin(&db).await.unwrap();
     let (name, job) = create_job(&[("a", &[])], &[]).into_parts();
-    let low = tx.insert(name, &job).await.unwrap().version;
+    let project = metor_ci_server::model::project::default_id(&pool)
+        .await
+        .unwrap();
+    let low = tx.insert(Some(project), name, &job).await.unwrap().version;
     let high = create_job_http(&server).await;
     assert!(high > low);
     assert_eq!(
@@ -814,7 +858,7 @@ async fn db_ws_subprotocol_auth(pool: PgPool) {
     let admin = bearer_protocol(&server.admin_token);
     let job = new_job(&db, &[]).await;
     let tail = format!("/api/v1/jobs/{}/tasks/a/logs/watch", job.id);
-    let watch = "/api/v1/jobs/watch";
+    let watch = "/api/v1/projects/default/jobs/watch";
     for path in [watch, &tail] {
         let r = ws_upgrade(base, path, None, &[WS_PROTOCOL, &admin]).await;
         assert_eq!(r.status, 101, "{path}: {:?}", r.body);
@@ -851,7 +895,7 @@ async fn db_ws_subprotocol_auth(pool: PgPool) {
     let r = call_with(
         base,
         reqwest::Method::GET,
-        "/api/v1/jobs",
+        "/api/v1/projects/default/jobs",
         None,
         None,
         &headers,
@@ -897,7 +941,7 @@ async fn db_subprotocol_token_not_traced(pool: PgPool) {
     let (server, _db) = setup(pool).await;
     let token = server.mint(Role::User, None);
     let entry = bearer_protocol(&token);
-    let watch = "/api/v1/jobs/watch";
+    let watch = "/api/v1/projects/default/jobs/watch";
     let ok = ws_upgrade(&server.url, watch, None, &[WS_PROTOCOL, &entry]).await;
     assert_eq!(ok.status, 101);
     let rejected = ws_upgrade(&server.url, watch, None, &[&entry]).await;

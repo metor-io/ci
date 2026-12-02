@@ -73,6 +73,9 @@ pub struct CursorPage<T> {
 /// `GET /jobs` filters. Every field is optional and ANDed.
 #[derive(Default, Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct JobFilter {
+    /// Only objects in this project. Nested routes set it from the path (D165).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<crate::ids::ProjectId>,
     /// `?state=pending,blocked`. Matches old or new state on watch.
     #[serde(
         default,
@@ -175,6 +178,9 @@ pub struct JobSpecFilter {
     /// Exact match.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Only objects in this project. Nested routes set it from the path (D165).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<crate::ids::ProjectId>,
 }
 
 /// `GET /queues` filters.
@@ -183,6 +189,9 @@ pub struct QueueFilter {
     /// Exact match.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Only objects in this project. Nested routes set it from the path (D165).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<crate::ids::ProjectId>,
 }
 
 /// `GET /runners` filters.

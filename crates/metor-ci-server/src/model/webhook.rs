@@ -21,7 +21,7 @@ use metor_ci_types::validate::{
 };
 use metor_ci_types::webhook::Scheme;
 use metor_ci_types::{
-    Actor, DeliveryId, JobId, Object, Principal, QueueEntryId, Webhook, WebhookId,
+    Actor, DeliveryId, JobId, Object, Principal, ProjectId, QueueEntryId, Webhook, WebhookId,
 };
 use serde_json::{Value, json};
 use sha2::Sha256;
@@ -37,15 +37,23 @@ use crate::error::{Result, ServerError};
 /// Headers never stored with a delivery or shown to templates, besides the verify header.
 const PRIVATE_HEADERS: &[&str] = &["authorization", "cookie"];
 
-/// Resolves the webhook's spec to an id and checks that `when` and `args` parse.
-async fn prepare(tx: &mut Tx, hook: &mut Webhook) -> Result<()> {
+/// Resolves the webhook's spec to an id in `project` and checks that `when` and `args` parse
+/// (D162).
+async fn prepare(tx: &mut Tx, project: ProjectId, hook: &mut Webhook) -> Result<()> {
     let mut v = Vec::new();
     for (path, expr) in [("/when", &hook.when), ("/args", &hook.args)] {
         if let Some(Err(e)) = expr.as_deref().map(starlark::check_expr) {
             v.push(Violation::new(path, Code::TemplateSyntax, e.to_string()));
         }
     }
-    match tx.conn().find_ref(&hook.spec).await? {
+    let found = match &hook.spec {
+        Ref::Id(_) => tx.conn().find_ref(&hook.spec).await?,
+        Ref::Name(_) => tx.conn().find_ref_in(Some(project), &hook.spec).await?,
+    };
+    match found {
+        Some(spec) if spec.project != Some(project) => {
+            v.push(super::crossing("/spec", "spec", &hook.spec));
+        }
         Some(spec) => {
             // Take a shared row lock so a concurrent `DELETE /job_specs/{ref}` blocks or sees our
             // write instead of leaving a dangling reference.
@@ -73,12 +81,12 @@ async fn prepare(tx: &mut Tx, hook: &mut Webhook) -> Result<()> {
     ValidationError::check(v).map_err(Into::into)
 }
 
-/// `POST /webhooks`: 409 `already_exists` if the name is taken.
-pub async fn create(mut tx: Tx, req: CreateWebhook) -> Result<Object<Webhook>> {
+/// `POST /projects/{p}/webhooks`: 409 `already_exists` if the name is taken in the project.
+pub async fn create(mut tx: Tx, project: ProjectId, req: CreateWebhook) -> Result<Object<Webhook>> {
     let (name, mut hook) = req.into_parts();
     validate_webhook_create(&name, &hook)?;
-    prepare(&mut tx, &mut hook).await?;
-    insert_named(tx, "webhook", name, &hook).await
+    prepare(&mut tx, project, &mut hook).await?;
+    insert_named(tx, Some(project), "webhook", name, &hook).await
 }
 
 /// `PUT /webhooks/{ref}`: admins only.
@@ -94,7 +102,10 @@ pub async fn update(
         .await?;
     let name = put.name.unwrap_or_else(|| old.name.clone());
     let mut spec = put.spec;
-    prepare(&mut tx, &mut spec).await?;
+    let project = old
+        .project
+        .ok_or_else(|| ServerError::api(Code::Internal, "webhook has no project"))?;
+    prepare(&mut tx, project, &mut spec).await?;
     if validate_webhook_update(&old, &name, &spec, actor)? == UpdateOutcome::NoOp {
         return Ok(old);
     }
@@ -124,8 +135,9 @@ pub async fn set_secret(tx: Tx, id: WebhookId, secret: Option<&str>) -> Result<O
     .await
 }
 
-/// One request to `POST /hooks/{name}`.
+/// One request to `POST /hooks/{project}/{name}`.
 pub struct Incoming {
+    pub project: String,
     pub name: String,
     /// Lowercase names; the last value wins for a repeated header.
     pub headers: BTreeMap<String, String>,
@@ -134,13 +146,18 @@ pub struct Incoming {
 }
 
 /// Handles a delivery: verify, parse, `when`, render, create the job, and record
-/// what happened. Unknown names are 404 and not recorded; every other outcome is recorded.
+/// what happened. Unknown projects and names are 404 and not recorded; every other outcome is
+/// recorded.
 pub async fn deliver(s: &AppState, inc: Incoming) -> Result<HookResponse> {
+    let unknown = || ServerError::not_found(format!("webhook {}/{}", inc.project, inc.name));
+    let project = super::project::find_named(&s.pool, &inc.project)
+        .await?
+        .ok_or_else(unknown)?;
     let hook = s
         .pool
-        .find_ref(&Ref::<Webhook>::Name(inc.name.clone()))
+        .find_ref_in(Some(project.id), &Ref::<Webhook>::Name(inc.name.clone()))
         .await?
-        .ok_or_else(|| ServerError::not_found(format!("webhook {:?}", inc.name)))?;
+        .ok_or_else(unknown)?;
     let received_at = Utc::now();
     let (id,): (i64,) = sqlx::query_as(sql::DELIVERY_NEXT_ID)
         .fetch_one(&s.pool)

@@ -9,6 +9,7 @@ pub mod headers;
 pub mod info;
 pub mod list;
 pub mod logs;
+pub mod project;
 pub mod resource;
 pub mod routes;
 pub mod spec;
@@ -28,6 +29,7 @@ pub use list::{
     Order, PageParams, QueueFilter, RunnerFilter,
 };
 pub use logs::{AppendLogs, AppendLogsResponse, LogChunk, LogChunkIn, LogFrame, LogPage, LogQuery};
+pub use project::{CreateProject, ProjectFilter};
 pub use resource::{NameAddressable, Ref, Resource};
 pub use spec::{
     CheckSpec, CreateJobSpec, RerunParams, RunCreated, RunPage, RunSpec, SpecChecked,

@@ -1,10 +1,10 @@
 //! Watch filters.
 
 use metor_ci_types::api::{
-    IdentityProviderFilter, JobFilter, JobSpecFilter, QueueFilter, RoleBindingFilter, RunnerFilter,
-    WebhookFilter,
+    IdentityProviderFilter, JobFilter, JobSpecFilter, ProjectFilter, QueueFilter,
+    RoleBindingFilter, RunnerFilter, WebhookFilter,
 };
-use metor_ci_types::{ObjectType, Spec};
+use metor_ci_types::{ObjectType, ProjectId, Spec};
 use serde_json::Value;
 use sqlx::{Postgres, QueryBuilder};
 
@@ -26,6 +26,7 @@ pub enum FilterCriteria {
     IdentityProvider(IdentityProviderFilter),
     RoleBinding(RoleBindingFilter),
     JobSpec(JobSpecFilter),
+    Project(ProjectFilter),
 }
 
 impl FilterCriteria {
@@ -39,6 +40,18 @@ impl FilterCriteria {
             Self::IdentityProvider(_) => ObjectType::IdentityProvider,
             Self::RoleBinding(_) => ObjectType::RoleBinding,
             Self::JobSpec(_) => ObjectType::JobSpec,
+            Self::Project(_) => ObjectType::Project,
+        }
+    }
+
+    /// The project the criteria are narrowed to, for the types that live in projects.
+    fn project(&self) -> Option<ProjectId> {
+        match self {
+            Self::Job(f) => f.project,
+            Self::Queue(f) => f.project,
+            Self::Webhook(f) => f.project,
+            Self::JobSpec(f) => f.project,
+            _ => None,
         }
     }
 
@@ -49,6 +62,7 @@ impl FilterCriteria {
             Self::Webhook(f) => Some(f.name.as_deref()),
             Self::IdentityProvider(f) => Some(f.name.as_deref()),
             Self::JobSpec(f) => Some(f.name.as_deref()),
+            Self::Project(f) => Some(f.name.as_deref()),
             Self::Job(_) | Self::RoleBinding(_) => None,
         }
     }
@@ -85,6 +99,7 @@ impl WatchFilter {
             }
             ObjectType::RoleBinding => FilterCriteria::RoleBinding(RoleBindingFilter::default()),
             ObjectType::JobSpec => FilterCriteria::JobSpec(JobSpecFilter::default()),
+            ObjectType::Project => FilterCriteria::Project(ProjectFilter::default()),
         };
         Self { id, criteria }
     }
@@ -140,6 +155,14 @@ impl WatchFilter {
         }
     }
 
+    /// Project events matching `f`.
+    pub fn projects(f: &ProjectFilter) -> Self {
+        Self {
+            id: None,
+            criteria: FilterCriteria::Project(f.clone()),
+        }
+    }
+
     /// Role binding events matching `f`.
     pub fn role_bindings(f: &RoleBindingFilter) -> Self {
         Self {
@@ -154,6 +177,9 @@ impl WatchFilter {
     /// criteria for it and passes them. The watcher then decides from the objects it knows
     /// match.
     pub fn has_fixed(&self) -> bool {
+        if self.criteria.project().is_some() {
+            return true;
+        }
         if let Some(name) = self.criteria.name_only() {
             return name.is_some();
         }
@@ -188,6 +214,7 @@ impl WatchFilter {
                 list::push_name_where(&mut qb, name);
             }
         }
+        list::push_project_where(&mut qb, self.criteria.project());
         if let Some(id) = self.id {
             qb.push(" AND id = ").push_bind(id);
         }
@@ -213,6 +240,11 @@ impl WatchFilter {
 
     /// Whether `object`, an event payload, passes the fixed criteria.
     pub fn matches_fixed(&self, object: &Value) -> bool {
+        if let Some(p) = self.criteria.project()
+            && object.get("project").and_then(Value::as_i64) != Some(p.0)
+        {
+            return false;
+        }
         let name = || object.get("name").and_then(Value::as_str);
         if let Some(expected) = self.criteria.name_only() {
             return expected.is_none_or(|n| name() == Some(n));
@@ -323,6 +355,12 @@ impl From<&IdentityProviderFilter> for WatchFilter {
 impl From<&RoleBindingFilter> for WatchFilter {
     fn from(f: &RoleBindingFilter) -> Self {
         Self::role_bindings(f)
+    }
+}
+
+impl From<&ProjectFilter> for WatchFilter {
+    fn from(f: &ProjectFilter) -> Self {
+        Self::projects(f)
     }
 }
 

@@ -6,13 +6,14 @@ use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
 use axum::response::Response;
 use metor_ci_auth::{Operation, ResourceKind};
-use metor_ci_types::Job;
 use metor_ci_types::api::headers::WS_PROTOCOL;
 use metor_ci_types::api::{NameAddressable, Ref, Resource, WatchParams};
+use metor_ci_types::{Job, Project};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, interval};
 use tokio_util::sync::CancellationToken;
 
+use super::extract::{Item, Scope};
 use super::{ApiQuery, job_id};
 use crate::AppState;
 use crate::auth::{Authed, Target};
@@ -38,6 +39,7 @@ pub(super) fn upgrade(ws: WebSocketUpgrade, s: &AppState, rx: mpsc::Receiver<Out
 pub async fn watch_jobs(
     State(s): State<AppState>,
     authed: Authed,
+    scope: Scope,
     ApiQuery(q): ApiQuery<WatchParams>,
     ApiQuery(mut f): ApiQuery<metor_ci_types::api::JobFilter>,
     axum::extract::RawQuery(raw): axum::extract::RawQuery,
@@ -45,6 +47,7 @@ pub async fn watch_jobs(
 ) -> Result<Response> {
     authed.authorize(Operation::Watch, ResourceKind::Job, Target::default())?;
     f.meta = metor_ci_types::metadata::MetaFilter::from_query(raw.as_deref().unwrap_or(""));
+    scope.narrow::<Job>(&mut f);
     Job::check_watch_filter(&f)?;
     let sub = s.hub.subscribe(WatchFilter::jobs(&f), q.since).await?;
     Ok(upgrade(ws, &s, sub.into_inner()))
@@ -54,8 +57,9 @@ pub async fn watch_jobs(
 pub async fn watch_collection<R>(
     State(s): State<AppState>,
     authed: Authed,
+    scope: Scope,
     ApiQuery(q): ApiQuery<WatchParams>,
-    ApiQuery(f): ApiQuery<R::Filter>,
+    ApiQuery(mut f): ApiQuery<R::Filter>,
     ws: WebSocketUpgrade,
 ) -> Result<Response>
 where
@@ -63,6 +67,7 @@ where
     for<'a> &'a R::Filter: Into<WatchFilter>,
 {
     authed.authorize(Operation::Watch, R::TYPE, Target::default())?;
+    scope.narrow::<R>(&mut f);
     R::check_watch_filter(&f)?;
     let sub = s.hub.subscribe((&f).into(), q.since).await?;
     Ok(upgrade(ws, &s, sub.into_inner()))
@@ -72,13 +77,15 @@ where
 pub async fn watch_job(
     State(s): State<AppState>,
     authed: Authed,
-    Path(id): Path<String>,
+    scope: Scope,
+    Path(Item { id }): Path<Item>,
     ApiQuery(q): ApiQuery<WatchParams>,
     ws: WebSocketUpgrade,
 ) -> Result<Response> {
     let id = job_id(&id)?;
     authed.authorize(Operation::Watch, ResourceKind::Job, Target::object(id.0))?;
     s.pool.get::<Job>(id).await?;
+    scope.holds::<Job>(&s.pool, id).await?;
     let sub = s
         .hub
         .subscribe(WatchFilter::all::<Job>(Some(id.0)), q.since)
@@ -90,11 +97,12 @@ pub async fn watch_job(
 pub async fn watch_named<R: NameAddressable>(
     State(s): State<AppState>,
     authed: Authed,
-    Path(r): Path<String>,
+    scope: Scope,
+    Path(Item { id: r }): Path<Item>,
     ApiQuery(q): ApiQuery<WatchParams>,
     ws: WebSocketUpgrade,
 ) -> Result<Response> {
-    let obj = s.pool.get_ref(&Ref::<R>::parse(&r)).await?;
+    let obj = scope.get::<R>(&s.pool, &r).await?;
     authed.authorize(Operation::Watch, R::TYPE, Target::named(&obj))?;
     let sub = s
         .hub
@@ -157,4 +165,22 @@ pub(crate) async fn pump(
             }
         }
     }
+}
+
+/// `GET /projects/{project}/watch`: one project's events. Its path segment names the project
+/// itself, not a scope.
+pub async fn watch_project(
+    State(s): State<AppState>,
+    authed: Authed,
+    Path(r): Path<String>,
+    ApiQuery(q): ApiQuery<WatchParams>,
+    ws: WebSocketUpgrade,
+) -> Result<Response> {
+    let obj = s.pool.get_ref(&Ref::<Project>::parse(&r)).await?;
+    authed.authorize(Operation::Watch, ResourceKind::Project, Target::named(&obj))?;
+    let sub = s
+        .hub
+        .subscribe(WatchFilter::all::<Project>(Some(obj.id.0)), q.since)
+        .await?;
+    Ok(upgrade(ws, &s, sub.into_inner()))
 }

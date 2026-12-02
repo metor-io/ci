@@ -52,7 +52,7 @@
     "note": "create job A",
     "request": {
       "method": "POST",
-      "path": "/api/v1/jobs",
+      "path": "/api/v1/projects/default/jobs",
       "headers": {
         "authorization": "$token:user"
       },
@@ -128,7 +128,7 @@
     "note": "create job B depending on A: blocked",
     "request": {
       "method": "POST",
-      "path": "/api/v1/jobs",
+      "path": "/api/v1/projects/default/jobs",
       "headers": {
         "authorization": "$token:user"
       },

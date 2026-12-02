@@ -42,8 +42,10 @@ const MAX_DEPTH: usize = 2;
 pub fn section_filters(
     filter: &JobsFilter,
     ran_by: Option<RunnerId>,
+    project: Option<metor_ci_types::ProjectId>,
 ) -> (Option<JobFilter>, Option<JobFilter>) {
     let base = JobFilter {
+        project,
         parent: filter.parent,
         root: filter.parent.is_none().then_some(true),
         name: filter.name.clone(),
@@ -192,7 +194,8 @@ impl JobsPage {
             }
         };
         self.unknown_runner = false;
-        let (active, finished) = section_filters(&self.filter, ran_by);
+        let (active, finished) =
+            section_filters(&self.filter, ran_by, crate::project::here(cx).id());
         self.active = active.map(|f| Stores::open(Scope::All(f), cx));
         self.finished = finished.map(|f| Stores::open(Scope::Paged(f), cx));
         self.resubscribe(cx);
@@ -651,7 +654,7 @@ mod tests {
 
     #[test]
     fn section_filters_split_states_and_keep_roots() {
-        let (active, finished) = section_filters(&JobsFilter::default(), None);
+        let (active, finished) = section_filters(&JobsFilter::default(), None, None);
         let active = active.unwrap();
         assert_eq!(active.state.as_deref(), Some(&ACTIVE[..]));
         assert_eq!(active.root, Some(true));
@@ -665,7 +668,7 @@ mod tests {
             parent: Some(JobId(4)),
             ..Default::default()
         };
-        let (active, finished) = section_filters(&failed_children, Some(RunnerId(2)));
+        let (active, finished) = section_filters(&failed_children, Some(RunnerId(2)), None);
         assert!(active.is_none());
         let finished = finished.unwrap();
         assert_eq!(finished.state.as_deref(), Some(&[JobStateKind::Failed][..]));
