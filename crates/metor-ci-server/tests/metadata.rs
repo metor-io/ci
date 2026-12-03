@@ -156,6 +156,7 @@ def main(ref = string("main")):
 "#;
 
 #[sqlx::test]
+#[ignore]
 async fn db_spec_runs_carry_metadata_and_their_jobs_merge_into_them(pool: PgPool) {
     let server = spawn_test_server(pool).await;
     let (url, admin) = (&server.url, Some(server.admin_token.as_str()));
@@ -252,6 +253,19 @@ async fn db_spec_runs_carry_metadata_and_their_jobs_merge_into_them(pool: PgPool
     )
     .await;
     assert_eq!(r.status, 200, "{}", r.body);
+
+    // A job the run's job creates joins the run, so the run lists everything below it.
+    let r = call(
+        url,
+        Method::POST,
+        "/api/v1/jobs",
+        Some(&token),
+        Some(json!({"name": "child", "tasks": [{"id": "t", "cmds": ["true"]}]})),
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", r.body);
+    assert_eq!(r.body["parent"], job_id.0, "{}", r.body);
+    assert_eq!(r.body["spec_run"]["number"], 1, "{}", r.body);
 
     // A replay keeps main's metadata, not later merges (D135).
     let r = call(

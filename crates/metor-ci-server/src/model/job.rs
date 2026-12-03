@@ -161,6 +161,13 @@ pub async fn create_in(
     }
     ValidationError::check(missing)?;
     check_no_ancestor_dependency(tx, &job).await?;
+    // A child joins its parent's spec run, so the run holds every job below the ones it
+    // created.
+    if job.spec_run.is_none()
+        && let Some(p) = job.parent
+    {
+        job.spec_run = jobs.iter().find(|j| j.id == p).and_then(|j| j.spec.spec_run);
+    }
 
     let Some(q) = locked_queue else {
         let deps = job
@@ -197,7 +204,7 @@ pub async fn create_in(
                 job: req,
                 trigger: origin.trigger,
                 created_by: origin.created_by,
-                spec_run: origin.spec_run,
+                spec_run: job.spec_run,
                 enqueued_at: now,
             });
             spec

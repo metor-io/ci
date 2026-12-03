@@ -3,7 +3,10 @@
 #
 # Watches every job. A job is reported if its first task has GITHUB_REPOSITORY and GITHUB_SHA
 # in its env_vars, which .ci/metor_ci.py adds to every job it creates. The status context is
-# `metor-ci/<job name>`. A state is posted when it changes. On start it reposts the watch
+# `metor-ci/<job name>`. A root job (one without a parent) is also posted as `metor-ci`: a
+# parent settles only once its children have, failing if any of them failed (D117), so that
+# one context is the push's whole result, even for jobs that were skipped or never created.
+# It is the one to require in branch protection. A state is posted when it changes. On start it reposts the watch
 # snapshot (active jobs) and then every job updated in the last day, so results that landed
 # while it was down still reach GitHub. Repeats are harmless: GitHub keeps the latest per
 # context.
@@ -15,10 +18,10 @@ set -euo pipefail
 
 github_api=${GITHUB_API_URL:-https://api.github.com}
 gui_url=${GUI_URL:-}
-declare -A posted # job id -> the last "state description" posted
+declare -A posted # "job id context" -> the last "state description" posted
 
-# Reduces a job object to one tab-separated line: id, repo, sha, context, state, description.
-# Jobs that aren't reportable produce nothing.
+# Reduces a job object to tab-separated lines of id, repo, sha, context, state and
+# description: one per context it is posted under. Jobs that aren't reportable produce nothing.
 summarize='
   . as $j
   | ($j.tasks[0].env_vars // {}) as $env
@@ -28,20 +31,24 @@ summarize='
   | (if $s == "succeeded" then ["success", "passed"]
      elif $s == "failed" and $j.state.reason.kind == "task_failed"
        then ["failure", "failed: \($failed | join(", "))"]
+     elif $s == "failed" and $j.state.reason.kind == "child_failed"
+       then ["failure", "a child job failed"]
      elif $s == "failed" then ["error", "\($j.state.reason.kind | gsub("_"; " "))"]
      elif $s == "cancelled" or $s == "skipped" then ["error", $s]
      else ["pending", $s]
      end) as [$state, $desc]
-  | [$j.id, $env.GITHUB_REPOSITORY, $env.GITHUB_SHA, "metor-ci/\($j.name)", $state,
+  | ("metor-ci/\($j.name)", if $j.parent == null then "metor-ci" else empty end) as $context
+  | [$j.id, $env.GITHUB_REPOSITORY, $env.GITHUB_SHA, $context, $state,
      "#\($j.id) \($desc)"[:140]]
   | @tsv'
 
 post() {
     local id=$1 repo=$2 sha=$3 context=$4 state=$5 desc=$6
-    [ "${posted[$id]:-}" = "$state $desc" ] && return
-    posted[$id]="$state $desc"
+    local key="$id $context"
+    [ "${posted[$key]:-}" = "$state $desc" ] && return
+    posted[$key]="$state $desc"
     # Terminal jobs never change again, so forget them.
-    [ "$state" = pending ] || unset "posted[$id]"
+    [ "$state" = pending ] || unset "posted[$key]"
     echo "$repo@${sha:0:7} $context: $state ($desc)"
     [ -n "${GITHUB_TOKEN:-}" ] || return 0
     jq -n --arg state "$state" --arg context "$context" --arg desc "$desc" \

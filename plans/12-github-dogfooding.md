@@ -217,7 +217,7 @@ watcher:
   | --- | --- |
   | blocked, pending, claimed, running, cancelling | `pending` |
   | succeeded | `success` |
-  | failed (`task_failed`) | `failure` |
+  | failed (`task_failed`, `child_failed`) | `failure` |
   | failed (`runner_lost`, `runner_error`), cancelled, skipped | `error` |
 
   `description` names the failed task. `target_url` is the job's GUI page,
@@ -383,6 +383,17 @@ providers. The overlay now configures sign-in:
   `public_url = "https://ci.metor.io"` and the session paths. The server reads only `[server]`,
   and runners keep the base config, so sign-in changes don't restart runners. The shared
   `[server]` settings are duplicated and must stay in step with the base.
+
+### The rolled-up `metor-ci` status
+
+A failure upstream left downstream contexts unposted or `skipped`: when `pipeline` failed, the
+jobs it would have created never existed, and a job depending on a failed `build` only showed
+`skipped`. The reporter now also posts each root job (no parent; here, the `github` spec's
+job) under the fixed context **`metor-ci`**. A parent settles only after its children and
+fails `child_failed` if any of them failed (D117), so this one context is the push's whole
+result and is the one to require in branch protection. `child_failed` maps to `failure`, like
+`task_failed`. The per-job contexts stay as detail. Moving reporting into the server, so it
+needs no separate Deployment, is left for later.
 
 ### Publishing images to Docker Hub
 
