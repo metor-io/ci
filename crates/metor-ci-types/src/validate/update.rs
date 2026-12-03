@@ -254,6 +254,7 @@ fn immutable_violations(old: &Object<Job>, new_name: &str, new: &Job) -> Vec<Vio
         runner_selector: old_runner_selector,
         allow_failure: old_allow_failure,
         metadata: old_metadata,
+        subtree: _,
     } = &old.spec;
     let Job {
         tasks: new_tasks,
@@ -269,6 +270,7 @@ fn immutable_violations(old: &Object<Job>, new_name: &str, new: &Job) -> Vec<Vio
         runner_selector: new_runner_selector,
         allow_failure: new_allow_failure,
         metadata: new_metadata,
+        subtree: _,
     } = new;
     if old_metadata != new_metadata {
         v.push(Violation::new(

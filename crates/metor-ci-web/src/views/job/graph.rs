@@ -155,6 +155,7 @@ mod tests {
     fn job() -> Job {
         Job {
             metadata: Default::default(),
+            subtree: None,
             tasks: vec![
                 task("test", &["build"], TaskState::Pending),
                 task("build", &[], TaskState::Running { started_at: at(10) }),

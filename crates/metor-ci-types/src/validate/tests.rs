@@ -41,6 +41,7 @@ fn task(key: &str, deps: &[&str]) -> Task {
 fn job(tasks: Vec<Task>) -> Job {
     Job {
         metadata: Default::default(),
+        subtree: None,
         tasks,
         state: JobState::Pending,
         depends_on: vec![],

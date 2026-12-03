@@ -33,6 +33,7 @@ fn task(id: &str, state: TaskState, deps: &[&str]) -> Task {
 fn job(id: i64, name: &str, state: JobState, tasks: Vec<Task>) -> Object<Job> {
     let spec = Job {
         metadata: Default::default(),
+        subtree: None,
         tasks,
         state,
         depends_on: vec![],

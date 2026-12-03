@@ -15,6 +15,36 @@ use crate::route::Route;
 use crate::settings::settings;
 use crate::tone::Tone;
 
+/// Task counts as a progress bar: finished states first, then running, then waiting (D178).
+pub fn progress_bar(c: &metor_ci_types::TaskCounts) -> metor_gpui::ProgressBar {
+    metor_gpui::ProgressBar::new(vec![
+        (StateTone::Success, c.succeeded),
+        (StateTone::Failure, c.failed),
+        (StateTone::Cancelled, c.cancelled),
+        (StateTone::Skipped, c.skipped),
+        (StateTone::Active, c.running),
+        (StateTone::Queued, c.pending),
+    ])
+}
+
+/// A progress bar `width` wide with its `finished/total`, or nothing when there are no tasks.
+pub fn progress(c: &metor_ci_types::TaskCounts, width: f32, cx: &App) -> Option<Div> {
+    let bar = progress_bar(c);
+    if bar.total() == 0 {
+        return None;
+    }
+    let theme = theme(cx);
+    Some(
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .child(bar.render(width, &theme))
+            .child(div().text_color(muted(cx)).child(bar.label())),
+    )
+}
+
 /// A state pill: a dot in the state's color and its label.
 pub fn pill(state: impl Tone, cx: &App) -> Div {
     tone_pill(state.tone(), state.label(), cx)

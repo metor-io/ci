@@ -55,6 +55,10 @@ pub struct Job {
     /// Labels such as a commit or a link (plan 16, D150).
     #[serde(default, skip_serializing_if = "crate::metadata::Metadata::is_empty")]
     pub metadata: crate::metadata::Metadata,
+    /// On a root job, the task counts of it and every job below it, kept current by the server
+    /// whenever a task in the tree changes (D178). `None` on child jobs. Server-set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtree: Option<TaskCounts>,
 }
 
 /// The job lifecycle. Every timestamp is server-stamped and defaults to the epoch, so

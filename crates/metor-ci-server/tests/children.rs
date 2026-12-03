@@ -54,7 +54,7 @@ async fn db_parent_waits_for_its_child_then_succeeds(pool: PgPool) {
     let dependent = new_job(&db, &[parent.id]).await;
     let child = child_of(&db, parent.id, &[]).await;
 
-    let parent = run_job(&db, &parent, r, succeeded()).await;
+    let parent = run_job(&db, &get(&db, parent.id).await, r, succeeded()).await;
     assert_eq!(
         parent.spec.state,
         JobState::Waiting {
@@ -91,7 +91,7 @@ async fn db_child_failures_fail_the_parent_unless_allowed(pool: PgPool) {
     // A failed child fails a parent whose tasks succeeded.
     let parent = new_job(&db, &[]).await;
     let child = child_of(&db, parent.id, &[]).await;
-    run_job(&db, &parent, r, succeeded()).await;
+    run_job(&db, &get(&db, parent.id).await, r, succeeded()).await;
     run_job(&db, &child, r, failed()).await;
     assert_eq!(
         failure(&get(&db, parent.id).await),
@@ -101,7 +101,7 @@ async fn db_child_failures_fail_the_parent_unless_allowed(pool: PgPool) {
     // The parent's own failure wins.
     let parent = new_job(&db, &[]).await;
     let child = child_of(&db, parent.id, &[]).await;
-    let waiting = run_job(&db, &parent, r, failed()).await;
+    let waiting = run_job(&db, &get(&db, parent.id).await, r, failed()).await;
     assert_eq!(kind(&waiting), JobStateKind::Waiting);
     run_job(&db, &child, r, succeeded()).await;
     assert_eq!(
@@ -119,7 +119,7 @@ async fn db_child_failures_fail_the_parent_unless_allowed(pool: PgPool) {
         .unwrap()
         .into_job()
         .unwrap();
-    run_job(&db, &parent, r, succeeded()).await;
+    run_job(&db, &get(&db, parent.id).await, r, succeeded()).await;
     run_job(&db, &child, r, failed()).await;
     assert_eq!(kind(&get(&db, parent.id).await), JobStateKind::Succeeded);
 }
@@ -135,7 +135,7 @@ async fn db_grandchildren_and_skipped_children(pool: PgPool) {
     let doomed = new_job(&db, &[]).await;
     let skipped = child_of(&db, root.id, &[doomed.id]).await;
 
-    run_job(&db, &root, r, succeeded()).await;
+    run_job(&db, &get(&db, root.id).await, r, succeeded()).await;
     let child = run_job(&db, &child, r, succeeded()).await;
     assert_eq!(kind(&child), JobStateKind::Waiting);
     run_job(&db, &grandchild, r, succeeded()).await;
@@ -164,7 +164,7 @@ async fn db_cancel_cascades_to_the_subtree(pool: PgPool) {
     let pending = child_of(&db, parent.id, &[]).await;
     let running = start(&db, &child_of(&db, parent.id, &[]).await, r).await;
     let grandchild = child_of(&db, running.id, &[]).await;
-    update_job(&db, Actor::User, &parent, |j| {
+    update_job(&db, Actor::User, &get(&db, parent.id).await, |j| {
         j.state = JobState::Cancelling {
             runner_id: r,
             started_at: None,
@@ -183,8 +183,8 @@ async fn db_cancel_cascades_to_the_subtree(pool: PgPool) {
     // A waiting parent ends cancelled at once.
     let parent = new_job(&db, &[]).await;
     let child = start(&db, &child_of(&db, parent.id, &[]).await, r).await;
-    let parent = run_job(&db, &parent, r, succeeded()).await;
-    let cancelled = update_job(&db, Actor::User, &parent, |j| {
+    let parent = run_job(&db, &get(&db, parent.id).await, r, succeeded()).await;
+    let cancelled = update_job(&db, Actor::User, &get(&db, parent.id).await, |j| {
         j.state = JobState::Cancelled {
             runner_id: None,
             started_at: None,
@@ -215,7 +215,7 @@ async fn db_parent_and_child_finishing_together_settle(pool: PgPool) {
         let child = child_of(&db, parent.id, &[]).await;
         let mut ready = Vec::new();
         for job in [parent.clone(), child.clone()] {
-            let job = start(&db, &job, r).await;
+            let job = start(&db, &get(&db, job.id).await, r).await;
             let job = update_job(&db, Actor::Runner(r), &job, |j| {
                 j.task_mut("a").unwrap().state = TaskState::Running {
                     started_at: Default::default(),
@@ -225,14 +225,24 @@ async fn db_parent_and_child_finishing_together_settle(pool: PgPool) {
             .unwrap();
             ready.push(job);
         }
+        // A child's write moves its root's counts, so like a runner, retry on a conflict.
         let finish = |job: Object<Job>| {
             let db = db.clone();
             async move {
-                update_job(&db, Actor::Runner(r), &job, |j| {
-                    j.task_mut("a").unwrap().state = succeeded()
-                })
-                .await
-                .unwrap()
+                let mut job = job;
+                loop {
+                    match update_job(&db, Actor::Runner(r), &job, |j| {
+                        j.task_mut("a").unwrap().state = succeeded()
+                    })
+                    .await
+                    {
+                        Ok(done) => return done,
+                        Err(e) if e.code() == Code::VersionConflict => {
+                            job = get(&db, job.id).await;
+                        }
+                        Err(e) => panic!("{e}"),
+                    }
+                }
             }
         };
         let (a, b) = (ready[0].clone(), ready[1].clone());
@@ -260,4 +270,50 @@ async fn db_depending_on_an_ancestor_is_refused(pool: PgPool) {
             .unwrap_err();
         assert_eq!(err.code(), Code::DependsOnAncestor);
     }
+}
+
+#[sqlx::test(migrations = false)]
+async fn db_root_jobs_count_their_whole_subtree(pool: PgPool) {
+    let db = db(pool).await;
+    let r = new_runner(&db, "box").await.id;
+    let counts = |pending, running, succeeded, failed| TaskCounts {
+        pending,
+        running,
+        succeeded,
+        failed,
+        ..TaskCounts::default()
+    };
+    // A new root counts its own two tasks; children carry no counts.
+    let root = new_job(&db, &[]).await;
+    assert_eq!(root.spec.subtree, Some(counts(2, 0, 0, 0)));
+    let child = child_of(&db, root.id, &[]).await;
+    let grandchild = child_of(&db, child.id, &[]).await;
+    assert_eq!((child.spec.subtree, grandchild.spec.subtree), (None, None));
+    let root_now = get(&db, root.id).await;
+    assert_eq!(root_now.spec.subtree, Some(counts(4, 0, 0, 0)));
+    assert!(root_now.version > root.version, "the root's version follows its tree");
+
+    // A task deep in the tree moves the root's counts.
+    let started = start(&db, &grandchild, r).await;
+    update_job(&db, Actor::Runner(r), &started, |j| {
+        j.tasks[0].state = TaskState::Running {
+            started_at: Default::default(),
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(get(&db, root.id).await.spec.subtree, Some(counts(3, 1, 0, 0)));
+    run_job(&db, &child, r, failed()).await;
+    assert_eq!(get(&db, root.id).await.spec.subtree, Some(counts(2, 1, 0, 1)));
+
+    // The root's own writes answer with current counts, so a runner can keep PUTting.
+    let root_done = run_job(&db, &get(&db, root.id).await, r, succeeded()).await;
+    assert_eq!(root_done.spec.subtree, Some(counts(0, 1, 2, 1)));
+    assert_eq!(get(&db, root.id).await.version, root_done.version);
+
+    // A PUT can't set it.
+    let unchanged = update_job(&db, Actor::Admin, &root_done, |j| j.subtree = None)
+        .await
+        .unwrap();
+    assert_eq!(unchanged.spec.subtree, root_done.spec.subtree);
 }

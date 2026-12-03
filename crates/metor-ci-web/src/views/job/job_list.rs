@@ -11,7 +11,7 @@ use crate::route::{JobRoute, Route};
 use crate::session::session;
 use crate::store::family::Group;
 use crate::tone::Tone;
-use crate::views::common::{format_duration, job_duration, message, muted};
+use crate::views::common::{format_duration, job_duration, message, muted, progress_bar};
 use crate::views::job::JobPage;
 use crate::views::job::header::job_label;
 
@@ -92,13 +92,22 @@ impl JobPage {
                             })
                             .child(job_label(job)),
                     )
-                    .child(
+                    .children((counts.total() > 0).then(|| {
+                        let bar = progress_bar(&counts);
                         div()
                             .flex_none()
-                            .text_size(px(11.0))
-                            .text_color(muted(cx))
-                            .child(format!("{}/{}", counts.finished(), counts.total())),
-                    )
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(4.0))
+                            .child(bar.render(32.0, &theme))
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(muted(cx))
+                                    .child(bar.label()),
+                            )
+                    }))
                     .children(job_duration(&job.spec, now).map(|d| {
                         div()
                             .flex_none()

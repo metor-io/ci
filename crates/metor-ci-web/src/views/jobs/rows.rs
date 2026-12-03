@@ -237,6 +237,11 @@ impl JobLabels {
                 )
                 .into(),
             ),
+            progress: job
+                .spec
+                .subtree
+                .as_ref()
+                .map(crate::views::common::progress_bar),
             meta,
             ..ListRow::new(job.name.clone())
         }

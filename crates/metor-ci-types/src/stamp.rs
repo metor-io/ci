@@ -17,8 +17,10 @@ use crate::task::TaskState;
 /// state gets `now` in every timestamp. Tasks are matched by position, as validation requires.
 ///
 /// A PUT that leaves out `created_by` or `spec_run` keeps the stored value, so minimal bodies
-/// stay valid; any other value is caught as an immutable-field change.
+/// stay valid; any other value is caught as an immutable-field change. `subtree` is the
+/// server's own, so whatever the PUT says is replaced by the stored value.
 pub fn stamp_job_update(old: &Job, new: &mut Job, now: DateTime<Utc>) {
+    new.subtree = old.subtree;
     if new.created_by.is_none() {
         new.created_by.clone_from(&old.created_by);
     }

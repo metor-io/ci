@@ -97,9 +97,11 @@ runner gpu-box-1 路 4m 12s 路 started 10:42 (3 min ago) 路 manual by alice 路 鈻
   that writes it also updates the root of that job's tree, so a root job's version and event
   follow every task in its tree. Roots and depth are known from `parent`, walked as D116's
   waiting propagation walks it.
-- **Wire:** `JobDerived` gains `subtree: Option<TaskCounts>`, set on root jobs. The counts are
-  stored in a server-owned column and read into `derived`, the first derived field backed by
-  storage (D36 says derived is never persisted; this amends it for rollups). Fixtures change.
+- **Wire:** `Job` gains `subtree: Option<TaskCounts>`, a server-owned payload field set on root
+  jobs, like a queue's `active`. The server copies the stored value over whatever a PUT sends.
+  (The plan first had a column read into `derived`; since `derived` is recomputed from the
+  payload on every read and delivery, the payload field was chosen instead, and D36 stands.)
+  Fixtures change.
 - **Cost:** one extra row write per task transition, and a 409 and retry for a root job's own
   runner when a child's task lands between its read and its PUT, as metadata merges already
   cause.
@@ -229,3 +231,19 @@ Before merging, the user pushes metor-gpui and the rev is bumped, as in plan 13.
     clipped cell, so the gutter and timestamps stay put. The widest line rendered so far, times
     the font's `m` advance, sets how far it goes. Wheels scroll sideways with their horizontal
     motion, or vertical motion with shift held. Turning wrap on resets it.
+- **G5 (progress):**
+  - `Tx` keeps the counts. A root job's own insert or update counts its tasks from the new
+    payload plus its descendants' from the database, so the object it answers with is current
+    and a runner's next PUT doesn't conflict. A write to any other job (a delete records the
+    parent) marks it, and at commit the roots above marked jobs are recounted and rewritten
+    only if their counts moved.
+  - Roots are locked out of order at commit, after their descendants. Two writers on one tree
+    queue on the root, and a deadlock with a cascade is retried by `with_retry`.
+  - Tests that kept a root object across creating its children now re-read it, and the test
+    finishing a parent and child together retries on 409, as the runner does (it re-applies
+    to the current object in the 409 body, up to 20 times in a row).
+  - `ProgressBar` (metor-gpui) is data with a `render`, like `MetaPill`; `ListRow.progress`
+    draws it with `finished/total` before the meta. Root job rows and Home's run rows show it,
+    as do the job and run headers and the job list.
+  - Four runner tests (`executor::local` and `db_e2e_cancel_running_job`) fail on macOS
+    because they read `/proc`; they fail the same way without this change.

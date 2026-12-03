@@ -98,6 +98,33 @@ pub const QUEUES_WITH_RUN_ENTRY: &str = "SELECT id FROM objects WHERE type = 'qu
      AND payload->'entries' @> jsonb_build_array(jsonb_build_object('spec_run', \
      jsonb_build_object('spec', $1::bigint, 'number', $2::bigint))) ORDER BY id";
 
+/// The top of job `$1`'s parent chain, as `(id, parent)`: a root job when `parent` is null,
+/// otherwise a job whose parent was deleted. Uses `objects_job_parent` only on the way down, so
+/// walking up is by primary key.
+pub const TOP_OF_JOB: &str = "WITH RECURSIVE up(id, parent, depth) AS (\
+     SELECT id, (payload->>'parent')::bigint, 0 FROM objects WHERE type = 'job' AND id = $1 \
+     UNION ALL SELECT o.id, (o.payload->>'parent')::bigint, up.depth + 1 FROM objects o \
+     JOIN up ON o.id = up.parent WHERE o.type = 'job' AND up.depth < 10000) \
+     SELECT id, parent FROM up ORDER BY depth DESC LIMIT 1";
+
+/// The task states in job `$1` and every job below it, as `(state, count)`. Uses
+/// `objects_job_parent`.
+pub const SUBTREE_TASK_STATES: &str = "WITH RECURSIVE tree(id) AS (\
+     SELECT $1::bigint \
+     UNION SELECT o.id FROM objects o JOIN tree ON o.type = 'job' \
+     AND (o.payload->>'parent')::bigint = tree.id) \
+     SELECT t->'state'->>'state', count(*) FROM objects o JOIN tree ON o.id = tree.id \
+     CROSS JOIN LATERAL jsonb_array_elements(o.payload->'tasks') t GROUP BY 1";
+
+/// The task states of every job below job `$1`, as `(state, count)`, for a root's own write.
+/// Uses `objects_job_parent`.
+pub const DESCENDANT_TASK_STATES: &str = "WITH RECURSIVE tree(id) AS (\
+     SELECT id FROM objects WHERE type = 'job' AND (payload->>'parent')::bigint = $1 \
+     UNION SELECT o.id FROM objects o JOIN tree ON o.type = 'job' \
+     AND (o.payload->>'parent')::bigint = tree.id) \
+     SELECT t->'state'->>'state', count(*) FROM objects o JOIN tree ON o.id = tree.id \
+     CROSS JOIN LATERAL jsonb_array_elements(o.payload->'tasks') t GROUP BY 1";
+
 /// The non-terminal descendants of job `$1`, for the cancel cascade.
 pub const NONTERMINAL_DESCENDANTS: &str = "WITH RECURSIVE d(id) AS (\
      SELECT id FROM objects WHERE type = 'job' AND (payload->>'parent')::bigint = $1 \

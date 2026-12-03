@@ -264,6 +264,15 @@ impl HomeData<'_> {
             row: ListRow {
                 state: Some(tone),
                 subtitle: Some(subtitle.into()),
+                // The run's progress is its root jobs' subtrees together (D178).
+                progress: jobs
+                    .iter()
+                    .any(|j| j.spec.subtree.is_some())
+                    .then(|| {
+                        crate::views::common::progress_bar(
+                            &jobs.iter().filter_map(|j| j.spec.subtree).sum(),
+                        )
+                    }),
                 args: self
                     .runs
                     .get(&(r.spec, r.number))

@@ -315,6 +315,13 @@ impl RunPage {
             stamp("run-created", run.created_at, &time, now),
             cx,
         ));
+        let tops = self.top_level(cx);
+        if tops.iter().any(|j| j.spec.subtree.is_some()) {
+            let counts = tops.iter().filter_map(|j| j.spec.subtree).sum();
+            fields.extend(
+                crate::views::common::progress(&counts, 96.0, cx).map(|b| b.into_any_element()),
+            );
+        }
         if let Some(n) = run.rerun_of {
             fields.push(labelled(
                 "re-run of",

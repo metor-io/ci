@@ -5,13 +5,14 @@
 //! version-bumping write also appends its event, and [`Tx::commit`] sends one `NOTIFY` for the
 //! highest sequence number written.
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use metor_ci_types::api::ApiError;
 use metor_ci_types::codes::Code;
-use metor_ci_types::{Object, ObjectType, ProjectId, Spec};
+use metor_ci_types::{Job, Object, ObjectType, ProjectId, Spec, TaskCounts};
 use serde_json::Value;
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 
@@ -92,6 +93,9 @@ pub struct Tx {
     max_seq: Option<i64>,
     /// The highest id locked in ascending order, for the debug lock-order check.
     locked_max: i64,
+    /// Jobs whose tasks may have changed, or the parents of deleted ones, whose roots get
+    /// their subtree counts recomputed at commit (D178).
+    jobs_written: BTreeSet<i64>,
 }
 
 impl std::fmt::Debug for Tx {
@@ -112,6 +116,7 @@ impl Tx {
             has_xid: false,
             max_seq: None,
             locked_max: 0,
+            jobs_written: BTreeSet::new(),
         })
     }
 
@@ -120,8 +125,10 @@ impl Tx {
         &mut self.txn
     }
 
-    /// Notifies watchers of the highest sequence number written, if any, and commits.
+    /// Brings the subtree counts of the root jobs written under up to date, notifies watchers
+    /// of the highest sequence number written, if any, and commits.
     pub async fn commit(mut self) -> Result<()> {
+        self.roll_up().await?;
         if let Some(seq) = self.max_seq {
             sqlx::query(sql::NOTIFY_EVENTS)
                 .bind(seq.to_string())
@@ -233,7 +240,13 @@ impl Tx {
             "{:?} project",
             T::TYPE
         );
-        let payload = serde_json::to_value(spec).map_err(ConvertError::Payload)?;
+        let mut payload = serde_json::to_value(spec).map_err(ConvertError::Payload)?;
+        let root = T::TYPE == ObjectType::Job && is_root(&payload);
+        if root {
+            // A new root has no descendants yet.
+            let counts = task_counts(&own_task_states(&payload));
+            set_subtree(&mut payload, counts);
+        }
         let seq = self.next_seq().await?;
         let row = sqlx::query_as::<_, ObjectRow>(sql::INSERT_OBJECT)
             .bind(T::TYPE.as_str())
@@ -253,6 +266,9 @@ impl Tx {
             None,
         )
         .await?;
+        if T::TYPE == ObjectType::Job && !root {
+            self.jobs_written.insert(row.id);
+        }
         Ok(Object::try_from(row)?)
     }
 
@@ -277,7 +293,17 @@ impl Tx {
         let prev_state = prev_state_of(&old.spec)?;
         let id: i64 = old.id.into();
         let seq = self.next_seq().await?;
-        let payload = serde_json::to_value(build(seq)).map_err(ConvertError::Payload)?;
+        let mut payload = serde_json::to_value(build(seq)).map_err(ConvertError::Payload)?;
+        let root = T::TYPE == ObjectType::Job && is_root(&payload);
+        if root {
+            let mut states = own_task_states(&payload);
+            let below: Vec<(Option<String>, i64)> = sqlx::query_as(sql::DESCENDANT_TASK_STATES)
+                .bind(id)
+                .fetch_all(&mut *self.txn)
+                .await?;
+            states.extend(below);
+            set_subtree(&mut payload, task_counts(&states));
+        }
         let row = sqlx::query_as::<_, ObjectRow>(sql::UPDATE_OBJECT)
             .bind(id)
             .bind(&name)
@@ -295,6 +321,9 @@ impl Tx {
             Some(prev_state),
         )
         .await?;
+        if T::TYPE == ObjectType::Job && !root {
+            self.jobs_written.insert(row.id);
+        }
         Ok(Object::try_from(row)?)
     }
 
@@ -307,8 +336,51 @@ impl Tx {
             .bind(id)
             .execute(&mut *self.txn)
             .await?;
+        // The deleted job's tasks leave its root's counts; its parent leads to that root.
+        if T::TYPE == ObjectType::Job
+            && let Some(parent) = serde_json::to_value(&old.spec)
+                .ok()
+                .and_then(|v| v.get("parent")?.as_i64())
+        {
+            self.jobs_written.insert(parent);
+        }
         self.event(seq, T::TYPE, id, "delete", None, Some(prev_state))
             .await
+    }
+
+    /// Brings the subtree counts of the roots above the child jobs written up to date (D178).
+    ///
+    /// A root's own writes count its tree as they go, so only roots whose descendants changed
+    /// are left; each is rewritten only if its counts moved. The roots are locked out of order,
+    /// after their descendants: two writers meeting on one root wait for each other, and a
+    /// deadlock with a cascade holding the root is retried by [`with_retry`].
+    async fn roll_up(&mut self) -> Result<()> {
+        let written = std::mem::take(&mut self.jobs_written);
+        let mut roots = BTreeSet::new();
+        for id in written {
+            let top: Option<(i64, Option<i64>)> = sqlx::query_as(sql::TOP_OF_JOB)
+                .bind(id)
+                .fetch_optional(&mut *self.txn)
+                .await?;
+            if let Some((root, None)) = top {
+                roots.insert(root);
+            }
+        }
+        let roots: Vec<i64> = roots.into_iter().collect();
+        for old in self
+            .lock_many_unordered::<Job>(&roots, LockMode::NoKeyUpdate)
+            .await?
+        {
+            let rows: Vec<(Option<String>, i64)> = sqlx::query_as(sql::SUBTREE_TASK_STATES)
+                .bind(old.id.0)
+                .fetch_all(&mut *self.txn)
+                .await?;
+            if old.spec.subtree != Some(task_counts(&rows)) {
+                // The write counts the tree again, the same way.
+                self.update(&old, old.name.clone(), &old.spec).await?;
+            }
+        }
+        Ok(())
     }
 
     /// Allocates the next version / event sequence number.
@@ -350,4 +422,53 @@ impl Tx {
             .await?;
         Ok(())
     }
+}
+
+/// Whether a job payload is a root job's: it has no parent.
+fn is_root(payload: &Value) -> bool {
+    payload.get("parent").is_none_or(Value::is_null)
+}
+
+/// A job payload's own task states, as `(state, 1)` rows.
+fn own_task_states(payload: &Value) -> Vec<(Option<String>, i64)> {
+    payload
+        .get("tasks")
+        .and_then(Value::as_array)
+        .map(|tasks| {
+            tasks
+                .iter()
+                .map(|t| {
+                    let state = t.pointer("/state/state").and_then(Value::as_str);
+                    (state.map(str::to_owned), 1)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Sets a root job payload's server-owned `subtree`.
+fn set_subtree(payload: &mut Value, counts: TaskCounts) {
+    if let Some(map) = payload.as_object_mut() {
+        map.insert(
+            "subtree".to_owned(),
+            serde_json::to_value(counts).unwrap_or(Value::Null),
+        );
+    }
+}
+
+/// Task counts from `(state, count)` rows.
+fn task_counts(rows: &[(Option<String>, i64)]) -> TaskCounts {
+    let mut c = TaskCounts::default();
+    for (state, n) in rows {
+        let n = u32::try_from(*n).unwrap_or(u32::MAX);
+        match state.as_deref() {
+            Some("running") => c.running += n,
+            Some("succeeded") => c.succeeded += n,
+            Some("failed") => c.failed += n,
+            Some("cancelled") => c.cancelled += n,
+            Some("skipped") => c.skipped += n,
+            _ => c.pending += n,
+        }
+    }
+    c
 }

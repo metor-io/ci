@@ -20,6 +20,7 @@ fn sample_job() -> Object<Job> {
         derived: JobDerived::default(),
         spec: Job {
             metadata: Default::default(),
+            subtree: None,
             tasks: vec![Task {
                 metadata: Default::default(),
                 id: TaskKey::new("build").unwrap(),

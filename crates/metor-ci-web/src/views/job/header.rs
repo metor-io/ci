@@ -215,6 +215,14 @@ impl JobPage {
                 cx,
             ));
         }
+        // The subject's tree, counted from the family; a root's own count until it loads.
+        let counts = match self.family.read(cx).family() {
+            Some(f) if f.jobs.contains_key(&job.id) => Some(f.subtree_counts(job.id)),
+            _ => job.spec.subtree,
+        };
+        if let Some(bar) = counts.and_then(|c| crate::views::common::progress(&c, 96.0, cx)) {
+            fields.push(bar.into_any_element());
+        }
         field_row(fields, cx)
     }
 

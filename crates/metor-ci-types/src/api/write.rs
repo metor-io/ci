@@ -103,6 +103,7 @@ impl CreateJob {
             runner_selector: self.runner_selector,
             allow_failure: self.allow_failure,
             metadata: self.metadata,
+            subtree: None,
         };
         (name, job)
     }

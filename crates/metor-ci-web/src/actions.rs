@@ -169,6 +169,7 @@ mod tests {
             derived: Default::default(),
             spec: Job {
                 metadata: Default::default(),
+                subtree: None,
                 tasks: vec![Task {
                     metadata: Default::default(),
                     id: TaskKey::new("build").unwrap(),

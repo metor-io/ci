@@ -111,6 +111,7 @@ pub(crate) fn task(id: &str, deps: &[&str]) -> Task {
 pub(crate) fn job_spec(tasks: Vec<Task>) -> Job {
     Job {
         metadata: Default::default(),
+        subtree: None,
         tasks,
         state: JobState::Pending,
         depends_on: vec![],
