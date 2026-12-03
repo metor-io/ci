@@ -26,7 +26,7 @@ gpui = { version = "0.2.2", git = "https://github.com/metor-io/zed", rev = "a8c8
 gpui_platform = { git = "https://github.com/metor-io/zed", rev = "a8c8a4b4a0086747a9d792792ccf607f53af90c7", default-features = false }
 # The `metor-gpui` branch of metor-io/metor (D64), pinned by rev until it lands on metor's main.
 # To work on both at once, point this at a local checkout with a `path` dependency instead.
-metor-gpui = { path = "../metor-gpui-wt/libs/metor-gpui" }
+metor-gpui = { git = "https://github.com/metor-io/metor", rev = "cf22a85d6e810d93daf232bca8b3f01731fc7385" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 chrono = { version = "0.4.45", default-features = false, features = ["std", "serde"] }
