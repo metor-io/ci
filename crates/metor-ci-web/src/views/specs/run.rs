@@ -207,6 +207,7 @@ impl RunPage {
             .top_level(cx)
             .iter()
             .map(|job| Item {
+                target: Some(crate::views::menus::Target::job(job)),
                 within: None,
                 key: format!("job-{}", job.id).into(),
                 route: Route::Job(JobRoute::new(job.id)),
@@ -247,7 +248,7 @@ impl RunPage {
         let Some(run) = self.run() else {
             return;
         };
-        let task = actions::rerun_spec(run.spec, run.number, latest, cx);
+        let task = actions::rerun_spec(run.spec, run.number, latest, true, cx);
         cx.spawn(async move |this, cx| {
             if let Err(e) = task.await {
                 this.update(cx, |this, cx| {

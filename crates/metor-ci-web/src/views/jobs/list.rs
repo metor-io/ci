@@ -73,6 +73,8 @@ struct FilterMenu {
     at: Option<Point<Pixels>>,
     /// The filter offered for the right-clicked value.
     suggestion: Option<Suggestion>,
+    /// The right-clicked row's job, whose menu items come first (D181).
+    job: Option<crate::views::menus::Target>,
 }
 
 /// The jobs page.
@@ -385,7 +387,7 @@ impl JobsPage {
     }
 
     pub fn rerun(&mut self, id: JobId, cx: &mut Context<Self>) {
-        let task = actions::rerun(id, cx);
+        let task = actions::rerun(id, true, cx);
         cx.spawn(async move |this, cx| {
             if let Err(e) = task.await {
                 this.update(cx, |this, cx| {
@@ -460,7 +462,7 @@ impl JobsPage {
     /// Focuses the filter bar, for `/`.
     pub fn focus_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.filter_menu.is_none() {
-            self.open_filter_menu(None, None, cx);
+            self.open_filter_menu(None, None, None, cx);
         }
         self.filter_bar.update(cx, |bar, cx| bar.focus(window, cx));
     }
@@ -471,10 +473,15 @@ impl JobsPage {
         &mut self,
         at: Option<Point<Pixels>>,
         suggestion: Option<Suggestion>,
+        job: Option<crate::views::menus::Target>,
         cx: &mut Context<Self>,
     ) {
         self.filter_menus += 1;
-        self.filter_menu = Some(FilterMenu { at, suggestion });
+        self.filter_menu = Some(FilterMenu {
+            at,
+            suggestion,
+            job,
+        });
         cx.notify();
     }
 
@@ -482,7 +489,22 @@ impl JobsPage {
     /// every filter.
     fn render_filter_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.filter_menu.as_ref()?;
+        let page = cx.entity().downgrade();
+        let close: std::rc::Rc<dyn Fn(&mut gpui::App)> = std::rc::Rc::new(move |cx| {
+            page.update(cx, |page, cx| {
+                page.filter_menu = None;
+                cx.notify();
+            })
+            .ok();
+        });
+        let row_items = menu
+            .job
+            .as_ref()
+            .map(|job| crate::views::menus::items(job, close, cx));
         let card = menu_card(cx)
+            .when_some(row_items, |card, items| {
+                card.children(items).child(menu_separator(cx))
+            })
             .when_some(menu.suggestion.clone(), |card, suggestion| {
                 let filter = suggestion.apply(self.filter.clone());
                 card.child(menu_heading("Filter by this value", cx))
@@ -537,7 +559,7 @@ impl JobsPage {
                                 return;
                             }
                             if this.filter_menu.take().is_none() {
-                                this.open_filter_menu(None, None, cx);
+                                this.open_filter_menu(None, None, None, cx);
                             }
                             cx.notify();
                         }),

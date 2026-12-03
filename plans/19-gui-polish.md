@@ -247,3 +247,22 @@ Before merging, the user pushes metor-gpui and the rev is bumped, as in plan 13.
     as do the job and run headers and the job list.
   - Four runner tests (`executor::local` and `db_e2e_cancel_running_job`) fail on macOS
     because they read `/proc`; they fail the same way without this change.
+- **G6 (row menus, argument pills):**
+  - One menu for the whole app: `views/menus.rs` holds the open menu, the cancel confirmation
+    and the last error in a global, and the root view draws them. Rows only call
+    `menus::open(target, position)`, and `menus::items` builds the entries, so the jobs table's
+    filter menu reuses them above its suggestions.
+  - metor-gpui's `ListDelegate` gained `menu` (right-click) and `actions` (hover buttons before
+    the chevron), and `GraphView` a `GroupMenu` event for a right-clicked box header.
+  - Rows with menus: Home (jobs and runs), the jobs list and table, the run page's Jobs tab,
+    the spec page's runs (with a `⋯` button), the job page's job list and the graph's box
+    headers. List rows show Re-run and `⋯` on hover.
+  - Re-runs from a row stay on the page; the new job or run appears in the live lists, and a
+    failure shows in a banner at the top of the window. The page buttons still open the new
+    job (`actions::rerun` and `rerun_spec` take an `open` flag).
+  - The spec page's run rows don't load their jobs, so their menus always offer Cancel; the
+    server cancels whatever is still unfinished.
+  - Copy link uses the target's own project, falling back to the page's.
+  - The arguments pill is `args` plus six hex digits of FNV-1a over the arguments' JSON with
+    keys sorted; hovering lists them. Home and the spec page's run rows show it after the
+    metadata pills, and `ListRow.args` is no longer used.

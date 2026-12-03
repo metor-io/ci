@@ -79,6 +79,7 @@ pub fn rerun_spec(
     spec: metor_ci_types::JobSpecId,
     number: u64,
     latest: bool,
+    open: bool,
     cx: &mut App,
 ) -> Task<Result<(), SharedString>> {
     let Some(client) = session(cx).client().cloned() else {
@@ -87,7 +88,7 @@ pub fn rerun_spec(
     cx.spawn(
         async move |cx| match client.job_specs().rerun(spec, number, latest).await {
             Ok(created) => {
-                if let Some(first) = created.first_job() {
+                if open && let Some(first) = created.first_job() {
                     cx.update(|cx| navigate(Route::Job(JobRoute::new(first)), cx));
                 }
                 Ok(())
@@ -121,8 +122,9 @@ pub fn cancel_run(
     )
 }
 
-/// Re-runs job `id` and opens the new job. Resolves to the error message on failure.
-pub fn rerun(id: JobId, cx: &mut App) -> Task<Result<(), SharedString>> {
+/// Re-runs job `id`, opening the new job when `open`. Resolves to the error message on
+/// failure.
+pub fn rerun(id: JobId, open: bool, cx: &mut App) -> Task<Result<(), SharedString>> {
     let Some(client) = session(cx).client().cloned() else {
         return Task::ready(Err("not signed in".into()));
     };
@@ -134,7 +136,9 @@ pub fn rerun(id: JobId, cx: &mut App) -> Task<Result<(), SharedString>> {
         };
         match created {
             Ok(job) => {
-                cx.update(|cx| navigate(Route::Job(JobRoute::new(job.id)), cx));
+                if open {
+                    cx.update(|cx| navigate(Route::Job(JobRoute::new(job.id)), cx));
+                }
                 Ok(())
             }
             Err(e) => {
@@ -147,7 +151,13 @@ pub fn rerun(id: JobId, cx: &mut App) -> Task<Result<(), SharedString>> {
 
 /// Whether a job in `state` can be cancelled from the GUI.
 pub fn can_cancel(state: &JobState) -> bool {
-    !state.is_terminal() && state.kind() != JobStateKind::Cancelling
+    can_cancel_kind(state.kind())
+}
+
+/// Whether a job in a state of `kind` can be cancelled: not finished and not already
+/// cancelling.
+pub fn can_cancel_kind(kind: JobStateKind) -> bool {
+    !kind.is_terminal() && kind != JobStateKind::Cancelling
 }
 
 #[cfg(test)]

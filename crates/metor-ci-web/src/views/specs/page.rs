@@ -16,7 +16,7 @@ use crate::route::Route;
 use crate::session::{Session, session};
 use crate::store::{Scope, Status, Store, Stores};
 use crate::views::common::{
-    TimeStyle, arg_pairs, button, card, error_message, heading, message, muted, primary_button,
+    TimeStyle, button, card, error_message, heading, message, muted, primary_button,
 };
 
 /// The page's tabs.
@@ -188,6 +188,10 @@ impl SpecPage {
         }
         let theme = theme(cx);
         let name = self.name.clone();
+        let spec_meta = self
+            .spec(cx)
+            .map(|s| s.spec.metadata.clone())
+            .unwrap_or_default();
         runs.iter()
             .fold(div().flex().flex_col().gap(px(4.0)), |list, r| {
                 let trigger = match &r.trigger {
@@ -207,14 +211,52 @@ impl SpecPage {
                     subtitle.push_str(&format!(" · rerun of #{n}"));
                 }
                 let route = Route::SpecRun(name.clone(), r.number);
+                // A run's jobs aren't loaded here, so Cancel is always offered; the server
+                // cancels whatever is still unfinished.
+                let target = crate::views::menus::Target::Run {
+                    spec: r.spec,
+                    name: Some(name.clone()),
+                    number: r.number,
+                    active: true,
+                    project: crate::project::here(cx).id(),
+                };
                 list.child(
                     ListRow {
                         subtitle: Some(subtitle.into()),
-                        args: arg_pairs(&r.args),
+                        tags: {
+                            let repo = crate::views::metadata::nearest_repo(
+                                std::iter::once(&r.metadata)
+                                    .chain(std::iter::once(&spec_meta))
+                                    .chain(crate::project::here(cx).metadata()),
+                            );
+                            let mut pills = crate::views::metadata::row_pills(
+                                &r.metadata,
+                                repo.as_deref(),
+                                &theme,
+                            );
+                            pills.extend(crate::views::common::args_pill(&r.args));
+                            pills
+                        },
                         meta: vec![time.format(r.created_at, now).into()],
                         ..ListRow::new(format!("#{}", r.number))
                     }
-                    .card(("spec-run", r.number as usize), false, None, &theme)
+                    .card(
+                        ("spec-run", r.number as usize),
+                        false,
+                        Some(crate::views::menus::more_button(
+                            ("spec-run-more", r.number as usize),
+                            target.clone(),
+                            cx,
+                        )),
+                        &theme,
+                    )
+                    .on_mouse_down(
+                        gpui::MouseButton::Right,
+                        move |event: &gpui::MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            crate::views::menus::open(target.clone(), event.position, cx);
+                        },
+                    )
                     .on_click(move |_, _, cx| navigate(route.clone(), cx)),
                 )
             })

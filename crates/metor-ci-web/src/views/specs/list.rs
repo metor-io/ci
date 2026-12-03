@@ -172,6 +172,7 @@ impl SpecsPage {
             .items
             .iter()
             .map(|s| Item {
+                target: None,
                 within: None,
                 key: s.name.clone().into(),
                 route: Route::Spec(s.name.clone()),

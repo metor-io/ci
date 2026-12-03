@@ -136,6 +136,66 @@ pub fn arg_pairs(
         .collect()
 }
 
+/// A short, stable hash of a run's arguments: FNV-1a over their canonical JSON, six hex
+/// digits, so runs with the same arguments show the same pill (D177).
+pub fn args_hash(args: &serde_json::Map<String, serde_json::Value>) -> String {
+    /// JSON text with every object's keys sorted, whatever map type serde_json was built with.
+    fn canonical(v: &serde_json::Value, out: &mut String) {
+        use serde_json::Value;
+        match v {
+            Value::Object(map) => {
+                let mut keys: Vec<&String> = map.keys().collect();
+                keys.sort();
+                out.push('{');
+                for (i, k) in keys.into_iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    out.push_str(&Value::String(k.clone()).to_string());
+                    out.push(':');
+                    canonical(&map[k], out);
+                }
+                out.push('}');
+            }
+            Value::Array(items) => {
+                out.push('[');
+                for (i, item) in items.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    canonical(item, out);
+                }
+                out.push(']');
+            }
+            other => out.push_str(&other.to_string()),
+        }
+    }
+    let mut text = String::new();
+    canonical(&serde_json::Value::Object(args.clone()), &mut text);
+    let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+    });
+    format!("{:06x}", hash >> 40)
+}
+
+/// A run's arguments as one row pill, `args 3f9a1c`, listing them on hover; none when the run
+/// took none (D177).
+pub fn args_pill(args: &serde_json::Map<String, serde_json::Value>) -> Option<metor_gpui::MetaPill> {
+    if args.is_empty() {
+        return None;
+    }
+    let listing = arg_pairs(args)
+        .into_iter()
+        .map(|(k, v)| format!("{k} = {v}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Some(metor_gpui::MetaPill {
+        text: format!("args {}", args_hash(args)).into(),
+        tooltip: Some(listing.into()),
+        ..metor_gpui::MetaPill::default()
+    })
+}
+
 /// A run's arguments as wrapping pills, or "none".
 pub fn arg_pills(args: &serde_json::Map<String, serde_json::Value>, cx: &App) -> Div {
     let theme = theme(cx);
@@ -423,5 +483,22 @@ mod tests {
             offset: FixedOffset::east_opt(7200),
         };
         assert_eq!(plus_two.format(now, now), "2027-01-15 10:00:00");
+    }
+}
+
+#[cfg(test)]
+mod args_tests {
+    use super::args_hash;
+    use serde_json::json;
+
+    #[test]
+    fn the_args_hash_ignores_key_order_and_sees_values() {
+        let a = json!({"ref": "main", "shards": 2, "opts": {"x": 1, "y": [1, 2]}});
+        let b = json!({"opts": {"y": [1, 2], "x": 1}, "shards": 2, "ref": "main"});
+        let c = json!({"ref": "main", "shards": 3, "opts": {"x": 1, "y": [1, 2]}});
+        let h = |v: serde_json::Value| args_hash(v.as_object().unwrap());
+        assert_eq!(h(a.clone()), h(b));
+        assert_ne!(h(a.clone()), h(c));
+        assert_eq!(h(a).len(), 6);
     }
 }

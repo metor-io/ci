@@ -564,14 +564,21 @@ impl JobRows {
                 .on_click(open)
         };
         let page = self.page.clone();
-        // A right click on a value offers to filter by it.
+        let target = crate::views::menus::Target::job(job);
+        // A right click on a value offers the row's menu (D181), then to filter by the value.
         let suggest = move |suggestion: Suggestion| {
             let page = page.clone();
+            let target = target.clone();
             move |event: &MouseDownEvent, _: &mut Window, cx: &mut App| {
                 cx.stop_propagation();
                 if let Some(page) = page.upgrade() {
                     page.update(cx, |page, cx| {
-                        page.open_filter_menu(Some(event.position), Some(suggestion.clone()), cx)
+                        page.open_filter_menu(
+                            Some(event.position),
+                            Some(suggestion.clone()),
+                            Some(target.clone()),
+                            cx,
+                        )
                     });
                 }
             }

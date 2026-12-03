@@ -504,8 +504,8 @@ impl JobPage {
     pub(super) fn rerun(&mut self, latest: bool, cx: &mut Context<Self>) {
         let run = self.job(cx).and_then(|j| j.spec.spec_run);
         let task = match run {
-            Some(r) => actions::rerun_spec(r.spec, r.number, latest, cx),
-            None => actions::rerun(self.route.id, cx),
+            Some(r) => actions::rerun_spec(r.spec, r.number, latest, true, cx),
+            None => actions::rerun(self.route.id, true, cx),
         };
         cx.spawn(async move |this, cx| {
             if let Err(e) = task.await {

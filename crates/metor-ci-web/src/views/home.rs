@@ -18,11 +18,12 @@ use crate::route::{JobRoute, Route};
 use crate::session::{Session, session};
 use crate::store::{Scope, Store, Stores};
 use crate::tone::Tone;
-use crate::views::common::{arg_pairs, format_duration, job_duration, message};
+use crate::views::common::{args_pill, format_duration, job_duration, message};
 use crate::views::items::{Item, Items, Line, More};
 use crate::views::job::graph::{task_duration, task_order};
 use crate::views::jobs::ACTIVE;
 use crate::views::jobs::rows::JobLabels;
+use crate::views::menus::Target;
 use crate::views::metadata::row_pills;
 
 /// A run, by spec and number.
@@ -154,6 +155,7 @@ impl HomeData<'_> {
         match entry {
             Entry::Run(r, jobs) => self.run_item(r, jobs),
             Entry::Job(job) => Item {
+                target: Some(Target::job(job)),
                 within: None,
                 key: format!("job-{}", job.id).into(),
                 row: labels.row(job),
@@ -182,6 +184,7 @@ impl HomeData<'_> {
                     .clone()
                     .unwrap_or_else(|| format!("entry {}", e.id));
                 Item {
+                    target: None,
                     within: labels.within(q.project),
                     key: format!("entry-{}", e.id).into(),
                     route: Route::Queue(q.name.clone()),
@@ -246,6 +249,13 @@ impl HomeData<'_> {
             None => Route::Job(JobRoute::new(jobs[0].id)),
         };
         Item {
+            target: Some(Target::Run {
+                spec: r.spec,
+                name: labels.specs.get(&r.spec).cloned(),
+                number: r.number,
+                active: jobs.iter().any(|j| !j.spec.state.is_terminal()),
+                project: labels.run_project(r),
+            }),
             within: labels.within(labels.run_project(r)),
             key: format!("run-{}-{}", r.spec, r.number).into(),
             route,
@@ -273,11 +283,7 @@ impl HomeData<'_> {
                             &jobs.iter().filter_map(|j| j.spec.subtree).sum(),
                         )
                     }),
-                args: self
-                    .runs
-                    .get(&(r.spec, r.number))
-                    .map(|run| arg_pairs(&run.args))
-                    .unwrap_or_default(),
+                // Metadata, then the arguments as one hashed pill (D177).
                 tags: labels
                     .project_pill(labels.run_project(r))
                     .into_iter()
@@ -286,7 +292,10 @@ impl HomeData<'_> {
                             .get(&(r.spec, r.number))
                             .map(|run| {
                                 let repo = labels.repo(&run.metadata, Some(r), None);
-                                row_pills(&run.metadata, repo.as_deref(), &labels.theme)
+                                let mut pills =
+                                    row_pills(&run.metadata, repo.as_deref(), &labels.theme);
+                                pills.extend(args_pill(&run.args));
+                                pills
                             })
                             .unwrap_or_default(),
                     )

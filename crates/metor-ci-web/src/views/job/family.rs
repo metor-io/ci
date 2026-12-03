@@ -375,6 +375,14 @@ impl FamilyGraph {
                     self.toggle(job, cx);
                 }
             }
+            GraphEvent::GroupMenu(id, at) => {
+                if let Node::Box(job) = Node::from(id)
+                    && let Some(job) = self.job(job)
+                {
+                    let target = crate::views::menus::Target::job(job);
+                    crate::views::menus::open(target, at, cx);
+                }
+            }
             GraphEvent::NodeHovered(_) => {}
         }
     }

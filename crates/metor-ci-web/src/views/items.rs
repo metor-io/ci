@@ -60,6 +60,8 @@ pub struct Item {
     pub within: Option<Within>,
     /// The expanded row's lines; a row without lines has no chevron.
     pub lines: Vec<Line>,
+    /// The job or run the row stands for, which gets the row menu and hover actions (D181).
+    pub target: Option<crate::views::menus::Target>,
 }
 
 impl Item {
@@ -127,6 +129,29 @@ impl Items {
 impl ListDelegate for Items {
     fn rows_count(&self) -> usize {
         self.items.len()
+    }
+
+    fn menu(
+        &mut self,
+        ix: usize,
+        position: gpui::Point<gpui::Pixels>,
+        _window: &mut Window,
+        cx: &mut Context<List<Self>>,
+    ) {
+        if let Some(target) = self.items[ix].target.clone() {
+            crate::views::menus::open(target, position, cx);
+        }
+    }
+
+    fn actions(
+        &mut self,
+        ix: usize,
+        _window: &mut Window,
+        cx: &mut Context<List<Self>>,
+    ) -> Option<AnyElement> {
+        let item = &self.items[ix];
+        let target = item.target.clone()?;
+        Some(crate::views::menus::row_actions(&item.key, target, cx))
     }
 
     fn row(&self, ix: usize, _cx: &App) -> ListRow {

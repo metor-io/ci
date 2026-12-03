@@ -159,6 +159,7 @@ impl WebhooksPage {
             .items
             .iter()
             .map(|h| Item {
+                target: None,
                 within: None,
                 key: h.name.clone().into(),
                 route: Route::Webhook(h.name.clone()),

@@ -1,0 +1,385 @@
+//! Row menus (D181): the right-click and `⋯` menu of every row that stands for a job or a spec
+//! run, on Home, the jobs list and table, the run and spec pages, the job page's job list and
+//! the family graph's box headers.
+//!
+//! One menu is open at a time, held in the [`RowMenu`] global and drawn by the root view, which
+//! also draws the cancel confirmation and any error, so pages only say which row was clicked
+//! and where.
+
+use std::rc::Rc;
+
+use gpui::{
+    Anchor, AnyElement, App, ClipboardItem, Global, IntoElement, MouseButton, MouseDownEvent,
+    Pixels, Point, SharedString, Window, div, prelude::*, px,
+};
+use metor_ci_types::spec::SpecRunRef;
+use metor_ci_types::{Job, JobId, JobSpecId, JobStateKind, Object, ProjectId};
+use metor_gpui::menu::{floating, menu_card, menu_item, menu_separator};
+use metor_gpui::{Banner, Icon, Modal, StateTone, theme};
+
+use crate::actions;
+use crate::app::navigate;
+use crate::platform;
+use crate::route::{JobRoute, Route, Within};
+use crate::views::common::button;
+
+/// What a row stands for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Target {
+    Job {
+        id: JobId,
+        state: JobStateKind,
+        run: Option<SpecRunRef>,
+        /// The job's project, for its link.
+        project: Option<ProjectId>,
+    },
+    Run {
+        spec: JobSpecId,
+        /// The spec's name once known; the run page also takes its id.
+        name: Option<String>,
+        number: u64,
+        /// Whether any of its jobs is unfinished, so Cancel has something to do.
+        active: bool,
+        project: Option<ProjectId>,
+    },
+}
+
+impl Target {
+    /// The target for `job`.
+    pub fn job(job: &Object<Job>) -> Self {
+        Self::Job {
+            id: job.id,
+            state: job.spec.state.kind(),
+            run: job.spec.spec_run,
+            project: job.project,
+        }
+    }
+
+    /// The page the row opens.
+    fn route(&self) -> Route {
+        match self {
+            Self::Job { id, .. } => Route::Job(JobRoute::new(*id)),
+            Self::Run {
+                spec, name, number, ..
+            } => Route::SpecRun(name.clone().unwrap_or_else(|| spec.to_string()), *number),
+        }
+    }
+
+    /// The target's full URL, in its project when known.
+    fn link(&self, cx: &App) -> String {
+        let project = match self {
+            Self::Job { project, .. } | Self::Run { project, .. } => *project,
+        };
+        let within = project
+            .and_then(|p| crate::project::Projects::name(p, cx))
+            .map(Within::Project)
+            .or_else(|| crate::app::current(cx).map(|(_, within)| within))
+            .unwrap_or(Within::All);
+        format!("{}{}{}", platform::origin(), within.prefix(), self.route())
+    }
+
+    /// The id people type: `42` for a job, `release #3` for a run.
+    fn id_text(&self) -> String {
+        match self {
+            Self::Job { id, .. } => id.to_string(),
+            Self::Run {
+                spec, name, number, ..
+            } => format!(
+                "{} #{number}",
+                name.clone().unwrap_or_else(|| spec.to_string())
+            ),
+        }
+    }
+
+    /// Whether Cancel has something to do.
+    fn cancellable(&self) -> bool {
+        match self {
+            Self::Job { state, .. } => actions::can_cancel_kind(*state),
+            Self::Run { active, .. } => *active,
+        }
+    }
+
+    /// The spec run a re-run with latest re-evaluates, if any.
+    fn run(&self) -> Option<(JobSpecId, u64)> {
+        match self {
+            Self::Job { run, .. } => run.map(|r| (r.spec, r.number)),
+            Self::Run { spec, number, .. } => Some((*spec, *number)),
+        }
+    }
+}
+
+/// The open menu, the cancel waiting for confirmation, and the last action's error.
+#[derive(Default)]
+pub struct RowMenu {
+    open: Option<(Target, Point<Pixels>)>,
+    /// How many menus have opened, keying each one's entrance.
+    opened: usize,
+    confirm: Option<Target>,
+    error: Option<SharedString>,
+}
+
+impl Global for RowMenu {}
+
+impl RowMenu {
+    fn update(cx: &mut App, f: impl FnOnce(&mut Self)) {
+        f(cx.default_global::<Self>());
+        cx.refresh_windows();
+    }
+}
+
+/// Opens `target`'s menu at `position`, in window coordinates.
+pub fn open(target: Target, position: Point<Pixels>, cx: &mut App) {
+    RowMenu::update(cx, |m| {
+        m.opened += 1;
+        m.open = Some((target, position));
+    });
+}
+
+/// A `⋯` button that opens `target`'s menu where it was clicked.
+pub fn more_button(id: impl Into<gpui::ElementId>, target: Target, cx: &App) -> AnyElement {
+    let theme = theme(cx);
+    let hover = theme.selection_bg;
+    div()
+        .id(id)
+        .flex_none()
+        .size(px(22.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(metor_gpui::CONTROL_RADIUS))
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+        .text_color(theme.text_secondary)
+        .child("⋯")
+        .on_mouse_down(MouseButton::Left, move |event: &MouseDownEvent, _, cx| {
+            cx.stop_propagation();
+            open(target.clone(), event.position, cx);
+        })
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .into_any_element()
+}
+
+/// A Re-run icon button for a row's hover actions: a replay, which stays on the page.
+pub fn rerun_button(id: impl Into<gpui::ElementId>, target: Target, cx: &App) -> AnyElement {
+    let theme = theme(cx);
+    metor_gpui::button::pressable(
+        metor_gpui::button::icon_button(
+            id,
+            Icon::Rerun,
+            theme.text_secondary,
+            gpui::transparent_black(),
+            "Re-run",
+            22.0,
+        ),
+        &theme,
+    )
+    .on_click(move |_, _, cx| {
+        cx.stop_propagation();
+        rerun(&target, false, cx);
+    })
+    .into_any_element()
+}
+
+/// The hover actions of a row for `target`: Re-run, then `⋯`.
+pub fn row_actions(key: &str, target: Target, cx: &App) -> AnyElement {
+    let key = SharedString::from(key.to_owned());
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(2.0))
+        .child(rerun_button(
+            gpui::ElementId::from((key.clone(), 0usize)),
+            target.clone(),
+            cx,
+        ))
+        .child(more_button(gpui::ElementId::from((key, 1usize)), target, cx))
+        .into_any_element()
+}
+
+/// Starts a re-run of `target`: a job's copy, or its run's replay, or with `latest` the run
+/// re-evaluated. It stays on the page; the new job or run appears in the live lists.
+fn rerun(target: &Target, latest: bool, cx: &mut App) {
+    let task = match (target, target.run()) {
+        (_, Some((spec, number))) => actions::rerun_spec(spec, number, latest, false, cx),
+        (Target::Job { id, .. }, None) => actions::rerun(*id, false, cx),
+        (Target::Run { .. }, None) => return,
+    };
+    report(task, "Couldn't re-run", cx);
+}
+
+/// Shows a failed action's error in the root's banner.
+fn report(task: gpui::Task<Result<(), SharedString>>, what: &'static str, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        if let Err(e) = task.await {
+            cx.update(|cx| RowMenu::update(cx, |m| m.error = Some(format!("{what}: {e}").into())));
+        }
+    })
+    .detach();
+}
+
+fn cancel(target: &Target, cx: &mut App) {
+    let task = match target {
+        Target::Job { id, .. } => actions::cancel(*id, cx),
+        Target::Run { spec, number, .. } => actions::cancel_run(*spec, *number, cx),
+    };
+    report(task, "Couldn't cancel", cx);
+}
+
+/// The menu's entries for `target`. Each acts, then calls `done`, which closes the menu that
+/// holds them.
+pub fn items(target: &Target, done: Rc<dyn Fn(&mut App)>, cx: &App) -> Vec<AnyElement> {
+    let mut items: Vec<AnyElement> = Vec::new();
+    let mut ix = 0;
+    let mut item = |label: &'static str, act: Rc<dyn Fn(&mut App)>| {
+        let done = done.clone();
+        ix += 1;
+        menu_item(ix, label, false, cx)
+            .on_click(move |_, _, cx| {
+                act(cx);
+                done(cx);
+            })
+            .into_any_element()
+    };
+    let t = target.clone();
+    items.push(item("Open", Rc::new(move |cx| navigate(t.route(), cx))));
+    let t = target.clone();
+    items.push(item("Re-run", Rc::new(move |cx| rerun(&t, false, cx))));
+    if target.run().is_some() {
+        let t = target.clone();
+        items.push(item(
+            "Re-run with latest",
+            Rc::new(move |cx| rerun(&t, true, cx)),
+        ));
+    }
+    if target.cancellable() {
+        let t = target.clone();
+        items.push(item(
+            "Cancel…",
+            Rc::new(move |cx| RowMenu::update(cx, |m| m.confirm = Some(t.clone()))),
+        ));
+    }
+    items.push(menu_separator(cx).into_any_element());
+    let t = target.clone();
+    items.push(item(
+        "Copy link",
+        Rc::new(move |cx| cx.write_to_clipboard(ClipboardItem::new_string(t.link(cx)))),
+    ));
+    let t = target.clone();
+    items.push(item(
+        "Copy id",
+        Rc::new(move |cx| cx.write_to_clipboard(ClipboardItem::new_string(t.id_text()))),
+    ));
+    items
+}
+
+/// What the root view draws over the page: the open menu, the cancel confirmation and the
+/// last error.
+pub fn render(_window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
+    let mut layers = Vec::new();
+    let Some(menu) = cx.try_global::<RowMenu>() else {
+        return layers;
+    };
+    let (open, opened, confirm, error) = (
+        menu.open.clone(),
+        menu.opened,
+        menu.confirm.clone(),
+        menu.error.clone(),
+    );
+    if let Some((target, at)) = open {
+        let close: Rc<dyn Fn(&mut App)> = Rc::new(|cx| RowMenu::update(cx, |m| m.open = None));
+        let card = menu_card(cx)
+            .children(items(&target, close, cx))
+            .on_mouse_down_out(|_, _, cx| RowMenu::update(cx, |m| m.open = None));
+        layers.push(floating(("row-menu", opened), Some(at), Anchor::TopLeft, card, cx));
+    }
+    if let Some(target) = confirm {
+        let (title, effect, action) = match &target {
+            Target::Job { id, state, .. } => (
+                format!("Cancel job #{id}?"),
+                actions::cancel_effect(*state).to_string(),
+                "Cancel job",
+            ),
+            Target::Run { .. } => (
+                format!("Cancel {}?", target.id_text()),
+                "Every unfinished job of the run is cancelled, with its child jobs, and its \
+                 entries still waiting in queues are removed."
+                    .to_string(),
+                "Cancel run",
+            ),
+        };
+        layers.push(
+            Modal::confirm(
+                title,
+                effect,
+                action,
+                StateTone::Failure,
+                move |_, _, cx| {
+                    RowMenu::update(cx, |m| m.confirm = None);
+                    cancel(&target, cx);
+                },
+                |_, _, cx| RowMenu::update(cx, |m| m.confirm = None),
+            )
+            .into_any_element(),
+        );
+    }
+    if let Some(error) = error {
+        layers.push(
+            div()
+                .absolute()
+                .top(px(8.0))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(
+                    Banner::new(StateTone::Failure, error).end(
+                        button("row-menu-dismiss", "Dismiss", cx)
+                            .on_click(|_, _, cx| RowMenu::update(cx, |m| m.error = None)),
+                    ),
+                )
+                .into_any_element(),
+        );
+    }
+    layers
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn targets_name_their_page_id_and_cancel() {
+        let job = Target::Job {
+            id: JobId(42),
+            state: JobStateKind::Running,
+            run: None,
+            project: None,
+        };
+        assert_eq!(job.route().to_string(), "/jobs/42");
+        assert_eq!(job.id_text(), "42");
+        assert!(job.cancellable() && job.run().is_none());
+        let done = Target::Job {
+            id: JobId(42),
+            state: JobStateKind::Succeeded,
+            run: Some(SpecRunRef {
+                spec: JobSpecId(3),
+                revision: 1,
+                number: 7,
+            }),
+            project: None,
+        };
+        assert!(!done.cancellable());
+        assert_eq!(done.run(), Some((JobSpecId(3), 7)), "re-run with latest re-evaluates its run");
+        let run = Target::Run {
+            spec: JobSpecId(3),
+            name: Some("release".into()),
+            number: 7,
+            active: false,
+            project: None,
+        };
+        assert_eq!(run.route().to_string(), "/specs/release/runs/7");
+        assert_eq!(run.id_text(), "release #7");
+        assert!(!run.cancellable());
+    }
+}

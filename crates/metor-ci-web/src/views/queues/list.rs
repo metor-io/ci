@@ -189,6 +189,7 @@ impl QueuesPage {
                     metor_gpui::StateTone::Active
                 };
                 Item {
+                    target: None,
                     within: None,
                     key: q.name.clone().into(),
                     route: Route::Queue(q.name.clone()),

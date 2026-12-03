@@ -379,6 +379,32 @@ impl ListDelegate for JobListRows {
         self.list.jobs.len()
     }
 
+    fn menu(
+        &mut self,
+        ix: usize,
+        position: gpui::Point<gpui::Pixels>,
+        _window: &mut Window,
+        cx: &mut Context<List<Self>>,
+    ) {
+        let target = crate::views::menus::Target::job(&self.node(ix).job);
+        crate::views::menus::open(target, position, cx);
+    }
+
+    fn actions(
+        &mut self,
+        ix: usize,
+        _window: &mut Window,
+        cx: &mut Context<List<Self>>,
+    ) -> Option<AnyElement> {
+        let job = &self.node(ix).job;
+        let key = format!("job-actions-{}", job.id);
+        Some(crate::views::menus::row_actions(
+            &key,
+            crate::views::menus::Target::job(job),
+            cx,
+        ))
+    }
+
     fn row(&self, ix: usize, cx: &App) -> ListRow {
         let node = self.node(ix);
         let Some(labels) = &self.labels else {

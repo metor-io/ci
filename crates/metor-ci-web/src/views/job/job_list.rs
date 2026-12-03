@@ -118,6 +118,13 @@ impl JobPage {
                             .text_color(muted(cx))
                             .child(format_duration(d))
                     }))
+                    .on_mouse_down(gpui::MouseButton::Right, {
+                        let target = crate::views::menus::Target::job(job);
+                        move |event: &gpui::MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            crate::views::menus::open(target.clone(), event.position, cx);
+                        }
+                    })
                     .on_click(move |_, _, cx| navigate(route.clone(), cx)),
             );
         }

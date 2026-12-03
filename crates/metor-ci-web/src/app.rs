@@ -789,5 +789,6 @@ impl Render for Root {
                 .child(div().flex_1().min_h_0().child(self.page_element(cx))),
         )
         .children(self.picker.read(cx).dialog())
+        .children(crate::views::menus::render(window, cx))
     }
 }
