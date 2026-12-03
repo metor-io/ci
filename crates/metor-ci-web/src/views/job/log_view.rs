@@ -2,15 +2,18 @@
 //! line links and per-chunk timestamps.
 
 use gpui::{
-    Anchor, AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontStyle,
-    FontWeight, HighlightStyle, Hsla, IntoElement, ListAlignment, ListState, MouseButton,
-    MouseDownEvent, Pixels, Point, Render, Subscription, UnderlineStyle, Window, div, list, point,
-    prelude::*, px,
+    Anchor, AnyElement, App, Axis, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    FontStyle, FontWeight, HighlightStyle, Hsla, IntoElement, ListAlignment, ListState,
+    MouseButton, MouseDownEvent, Pixels, Point, Render, ScrollWheelEvent, Subscription,
+    UnderlineStyle, Window, div, list, point, prelude::*, px,
 };
 use metor_ci_types::{JobId, LogStream, TaskKey};
 use metor_gpui::button::{icon_button, pressable};
 use metor_gpui::menu::{floating, menu_card, menu_item};
-use metor_gpui::{CONTROL_RADIUS, Icon, SelectableText, StateTone, Theme, lerp_color, theme};
+use metor_gpui::{
+    CONTROL_RADIUS, Icon, Scrollbar, ScrollbarEvent, SelectableText, StateTone, Theme, lerp_color,
+    theme,
+};
 
 use crate::log::ansi::{self, Color, Style};
 use crate::log::search::Search;
@@ -18,6 +21,15 @@ use crate::settings::{Settings, settings};
 use crate::store::logs::{FeedStatus, LogFeed};
 use crate::views::common::{TimeStyle, button, muted};
 use crate::views::input::{Input, InputEvent};
+
+/// The log's text size and line height, in pixels.
+const TEXT_SIZE: f32 = 12.0;
+const LINE_HEIGHT: f32 = 18.0;
+/// The widths of the columns left of the text: the stream marker and the line number gutter,
+/// then the optional timestamps, and the text's right padding.
+const GUTTER: f32 = 2.0 + 56.0;
+const STAMP: f32 = 96.0;
+const TEXT_PAD: f32 = 12.0;
 
 /// What a [`LogView`] tells its owner.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,6 +67,13 @@ pub struct LogView {
     /// the menu's button doesn't reopen it.
     menu_closed_at: Option<Point<Pixels>>,
     focus: FocusHandle,
+    /// How far the text is scrolled sideways while lines don't wrap.
+    h_offset: f32,
+    /// The longest line rendered so far, in characters, which sets how far the text scrolls
+    /// sideways.
+    widest: usize,
+    /// One character's advance in the log's font, measured each frame.
+    char_width: f32,
     find_sub: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
@@ -91,6 +110,9 @@ impl LogView {
             menus_opened: 0,
             menu_closed_at: None,
             focus: cx.focus_handle(),
+            h_offset: 0.0,
+            widest: 0,
+            char_width: 7.2,
             find_sub: None,
             _subscriptions: subscriptions,
         }
@@ -245,6 +267,99 @@ impl LogView {
     /// The corner radius of the view's fills. An inline log sits in a rounded frame one
     /// border inside it, and gpui clips children to a rectangle, so the fills round their own
     /// corners; a side panel is square.
+    /// The width the text has between its gutter and the right edge.
+    fn text_viewport(&self, cx: &App) -> f32 {
+        let stamps = if settings(cx).log_timestamps { STAMP } else { 0.0 };
+        (f32::from(self.list.viewport_bounds().size.width) - GUTTER - stamps - TEXT_PAD).max(0.0)
+    }
+
+    /// How far the text can scroll sideways: none while lines wrap.
+    fn max_h_offset(&self, cx: &App) -> f32 {
+        if settings(cx).log_wrap {
+            return 0.0;
+        }
+        (self.widest as f32 * self.char_width - self.text_viewport(cx)).max(0.0)
+    }
+
+    /// Scrolls the text sideways by a wheel's horizontal motion, or by its vertical motion with
+    /// shift held, as browsers do.
+    fn scroll_sideways(&mut self, event: &ScrollWheelEvent, cx: &mut Context<Self>) {
+        let delta = event.delta.pixel_delta(px(LINE_HEIGHT));
+        let dx = if event.modifiers.shift && delta.x == px(0.0) {
+            delta.y
+        } else {
+            delta.x
+        };
+        if dx == px(0.0) {
+            return;
+        }
+        let max = self.max_h_offset(cx);
+        let next = (self.h_offset - f32::from(dx)).clamp(0.0, max);
+        if next != self.h_offset {
+            self.h_offset = next;
+            cx.notify();
+        }
+        if event.modifiers.shift {
+            cx.stop_propagation();
+        }
+    }
+
+    /// The draggable scrollbars: vertical always, horizontal while lines don't wrap.
+    fn render_scrollbars(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity().downgrade();
+        let list = self.list.clone();
+        let viewport = f32::from(self.list.viewport_bounds().size.height);
+        let max = f32::from(self.list.max_offset_for_scrollbar().y);
+        let offset = -f32::from(self.list.scroll_px_offset_for_scrollbar().y);
+        let vertical = Scrollbar::new(Axis::Vertical, viewport, viewport + max, offset).on_event(
+            ("log-vscroll", cx.entity_id().as_u64() as usize),
+            move |event, _, cx| {
+                match event {
+                    ScrollbarEvent::DragStarted => list.scrollbar_drag_started(),
+                    ScrollbarEvent::Scrolled(y) => {
+                        list.set_offset_from_scrollbar(point(px(0.0), px(-y)));
+                    }
+                    ScrollbarEvent::DragEnded => list.scrollbar_drag_ended(),
+                }
+                view.update(cx, |_, cx| cx.notify()).ok();
+            },
+        );
+        let max_h = self.max_h_offset(cx);
+        let horizontal = (max_h > 0.0).then(|| {
+            let view = cx.entity().downgrade();
+            let text = self.text_viewport(cx);
+            let stamps = if settings(cx).log_timestamps { STAMP } else { 0.0 };
+            div()
+                .absolute()
+                .left(px(GUTTER + stamps))
+                .right(px(TEXT_PAD))
+                .bottom_0()
+                .h(px(10.0))
+                .child(
+                    Scrollbar::new(Axis::Horizontal, text, text + max_h, self.h_offset).on_event(
+                        ("log-hscroll", cx.entity_id().as_u64() as usize),
+                        move |event, _, cx| {
+                            if let ScrollbarEvent::Scrolled(x) = event {
+                                view.update(cx, |this, cx| {
+                                    this.h_offset = x;
+                                    cx.notify();
+                                })
+                                .ok();
+                            }
+                        },
+                    ),
+                )
+        });
+        div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left_0()
+            .right_0()
+            .child(vertical)
+            .children(horizontal)
+    }
+
     fn frame_radius(&self) -> f32 {
         if self.closable {
             0.0
@@ -272,10 +387,11 @@ impl LogView {
             Some(ix)
         };
         let Some(line) = position.and_then(|p| index.line(p)) else {
-            return div().h(px(18.0)).into_any_element();
+            return div().h(px(LINE_HEIGHT)).into_any_element();
         };
         let number = line.number;
         let (styled, _) = ansi::parse(index.text(line), line.style);
+        let chars = styled.text.chars().count();
         let highlights = styled
             .spans
             .iter()
@@ -301,6 +417,8 @@ impl LogView {
             None
         };
         let at = line.at;
+        self.widest = self.widest.max(chars);
+        let shift = if wrap { 0.0 } else { self.h_offset };
         let group = ("log-text", cx.entity_id().as_u64() as usize);
         let text =
             SelectableText::line(group, number as usize, styled.text).with_highlights(highlights);
@@ -309,9 +427,9 @@ impl LogView {
             .flex()
             .flex_row()
             .w_full()
-            .min_h(px(18.0))
-            .text_size(px(12.0))
-            .line_height(px(18.0))
+            .min_h(px(LINE_HEIGHT))
+            .text_size(px(TEXT_SIZE))
+            .line_height(px(LINE_HEIGHT))
             .when_some(bg, |row, bg| row.bg(bg))
             .child(
                 div()
@@ -322,7 +440,7 @@ impl LogView {
             .child(
                 div()
                     .id(("log-gutter", number as usize))
-                    .w(px(56.0))
+                    .w(px(GUTTER - 2.0))
                     .flex_none()
                     .pr(px(10.0))
                     .flex()
@@ -344,7 +462,7 @@ impl LogView {
                 };
                 row.child(
                     div()
-                        .w(px(96.0))
+                        .w(px(STAMP))
                         .flex_none()
                         .text_color(theme.text_tertiary)
                         .child(stamp),
@@ -354,16 +472,18 @@ impl LogView {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .pr(px(12.0))
+                    .pr(px(TEXT_PAD))
                     .text_color(theme.text_primary)
                     .map(|cell| {
                         if wrap {
-                            cell.whitespace_normal()
+                            cell.whitespace_normal().child(text)
                         } else {
-                            cell.whitespace_nowrap().overflow_hidden()
+                            // The text shifts left inside a clipped cell, so the gutter stays put.
+                            cell.whitespace_nowrap()
+                                .overflow_hidden()
+                                .child(div().ml(px(-shift)).child(text))
                         }
-                    })
-                    .child(text),
+                    }),
             )
             .into_any_element()
     }
@@ -479,6 +599,7 @@ impl LogView {
                 menu_item(1, "Wrap lines", settings.log_wrap, cx).on_click(cx.listener(
                     |this, _, _, cx| {
                         Settings::update(cx, |s| s.log_wrap = !s.log_wrap);
+                        this.h_offset = 0.0;
                         this.list.remeasure();
                     },
                 )),
@@ -592,8 +713,13 @@ fn ansi_color(color: Color, theme: &Theme) -> Option<Hsla> {
 impl EventEmitter<LogEvent> for LogView {}
 
 impl Render for LogView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme(cx);
+        let font = window.text_system().resolve_font(&window.text_style().font());
+        if let Ok(size) = window.text_system().advance(font, px(TEXT_SIZE), 'm') {
+            self.char_width = f32::from(size.width);
+        }
+        self.h_offset = self.h_offset.min(self.max_h_offset(cx));
         let following = self.list.is_following_tail();
         let live = self.feed.read(cx).status == FeedStatus::Live;
         if following {
@@ -636,11 +762,16 @@ impl Render for LogView {
             })
             .child(
                 div()
+                    .id("log-lines")
                     .relative()
                     .flex_1()
                     .min_h_0()
                     .py(px(4.0))
+                    .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
+                        this.scroll_sideways(event, cx)
+                    }))
                     .child(lines)
+                    .child(self.render_scrollbars(cx))
                     .when(empty, |area| {
                         let note = match &self.feed.read(cx).status {
                             FeedStatus::Live => "Waiting for output…",

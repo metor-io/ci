@@ -219,3 +219,13 @@ Before merging, the user pushes metor-gpui and the rev is bumped, as in plan 13.
   - A runner's own token is refused (403); it may update jobs it owns but not cancel runs.
   - The run page shows Cancel while any of its jobs is unfinished. The CLI prints
     `⊘ release #1: 3 jobs, 1 queue entry`.
+- **G3 (logs):**
+  - metor-gpui's `Scrollbar` gained `on_event`, reporting `DragStarted`, `Scrolled(offset)` and
+    `DragEnded`. The drag listens window-wide, so it follows the pointer off the bar. Pressing
+    the track centers the thumb there. Without `on_event` it is the indicator it was.
+  - The log's vertical bar drives the `ListState` through its scrollbar hooks, which keep the
+    content height fixed during a drag and resume tail following when dragged to the end.
+  - Sideways scrolling is the log view's own offset: each line's text shifts left inside a
+    clipped cell, so the gutter and timestamps stay put. The widest line rendered so far, times
+    the font's `m` advance, sets how far it goes. Wheels scroll sideways with their horizontal
+    motion, or vertical motion with shift held. Turning wrap on resets it.
