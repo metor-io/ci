@@ -208,3 +208,14 @@ Before merging, the user pushes metor-gpui and the rev is bumped, as in plan 13.
   - **Metadata card:** plain values and pills without a link copy on click, with a "Click to
     copy" tooltip (there was no copied tooltip to reuse). A task shows its card in its expanded
     row only when it has metadata of its own. Collapsing the card on short windows is not done.
+- **G4 (run cancel):**
+  - `children::cancel_many` cancels a set of jobs and their subtrees in one pass. Every job,
+    descendants included, is locked up front in ascending order, since cancelling the run's jobs
+    one at a time made a parent's cascade lock its children before the loop came back to a
+    lower id. `cancel_subtree` now uses the same code.
+  - The run's waiting queue entries are removed too (`entries` in the answer), so they can't pop
+    after the cancel. `RunCancelled.jobs` counts every job of the run it changed, children that
+    joined the run included.
+  - A runner's own token is refused (403); it may update jobs it owns but not cancel runs.
+  - The run page shows Cancel while any of its jobs is unfinished. The CLI prints
+    `⊘ release #1: 3 jobs, 1 queue entry`.

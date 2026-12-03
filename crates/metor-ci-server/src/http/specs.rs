@@ -6,19 +6,20 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use metor_ci_auth::{Operation, ResourceKind};
 use metor_ci_types::api::{
-    CheckSpec, CreateJobSpec, JobSpecFilter, PageParams, Put, RerunParams, RunCreated, RunPage,
-    RunSpec, SpecChecked, SpecRevisionList, SpecRunList,
+    CheckSpec, CreateJobSpec, JobSpecFilter, PageParams, Put, RerunParams, RunCancelled,
+    RunCreated, RunPage, RunSpec, SpecChecked, SpecRevisionList, SpecRunList,
 };
+use metor_ci_types::codes::Code;
 use metor_ci_types::spec::{JobSpec, RunTrigger, SpecRun};
 use metor_ci_types::validate::MAX_PROGRAM;
-use metor_ci_types::{Actor, Object};
+use metor_ci_types::{Actor, Job, Object};
 
 use super::extract::{Item, RunItem, Scope};
 use super::objects::{DeleteParams, check_put, expected_version, list_response, object_response};
 use super::{ApiJson, ApiQuery};
 use crate::AppState;
 use crate::auth::{Authed, Target};
-use crate::db::{Tx, with_retry};
+use crate::db::{ObjectQueries, Tx, with_retry};
 use crate::error::{Result, ServerError};
 use crate::model;
 use crate::model::spec::RunOrigin;
@@ -195,6 +196,45 @@ pub async fn rerun_spec(
     })
     .await?;
     Ok((StatusCode::CREATED, Json(created)))
+}
+
+/// `POST /job_specs/{ref}/runs/{n}/cancel` (D179). Cancelling is an update of jobs, as for a
+/// single job; a job token may cancel the run its own job belongs to.
+pub async fn cancel_run(
+    State(s): State<AppState>,
+    authed: Authed,
+    scope: Scope,
+    Path(RunItem { id: r, n }): Path<RunItem>,
+) -> Result<Json<RunCancelled>> {
+    let spec = spec(&s, &scope, &r).await?;
+    authed.authorize(Operation::Read, ResourceKind::JobSpec, Target::named(&spec))?;
+    let object_id = match authed.actor()? {
+        Actor::Job(j) => {
+            let job = s.pool.get::<Job>(j).await?;
+            job.spec
+                .spec_run
+                .is_some_and(|run| run.spec == spec.id && run.number == n)
+                .then_some(j.0)
+        }
+        // A runner's own token may update jobs it owns, not cancel whole runs.
+        Actor::Runner(_) => {
+            return Err(ServerError::api(
+                Code::Forbidden,
+                "runners cancel runs only through a job token",
+            ));
+        }
+        _ => None,
+    };
+    authed.authorize(
+        Operation::Update,
+        ResourceKind::Job,
+        Target {
+            object_id,
+            ..Target::default()
+        },
+    )?;
+    let cancelled = with_retry(&s.pool, |tx| model::spec::cancel_run(tx, spec.id, n)).await?;
+    Ok(Json(cancelled))
 }
 
 pub async fn list_runs(

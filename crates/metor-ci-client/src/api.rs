@@ -646,6 +646,17 @@ impl Api<metor_ci_types::spec::JobSpec> {
         self.client.send(req).await
     }
 
+    /// `POST /job_specs/{ref}/runs/{n}/cancel`: cancels the run's unfinished jobs and removes
+    /// its entries waiting in queues (D179).
+    pub async fn cancel_run(
+        &self,
+        r: impl Into<Ref<metor_ci_types::spec::JobSpec>>,
+        number: u64,
+    ) -> Result<metor_ci_types::api::RunCancelled> {
+        let path = Self::spec_path(&r.into(), &format!("/runs/{number}/cancel"));
+        self.client.send(self.req(Method::POST, &path)).await
+    }
+
     /// `GET /job_specs/{ref}/runs`: newest first.
     pub async fn runs(
         &self,

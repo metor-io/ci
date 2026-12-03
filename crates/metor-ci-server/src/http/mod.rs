@@ -103,6 +103,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/job_specs/{id}/runs/{n}", get(specs::get_run))
         .route("/job_specs/{id}/runs/{n}/rerun", post(specs::rerun_spec))
+        .route("/job_specs/{id}/runs/{n}/cancel", post(specs::cancel_run))
         .route(
             "/job_specs/{id}/runs/{n}/metadata",
             patch(metadata::merge_run),

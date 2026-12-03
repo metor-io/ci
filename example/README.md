@@ -171,6 +171,7 @@ metor-ci spec get release                        # its inputs
 metor-ci spec run release -a ref=main --wait      # asks for missing inputs in a terminal
 metor-ci spec runs release
 metor-ci spec rerun release 1                     # the same jobs again, as a new run
+metor-ci spec cancel release 1                    # cancel its unfinished jobs
 metor-ci spec check -f example/specs/release.star -a dry_run=true   # evaluate locally
 ```
 

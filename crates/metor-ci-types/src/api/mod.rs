@@ -32,7 +32,7 @@ pub use logs::{AppendLogs, AppendLogsResponse, LogChunk, LogChunkIn, LogFrame, L
 pub use project::{CreateProject, ProjectFilter};
 pub use resource::{NameAddressable, Ref, Resource};
 pub use spec::{
-    CheckSpec, CreateJobSpec, RerunParams, RunCreated, RunPage, RunSpec, SpecChecked,
+    CheckSpec, CreateJobSpec, RerunParams, RunCancelled, RunCreated, RunPage, RunSpec, SpecChecked,
     SpecRevisionList, SpecRunList,
 };
 pub use watch::{WatchFrame, WatchParams};

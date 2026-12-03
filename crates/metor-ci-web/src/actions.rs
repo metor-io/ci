@@ -100,6 +100,27 @@ pub fn rerun_spec(
     )
 }
 
+/// Cancels run `number` of `spec`: its unfinished jobs and its waiting queue entries (D179).
+/// Resolves to the error message on failure.
+pub fn cancel_run(
+    spec: metor_ci_types::JobSpecId,
+    number: u64,
+    cx: &mut App,
+) -> Task<Result<(), SharedString>> {
+    let Some(client) = session(cx).client().cloned() else {
+        return Task::ready(Err("not signed in".into()));
+    };
+    cx.spawn(
+        async move |cx| match client.job_specs().cancel_run(spec, number).await {
+            Ok(_) => Ok(()),
+            Err(e) => {
+                cx.update(|cx| Session::expire(&e, cx));
+                Err(e.to_string().into())
+            }
+        },
+    )
+}
+
 /// Re-runs job `id` and opens the new job. Resolves to the error message on failure.
 pub fn rerun(id: JobId, cx: &mut App) -> Task<Result<(), SharedString>> {
     let Some(client) = session(cx).client().cloned() else {

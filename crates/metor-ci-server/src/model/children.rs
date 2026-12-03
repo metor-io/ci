@@ -6,7 +6,7 @@
 //! the two commits second sees the other's write, so a parent is never left waiting with no
 //! unfinished children.
 
-use metor_ci_types::{Job, JobId, JobState, Object, Queue};
+use metor_ci_types::{Job, JobId, JobSpecId, JobState, Object, Queue};
 
 use super::{deps, queue};
 use crate::db::{LockMode, ObjectQueries, Tx, sql};
@@ -102,21 +102,74 @@ pub async fn settle(tx: &mut Tx, id: JobId) -> Result<Option<Object<Job>>> {
     Ok(Some(tx.update(&old, old.name.clone(), &spec).await?))
 }
 
+/// Removes the entries of run `number` of `spec` from every queue, then pops into any freed
+/// room. Returns how many it removed.
+pub async fn drop_run_entries(tx: &mut Tx, spec_id: JobSpecId, number: u64) -> Result<u32> {
+    let n = i64::try_from(number).unwrap_or(i64::MAX);
+    let ids: Vec<i64> = sqlx::query_scalar(sql::QUEUES_WITH_RUN_ENTRY)
+        .bind(spec_id.0)
+        .bind(n)
+        .fetch_all(tx.conn())
+        .await?;
+    let mut removed = 0;
+    for q in tx
+        .lock_many_unordered::<Queue>(&ids, LockMode::NoKeyUpdate)
+        .await?
+    {
+        let mut spec = q.spec.clone();
+        let before = spec.entries.len();
+        let of_run = |e: &metor_ci_types::QueueEntry| {
+            e.spec_run.is_some_and(|r| r.spec == spec_id && r.number == number)
+        };
+        spec.entries.retain(|e| !of_run(e));
+        removed += (before - spec.entries.len()) as u32;
+        queue::settle(tx, &q, spec).await?;
+    }
+    Ok(removed)
+}
+
 /// Cancels the non-terminal subtree of job `root`, which this transaction just cancelled, with
 /// the form each job's state needs, and drops the queue entries of children not yet popped.
 /// The jobs that became terminal go through [`finished`].
 pub async fn cancel_subtree(tx: &mut Tx, root: JobId) -> Result<()> {
-    let first: Vec<i64> = sqlx::query_scalar(sql::NONTERMINAL_DESCENDANTS)
-        .bind(root.0)
-        .bind(SUBTREE_CAP)
-        .fetch_all(tx.conn())
-        .await?;
+    cancel_trees(tx, &[root], &[]).await.map(|_| ())
+}
+
+/// Cancels jobs `ids` and their non-terminal subtrees in one pass, as cancelling each would
+/// (D51, D118), such as every job of a spec run. Returns how many of `ids` it changed: finished
+/// and cancelling jobs are left alone.
+///
+/// Every job is locked up front in ascending id order, descendants included, so the cascades
+/// never lock a row below one they already hold.
+pub async fn cancel_many(tx: &mut Tx, ids: &[JobId]) -> Result<u32> {
+    cancel_trees(tx, ids, ids).await
+}
+
+/// The non-terminal descendants of every job in `roots`, ascending and without duplicates.
+async fn descendants(tx: &mut Tx, roots: &[JobId]) -> Result<Vec<i64>> {
+    let mut all = std::collections::BTreeSet::new();
+    for root in roots {
+        let found: Vec<i64> = sqlx::query_scalar(sql::NONTERMINAL_DESCENDANTS)
+            .bind(root.0)
+            .bind(SUBTREE_CAP)
+            .fetch_all(tx.conn())
+            .await?;
+        all.extend(found);
+    }
+    Ok(all.into_iter().collect())
+}
+
+/// Cancels `cancel` and the non-terminal subtrees of `roots`, which include them. The jobs of
+/// `roots` not in `cancel` were already cancelled by the caller. Returns how many of `cancel`
+/// changed.
+async fn cancel_trees(tx: &mut Tx, roots: &[JobId], cancel: &[JobId]) -> Result<u32> {
+    let mut first = descendants(tx, roots).await?;
+    first.extend(cancel.iter().map(|id| id.0));
+    first.sort_unstable();
+    first.dedup();
     let mut jobs = tx.lock_many::<Job>(&first, LockMode::NoKeyUpdate).await?;
     // Children created between the scan and the lock.
-    let extra: Vec<i64> = sqlx::query_scalar::<_, i64>(sql::NONTERMINAL_DESCENDANTS)
-        .bind(root.0)
-        .bind(SUBTREE_CAP)
-        .fetch_all(tx.conn())
+    let extra: Vec<i64> = descendants(tx, roots)
         .await?
         .into_iter()
         .filter(|i| first.binary_search(i).is_err())
@@ -128,12 +181,16 @@ pub async fn cancel_subtree(tx: &mut Tx, root: JobId) -> Result<()> {
         );
     }
     let mut ended = Vec::new();
-    let mut parents = vec![root];
+    let mut parents: Vec<JobId> = roots.to_vec();
+    let mut changed = 0;
     for old in jobs {
         parents.push(old.id);
         let Some(state) = cancelled(&old.spec.state, tx.now) else {
             continue;
         };
+        if cancel.contains(&old.id) {
+            changed += 1;
+        }
         let mut spec = old.spec.clone();
         spec.state = state;
         spec.reconcile(tx.now);
@@ -142,13 +199,15 @@ pub async fn cancel_subtree(tx: &mut Tx, root: JobId) -> Result<()> {
             ended.push(new);
         }
     }
+    parents.sort_unstable();
+    parents.dedup();
     for parent in parents {
         drop_child_entries(tx, parent).await?;
     }
     for job in ended {
         finished_from(tx, job, None, false).await?;
     }
-    Ok(())
+    Ok(changed)
 }
 
 /// The state that cancels a job in `state`, or `None` if it is finished or already cancelling.

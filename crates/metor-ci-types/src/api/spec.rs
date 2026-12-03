@@ -57,6 +57,15 @@ pub struct RunCreated {
     pub printed: Vec<String>,
 }
 
+/// The answer to cancelling a run (D179).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct RunCancelled {
+    /// The run's jobs it cancelled or started cancelling.
+    pub jobs: u32,
+    /// The run's entries it removed from queues before they became jobs.
+    pub entries: u32,
+}
+
 impl RunCreated {
     /// The run's top-level jobs come first; the first is the one to follow.
     pub fn first_job(&self) -> Option<JobId> {

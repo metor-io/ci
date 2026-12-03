@@ -85,6 +85,19 @@ pub const QUEUES_WITH_CHILD_ENTRY: &str = "SELECT id FROM objects WHERE type = '
      AND payload->'entries' @> jsonb_build_array(jsonb_build_object('job', \
      jsonb_build_object('parent', $1::bigint))) ORDER BY id";
 
+/// The jobs of run `$2` of spec `$1` that a cancel changes: neither finished nor already
+/// cancelling. Uses `objects_job_spec_run`.
+pub const CANCELLABLE_RUN_JOBS: &str = "SELECT id FROM objects WHERE type = 'job' \
+     AND (payload->'spec_run'->>'spec')::bigint = $1 \
+     AND (payload->'spec_run'->>'number')::bigint = $2 \
+     AND payload->'state'->>'state' IN ('blocked', 'pending', 'claimed', 'running', 'waiting') \
+     ORDER BY id";
+
+/// The queues holding an entry of run `$2` of spec `$1`.
+pub const QUEUES_WITH_RUN_ENTRY: &str = "SELECT id FROM objects WHERE type = 'queue' \
+     AND payload->'entries' @> jsonb_build_array(jsonb_build_object('spec_run', \
+     jsonb_build_object('spec', $1::bigint, 'number', $2::bigint))) ORDER BY id";
+
 /// The non-terminal descendants of job `$1`, for the cancel cascade.
 pub const NONTERMINAL_DESCENDANTS: &str = "WITH RECURSIVE d(id) AS (\
      SELECT id FROM objects WHERE type = 'job' AND (payload->>'parent')::bigint = $1 \

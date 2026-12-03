@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
 use metor_ci_starlark as starlark;
-use metor_ci_types::api::{CreateJobSpec, Put, RunCreated, SpecChecked};
+use metor_ci_types::api::{CreateJobSpec, Put, RunCancelled, RunCreated, SpecChecked};
 use metor_ci_types::codes::Code;
 use metor_ci_types::spec::{
     JobSpec, RunTrigger, SpecJob, SpecOutput, SpecRevision, SpecRun, SpecRunRef,
@@ -481,6 +481,30 @@ pub async fn get_run(pool: &PgPool, spec: JobSpecId, number: u64) -> Result<Spec
         .await?
         .map(|(run, _)| run)
         .ok_or_else(|| ServerError::not_found(format!("run {number}")))
+}
+
+/// `POST /job_specs/{ref}/runs/{n}/cancel`: cancels every unfinished job of the run, children
+/// that joined it included (D169), and removes its entries still waiting in queues (D179).
+///
+/// The run's jobs and their subtrees are cancelled in one pass, so a job that is both in the
+/// run and below another of its jobs is cancelled once.
+pub async fn cancel_run(mut tx: Tx, spec: JobSpecId, number: u64) -> Result<RunCancelled> {
+    let n = i64::try_from(number).unwrap_or(i64::MAX);
+    if load_run(tx.conn(), spec, number).await?.is_none() {
+        return Err(ServerError::not_found(format!("run {number}")));
+    }
+    let ids: Vec<i64> = sqlx::query_scalar(sql::CANCELLABLE_RUN_JOBS)
+        .bind(spec.0)
+        .bind(n)
+        .fetch_all(tx.conn())
+        .await?;
+    let ids: Vec<JobId> = ids.into_iter().map(JobId).collect();
+    let cancelled = RunCancelled {
+        jobs: super::children::cancel_many(&mut tx, &ids).await?,
+        entries: super::children::drop_run_entries(&mut tx, spec, number).await?,
+    };
+    tx.commit().await?;
+    Ok(cancelled)
 }
 
 /// `PATCH /job_specs/{ref}/runs/{n}/metadata`: merges `patch` into the run's metadata.

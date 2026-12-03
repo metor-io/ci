@@ -292,6 +292,12 @@ pub enum SpecCmd {
         #[command(flatten)]
         follow: FollowOpts,
     },
+    /// Cancel a run: every unfinished job it made, and its entries waiting in queues
+    Cancel {
+        spec: String,
+        /// The run's number
+        run: u64,
+    },
     /// A spec's runs, newest first
     Runs {
         spec: String,

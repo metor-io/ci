@@ -7,7 +7,7 @@ use gpui::{
 use metor_ci_types::api::{JobFilter, JobSpecFilter, Ref, RunnerFilter};
 use metor_ci_types::spec::{JobSpec, RunTrigger, SpecRun};
 use metor_ci_types::{Job, JobId, Object, Runner};
-use metor_gpui::{List, ListRow, StateTone, theme};
+use metor_gpui::{List, ListRow, Modal, StateTone, theme};
 
 use crate::actions;
 use crate::app::navigate;
@@ -50,6 +50,7 @@ pub struct RunPage {
     list: Entity<List<Items>>,
     /// The sum of the run's job versions at the last fetch.
     job_versions: i64,
+    confirm_cancel: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -78,6 +79,7 @@ impl RunPage {
             runners,
             list,
             job_versions: 0,
+            confirm_cancel: false,
             _subscriptions: subscriptions,
         };
         page.load(cx);
@@ -258,6 +260,36 @@ impl RunPage {
         .detach();
     }
 
+    /// Whether any job of the run is unfinished, so Cancel has something to do.
+    fn active(&self, cx: &gpui::App) -> bool {
+        self.loaded.as_ref().is_some_and(|l| {
+            l.jobs
+                .read(cx)
+                .items
+                .iter()
+                .any(|j| !j.spec.state.is_terminal())
+        })
+    }
+
+    fn cancel(&mut self, cx: &mut Context<Self>) {
+        self.confirm_cancel = false;
+        let Some(run) = self.run() else {
+            return;
+        };
+        let task = actions::cancel_run(run.spec, run.number, cx);
+        cx.spawn(async move |this, cx| {
+            if let Err(e) = task.await {
+                this.update(cx, |this, cx| {
+                    this.error = Some(format!("Couldn't cancel: {e}").into());
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn header(&self, run: &SpecRun, cx: &mut Context<Self>) -> gpui::Div {
         use crate::views::job::header::{field_row, labelled, stamp};
         use crate::views::metadata::{Level, card};
@@ -331,6 +363,14 @@ impl RunPage {
                     )
                     .children(state.map(|(tone, label)| tone_pill(tone, label, cx)))
                     .child(div().flex_1())
+                    .when(self.active(cx), |row| {
+                        row.child(button("run-cancel", "Cancel", cx).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.confirm_cancel = true;
+                                cx.notify();
+                            },
+                        )))
+                    })
                     .child(
                         button("run-rerun", "Re-run", cx)
                             .on_click(cx.listener(|this, _, _, cx| this.rerun(false, cx))),
@@ -398,5 +438,19 @@ impl Render for RunPage {
                     .child(tabs),
             )
             .child(div().flex_1().min_h_0().child(body))
+            .when(self.confirm_cancel, |page| {
+                page.relative().child(Modal::confirm(
+                    format!("Cancel {} #{}?", self.name, run.number),
+                    "Every unfinished job of the run is cancelled, with its child jobs, and its \
+                     entries still waiting in queues are removed.",
+                    "Cancel run",
+                    StateTone::Failure,
+                    cx.listener(|this, _, _, cx| this.cancel(cx)),
+                    cx.listener(|this, _, _, cx| {
+                        this.confirm_cancel = false;
+                        cx.notify();
+                    }),
+                ))
+            })
     }
 }
