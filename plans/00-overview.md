@@ -28,6 +28,8 @@ Base design: [`../DESIGN.md`](../DESIGN.md).
 | 16 | [Metadata](16-metadata.md) | all crates | 01–15 |
 | 17 | [Projects](17-projects.md) | all crates | 01–16 |
 | 18 | [Project isolation](18-project-isolation.md) | all crates | 17 |
+| 19 | [Job page, rows and runs](19-gui-polish.md) | web, metor-gpui, types, server, client, CLI | 01–17 |
+| 20 | [Job outputs](20-job-outputs.md) | all crates | 01–19 |
 
 Plans 03 and 04 run in parallel. Both code against the contract and client from plan 02.
 
@@ -61,7 +63,7 @@ plan 09 (D83–D102).
 | D20 | Plan split | **Contract-first.** Plan 01 covers domain types, pure validation and the DB schema. Plan 02 covers the API contract and the typed client. Plan 03 implements the contract on the server. |
 | D21 | CLI grammar | Noun-first: `metor-ci job list`, `metor-ci job run -- cargo test`, `metor-ci serve`, `metor-ci runner start`. |
 | D22 | Tooling | Match the metor repo: nix flake (crane + rust-overlay) with Postgres and sqlx-cli/sea-orm-cli in the devshell, a `justfile`, `rust-toolchain.toml`, edition 2024, `[workspace.lints.clippy] all = "warn"`, thiserror in libraries, miette in the binary, clap derive, and tracing. |
-| D23 | Artifacts | **Deferred.** Terminal task states carry `artifacts: Vec<serde_json::Value>` (default empty) and the shape is designed later. |
+| D23 | Artifacts | ~~**Deferred.** Terminal task states carry `artifacts: Vec<serde_json::Value>` (default empty) and the shape is designed later.~~ Replaced by D182: artifacts are objects. |
 | D24 | Binary name | `metor-ci`. |
 
 ### Decisions from plan review (round 2)
@@ -471,6 +473,36 @@ D159–D168 are taken by plan 17 (projects), still on its own branch.
 | D166 | GUI | A **project selector** replaces the "metor-ci" label; URLs are **`/projects/{p}/…`**, with an **All projects** view for Home and Jobs. Runners, Access and Settings stay server-wide. Old name routes are gone; `/jobs/{id}` redirects. |
 | D167 | CLI | **`--project`, then `$METOR_CI_PROJECT`** (set in every task), then config, then `default`. `project` commands. |
 | D168 | Plan shape | **Plan 17** (namespacing) on the stacked branch `projects` off `metadata`; **isolation (D163, D164) split into plan 18**, built next. |
+
+### Job page, rows and runs (plan 19)
+
+| # | Decision | Choice |
+|---|---|---|
+| D172 | Plan split | The GUI backlog is **plan 19** (job page, rows, runs) on the branch `gui-polish`. Artifacts, test results, annotations and offers are **plan 20**. |
+| D173 | Selection is the subject | Clicking a task or a job header in any family-graph box makes that job the page's **subject**: the header, Tasks and Timeline switch to it and the URL follows, while the page, graph and panel **stay mounted**. A task click also opens its log in the side panel. |
+| D174 | Job list | A **left column listing the family** (root, indented children, dependencies) with state, duration and subtree progress, on **every tab**, resizable and collapsible. Selecting a row makes it the subject. The Tasks tab keeps its expanding rows for the subject's tasks. |
+| D175 | Tabs | The job page's tabs become the standard **sliding switch** (`selector`), as on the run page. |
+| D176 | Header | Line 1 is a **breadcrumb ending in the title** (`release #3 › #42 build`), then the state pill and a live, counted note ("Waiting on 3 child jobs"), with actions on the right. Line 2 is **one wrapping row of compact fields**. Parent, children and dependencies leave the header for the job list and graph. |
+| D177 | Row arguments | List rows show **metadata pills, not arguments**, plus a short **arguments hash pill** that shows the full arguments on hover. The run page shows them in full. |
+| D178 | Progress (amends D36) | **Root jobs store their subtree's task counts**, updated in the transaction that changes any task in the tree, with a version bump and event. Exposed as `JobDerived.subtree`. Runs sum their root jobs, and the job page sums non-root subtrees from the family. Shown as a segmented bar. |
+| D179 | Run cancel | **`POST /job_specs/{ref}/runs/{n}/cancel`** cancels every non-terminal job of the run in one transaction (D51 forms, D118 cascade). It needs `cancel` on jobs, or the token of a job in the run. CLI `spec cancel`, and buttons on the run page and row menus. |
+| D180 | Metadata card | One **shared metadata card** on spec, run, job and task views, listing **own and inherited entries** with a source tag. Closer keys hide inherited ones. Rich entries come first, then plain ones, with click to copy. |
+| D181 | Row menus | Rows for jobs and runs get a **right-click menu and a hover `⋯`**, with Open, **Re-run / Re-run with latest**, **Cancel**, **Copy link** and **Copy id**. Home and jobs rows also show Re-run on hover. |
+
+### Job outputs (plan 20)
+
+| # | Decision | Choice |
+|---|---|---|
+| D182 | Artifact object (replaces D23) | **`artifact` is an object type** owned by a job (and optionally a task), with kinds **file, test report, annotation and offer**. Versioned, evented, watchable, filtered by job, task, kind and run, and deleted with its job. D23's placeholder field leaves `TaskState`, which is a wire change. |
+| D183 | Storage | `[server.artifacts]` picks a **filesystem or S3** store. Bytes **stream through the server**, so clients never hold store credentials. Postgres holds only the objects. |
+| D184 | Upload | **Both** declared globs (`task(artifacts=[…], junit=[…])`, uploaded by the runner when the task ends, even on failure) and **`metor-ci artifact upload`** from inside a task with the job token. |
+| D185 | Retention | Artifacts are deleted with their job, and their bytes **expire after `retention_days`** (default 30, 0 never). Expired artifacts stay listed. |
+| D186 | Test reports | **The runner or CLI parses JUnit** and posts a test report. **Every case** is kept: counts in the object, the full case list as the report's blob in the store. |
+| D187 | Annotations | **Markdown cards** (info, success, warning, error) set by `metor-ci annotate`, replaced by context, attached to the **job**. A job page shows its own; the run page and the root job's page show the whole run's or family's, labelled by job. |
+| D188 | Offers | A task publishes a spec with **`metor-ci spec offer`**, checked like a spec. It is an **action button, not a gate**: reusable for as long as its job exists. Running one creates **plain root jobs** with `trigger: offer`, and no spec run. |
+| D189 | Offer rights | A new **`run` op on resource `offer`**, globbed by label, given to `admin` and `user` by default. Job tokens can't run offers. |
+| D190 | GUI | The job page gains **Artifacts and Tests tabs**. Annotations are cards under the header, offers are header buttons beside Re-run, and task rows show file and test-count pills. |
+| D191 | Download links | The browser downloads through **short-lived signed URLs**: `POST /artifacts/{id}/link` returns `/dl/{signed}`, valid for minutes, served without a bearer. The CLI downloads with its token. |
 
 The type sketches and the transition table near the top of this file are superseded by D25–D60 wherever they conflict. That includes If-Match (now D33), the "job role" (now D30) and the cancel forms (now D51).
 
