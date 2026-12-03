@@ -148,12 +148,13 @@ impl JobsFilter {
     }
 }
 
-/// A job page: which job, which tab, and on the Tasks tab which task's log is open.
+/// A job page: which job is the subject, which tab, and whose log is open.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JobRoute {
     pub id: JobId,
     pub tab: JobTab,
-    /// The expanded task, `/jobs/{id}/tasks/{key}`.
+    /// The task whose log is open: expanded on Tasks (`/jobs/{id}/tasks/{key}`), in the side
+    /// panel on Graph and Timeline (`/jobs/{id}/graph/tasks/{key}`).
     pub task: Option<TaskKey>,
     /// The selected log line, `#L{n}`, counted from 1.
     pub line: Option<u32>,
@@ -170,11 +171,15 @@ impl JobRoute {
         }
     }
 
-    /// The same job on `tab`.
+    /// The same job and open task on `tab`, so a log open in the panel stays open inline.
     pub fn with_tab(self, tab: JobTab) -> Self {
+        Self { tab, ..self }
+    }
+
+    /// The same tab with `task`'s log open, or none.
+    pub fn with_open(self, task: Option<TaskKey>) -> Self {
         Self {
-            tab,
-            task: None,
+            task,
             line: None,
             ..self
         }
@@ -357,9 +362,15 @@ impl From<&str> for Route {
                         Some(tab) => job.tab = tab,
                         None => return not_found(),
                     },
-                    ["tasks", key] => match TaskKey::new(*key) {
+                    ["tasks", key] | [_, "tasks", key] => match TaskKey::new(*key) {
                         Ok(key) => {
-                            job.tab = JobTab::Tasks;
+                            job.tab = match rest {
+                                [tab, _, _] => match JobTab::from_segment(tab) {
+                                    Some(tab) => tab,
+                                    None => return not_found(),
+                                },
+                                _ => JobTab::Tasks,
+                            };
                             job.task = Some(key);
                             job.line = fragment
                                 .strip_prefix('L')
@@ -448,7 +459,10 @@ impl fmt::Display for Route {
             Self::Job(job) => {
                 write!(f, "/jobs/{}", job.id)?;
                 match (&job.task, job.tab) {
-                    (Some(task), _) => {
+                    (Some(task), tab) => {
+                        if tab != JobTab::Tasks {
+                            write!(f, "/{}", tab.as_str())?;
+                        }
                         write!(f, "/tasks/{}", task.as_str())?;
                         if let Some(line) = job.line {
                             write!(f, "#L{line}")?;
@@ -568,6 +582,8 @@ mod tests {
             "/jobs/42/timeline",
             "/jobs/42/tasks/build",
             "/jobs/42/tasks/build#L120",
+            "/jobs/42/graph/tasks/build#L7",
+            "/jobs/42/timeline/tasks/build",
             "/runners",
             "/runners/local-1",
             "/queues",

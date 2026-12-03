@@ -406,7 +406,6 @@ impl Render for ProjectPage {
                     .unwrap_or_else(|| "—".to_owned()),
             )
         };
-        let repo = metadata::nearest_repo([&project.spec.metadata]);
         div()
             .size_full()
             .flex()
@@ -428,10 +427,9 @@ impl Render for ProjectPage {
             .child(
                 card(cx)
                     .child(field("Id", format!("#{}", project.id), cx))
-                    .children(metadata::section(
+                    .children(metadata::card(
                         "project-meta",
-                        &project.spec.metadata,
-                        repo.as_deref(),
+                        &[metadata::Level::own(&project.spec.metadata)],
                         cx,
                     ))
                     .when(project.spec.metadata.is_empty(), |c| {

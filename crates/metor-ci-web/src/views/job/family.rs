@@ -15,8 +15,6 @@ use metor_ci_types::{Job, JobId, JobSpecId, JobStateKind, Object, TaskKey, TaskS
 use metor_gpui::graph::{EdgeStyle, GraphEdge, GraphEvent, GraphGroup, GraphModel, GraphView};
 use metor_gpui::theme;
 
-use crate::app::navigate;
-use crate::route::{JobRoute, Route};
 use crate::session::{Session, session};
 use crate::store::family::{Family, Link};
 use crate::store::{Scope, Store, Stores};
@@ -120,17 +118,22 @@ pub fn family_model(
     }
 }
 
-/// What the family graph tells the job page.
+/// What the family graph tells its page.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FamilyEvent {
-    /// A task in some job's box was clicked: open its log.
+    /// A task in some job's box was clicked: make its job the subject and open its log.
     TaskClicked(JobId, TaskKey),
+    /// A job's box header was clicked: make it the subject (D173).
+    JobClicked(JobId),
 }
 
 /// The Graph tab.
 pub struct FamilyGraph {
-    /// The job being viewed; none for a run.
+    /// The job the page opened on, which decides which boxes start expanded (D124); none for a
+    /// run.
     anchor: JobId,
+    /// The job the page is about now, highlighted (D173).
+    subject: JobId,
     family: Option<Family>,
     error: Option<SharedString>,
     /// Boxes opened or closed by hand; the rest follow [`expanded_at_first`].
@@ -177,6 +180,7 @@ impl FamilyGraph {
         })];
         Self {
             anchor: JobId(0),
+            subject: JobId(0),
             family: None,
             error: None,
             toggled: HashMap::new(),
@@ -192,6 +196,7 @@ impl FamilyGraph {
     pub fn new(anchor: JobId, cx: &mut Context<Self>) -> Self {
         let mut view = Self {
             anchor,
+            subject: anchor,
             family: None,
             error: None,
             toggled: HashMap::new(),
@@ -219,6 +224,19 @@ impl FamilyGraph {
     /// A member job, once loaded.
     pub fn job(&self, id: JobId) -> Option<&Object<Job>> {
         self.family.as_ref()?.jobs.get(&id)
+    }
+
+    /// Makes `job` the highlighted subject, expanding its box. The other boxes keep their
+    /// state, since expansion follows the job the page opened on.
+    pub fn set_subject(&mut self, job: JobId, cx: &mut Context<Self>) {
+        self.subject = job;
+        if !self.expanded(job) {
+            self.toggled.insert(job, true);
+        }
+        if let Some(graph) = &self.graph {
+            graph.update(cx, |g, cx| g.highlight(Some(box_id(job)), cx));
+        }
+        self.rebuild(cx);
     }
 
     /// Whether `job`'s box is expanded.
@@ -322,10 +340,10 @@ impl FamilyGraph {
         match &self.graph {
             Some(graph) => graph.update(cx, |g, cx| g.set_model(model, cx)),
             None => {
-                let anchor = box_id(self.anchor);
+                let subject = box_id(self.subject);
                 let graph = cx.new(|cx| {
                     let mut view = GraphView::new(model, cx);
-                    view.highlight(Some(anchor), cx);
+                    view.highlight(Some(subject), cx);
                     view
                 });
                 let subscription = cx.subscribe(&graph, Self::on_graph);
@@ -347,9 +365,9 @@ impl FamilyGraph {
             }
             GraphEvent::GroupClicked(id) => {
                 if let Node::Box(job) = Node::from(id)
-                    && job != self.anchor
+                    && job != self.subject
                 {
-                    navigate(Route::Job(JobRoute::new(job)), cx);
+                    cx.emit(FamilyEvent::JobClicked(job));
                 }
             }
             GraphEvent::GroupToggled(id) => {

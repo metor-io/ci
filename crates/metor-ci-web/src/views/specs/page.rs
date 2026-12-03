@@ -317,15 +317,16 @@ impl Render for SpecPage {
                     ),
             )
             .children(spec.spec.description.clone().map(|d| div().child(d)))
-            .children(crate::views::metadata::section(
-                "spec-meta",
-                &spec.spec.metadata,
-                crate::views::metadata::nearest_repo(
-                    std::iter::once(&spec.spec.metadata).chain(crate::project::here(cx).metadata()),
-                )
-                .as_deref(),
-                cx,
-            ))
+            .children({
+                use crate::views::metadata::{Level, card};
+                let mut levels = vec![Level::own(&spec.spec.metadata)];
+                levels.extend(
+                    crate::project::here(cx)
+                        .metadata()
+                        .map(|m| Level::from("project", m)),
+                );
+                card("spec-meta", &levels, cx)
+            })
             .child(div().text_color(muted(cx)).child(if inputs.is_empty() {
                 "No inputs".into()
             } else {

@@ -16,7 +16,7 @@ use crate::session::{Session, session};
 use crate::store::{Scope, Store, Stores};
 use crate::tone::Tone;
 use crate::views::common::{
-    TimeStyle, arg_pills, button, error_message, field, message, primary_button, selector,
+    TimeStyle, arg_pills, button, error_message, message, muted, primary_button, selector,
     tone_pill,
 };
 use crate::views::items::{Item, Items, Line};
@@ -161,11 +161,13 @@ impl RunPage {
             .push(cx.observe(&jobs, |this, _, cx| this.sync(cx)));
         self._subscriptions
             .push(cx.subscribe(&graph, |_, _, event: &FamilyEvent, cx| {
-                let FamilyEvent::TaskClicked(job, task) = event;
-                navigate(
-                    Route::Job(JobRoute::new(*job).with_task(Some(task.clone()))),
-                    cx,
-                );
+                let route = match event {
+                    FamilyEvent::TaskClicked(job, task) => {
+                        JobRoute::new(*job).with_open(Some(task.clone()))
+                    }
+                    FamilyEvent::JobClicked(job) => JobRoute::new(*job),
+                };
+                navigate(Route::Job(route), cx);
             }));
         self.loaded = Some(Loaded { run, jobs, graph });
         self.sync(cx);
@@ -257,6 +259,9 @@ impl RunPage {
     }
 
     fn header(&self, run: &SpecRun, cx: &mut Context<Self>) -> gpui::Div {
+        use crate::views::job::header::{field_row, labelled, stamp};
+        use crate::views::metadata::{Level, card};
+
         let theme = theme(cx);
         let now = session(cx).now();
         let time = TimeStyle::from_settings(cx);
@@ -266,10 +271,48 @@ impl RunPage {
             RunTrigger::Job { job_id } => format!("job #{job_id}"),
         };
         let state = self.state(cx);
+        let mut fields = vec![
+            labelled("revision", div().child(run.revision.to_string()), cx),
+            labelled("trigger", div().child(trigger), cx),
+        ];
+        if let Some(by) = &run.created_by {
+            fields.push(labelled("by", div().child(by.label()), cx));
+        }
+        fields.push(labelled(
+            "created",
+            stamp("run-created", run.created_at, &time, now),
+            cx,
+        ));
+        if let Some(n) = run.rerun_of {
+            fields.push(labelled(
+                "re-run of",
+                crate::views::common::link(
+                    "run-rerun-of",
+                    format!("#{n}"),
+                    Route::SpecRun(self.name.clone(), n),
+                    cx,
+                ),
+                cx,
+            ));
+        }
+        let spec_meta = self
+            .specs
+            .read(cx)
+            .items
+            .iter()
+            .find(|s| s.id == run.spec)
+            .map(|s| s.spec.metadata.clone());
+        let mut levels = vec![Level::own(&run.metadata)];
+        levels.extend(spec_meta.as_ref().map(|m| Level::from("spec", m)));
+        levels.extend(
+            crate::project::here(cx)
+                .metadata()
+                .map(|m| Level::from("project", m)),
+        );
         div()
             .flex()
             .flex_col()
-            .gap(px(10.0))
+            .gap(px(8.0))
             .px(px(16.0))
             .py(px(12.0))
             .border_b_1()
@@ -282,7 +325,7 @@ impl RunPage {
                     .gap(px(10.0))
                     .child(
                         div()
-                            .text_size(px(15.0))
+                            .text_size(px(16.0))
                             .text_color(theme.text_primary)
                             .child(format!("{} #{}", self.name, run.number)),
                     )
@@ -297,53 +340,17 @@ impl RunPage {
                             .on_click(cx.listener(|this, _, _, cx| this.rerun(true, cx))),
                     ),
             )
+            .child(field_row(fields, cx))
             .child(
                 div()
                     .flex()
                     .flex_row()
-                    .flex_wrap()
-                    .gap(px(24.0))
-                    .child(field("Revision", div().child(run.revision.to_string()), cx))
-                    .child(field("Trigger", div().child(trigger), cx))
-                    .children(
-                        run.created_by
-                            .as_ref()
-                            .map(|p| field("Started by", div().child(p.label()), cx)),
-                    )
-                    .child(field(
-                        "Created",
-                        div().child(time.format(run.created_at, now)),
-                        cx,
-                    ))
-                    .children(run.rerun_of.map(|n| {
-                        field(
-                            "Re-run of",
-                            crate::views::common::link(
-                                "run-rerun-of",
-                                format!("#{n}"),
-                                Route::SpecRun(self.name.clone(), n),
-                                cx,
-                            ),
-                            cx,
-                        )
-                    }))
-                    .child(field("Args", arg_pills(&run.args, cx), cx)),
+                    .items_start()
+                    .gap(px(8.0))
+                    .child(div().text_color(muted(cx)).child("args"))
+                    .child(arg_pills(&run.args, cx)),
             )
-            .children({
-                let spec_meta = self
-                    .specs
-                    .read(cx)
-                    .items
-                    .iter()
-                    .find(|s| s.id == run.spec)
-                    .map(|s| s.spec.metadata.clone());
-                let repo = crate::views::metadata::nearest_repo(
-                    std::iter::once(&run.metadata)
-                        .chain(spec_meta.as_ref())
-                        .chain(crate::project::here(cx).metadata()),
-                );
-                crate::views::metadata::section("run-meta", &run.metadata, repo.as_deref(), cx)
-            })
+            .children(card("run-meta", &levels, cx))
     }
 }
 

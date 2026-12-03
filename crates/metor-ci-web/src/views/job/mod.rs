@@ -2,7 +2,8 @@
 
 pub mod family;
 pub mod graph;
-mod header;
+pub mod header;
+mod job_list;
 pub mod log_view;
 mod page;
 pub mod tasks;

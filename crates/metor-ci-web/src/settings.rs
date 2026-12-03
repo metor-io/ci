@@ -12,6 +12,9 @@ const KEY: &str = "metor-ci.settings";
 /// The sidebar's width range in pixels.
 pub const SIDEBAR_WIDTH: std::ops::RangeInclusive<f32> = 140.0..=420.0;
 
+/// The job page's job list width range in pixels (D174).
+pub const JOB_LIST_WIDTH: std::ops::RangeInclusive<f32> = 180.0..=480.0;
+
 /// Preferences, held as a [`Global`]. Change them with [`Settings::update`], which saves and
 /// applies them.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -36,6 +39,9 @@ pub struct Settings {
     pub log_wrap: bool,
     /// The project last worked in, which `/` opens (D166).
     pub last_project: Option<String>,
+    /// The job page's job list (D174): its width, and whether it shows.
+    pub job_list_width: f32,
+    pub job_list_open: bool,
 }
 
 impl Default for Settings {
@@ -52,6 +58,8 @@ impl Default for Settings {
             log_timestamps: false,
             log_wrap: false,
             last_project: None,
+            job_list_width: 240.0,
+            job_list_open: true,
         }
     }
 }

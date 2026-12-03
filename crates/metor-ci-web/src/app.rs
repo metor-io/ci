@@ -450,7 +450,7 @@ impl Root {
                 Page::Jobs(page.clone())
             }
             (Route::Jobs(filter), _) => Page::Jobs(cx.new(|cx| JobsPage::new(filter, cx))),
-            (Route::Job(job), Page::Job(page)) if page.read(cx).id() == job.id => {
+            (Route::Job(job), Page::Job(page)) if page.read(cx).holds(job.id, cx) => {
                 page.update(cx, |page, cx| page.show(job, cx));
                 Page::Job(page.clone())
             }

@@ -341,6 +341,40 @@ pub struct TaskCounts {
     pub skipped: u32,
 }
 
+impl TaskCounts {
+    /// Every task counted.
+    #[must_use]
+    pub fn total(&self) -> u32 {
+        self.pending + self.running + self.succeeded + self.failed + self.cancelled + self.skipped
+    }
+
+    /// The tasks in a terminal state.
+    #[must_use]
+    pub fn finished(&self) -> u32 {
+        self.succeeded + self.failed + self.cancelled + self.skipped
+    }
+}
+
+impl std::ops::AddAssign for TaskCounts {
+    fn add_assign(&mut self, other: Self) {
+        self.pending += other.pending;
+        self.running += other.running;
+        self.succeeded += other.succeeded;
+        self.failed += other.failed;
+        self.cancelled += other.cancelled;
+        self.skipped += other.skipped;
+    }
+}
+
+impl std::iter::Sum for TaskCounts {
+    fn sum<I: Iterator<Item = Self>>(iter: I) -> Self {
+        iter.fold(Self::default(), |mut sum, c| {
+            sum += c;
+            sum
+        })
+    }
+}
+
 /// Server-computed job fields.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct JobDerived {

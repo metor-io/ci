@@ -560,7 +560,7 @@ async fn the_graph_tab_shows_the_whole_family_live(pool: PgPool) {
         let members = |root: &WindowHandle<Root>, cx: &mut TestAppContext| -> Vec<JobId> {
             root.update(cx, |root, _, cx| {
                 let page = root.job_page()?.read(cx);
-                let family = page.family()?.read(cx);
+                let family = page.family().read(cx);
                 Some(family.family()?.jobs.keys().copied().collect())
             })
             .ok()
@@ -572,7 +572,7 @@ async fn the_graph_tab_shows_the_whole_family_live(pool: PgPool) {
         });
         assert!(!members(&root, &mut h.cx).contains(&unrelated));
         root.update(&mut h.cx, |root, _, cx| {
-            let family = root.job_page().unwrap().read(cx).family().unwrap().read(cx);
+            let family = root.job_page().unwrap().read(cx).family().read(cx);
             assert!(family.expanded(anchor) && family.expanded(child));
             assert!(!family.expanded(upstream), "finished and fine: collapsed");
         })
@@ -584,9 +584,17 @@ async fn the_graph_tab_shows_the_whole_family_live(pool: PgPool) {
             members(&root, cx).contains(&late)
         });
 
-        // A task in another job's box opens that job's log in the side panel.
+        // A task in another job's box makes that job the subject, without a new page, and
+        // opens its log in the side panel (D173).
+        let (page_before, family_before) = root
+            .update(&mut h.cx, |root, _, cx| {
+                let page = root.job_page().unwrap().clone();
+                let family = page.read(cx).family().clone();
+                (page.entity_id(), family.entity_id())
+            })
+            .unwrap();
         root.update(&mut h.cx, |root, _, cx| {
-            let family = root.job_page().unwrap().read(cx).family().unwrap().clone();
+            let family = root.job_page().unwrap().read(cx).family().clone();
             let graph = family.read(cx).graph().unwrap().clone();
             graph.update(cx, |_, cx| {
                 cx.emit(metor_gpui::graph::GraphEvent::NodeClicked(task_id(
@@ -605,6 +613,38 @@ async fn the_graph_tab_shows_the_whole_family_live(pool: PgPool) {
             .ok()
             .flatten()
                 == Some((child, "main".to_string()))
+        });
+        root.update(&mut h.cx, |root, _, cx| {
+            let page = root.job_page().unwrap().clone();
+            assert_eq!(page.read(cx).id(), child);
+            assert_eq!(page.entity_id(), page_before, "the same page");
+            assert_eq!(page.read(cx).family().entity_id(), family_before);
+            assert_eq!(
+                root.location(),
+                format!("/projects/default/jobs/{child}/graph/tasks/main")
+            );
+        })
+        .unwrap();
+
+        // Clicking the anchor's box header switches back, and closes the panel.
+        root.update(&mut h.cx, |root, _, cx| {
+            let family = root.job_page().unwrap().read(cx).family().clone();
+            let graph = family.read(cx).graph().unwrap().clone();
+            graph.update(cx, |_, cx| {
+                cx.emit(metor_gpui::graph::GraphEvent::GroupClicked(
+                    crate::views::job::family::box_id(anchor),
+                ))
+            });
+        })
+        .unwrap();
+        h.wait("the anchor as subject again", |cx| {
+            root.update(cx, |root, _, cx| {
+                let page = root.job_page()?.read(cx);
+                Some((page.id(), page.panel_task().is_none(), root.location()))
+            })
+            .ok()
+            .flatten()
+                == Some((anchor, true, format!("/projects/default/jobs/{anchor}")))
         });
     })
     .await;

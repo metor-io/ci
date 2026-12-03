@@ -188,3 +188,23 @@ Before merging, the user pushes metor-gpui and the rev is bumped, as in plan 13.
   task in the path on every tab), horizontal scrolling and draggable scrollbars for logs, `[`/`]`
   to move through the job list, the job list's grouping, the argument hash format, and keeping
   the jobs table's filter suggestions under the row menu.
+- **G1–G2 (header, tabs, metadata card, subject switching, job list, deep links):**
+  - `JobPage` creates its `FamilyGraph` when it opens rather than on the Graph tab, since the
+    header (breadcrumb, counted notes) and the job list need the family on every tab. The
+    `count_children` request is gone.
+  - `app.rs` reuses the page for any loaded family member (`JobPage::holds`). A subject switch
+    opens the new job's own store; until it loads, the family's copy stands in.
+  - The side panel follows the route: a graph or Gantt click navigates to
+    `/jobs/{id}/{tab}/tasks/{key}`, and closing the panel or pressing Escape navigates without
+    the task. Switching tabs keeps the open task, so a panel log reopens inline on Tasks.
+  - Selecting a job expands its box in the graph; clicking a box header closes the panel.
+  - On the run page, a task click opens the job page's Graph with the task in the panel, rather
+    than the Tasks tab.
+  - `Family` gained `places` (job list order), `ancestors`, `children` and `subtree_counts`, and
+    `TaskCounts` gained `total`, `finished`, `AddAssign` and `Sum`.
+  - The job list shows `finished/total` text for each subtree until G5 adds `ProgressBar`.
+  - The job page fetches the subject's run once, for the card's "from run" entries; run merges
+    aren't followed live there.
+  - **Metadata card:** plain values and pills without a link copy on click, with a "Click to
+    copy" tooltip (there was no copied tooltip to reuse). A task shows its card in its expanded
+    row only when it has metadata of its own. Collapsing the card on short windows is not done.

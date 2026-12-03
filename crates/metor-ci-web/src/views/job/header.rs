@@ -1,17 +1,20 @@
-//! The job page header: state, id and name, runner, times, relatives and actions.
+//! The job page header (D176): a breadcrumb ending in the title, with the state and actions,
+//! then one row of compact fields, then the metadata card.
 
-use gpui::{Context, IntoElement, Window, div, prelude::*, px};
-use metor_ci_types::{JobFailure, JobState};
-use metor_gpui::row::PILL_RADIUS;
-use metor_gpui::{Banner, SelectableText, StateTone, theme};
+use chrono::{DateTime, Utc};
+use gpui::{AnyElement, App, Context, Div, IntoElement, SharedString, Window, div, prelude::*, px};
+use metor_ci_types::{Job, JobFailure, JobId, JobState, Object};
+use metor_gpui::{Banner, SelectableText, StateTone, TooltipText, theme};
 
 use crate::actions;
-use crate::route::{JobRoute, JobsFilter, Route};
+use crate::route::{JobRoute, Route};
 use crate::session::session;
+use crate::store::family::Family;
 use crate::views::common::{
-    TimeStyle, button, field, format_duration, job_duration, link, muted, pill,
+    TimeStyle, button, format_duration, job_duration, link, muted, pill, tone_pill,
 };
 use crate::views::job::JobPage;
+use crate::views::metadata::{self, Level};
 
 impl JobPage {
     pub(super) fn render_header(
@@ -20,43 +23,25 @@ impl JobPage {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = theme(cx);
-        let now = session(cx).now();
-        let time = TimeStyle::from_settings(cx);
         let Some(job) = self.job(cx).cloned() else {
             return div();
         };
+        let family = self.family.read(cx).family().cloned();
         let state = &job.spec.state;
-        let runner = state.ran_by().map(|id| {
-            self.runners.read(cx).items.get(id).map_or_else(
-                || (format!("#{id}"), id.to_string()),
-                |r| (r.name.clone(), r.name.clone()),
-            )
-        });
-        let stamp = |at: Option<chrono::DateTime<chrono::Utc>>| {
-            at.map_or("—".to_string(), |at| {
-                if time.relative {
-                    format!("{} ({})", time.format(at, now), time.absolute(at))
-                } else {
-                    time.absolute(at)
-                }
-            })
-        };
 
         let title = div()
             .flex()
             .flex_row()
             .items_center()
             .gap(px(10.0))
+            .child(self.breadcrumb(&job, family.as_ref(), cx))
             .child(pill(state.kind(), cx))
-            .children(state_note(state).map(|note| div().text_color(muted(cx)).child(note)))
-            .child(
-                div()
-                    .text_size(px(16.0))
-                    .text_color(theme.text_primary)
-                    .child(SelectableText::new(
-                        "job-title",
-                        format!("#{} {}", job.id, job.name),
-                    )),
+            .when(job.spec.allow_failure, |row| {
+                row.child(tone_pill(StateTone::Skipped, "allow failure", cx))
+            })
+            .children(
+                state_note(&job, family.as_ref())
+                    .map(|note| div().text_color(muted(cx)).child(note)),
             )
             .child(div().flex_1())
             .when(actions::can_cancel(state), |row| {
@@ -78,180 +63,10 @@ impl JobPage {
                 )
             });
 
-        let runner_value = match runner {
-            Some((label, target)) => {
-                link("header-runner", label, Route::Runner(target), cx).into_any_element()
-            }
-            None => div().text_color(muted(cx)).child("—").into_any_element(),
-        };
-        let duration = job_duration(&job.spec, now).map_or("—".to_string(), format_duration);
-        let left = div()
-            .flex()
-            .flex_col()
-            .child(field("Runner", runner_value, cx))
-            .child(field(
-                "Created",
-                SelectableText::new("job-created", stamp(Some(job.created_at))),
-                cx,
-            ))
-            .child(field(
-                "Started",
-                SelectableText::new("job-started", stamp(state.started_at())),
-                cx,
-            ))
-            .child(field(
-                "Finished",
-                SelectableText::new("job-finished", stamp(state.finished_at())),
-                cx,
-            ))
-            .child(field(
-                "Duration",
-                SelectableText::new("job-duration", duration),
-                cx,
-            ))
-            .when_some(job.spec.created_by.clone(), |col, by| {
-                let label = match &by {
-                    metor_ci_types::Principal::Session { name, provider, .. } => {
-                        format!("{name} · {provider}")
-                    }
-                    other => other.label(),
-                };
-                col.child(field(
-                    "Created by",
-                    SelectableText::new("job-created-by", label),
-                    cx,
-                ))
-            })
-            .when_some(job.spec.spec_run, |col, run| {
-                // The spec page takes an id too, for a spec whose name isn't loaded yet.
-                let (label, target) = self
-                    .specs
-                    .read(cx)
-                    .items
-                    .iter()
-                    .find(|s| s.id == run.spec)
-                    .map_or_else(
-                        || (format!("spec #{}", run.spec), run.spec.to_string()),
-                        |s| (s.name.clone(), s.name.clone()),
-                    );
-                col.child(field(
-                    "Run",
-                    link(
-                        "header-spec-run",
-                        format!("{label} #{}", run.number),
-                        Route::SpecRun(target, run.number),
-                        cx,
-                    ),
-                    cx,
-                ))
-            })
-            .when_some(job.spec.trigger, |col, trigger| {
-                let metor_ci_types::Trigger::Webhook {
-                    webhook_id,
-                    delivery_id,
-                } = trigger;
-                col.child(field(
-                    "Trigger",
-                    div()
-                        .flex()
-                        .flex_row()
-                        .child(link(
-                            "header-webhook",
-                            format!("webhook #{webhook_id}"),
-                            Route::Webhook(webhook_id.to_string()),
-                            cx,
-                        ))
-                        .child(
-                            div()
-                                .text_color(muted(cx))
-                                .child(format!(" · delivery {delivery_id}")),
-                        ),
-                    cx,
-                ))
-            })
-            .when_some(job.spec.queue, |col, queue| {
-                let waited = job
-                    .spec
-                    .enqueued_at
-                    .map(|t| format!(" · waited {}", format_duration(job.created_at - t)))
-                    .unwrap_or_default();
-                col.child(field(
-                    "Queue",
-                    div()
-                        .flex()
-                        .flex_row()
-                        .child(link(
-                            "header-queue",
-                            format!("#{queue}"),
-                            Route::Queue(queue.to_string()),
-                            cx,
-                        ))
-                        .child(div().text_color(muted(cx)).child(waited)),
-                    cx,
-                ))
-            });
-
-        let parent = match job.spec.parent {
-            Some(parent) => link(
-                "header-parent",
-                format!("#{parent}"),
-                Route::Job(JobRoute::new(parent)),
-                cx,
-            )
-            .into_any_element(),
-            None => div().text_color(muted(cx)).child("—").into_any_element(),
-        };
-        let children = match self.children {
-            Some((0, _)) | None => div().text_color(muted(cx)).child("none").into_any_element(),
-            Some((n, more)) => link(
-                "header-children",
-                format!("{n}{} children", if more { "+" } else { "" }),
-                Route::Jobs(JobsFilter {
-                    parent: Some(job.id),
-                    ..Default::default()
-                }),
-                cx,
-            )
-            .into_any_element(),
-        };
-        let deps = if job.spec.depends_on.is_empty() {
-            div().text_color(muted(cx)).child("none")
-        } else {
-            job.spec.depends_on.iter().fold(
-                div().flex().flex_row().flex_wrap().gap(px(6.0)),
-                |chips, dep| {
-                    chips.child(
-                        div()
-                            .px(px(6.0))
-                            .rounded(px(PILL_RADIUS))
-                            .border_1()
-                            .border_color(theme.border_primary)
-                            .child(link(
-                                ("header-dep", dep.0 as usize),
-                                format!("#{dep}"),
-                                Route::Job(JobRoute::new(*dep)),
-                                cx,
-                            )),
-                    )
-                },
-            )
-        };
-        let right = div()
-            .flex()
-            .flex_col()
-            .child(field("Parent", parent, cx))
-            .child(field("Children", children, cx))
-            .child(field("Depends on", deps, cx))
-            .child(field(
-                "Allow failure",
-                if job.spec.allow_failure { "yes" } else { "no" },
-                cx,
-            ));
-
         div()
             .flex()
             .flex_col()
-            .gap(px(10.0))
+            .gap(px(8.0))
             .px(px(16.0))
             .py(px(12.0))
             .border_b_1()
@@ -265,46 +80,262 @@ impl JobPage {
                 )
             }))
             .child(title)
-            .child(
+            .child(self.fields(&job, cx))
+            .children(self.metadata_card(&job, cx))
+    }
+
+    /// The run, then each ancestor, then the job's own `#id name` in primary text.
+    fn breadcrumb(&self, job: &Object<Job>, family: Option<&Family>, cx: &App) -> Div {
+        let theme = theme(cx);
+        let separator = || div().text_color(muted(cx)).child("›");
+        let mut crumbs = div().flex().flex_row().items_center().gap(px(6.0)).min_w_0();
+        if let Some(run) = job.spec.spec_run {
+            // The run page takes an id too, for a spec whose name isn't loaded yet.
+            let (label, target) = self
+                .specs
+                .read(cx)
+                .items
+                .iter()
+                .find(|s| s.id == run.spec)
+                .map_or_else(
+                    || (format!("spec #{}", run.spec), run.spec.to_string()),
+                    |s| (s.name.clone(), s.name.clone()),
+                );
+            crumbs = crumbs
+                .child(link(
+                    "crumb-run",
+                    format!("{label} #{}", run.number),
+                    Route::SpecRun(target, run.number),
+                    cx,
+                ))
+                .child(separator());
+        }
+        let ancestors = family.map(|f| f.ancestors(job.id)).unwrap_or_default();
+        for ancestor in ancestors {
+            crumbs = crumbs
+                .child(link(
+                    ("crumb-job", ancestor.id.0 as usize),
+                    job_label(ancestor),
+                    Route::Job(JobRoute {
+                        id: ancestor.id,
+                        ..self.route.clone().with_open(None)
+                    }),
+                    cx,
+                ))
+                .child(separator());
+        }
+        crumbs.child(
+            div()
+                .text_size(px(16.0))
+                .text_color(theme.text_primary)
+                .child(SelectableText::new("job-title", job_label(job))),
+        )
+    }
+
+    /// One wrapping row of compact fields: runner, duration, started or finished, trigger,
+    /// creator and queue.
+    fn fields(&self, job: &Object<Job>, cx: &App) -> Div {
+        let now = session(cx).now();
+        let time = TimeStyle::from_settings(cx);
+        let state = &job.spec.state;
+        let mut fields: Vec<AnyElement> = Vec::new();
+        if let Some(id) = state.ran_by() {
+            let (label, target) = self.runners.read(cx).items.get(id).map_or_else(
+                || (format!("#{id}"), id.to_string()),
+                |r| (r.name.clone(), r.name.clone()),
+            );
+            fields.push(labelled(
+                "runner",
+                link("field-runner", label, Route::Runner(target), cx),
+                cx,
+            ));
+        }
+        if let Some(d) = job_duration(&job.spec, now) {
+            fields.push(div().child(format_duration(d)).into_any_element());
+        }
+        let (word, at) = match state.finished_at() {
+            Some(at) => ("finished", at),
+            None => match state.started_at() {
+                Some(at) => ("started", at),
+                None => ("created", job.created_at),
+            },
+        };
+        fields.push(labelled(word, stamp("field-time", at, &time, now), cx));
+        if let Some(metor_ci_types::Trigger::Webhook {
+            webhook_id,
+            delivery_id,
+        }) = job.spec.trigger
+        {
+            fields.push(labelled(
+                "webhook",
                 div()
                     .flex()
                     .flex_row()
-                    .gap(px(48.0))
-                    .child(left)
-                    .child(right),
-            )
-            .children({
-                // Links use the job's own repository, else its spec's (D151).
-                let spec_meta = job.spec.spec_run.and_then(|run| {
-                    let specs = self.specs.read(cx);
-                    specs
-                        .items
-                        .iter()
-                        .find(|s| s.id == run.spec)
-                        .map(|s| s.spec.metadata.clone())
-                });
-                let project_meta = job
-                    .project
-                    .and_then(|p| crate::project::Projects::metadata(p, cx));
-                let repo = crate::views::metadata::nearest_repo(
-                    std::iter::once(&job.spec.metadata)
-                        .chain(spec_meta.as_ref())
-                        .chain(project_meta.as_ref()),
-                );
-                crate::views::metadata::section("job-meta", &job.spec.metadata, repo.as_deref(), cx)
-            })
+                    .child(link(
+                        "field-webhook",
+                        format!("#{webhook_id}"),
+                        Route::Webhook(webhook_id.to_string()),
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .text_color(muted(cx))
+                            .child(format!(" · delivery {delivery_id}")),
+                    ),
+                cx,
+            ));
+        }
+        if let Some(by) = &job.spec.created_by {
+            let label = match by {
+                metor_ci_types::Principal::Session { name, provider, .. } => {
+                    format!("{name} · {provider}")
+                }
+                other => other.label(),
+            };
+            fields.push(labelled("by", div().child(label), cx));
+        }
+        if let Some(queue) = job.spec.queue {
+            let waited = job
+                .spec
+                .enqueued_at
+                .map(|t| format!(" · waited {}", format_duration(job.created_at - t)))
+                .unwrap_or_default();
+            fields.push(labelled(
+                "queue",
+                div()
+                    .flex()
+                    .flex_row()
+                    .child(link(
+                        "field-queue",
+                        format!("#{queue}"),
+                        Route::Queue(queue.to_string()),
+                        cx,
+                    ))
+                    .child(div().text_color(muted(cx)).child(waited)),
+                cx,
+            ));
+        }
+        field_row(fields, cx)
+    }
+
+    /// The metadata card: the job's own entries, then its run's, spec's and project's (D180).
+    fn metadata_card(&self, job: &Object<Job>, cx: &App) -> Option<Div> {
+        let spec_meta = job.spec.spec_run.and_then(|run| {
+            self.specs
+                .read(cx)
+                .items
+                .iter()
+                .find(|s| s.id == run.spec)
+                .map(|s| s.spec.metadata.clone())
+        });
+        let project_meta = job
+            .project
+            .and_then(|p| crate::project::Projects::metadata(p, cx));
+        let mut levels = vec![Level::own(&job.spec.metadata)];
+        if let Some(run) = &self.run {
+            levels.push(Level::from("run", &run.metadata));
+        }
+        if let Some(m) = &spec_meta {
+            levels.push(Level::from("spec", m));
+        }
+        if let Some(m) = &project_meta {
+            levels.push(Level::from("project", m));
+        }
+        metadata::card("job-meta", &levels, cx)
     }
 }
 
-/// A note next to the state pill where the state alone doesn't say why.
-fn state_note(state: &JobState) -> Option<&'static str> {
-    match state {
-        JobState::Waiting { failure: None, .. } => Some("tasks done, waiting for child jobs"),
-        JobState::Waiting { .. } => Some("a task failed; waiting for child jobs"),
+/// A job's `#id name`, or `#id` when it has no name.
+pub fn job_label(job: &Object<Job>) -> String {
+    match job.name.as_str() {
+        "" => format!("#{}", job.id),
+        name => format!("#{} {name}", job.id),
+    }
+}
+
+/// A muted word, then its value.
+pub fn labelled(label: &'static str, value: impl IntoElement, cx: &App) -> AnyElement {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(4.0))
+        .child(div().text_color(muted(cx)).child(label))
+        .child(value)
+        .into_any_element()
+}
+
+/// Fields in one wrapping row, separated by dots.
+pub fn field_row(fields: Vec<AnyElement>, cx: &App) -> Div {
+    let mut row = div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(8.0))
+        .text_color(theme(cx).text_primary);
+    for (ix, field) in fields.into_iter().enumerate() {
+        if ix > 0 {
+            row = row.child(div().text_color(muted(cx)).child("·"));
+        }
+        row = row.child(field);
+    }
+    row
+}
+
+/// A time in the chosen style, with the absolute time on hover.
+pub fn stamp(
+    id: &'static str,
+    at: DateTime<Utc>,
+    time: &TimeStyle,
+    now: DateTime<Utc>,
+) -> impl IntoElement {
+    let absolute: SharedString = time.absolute(at).into();
+    div()
+        .id(id)
+        .child(time.format(at, now))
+        .tooltip(move |_, cx| TooltipText::build(absolute.clone(), cx))
+}
+
+/// A note beside the state pill where the state alone doesn't say why, counted from the family
+/// when it has loaded.
+fn state_note(job: &Object<Job>, family: Option<&Family>) -> Option<String> {
+    let waiting_on = |family: &Family| {
+        family
+            .children(job.id)
+            .filter(|c| !c.spec.state.is_terminal())
+            .count()
+    };
+    let children = |n: usize| match n {
+        1 => "1 child job".to_string(),
+        n => format!("{n} child jobs"),
+    };
+    match &job.spec.state {
+        JobState::Waiting { failure, .. } => {
+            let on = family.map_or_else(|| "child jobs".to_string(), |f| children(waiting_on(f)));
+            Some(match failure {
+                None => format!("Waiting on {on}"),
+                Some(_) => format!("A task failed; waiting on {on}"),
+            })
+        }
         JobState::Failed {
             reason: JobFailure::ChildFailed,
             ..
-        } => Some("a child job failed"),
+        } => Some(
+            match family.and_then(|f| failed_child(f, job.id)) {
+                Some(id) => format!("Child job #{id} failed"),
+                None => "A child job failed".to_string(),
+            },
+        ),
         _ => None,
     }
+}
+
+/// The first child of `id` that failed or was cancelled.
+fn failed_child(family: &Family, id: JobId) -> Option<JobId> {
+    use metor_ci_types::JobStateKind::{Cancelled, Failed};
+    family
+        .children(id)
+        .find(|c| !c.spec.allow_failure && matches!(c.spec.state.kind(), Failed | Cancelled))
+        .map(|c| c.id)
 }

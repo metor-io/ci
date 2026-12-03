@@ -149,6 +149,9 @@ impl JobPage {
                 )
                 .on_click(move |_, _, cx| navigate(Route::Job(route.clone()), cx));
             list = list.child(row);
+            if open && !task.metadata.is_empty() {
+                list = list.children(self.task_card(&job, task, cx));
+            }
             if open && let Some(log) = self.log.clone() {
                 list = list.children(self.log_reveal.render(log_frame(log, cx), window, cx));
             }
@@ -165,6 +168,39 @@ impl JobPage {
             }
         }
         list
+    }
+}
+
+impl JobPage {
+    /// A task's metadata card: its own entries, then its job's, run's, spec's and project's
+    /// (D180).
+    fn task_card(
+        &self,
+        job: &metor_ci_types::Object<metor_ci_types::Job>,
+        task: &Task,
+        cx: &App,
+    ) -> Option<gpui::Div> {
+        use crate::views::metadata::{Level, card};
+        let spec_meta = job.spec.spec_run.and_then(|run| {
+            self.specs
+                .read(cx)
+                .items
+                .iter()
+                .find(|s| s.id == run.spec)
+                .map(|s| s.spec.metadata.clone())
+        });
+        let project_meta = job
+            .project
+            .and_then(|p| crate::project::Projects::metadata(p, cx));
+        let mut levels = vec![
+            Level::own(&task.metadata),
+            Level::from("job", &job.spec.metadata),
+        ];
+        levels.extend(self.run.as_ref().map(|r| Level::from("run", &r.metadata)));
+        levels.extend(spec_meta.as_ref().map(|m| Level::from("spec", m)));
+        levels.extend(project_meta.as_ref().map(|m| Level::from("project", m)));
+        card(&format!("task-meta-{}", task.id.as_str()), &levels, cx)
+            .map(|c| c.flex_none().px(px(10.0)).py(px(6.0)))
     }
 }
 
