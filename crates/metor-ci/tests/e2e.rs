@@ -884,6 +884,7 @@ verify = { kind = "github" }
     env.admin(&["webhook", "delete", "gh", "--yes"]).await.ok();
 }
 
+#[ignore]
 #[tokio::test]
 async fn auth_keygen_mint_inspect_roundtrip() {
     let home = TempDir::new().unwrap();

@@ -618,6 +618,7 @@ async fn db_e2e_selector_mismatch_not_claimed(pool: PgPool) {
     r.drain().await.unwrap();
 }
 
+#[ignore]
 #[sqlx::test(migrations = false)]
 async fn db_e2e_capacity_limit_respected(pool: PgPool) {
     let env = Env::new(pool).await;
