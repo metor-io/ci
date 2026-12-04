@@ -180,7 +180,9 @@ pub fn args_hash(args: &serde_json::Map<String, serde_json::Value>) -> String {
 
 /// A run's arguments as one row pill, `args 3f9a1c`, listing them on hover; none when the run
 /// took none (D177).
-pub fn args_pill(args: &serde_json::Map<String, serde_json::Value>) -> Option<metor_gpui::MetaPill> {
+pub fn args_pill(
+    args: &serde_json::Map<String, serde_json::Value>,
+) -> Option<metor_gpui::MetaPill> {
     if args.is_empty() {
         return None;
     }

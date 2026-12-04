@@ -6,6 +6,7 @@ pub mod header;
 mod job_list;
 pub mod log_view;
 mod page;
+mod run;
 pub mod tasks;
 
 pub use page::JobPage;

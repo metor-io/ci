@@ -241,13 +241,12 @@ async fn the_job_page_tails_a_log_and_opens_the_failed_task(pool: PgPool) {
         h.start(id);
         h.append(id, "main", 1, "hello\nwor");
         let root = h.open();
-        go(
-            &mut h.cx,
-            &format!("/projects/default/jobs/{id}/tasks/main"),
-        );
-        // The partial second line waits for its newline.
-        h.wait("the first log line", |cx| {
-            job_page(&root, cx).and_then(|(_, lines)| lines) == Some(1)
+        // Arriving on Tasks opens the running task. The partial second line waits for its
+        // newline.
+        go(&mut h.cx, &format!("/projects/default/jobs/{id}/tasks"));
+        h.wait("the running task's first log line", |cx| {
+            job_page(&root, cx)
+                == Some((format!("/projects/default/jobs/{id}/tasks/main"), Some(1)))
         });
         h.append(id, "main", 2, "ld\n");
         h.wait("the live line", |cx| {
@@ -411,10 +410,11 @@ async fn specs_run_from_a_dialog_built_from_their_inputs(pool: PgPool) {
         // The run opens on its own page, listing its job.
         h.wait("the run's page", |cx| {
             root.update(cx, |root, _, cx| {
-                root.run_page().is_some_and(|p| {
+                root.job_page().is_some_and(|p| {
                     let p = p.read(cx);
-                    p.is("release", 1)
-                        && p.list()
+                    p.shows_run()
+                        && p.holds_run("release", 1, cx)
+                        && p.run_list()
                             .read(cx)
                             .delegate()
                             .items()
@@ -437,6 +437,40 @@ async fn specs_run_from_a_dialog_built_from_their_inputs(pool: PgPool) {
         assert_eq!(job.name, "deploy-prod");
         assert_eq!(job.spec.spec_run.map(|r| r.number), Some(1));
         assert_eq!(job.spec.tasks[0].cmds, ["echo 'main'"]);
+
+        // The run's job becomes the subject on the same page, and the run again after (D192).
+        let page = root
+            .update(&mut h.cx, |root, _, _| root.job_page().cloned())
+            .unwrap()
+            .expect("the run's page");
+        let job_id = job.id;
+        h.cx.update(|cx| {
+            crate::app::navigate(
+                crate::route::Route::Job(crate::route::JobRoute::new(job_id)),
+                cx,
+            )
+        });
+        h.wait("the job as subject", |cx| {
+            root.update(cx, |root, _, cx| {
+                let p = root.job_page()?;
+                Some(p.entity_id() == page.entity_id() && p.read(cx).id() == Some(job_id))
+            })
+            .ok()
+            .flatten()
+                == Some(true)
+        });
+        h.cx.update(|cx| {
+            crate::app::navigate(crate::route::Route::SpecRun("release".into(), 1), cx)
+        });
+        h.wait("the run as subject again", |cx| {
+            root.update(cx, |root, _, cx| {
+                let p = root.job_page()?;
+                Some(p.entity_id() == page.entity_id() && p.read(cx).shows_run())
+            })
+            .ok()
+            .flatten()
+                == Some(true)
+        });
 
         go(&mut h.cx, "/projects/default/specs/release");
         h.wait("the run listed", |cx| {
@@ -616,7 +650,7 @@ async fn the_graph_tab_shows_the_whole_family_live(pool: PgPool) {
         });
         root.update(&mut h.cx, |root, _, cx| {
             let page = root.job_page().unwrap().clone();
-            assert_eq!(page.read(cx).id(), child);
+            assert_eq!(page.read(cx).id(), Some(child));
             assert_eq!(page.entity_id(), page_before, "the same page");
             assert_eq!(page.read(cx).family().entity_id(), family_before);
             assert_eq!(
@@ -644,7 +678,11 @@ async fn the_graph_tab_shows_the_whole_family_live(pool: PgPool) {
             })
             .ok()
             .flatten()
-                == Some((anchor, true, format!("/projects/default/jobs/{anchor}")))
+                == Some((
+                    Some(anchor),
+                    true,
+                    format!("/projects/default/jobs/{anchor}"),
+                ))
         });
     })
     .await;

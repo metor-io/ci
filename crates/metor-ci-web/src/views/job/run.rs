@@ -1,0 +1,222 @@
+//! The page while its run is the subject (D192): the run's header and its Jobs tab.
+
+use gpui::{App, Context, Div, IntoElement, div, prelude::*, px};
+use metor_ci_types::spec::{RunTrigger, SpecRun};
+use metor_ci_types::{Job, Object, TaskCounts};
+use metor_gpui::{Banner, ListRow, SelectableText, StateTone, theme};
+
+use crate::route::{JobRoute, Route};
+use crate::session::session;
+use crate::tone::Tone;
+use crate::views::common::{
+    TimeStyle, arg_pills, button, link, muted, primary_button, progress, tone_pill,
+};
+use crate::views::items::{Item, Line};
+use crate::views::job::JobPage;
+use crate::views::job::graph::task_order;
+use crate::views::job::header::{field_row, labelled, stamp};
+use crate::views::jobs::rows::JobLabels;
+use crate::views::metadata::{Level, card};
+
+impl JobPage {
+    /// The run's top-level jobs, those whose parent isn't in the run, by id.
+    pub(super) fn top_level<'a>(&self, cx: &'a App) -> Vec<&'a Object<Job>> {
+        let Some(family) = self.family.read(cx).family() else {
+            return Vec::new();
+        };
+        family
+            .jobs
+            .values()
+            .filter(|j| j.spec.parent.is_none_or(|p| !family.jobs.contains_key(&p)))
+            .collect()
+    }
+
+    /// The worst state among the run's top-level jobs, as Home shows the run.
+    pub(super) fn run_state(&self, cx: &App) -> Option<(StateTone, &'static str)> {
+        self.top_level(cx)
+            .iter()
+            .map(|j| j.spec.state.kind())
+            .min_by_key(|&k| crate::views::home::severity(k.tone()))
+            .map(|k| (k.tone(), k.label()))
+    }
+
+    /// The task counts of every job of the run.
+    pub(super) fn run_counts(&self, cx: &App) -> Option<TaskCounts> {
+        let family = self.family.read(cx).family()?;
+        Some(family.jobs.values().map(|j| j.spec.task_counts()).sum())
+    }
+
+    /// Whether any job of the run is unfinished, so Cancel has something to do.
+    pub(super) fn run_active(&self, cx: &App) -> bool {
+        self.family
+            .read(cx)
+            .family()
+            .is_some_and(|f| f.jobs.values().any(|j| !j.spec.state.is_terminal()))
+    }
+
+    /// Refreshes the Jobs tab: the run's top-level jobs, each expanding to its tasks.
+    pub(super) fn sync_run_list(&mut self, cx: &mut Context<Self>) {
+        let labels = JobLabels::new(self.runners.read(cx), self.specs.read(cx), cx);
+        let items: Vec<Item> = self
+            .top_level(cx)
+            .into_iter()
+            .map(|job| Item {
+                target: Some(crate::views::menus::Target::job(job)),
+                within: None,
+                key: format!("job-{}", job.id).into(),
+                route: Route::Job(JobRoute::new(job.id)),
+                lines: task_order(&job.spec)
+                    .into_iter()
+                    .map(|ix| {
+                        let task = &job.spec.tasks[ix];
+                        Line::new(task.display_name().to_owned())
+                            .with_tone(task.state.kind().tone())
+                            .with_route(Route::Job(
+                                JobRoute::new(job.id).with_task(Some(task.id.clone())),
+                            ))
+                    })
+                    .collect(),
+                row: ListRow {
+                    badge: None,
+                    ..labels.row(job)
+                },
+            })
+            .collect();
+        self.run_list.update(cx, |list, cx| {
+            list.delegate_mut().set_items(items);
+            cx.notify();
+        });
+    }
+
+    /// The run's header, laid out as a job's (D176): the spec and run number with the state
+    /// and actions, a row of compact fields, the arguments, and the metadata card.
+    pub(super) fn render_run_header(&self, run: &SpecRun, cx: &mut Context<Self>) -> Div {
+        let theme = theme(cx);
+        let now = session(cx).now();
+        let time = TimeStyle::from_settings(cx);
+        let spec = self
+            .spec_name(run.spec, cx)
+            .map_or_else(|| run.spec.to_string(), str::to_owned);
+        let trigger = match &run.trigger {
+            RunTrigger::Manual => "manual".to_string(),
+            RunTrigger::Webhook { delivery_id, .. } => format!("webhook delivery {delivery_id}"),
+            RunTrigger::Job { job_id } => format!("job #{job_id}"),
+        };
+        let mut fields = vec![
+            labelled("revision", div().child(run.revision.to_string()), cx),
+            labelled("trigger", div().child(trigger), cx),
+        ];
+        if let Some(by) = &run.created_by {
+            fields.push(labelled("by", div().child(by.label()), cx));
+        }
+        fields.push(labelled(
+            "created",
+            stamp("run-created", run.created_at, &time, now),
+            cx,
+        ));
+        if let Some(bar) = self.run_counts(cx).and_then(|c| progress(&c, 96.0, cx)) {
+            fields.push(bar.into_any_element());
+        }
+        if let Some(n) = run.rerun_of {
+            fields.push(labelled(
+                "re-run of",
+                link(
+                    "run-rerun-of",
+                    format!("#{n}"),
+                    Route::SpecRun(spec.clone(), n),
+                    cx,
+                ),
+                cx,
+            ));
+        }
+        let spec_meta = self
+            .specs
+            .read(cx)
+            .items
+            .iter()
+            .find(|s| s.id == run.spec)
+            .map(|s| s.spec.metadata.clone());
+        let mut levels = vec![Level::own(&run.metadata)];
+        levels.extend(spec_meta.as_ref().map(|m| Level::from("spec", m)));
+        let project_meta = self
+            .top_level(cx)
+            .first()
+            .and_then(|j| j.project)
+            .and_then(|p| crate::project::Projects::metadata(p, cx));
+        levels.extend(project_meta.as_ref().map(|m| Level::from("project", m)));
+        let title = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(link(
+                        "crumb-spec",
+                        spec.clone(),
+                        Route::Spec(spec.clone()),
+                        cx,
+                    ))
+                    .child(div().text_color(muted(cx)).child("›"))
+                    .child(
+                        div()
+                            .text_size(px(16.0))
+                            .text_color(theme.text_primary)
+                            .child(SelectableText::new("run-title", format!("#{}", run.number))),
+                    ),
+            )
+            .children(
+                self.run_state(cx)
+                    .map(|(tone, label)| tone_pill(tone, label, cx)),
+            )
+            .child(div().flex_1())
+            .when(self.run_active(cx), |row| {
+                row.child(button("run-cancel", "Cancel", cx).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.confirm_cancel = true;
+                        cx.notify();
+                    },
+                )))
+            })
+            .child(
+                button("run-rerun", "Re-run", cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.rerun(false, cx))),
+            )
+            .child(
+                primary_button("run-rerun-latest", "Re-run with latest", cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.rerun(true, cx))),
+            );
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .px(px(16.0))
+            .py(px(12.0))
+            .border_b_1()
+            .border_color(theme.border_primary)
+            .children(self.error.clone().map(|e| {
+                Banner::new(StateTone::Failure, e).end(
+                    button("run-dismiss", "Dismiss", cx).on_click(cx.listener(|this, _, _, cx| {
+                        this.error = None;
+                        cx.notify();
+                    })),
+                )
+            }))
+            .child(title)
+            .child(field_row(fields, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .gap(px(8.0))
+                    .child(div().text_color(muted(cx)).child("args"))
+                    .child(arg_pills(&run.args, cx)),
+            )
+            .children(card("run-meta", &levels, cx))
+    }
+}

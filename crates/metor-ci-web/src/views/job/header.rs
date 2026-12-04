@@ -88,7 +88,12 @@ impl JobPage {
     fn breadcrumb(&self, job: &Object<Job>, family: Option<&Family>, cx: &App) -> Div {
         let theme = theme(cx);
         let separator = || div().text_color(muted(cx)).child("›");
-        let mut crumbs = div().flex().flex_row().items_center().gap(px(6.0)).min_w_0();
+        let mut crumbs = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .min_w_0();
         if let Some(run) = job.spec.spec_run {
             // The run page takes an id too, for a spec whose name isn't loaded yet.
             let (label, target) = self
@@ -111,6 +116,11 @@ impl JobPage {
                 .child(separator());
         }
         let ancestors = family.map(|f| f.ancestors(job.id)).unwrap_or_default();
+        let base = self
+            .route()
+            .cloned()
+            .unwrap_or_else(|| JobRoute::new(job.id))
+            .with_open(None);
         for ancestor in ancestors {
             crumbs = crumbs
                 .child(link(
@@ -118,7 +128,7 @@ impl JobPage {
                     job_label(ancestor),
                     Route::Job(JobRoute {
                         id: ancestor.id,
-                        ..self.route.clone().with_open(None)
+                        ..base.clone()
                     }),
                     cx,
                 ))
@@ -240,7 +250,7 @@ impl JobPage {
             .project
             .and_then(|p| crate::project::Projects::metadata(p, cx));
         let mut levels = vec![Level::own(&job.spec.metadata)];
-        if let Some(run) = &self.run {
+        if let Some(run) = self.job_run(job) {
             levels.push(Level::from("run", &run.metadata));
         }
         if let Some(m) = &spec_meta {
@@ -250,6 +260,16 @@ impl JobPage {
             levels.push(Level::from("project", m));
         }
         metadata::card("job-meta", &levels, cx)
+    }
+}
+
+impl JobPage {
+    /// The page's run, when `job` came from it.
+    pub(super) fn job_run(&self, job: &Object<Job>) -> Option<&metor_ci_types::spec::SpecRun> {
+        let of = job.spec.spec_run?;
+        self.run
+            .as_ref()
+            .filter(|r| r.spec == of.spec && r.number == of.number)
     }
 }
 
@@ -329,12 +349,10 @@ fn state_note(job: &Object<Job>, family: Option<&Family>) -> Option<String> {
         JobState::Failed {
             reason: JobFailure::ChildFailed,
             ..
-        } => Some(
-            match family.and_then(|f| failed_child(f, job.id)) {
-                Some(id) => format!("Child job #{id} failed"),
-                None => "A child job failed".to_string(),
-            },
-        ),
+        } => Some(match family.and_then(|f| failed_child(f, job.id)) {
+            Some(id) => format!("Child job #{id} failed"),
+            None => "A child job failed".to_string(),
+        }),
         _ => None,
     }
 }

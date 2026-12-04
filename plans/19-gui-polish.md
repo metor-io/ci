@@ -181,6 +181,7 @@ box headers. Both open the same menu, built by one function per kind of row in `
 | G4 | Run cancel endpoint, client, CLI and button (D179) |
 | G5 | Progress rollup on root jobs (D178): storage, derived, fixtures, `ProgressBar`, display |
 | G6 | Row menus and hover actions (D181), argument hash pills (D177) |
+| G7 | After review: one page for runs and jobs (D192), the jump-to-bottom arrow on every log, the running task opening on Tasks |
 
 Before merging, the user pushes metor-gpui and the rev is bumped, as in plan 13.
 
@@ -266,3 +267,25 @@ Before merging, the user pushes metor-gpui and the rev is bumped, as in plan 13.
   - The arguments pill is `args` plus six hex digits of FNV-1a over the arguments' JSON with
     keys sorted; hovering lists them. Home and the spec page's run rows show it after the
     metadata pills, and `ListRow.args` is no longer used.
+- **G7 (after the user's review):**
+  - `JobPage` has a `Subject`, a job route or the run. `/runs/{spec}/{n}` opens it with the
+    run as subject (`JobPage::for_run`), and the router switches subjects in place while the
+    page holds the job or run (`holds`, `holds_run`). `views/specs/run.rs` is gone; the run's
+    header and Jobs tab live in `views/job/run.rs`.
+  - `FamilyGraph` starts empty and `load`s `Members::Job(id)` or `Members::Run(ref)`. A job
+    page decides once its first job loads: its spec run if it has one, else its family. A
+    run's family is every job with that `spec_run` (children inherit it), and `Family.run`
+    makes `places` list every top-level job in the tree, one level under the run's row.
+  - A run holds only its own jobs, so upstream jobs from other runs and dependents outside the
+    run don't appear there; a job outside a run still holds its full family.
+  - The run is fetched once and again whenever the sum of its jobs' versions changes, which
+    catches metadata merges (plan 16 §8). The job header's run metadata comes from it only
+    when the job belongs to that run.
+  - Run tabs (Graph, Jobs) aren't in the URL. A click on a task in the run's graph makes its
+    job the subject with the log in the side panel, as on a job.
+  - `[`/`]` step through the job list including the run's row.
+  - The log's jump button is a round chevron that appears whenever the view is above its
+    last line, live or not, and counts new lines while live.
+  - Arriving on the Tasks tab with no task open (from another tab, another subject or a
+    fresh page) opens the running task, or the first one to start if none is running yet.
+    Closing a log doesn't reopen it. The failed-task auto-open on finish is unchanged.

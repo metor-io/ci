@@ -193,7 +193,11 @@ pub fn row_actions(key: &str, target: Target, cx: &App) -> AnyElement {
             target.clone(),
             cx,
         ))
-        .child(more_button(gpui::ElementId::from((key, 1usize)), target, cx))
+        .child(more_button(
+            gpui::ElementId::from((key, 1usize)),
+            target,
+            cx,
+        ))
         .into_any_element()
 }
 
@@ -291,7 +295,13 @@ pub fn render(_window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
         let card = menu_card(cx)
             .children(items(&target, close, cx))
             .on_mouse_down_out(|_, _, cx| RowMenu::update(cx, |m| m.open = None));
-        layers.push(floating(("row-menu", opened), Some(at), Anchor::TopLeft, card, cx));
+        layers.push(floating(
+            ("row-menu", opened),
+            Some(at),
+            Anchor::TopLeft,
+            card,
+            cx,
+        ));
     }
     if let Some(target) = confirm {
         let (title, effect, action) = match &target {
@@ -370,7 +380,11 @@ mod tests {
             project: None,
         };
         assert!(!done.cancellable());
-        assert_eq!(done.run(), Some((JobSpecId(3), 7)), "re-run with latest re-evaluates its run");
+        assert_eq!(
+            done.run(),
+            Some((JobSpecId(3), 7)),
+            "re-run with latest re-evaluates its run"
+        );
         let run = Target::Run {
             spec: JobSpecId(3),
             name: Some("release".into()),

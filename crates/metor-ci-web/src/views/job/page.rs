@@ -1,9 +1,10 @@
-//! The job page: a header, the family's job list on the left, then the Graph (the job's family,
-//! the default), Tasks and Timeline tabs.
+//! The job and run page: a header, the job list on the left, then the subject's tabs.
 //!
-//! The page shows one job of a family at a time, its subject (D173). Picking another member in
-//! the graph or the job list makes it the subject without rebuilding the page, so the graph keeps
-//! its pan, zoom and collapsed boxes.
+//! The page holds a job's family, or every job of its spec run, and shows one subject at a time
+//! (D173, D192): a job, with Graph (the default), Tasks and Timeline tabs, or the run itself,
+//! with Graph and Jobs. Picking another member in the graph or the job list, or the run's row,
+//! changes the subject without rebuilding the page, so the graph keeps its pan, zoom and
+//! collapsed boxes.
 
 use std::time::Duration;
 
@@ -11,12 +12,13 @@ use gpui::{
     AnyElement, App, Context, Entity, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
     Render, SharedString, Subscription, Task, Window, div, prelude::*, px,
 };
+use metor_ci_client::ProjectApi;
 use metor_ci_types::api::{Ref, RunnerFilter};
 use metor_ci_types::spec::{JobSpec, SpecRun};
-use metor_ci_types::{Job, JobId, Object, Runner, TaskKey, TaskStateKind};
+use metor_ci_types::{Job, JobId, JobSpecId, Object, Runner, TaskKey, TaskStateKind};
 use metor_gpui::gantt::{Gantt, GanttEvent};
 use metor_gpui::motion::SECTION_SLIDE;
-use metor_gpui::{Fade, Icon, Modal, Reveal, StateTone, theme};
+use metor_gpui::{Fade, Icon, List, Modal, Reveal, StateTone, theme};
 
 use crate::actions;
 use crate::app::{History, navigate, navigate_with};
@@ -25,19 +27,48 @@ use crate::session::{Session, session};
 use crate::settings::{JOB_LIST_WIDTH, Settings, settings};
 use crate::store::{Scope, Status, Store, Stores};
 use crate::views::common::{error_message, message, selector};
-use crate::views::job::family::{FamilyEvent, FamilyGraph};
+use crate::views::items::Items;
+use crate::views::job::family::{FamilyEvent, FamilyGraph, Members};
 use crate::views::job::graph::gantt_model;
 use crate::views::job::log_view::{LogEvent, LogView};
 
 /// The side panel's width range in pixels.
 const PANEL_WIDTH: std::ops::RangeInclusive<f32> = 280.0..=1000.0;
 
-/// The tab switch's choices.
+/// The tab switch's choices for a job.
 const TABS: [(&str, JobTab); 3] = [
     ("Graph", JobTab::Graph),
     ("Tasks", JobTab::Tasks),
     ("Timeline", JobTab::Timeline),
 ];
+
+/// The tab switch's choices for a run.
+const RUN_TABS: [(&str, RunTab); 2] = [("Graph", RunTab::Graph), ("Jobs", RunTab::Jobs)];
+
+/// What the page is about (D173, D192).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Subject {
+    /// One job of the family or run, with its tab and open task.
+    Job(JobRoute),
+    /// The spec run itself.
+    Run,
+}
+
+/// The tabs shown while the run is the subject.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunTab {
+    /// Every job of the run as one graph.
+    Graph,
+    /// The run's top-level jobs, each expanding to its tasks.
+    Jobs,
+}
+
+/// How the page names its run: the spec as a URL gave it, by name or id, and the number.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct RunKey {
+    pub spec: String,
+    pub number: u64,
+}
 
 /// Which edge is being dragged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,18 +87,29 @@ struct Drag {
     from_width: f32,
 }
 
-/// The job page.
+/// The job and run page.
 pub struct JobPage {
-    pub(super) route: JobRoute,
-    /// The subject, kept live.
-    pub(super) store: Entity<Store<Job>>,
+    pub(super) subject: Subject,
+    /// The job subject, kept live.
+    store: Option<Entity<Store<Job>>>,
     pub(super) runners: Entity<Store<Runner>>,
     /// Specs, to name the run a job came from.
     pub(super) specs: Entity<Store<JobSpec>>,
-    /// The subject's family, which the Graph tab, the job list and the header share.
+    /// The family or run, which the Graph tab, the job list and the header share.
     pub(super) family: Entity<FamilyGraph>,
-    /// The subject's spec run, once fetched, for its metadata.
+    /// The run the page holds, when it holds one.
+    pub(super) run_key: Option<RunKey>,
+    /// That run, once fetched, for its header and metadata.
     pub(super) run: Option<SpecRun>,
+    /// Why the run couldn't be fetched.
+    run_error: Option<SharedString>,
+    /// The run's tab while the run is the subject.
+    run_tab: RunTab,
+    /// The run's Jobs tab.
+    pub(super) run_list: Entity<List<Items>>,
+    /// The sum of the run's job versions when it was last fetched. Jobs merging into the run's
+    /// metadata change it (plan 16 §8), so a change fetches the run again.
+    run_versions: i64,
     /// The Tasks tab's expanded log.
     pub(super) log: Option<Entity<LogView>>,
     /// How far the expanded log has slid open.
@@ -90,7 +132,10 @@ pub struct JobPage {
     /// Whether the job was already finished at the last update, so the first failed task opens
     /// once per finish.
     auto_opened: bool,
-    store_sub: Subscription,
+    /// Whether the reader just arrived on the Tasks tab, so the running task opens as soon as
+    /// there is one.
+    open_running: bool,
+    store_sub: Option<Subscription>,
     log_sub: Option<Subscription>,
     panel_sub: Option<Subscription>,
     gantt_sub: Option<Subscription>,
@@ -100,28 +145,45 @@ pub struct JobPage {
 }
 
 impl JobPage {
+    /// The page with job `route.id` as its subject.
     pub fn new(route: JobRoute, cx: &mut Context<Self>) -> Self {
-        let store = Stores::open(Scope::One(route.id), cx);
+        let mut page = Self::empty(Subject::Job(route.clone()), cx);
+        page.show_route(route, true, cx);
+        page
+    }
+
+    /// The page with run `number` of `spec`, a name or id, as its subject.
+    pub fn for_run(spec: String, number: u64, cx: &mut Context<Self>) -> Self {
+        let mut page = Self::empty(Subject::Run, cx);
+        page.run_key = Some(RunKey { spec, number });
+        page.fetch_run(cx);
+        page
+    }
+
+    fn empty(subject: Subject, cx: &mut Context<Self>) -> Self {
         let runners = Stores::open(Scope::All(RunnerFilter::default()), cx);
         let specs = Stores::open(
             Scope::All(metor_ci_types::api::JobSpecFilter::default()),
             cx,
         );
-        let family = cx.new(|cx| FamilyGraph::new(route.id, cx));
+        let family = cx.new(FamilyGraph::new);
+        let run_list = cx.new(|cx| List::new(Items::new("This run made no jobs."), cx));
         let subscriptions = vec![
             cx.observe(&runners, |_, _, cx| cx.notify()),
             cx.observe(&specs, |_, _, cx| cx.notify()),
-            cx.observe(&family, |_, _, cx| cx.notify()),
+            cx.observe(&family, |this, _, cx| this.family_changed(cx)),
             cx.subscribe(&family, |this, _, event: &FamilyEvent, cx| {
+                // From the run, a job opens on its graph; from a job, on the same tab.
+                let base = |id| match &this.subject {
+                    Subject::Job(route) => JobRoute {
+                        id,
+                        ..route.clone()
+                    },
+                    Subject::Run => JobRoute::new(id),
+                };
                 let route = match event {
-                    FamilyEvent::TaskClicked(job, task) => JobRoute {
-                        id: *job,
-                        ..this.route.clone().with_open(Some(task.clone()))
-                    },
-                    FamilyEvent::JobClicked(job) => JobRoute {
-                        id: *job,
-                        ..this.route.clone().with_open(None)
-                    },
+                    FamilyEvent::TaskClicked(job, task) => base(*job).with_open(Some(task.clone())),
+                    FamilyEvent::JobClicked(job) => base(*job).with_open(None),
                 };
                 navigate(Route::Job(route), cx);
             }),
@@ -139,14 +201,18 @@ impl JobPage {
                 }
             }
         });
-        let store_sub = cx.observe(&store, |this, _, cx| this.job_changed(cx));
-        let mut page = Self {
-            route: route.clone(),
-            store,
+        Self {
+            subject,
+            store: None,
             runners,
             specs,
             family,
+            run_key: None,
             run: None,
+            run_error: None,
+            run_tab: RunTab::Graph,
+            run_list,
+            run_versions: 0,
             log: None,
             log_reveal: Reveal::closed(),
             closing_log: None,
@@ -161,35 +227,106 @@ impl JobPage {
             confirm_cancel: false,
             error: None,
             auto_opened: false,
-            store_sub,
+            open_running: false,
+            store_sub: None,
             log_sub: None,
             panel_sub: None,
             gantt_sub: None,
             _fetch_run: Task::ready(()),
             _subscriptions: subscriptions,
             _tick: tick,
-        };
-        page.show_route(route, true, cx);
-        page
+        }
     }
 
-    /// The subject's id.
-    pub fn id(&self) -> JobId {
-        self.route.id
+    /// The job subject's route, while a job is the subject.
+    pub(super) fn route(&self) -> Option<&JobRoute> {
+        match &self.subject {
+            Subject::Job(route) => Some(route),
+            Subject::Run => None,
+        }
+    }
+
+    /// The job subject's id, while a job is the subject.
+    pub fn id(&self) -> Option<JobId> {
+        self.route().map(|r| r.id)
+    }
+
+    /// Whether the run is the subject.
+    pub fn shows_run(&self) -> bool {
+        self.subject == Subject::Run
     }
 
     /// Whether `id` can become this page's subject without a new page: it is the subject or a
-    /// loaded member of its family.
+    /// loaded member of its family or run.
     pub fn holds(&self, id: JobId, cx: &App) -> bool {
-        id == self.route.id || self.family.read(cx).job(id).is_some()
+        self.id() == Some(id) || self.family.read(cx).job(id).is_some()
+    }
+
+    /// Whether this page holds run `number` of `spec`, a name or id.
+    pub fn holds_run(&self, spec: &str, number: u64, cx: &App) -> bool {
+        if self
+            .run_key
+            .as_ref()
+            .is_some_and(|k| k.spec == spec && k.number == number)
+        {
+            return true;
+        }
+        let Some(Members::Run(run)) = self.family.read(cx).members() else {
+            return false;
+        };
+        run.number == number
+            && (run.spec.to_string() == spec || self.spec_name(run.spec, cx) == Some(spec))
+    }
+
+    /// A spec's name, once the specs have loaded.
+    pub(super) fn spec_name<'a>(&self, id: JobSpecId, cx: &'a App) -> Option<&'a str> {
+        self.specs
+            .read(cx)
+            .items
+            .iter()
+            .find(|s| s.id == id)
+            .map(|s| s.name.as_str())
+    }
+
+    /// The route of the page's run, by its spec's name once known.
+    pub(super) fn run_route(&self, cx: &App) -> Option<Route> {
+        let key = self.run_key.as_ref()?;
+        let spec = self
+            .run
+            .as_ref()
+            .and_then(|r| self.spec_name(r.spec, cx))
+            .map_or_else(|| key.spec.clone(), str::to_owned);
+        Some(Route::SpecRun(spec, key.number))
+    }
+
+    /// The run's spec as the page names it: its name once known, else its id.
+    pub(super) fn run_label(&self, cx: &App) -> Option<String> {
+        let key = self.run_key.as_ref()?;
+        let name = self
+            .run
+            .as_ref()
+            .and_then(|r| self.spec_name(r.spec, cx))
+            .unwrap_or(&key.spec);
+        Some(format!("{name} #{}", key.number))
     }
 
     /// The subject, once loaded. Until its own store loads, the family's copy stands in.
     pub fn job<'a>(&self, cx: &'a App) -> Option<&'a Object<Job>> {
+        let id = self.id()?;
         self.store
-            .read(cx)
-            .object()
-            .or_else(|| self.family.read(cx).job(self.route.id))
+            .as_ref()
+            .and_then(|s| s.read(cx).object())
+            .or_else(|| self.family.read(cx).job(id))
+    }
+
+    /// The run, once loaded.
+    pub fn run(&self) -> Option<&SpecRun> {
+        self.run.as_ref()
+    }
+
+    /// The run's Jobs tab.
+    pub fn run_list(&self) -> &Entity<List<Items>> {
+        &self.run_list
     }
 
     pub fn log(&self) -> Option<&Entity<LogView>> {
@@ -206,25 +343,55 @@ impl JobPage {
         self.panel_task.as_ref()
     }
 
-    /// Shows another subject, tab, task or line.
+    /// Shows another job subject, tab, task or line.
     pub fn show(&mut self, route: JobRoute, cx: &mut Context<Self>) {
         self.show_route(route, false, cx);
     }
 
+    /// Makes the run the subject.
+    pub fn show_run(&mut self, cx: &mut Context<Self>) {
+        if self.shows_run() {
+            return;
+        }
+        self.subject = Subject::Run;
+        self.store = None;
+        self.store_sub = None;
+        self.close_log(cx);
+        self.close_panel();
+        self.gantt = None;
+        self.gantt_sub = None;
+        self.confirm_cancel = false;
+        self.error = None;
+        self.family
+            .update(cx, |family, cx| family.set_subject(None, cx));
+        cx.notify();
+    }
+
     fn show_route(&mut self, route: JobRoute, first: bool, cx: &mut Context<Self>) {
-        let old = std::mem::replace(&mut self.route, route.clone());
-        let subject_changed = old.id != route.id;
+        let old = match std::mem::replace(&mut self.subject, Subject::Job(route.clone())) {
+            Subject::Job(old) if !first => Some(old),
+            _ => None,
+        };
+        let subject_changed = old.as_ref().is_none_or(|o| o.id != route.id);
         if subject_changed {
             self.set_subject(route.id, cx);
+        }
+        if route.task.is_some() {
+            self.open_running = false;
+        } else if route.tab == JobTab::Tasks
+            && (subject_changed || old.as_ref().is_some_and(|o| o.tab != JobTab::Tasks))
+        {
+            self.open_running = true;
         }
         match (route.tab, route.task.clone()) {
             (JobTab::Tasks, Some(task)) => {
                 self.close_panel();
-                let same = !first && !subject_changed && old.task.as_ref() == Some(&task);
+                let same =
+                    !subject_changed && old.as_ref().and_then(|o| o.task.as_ref()) == Some(&task);
                 match &self.log {
                     Some(log) if same => {
                         if let Some(line) = route.line
-                            && old.line != route.line
+                            && old.as_ref().and_then(|o| o.line) != route.line
                         {
                             log.update(cx, |log, cx| log.go_to_line(line.into(), cx));
                         }
@@ -253,20 +420,20 @@ impl JobPage {
             self.gantt_sub = None;
         }
         self.ensure_tab(cx);
+        self.auto_open(cx);
         cx.notify();
     }
 
     /// Makes `id` the subject: its own live store, the graph's highlight, and fresh tab
     /// widgets.
     fn set_subject(&mut self, id: JobId, cx: &mut Context<Self>) {
-        self.store = Stores::open(Scope::One(id), cx);
-        self.store_sub = cx.observe(&self.store, |this, _, cx| this.job_changed(cx));
+        let store = Stores::open(Scope::One(id), cx);
+        self.store_sub = Some(cx.observe(&store, |this, _, cx| this.job_changed(cx)));
+        self.store = Some(store);
         self.family
-            .update(cx, |family, cx| family.set_subject(id, cx));
+            .update(cx, |family, cx| family.set_subject(Some(id), cx));
         self.gantt = None;
         self.gantt_sub = None;
-        self.run = None;
-        self._fetch_run = Task::ready(());
         self.confirm_cancel = false;
         self.error = None;
         self.auto_opened = false;
@@ -276,7 +443,7 @@ impl JobPage {
     /// Whether `task` of job `id`, this one or a family member, is still running or waiting,
     /// so its log should follow the tail.
     fn is_live(&self, id: JobId, task: &TaskKey, cx: &App) -> bool {
-        let job = if id == self.route.id {
+        let job = if self.id() == Some(id) {
             self.job(cx)
         } else {
             self.family.read(cx).job(id)
@@ -294,14 +461,18 @@ impl JobPage {
     fn follow_lines(&self, log: &Entity<LogView>, cx: &mut Context<Self>) -> Subscription {
         cx.subscribe(log, |this, _, event: &LogEvent, cx| match event {
             LogEvent::LineSelected(n) => {
-                let route = JobRoute {
-                    line: u32::try_from(*n).ok(),
-                    ..this.route.clone()
-                };
-                navigate_with(Route::Job(route), History::Replace, cx);
+                if let Some(route) = this.route() {
+                    let route = JobRoute {
+                        line: u32::try_from(*n).ok(),
+                        ..route.clone()
+                    };
+                    navigate_with(Route::Job(route), History::Replace, cx);
+                }
             }
             LogEvent::Closed => {
-                navigate(Route::Job(this.route.clone().with_open(None)), cx);
+                if let Some(route) = this.route() {
+                    navigate(Route::Job(route.clone().with_open(None)), cx);
+                }
             }
         })
     }
@@ -314,7 +485,9 @@ impl JobPage {
         {
             self.closing_log = None;
         }
-        let id = self.route.id;
+        let Some(id) = self.id() else {
+            return;
+        };
         let live = self.is_live(id, &task, cx);
         let log = cx.new(|cx| LogView::new(id, task, line.map(u64::from), live, cx));
         self.log_sub = Some(self.follow_lines(&log, cx));
@@ -346,13 +519,7 @@ impl JobPage {
     }
 
     /// Opens the log of `task` of job `id` in the side panel, or moves the open one to `line`.
-    fn open_panel(
-        &mut self,
-        id: JobId,
-        task: TaskKey,
-        line: Option<u32>,
-        cx: &mut Context<Self>,
-    ) {
+    fn open_panel(&mut self, id: JobId, task: TaskKey, line: Option<u32>, cx: &mut Context<Self>) {
         let which = (id, task);
         if let Some(panel) = &self.panel
             && self.panel_task.as_ref() == Some(&which)
@@ -365,8 +532,7 @@ impl JobPage {
         let (id, task) = which;
         let live = self.is_live(id, &task, cx);
         self.panel_task = Some((id, task.clone()));
-        let panel =
-            cx.new(|cx| LogView::new(id, task, line.map(u64::from), live, cx).closable());
+        let panel = cx.new(|cx| LogView::new(id, task, line.map(u64::from), live, cx).closable());
         self.panel_sub = Some(self.follow_lines(&panel, cx));
         self.panel = Some(panel);
         self.closing_panel = None;
@@ -375,7 +541,7 @@ impl JobPage {
 
     /// Creates the Timeline tab's chart once the subject has loaded.
     fn ensure_tab(&mut self, cx: &mut Context<Self>) {
-        if self.route.tab != JobTab::Timeline || self.gantt.is_some() {
+        if self.route().is_none_or(|r| r.tab != JobTab::Timeline) || self.gantt.is_some() {
             return;
         }
         let Some(job) = self.job(cx).map(|j| j.spec.clone()) else {
@@ -388,88 +554,174 @@ impl JobPage {
                 .job(cx)
                 .and_then(|j| j.spec.tasks.get(*ix as usize))
                 .map(|t| t.id.clone());
-            if let Some(key) = key {
-                navigate(Route::Job(this.route.clone().with_open(Some(key))), cx);
+            if let (Some(key), Some(route)) = (key, this.route()) {
+                navigate(Route::Job(route.clone().with_open(Some(key))), cx);
             }
         }));
         self.gantt = Some(gantt);
     }
 
-    /// Updates the tab widgets after the job changed, fetches its run once, and opens the first
-    /// failed task once a job has finished with failures.
+    /// Updates the tab widgets after the job changed, decides what the page holds once the
+    /// first job loads, and opens the task worth reading.
     fn job_changed(&mut self, cx: &mut Context<Self>) {
         let Some(job) = self.job(cx).cloned() else {
             cx.notify();
             return;
         };
         follow_project(job.project, cx);
+        self.hold(&job, cx);
         self.ensure_tab(cx);
-        self.fetch_run(&job, cx);
-        let job = job.spec;
+        let spec = &job.spec;
         if let Some(gantt) = &self.gantt {
             let show = self.show_links;
-            gantt.update(cx, |g, cx| g.set_model(gantt_model(&job, show), cx));
+            gantt.update(cx, |g, cx| g.set_model(gantt_model(spec, show), cx));
         }
-        if !self.auto_opened && job.state.is_terminal() {
+        if !self.auto_opened && spec.state.is_terminal() {
             self.auto_opened = true;
-            let failed = job
+            let failed = spec
                 .tasks
                 .iter()
                 .find(|t| t.state.kind() == TaskStateKind::Failed && !t.allow_failure)
                 .or_else(|| {
-                    job.tasks
+                    spec.tasks
                         .iter()
                         .find(|t| t.state.kind() == TaskStateKind::Failed)
                 });
-            if let Some(task) = failed
-                && self.route.tab == JobTab::Tasks
-                && self.route.task.is_none()
-            {
-                let route = self.route.clone().with_task(Some(task.id.clone()));
-                navigate_with(Route::Job(route), History::Replace, cx);
+            if let Some(task) = failed {
+                self.open_task(task.id.clone(), cx);
             }
-        } else if !job.state.is_terminal() {
+        } else if !spec.state.is_terminal() {
             // A job seen running auto-opens its failure when it finishes.
             self.auto_opened = false;
+        }
+        self.auto_open(cx);
+        cx.notify();
+    }
+
+    /// Opens the running task on the Tasks tab, once a reader who just arrived has one to
+    /// read.
+    fn auto_open(&mut self, cx: &mut Context<Self>) {
+        if !self.open_running {
+            return;
+        }
+        let Some(job) = self.job(cx) else {
+            return;
+        };
+        let running = crate::views::job::graph::task_order(&job.spec)
+            .into_iter()
+            .map(|ix| &job.spec.tasks[ix])
+            .find(|t| t.state.kind() == TaskStateKind::Running)
+            .map(|t| t.id.clone());
+        if let Some(task) = running {
+            self.open_running = false;
+            self.open_task(task, cx);
+        } else if job.spec.state.is_terminal() {
+            self.open_running = false;
+        }
+    }
+
+    /// Opens `task` on the Tasks tab, in place of the current history entry, unless another
+    /// is open or the tab isn't showing.
+    fn open_task(&mut self, task: TaskKey, cx: &mut Context<Self>) {
+        let Some(route) = self.route() else {
+            return;
+        };
+        if route.tab != JobTab::Tasks || route.task.is_some() {
+            return;
+        }
+        let route = route.clone().with_task(Some(task));
+        navigate_with(Route::Job(route), History::Replace, cx);
+    }
+
+    /// Decides what the graph holds once the first job loads: its run's jobs when it came
+    /// from a run (D192), else its family.
+    fn hold(&mut self, job: &Object<Job>, cx: &mut Context<Self>) {
+        if self.family.read(cx).members().is_some() {
+            return;
+        }
+        let members = match job.spec.spec_run {
+            Some(run) => {
+                self.run_key = Some(RunKey {
+                    spec: run.spec.to_string(),
+                    number: run.number,
+                });
+                self.fetch_run(cx);
+                Members::Run(run)
+            }
+            None => Members::Job(job.id),
+        };
+        self.family
+            .update(cx, |family, cx| family.load(members, cx));
+    }
+
+    /// Follows the family: fetches the run again when its jobs changed, and refreshes the
+    /// run's Jobs tab.
+    fn family_changed(&mut self, cx: &mut Context<Self>) {
+        let Some(family) = self.family.read(cx).family() else {
+            cx.notify();
+            return;
+        };
+        if family.run.is_some() {
+            let version: i64 = family.jobs.values().map(|j| j.version).sum();
+            if std::mem::replace(&mut self.run_versions, version) != version {
+                if self.run.is_some() {
+                    self.fetch_run(cx);
+                }
+                self.sync_run_list(cx);
+            }
         }
         cx.notify();
     }
 
-    /// Fetches the subject's spec run once, for the metadata it passes down (D180). Run
-    /// metadata merges aren't followed here; the run page shows them live.
-    fn fetch_run(&mut self, job: &Object<Job>, cx: &mut Context<Self>) {
-        let Some(run) = job.spec.spec_run else {
-            return;
-        };
-        if self
-            .run
-            .as_ref()
-            .is_some_and(|r| r.spec == run.spec && r.number == run.number)
-        {
-            return;
+    /// The API of the project the page's jobs belong to.
+    fn api(&self, cx: &App) -> Option<ProjectApi> {
+        let project = self
+            .job(cx)
+            .or_else(|| self.family.read(cx).family()?.jobs.values().next())
+            .and_then(|j| j.project);
+        match project.and_then(|p| crate::project::Projects::name(p, cx)) {
+            Some(name) => Some(session(cx).client()?.project(&name)),
+            None => crate::project::here(cx).api(cx),
         }
-        let Some(api) = job
-            .project
-            .and_then(|p| crate::project::Projects::name(p, cx))
-            .and_then(|name| Some(session(cx).client()?.project(&name)))
-        else {
+    }
+
+    /// Fetches the page's run, for its header and the metadata it passes down (D180), then
+    /// holds its jobs if nothing else is held yet.
+    fn fetch_run(&mut self, cx: &mut Context<Self>) {
+        let (Some(key), Some(api)) = (self.run_key.clone(), self.api(cx)) else {
             return;
         };
-        let subject = job.id;
         self._fetch_run = cx.spawn(async move |this, cx| {
             let result = api
                 .job_specs()
-                .spec_run(Ref::<JobSpec>::Id(run.spec), run.number)
+                .spec_run(Ref::<JobSpec>::parse(&key.spec), key.number)
                 .await;
-            this.update(cx, |this, cx| match result {
-                Ok(run) if this.route.id == subject => {
-                    this.run = Some(run);
-                    cx.notify();
+            this.update(cx, |this, cx| {
+                if this.run_key.as_ref() != Some(&key) {
+                    return;
                 }
-                Ok(_) => {}
-                Err(e) => {
-                    Session::expire(&e, cx);
+                match result {
+                    Ok(run) => {
+                        let members = Members::Run(metor_ci_types::spec::SpecRunRef {
+                            spec: run.spec,
+                            revision: run.revision,
+                            number: run.number,
+                        });
+                        this.family.update(cx, |family, cx| {
+                            if family.members().is_none() {
+                                family.load(members, cx);
+                            }
+                        });
+                        this.run = Some(run);
+                        this.run_error = None;
+                    }
+                    Err(e) => {
+                        if !Session::expire(&e, cx) {
+                            this.run_error = Some(e.to_string().into());
+                        }
+                    }
                 }
+                cx.notify();
             })
             .ok();
         });
@@ -485,7 +737,13 @@ impl JobPage {
 
     pub(super) fn confirm_cancel(&mut self, cx: &mut Context<Self>) {
         self.confirm_cancel = false;
-        let task = actions::cancel(self.route.id, cx);
+        let task = match self.id() {
+            Some(id) => actions::cancel(id, cx),
+            None => match &self.run {
+                Some(run) => actions::cancel_run(run.spec, run.number, cx),
+                None => return,
+            },
+        };
         cx.spawn(async move |this, cx| {
             if let Err(e) = task.await {
                 this.update(cx, |this, cx| {
@@ -502,10 +760,17 @@ impl JobPage {
     /// Re-runs the job: a job from a spec run replays the whole run, or with `latest`
     /// re-evaluates the newest revision; any other job is copied.
     pub(super) fn rerun(&mut self, latest: bool, cx: &mut Context<Self>) {
-        let run = self.job(cx).and_then(|j| j.spec.spec_run);
-        let task = match run {
-            Some(r) => actions::rerun_spec(r.spec, r.number, latest, true, cx),
-            None => actions::rerun(self.route.id, true, cx),
+        let run = match self.id() {
+            Some(_) => self
+                .job(cx)
+                .and_then(|j| j.spec.spec_run)
+                .map(|r| (r.spec, r.number)),
+            None => self.run.as_ref().map(|r| (r.spec, r.number)),
+        };
+        let task = match (run, self.id()) {
+            (Some((spec, number)), _) => actions::rerun_spec(spec, number, latest, true, cx),
+            (None, Some(id)) => actions::rerun(id, true, cx),
+            (None, None) => return,
         };
         cx.spawn(async move |this, cx| {
             if let Err(e) = task.await {
@@ -521,7 +786,7 @@ impl JobPage {
 
     /// The tasks in display order, for `j`/`k`.
     fn step_task(&mut self, by: isize, cx: &mut Context<Self>) {
-        let Some(job) = self.job(cx) else {
+        let (Some(job), Some(route)) = (self.job(cx), self.route()) else {
             return;
         };
         let order = crate::views::job::graph::task_order(&job.spec);
@@ -529,33 +794,44 @@ impl JobPage {
             .iter()
             .map(|&i| job.spec.tasks[i].id.clone())
             .collect();
-        let at = self
-            .route
+        let at = route
             .task
             .as_ref()
             .and_then(|t| keys.iter().position(|k| k == t));
         let Some(next) = step(at, by, keys.len()) else {
             return;
         };
-        let route = self.route.clone().with_task(Some(keys[next].clone()));
+        let route = route.clone().with_task(Some(keys[next].clone()));
         navigate(Route::Job(route), cx);
     }
 
-    /// Moves the subject through the job list, for `[`/`]`.
+    /// Moves the subject through the job list, the run's row first, for `[`/`]`.
     fn step_job(&mut self, by: isize, cx: &mut Context<Self>) {
-        let order: Vec<JobId> = match self.family.read(cx).family() {
-            Some(family) => family.places().into_iter().map(|p| p.id).collect(),
+        let mut order: Vec<Option<JobId>> = match self.family.read(cx).family() {
+            Some(family) => family.places().into_iter().map(|p| Some(p.id)).collect(),
             None => return,
         };
-        let at = order.iter().position(|&id| id == self.route.id);
+        if self.run_key.is_some() {
+            order.insert(0, None);
+        }
+        let at = order.iter().position(|&id| id == self.id());
         let Some(next) = step(at, by, order.len()) else {
             return;
         };
-        let route = JobRoute {
-            id: order[next],
-            ..self.route.clone().with_open(None)
+        let route = match order[next] {
+            Some(id) => Route::Job(match self.route() {
+                Some(route) => JobRoute {
+                    id,
+                    ..route.clone().with_open(None)
+                },
+                None => JobRoute::new(id),
+            }),
+            None => match self.run_route(cx) {
+                Some(route) => route,
+                None => return,
+            },
         };
-        navigate(Route::Job(route), cx);
+        navigate(route, cx);
     }
 
     /// Handles a page key. `/` opens find in the open log, `escape` closes find, then the side
@@ -581,14 +857,14 @@ impl JobPage {
                     self.confirm_cancel = false;
                     self.error = None;
                     cx.notify();
-                } else if self.panel.is_some() {
-                    navigate(Route::Job(self.route.clone().with_open(None)), cx);
+                } else if let (Some(_), Some(route)) = (&self.panel, self.route()) {
+                    navigate(Route::Job(route.clone().with_open(None)), cx);
                 } else {
                     return false;
                 }
                 true
             }
-            "j" | "k" if self.route.tab == JobTab::Tasks => {
+            "j" | "k" if self.route().is_some_and(|r| r.tab == JobTab::Tasks) => {
                 self.step_task(if key == "j" { 1 } else { -1 }, cx);
                 true
             }
@@ -600,10 +876,9 @@ impl JobPage {
         }
     }
 
-    /// The job list toggle and the tab switch.
+    /// The job list toggle and the subject's tab switch.
     fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme(cx);
-        let route = self.route.clone();
         let open = settings(cx).job_list_open;
         let hover = theme.selection_bg;
         div()
@@ -630,17 +905,35 @@ impl JobPage {
                 )
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover))
-                .on_click(|_, _, cx| {
-                    Settings::update(cx, |s| s.job_list_open = !s.job_list_open)
-                }),
+                .on_click(|_, _, cx| Settings::update(cx, |s| s.job_list_open = !s.job_list_open)),
             )
-            .child(selector(
-                "job-tab",
-                &TABS,
-                self.route.tab,
-                move |tab, cx| navigate(Route::Job(route.clone().with_tab(tab)), cx),
-                cx,
-            ))
+            .child(match self.route().cloned() {
+                Some(route) => selector(
+                    "job-tab",
+                    &TABS,
+                    route.tab,
+                    move |tab, cx| navigate(Route::Job(route.clone().with_tab(tab)), cx),
+                    cx,
+                )
+                .into_any_element(),
+                None => {
+                    let page = cx.entity().downgrade();
+                    selector(
+                        "run-tab",
+                        &RUN_TABS,
+                        self.run_tab,
+                        move |tab, cx| {
+                            page.update(cx, |page, cx| {
+                                page.run_tab = tab;
+                                cx.notify();
+                            })
+                            .ok();
+                        },
+                        cx,
+                    )
+                    .into_any_element()
+                }
+            })
     }
 
     /// `content` with the side panel log beside it, when one is open.
@@ -687,16 +980,20 @@ impl JobPage {
                         ),
                     )
                     .when(resizable, |column| {
-                        column.child(
-                            drag_edge("panel-edge", Edge::Panel, width, cx).left(px(-3.0)),
-                        )
+                        column.child(drag_edge("panel-edge", Edge::Panel, width, cx).left(px(-3.0)))
                     }),
             )
             .into_any_element()
     }
 
     fn render_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        match self.route.tab {
+        let Some(tab) = self.route().map(|r| r.tab) else {
+            return match self.run_tab {
+                RunTab::Graph => self.family.clone().into_any_element(),
+                RunTab::Jobs => self.run_list.clone().into_any_element(),
+            };
+        };
+        match tab {
             JobTab::Tasks => self.render_tasks(window, cx).into_any_element(),
             JobTab::Graph => {
                 let family = self.family.clone().into_any_element();
@@ -777,7 +1074,7 @@ fn step(at: Option<usize>, by: isize, len: usize) -> Option<usize> {
 
 impl Render for JobPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let status = self.store.read(cx).status.clone();
+        let status = self.store.as_ref().map(|s| s.read(cx).status.clone());
         let page = div()
             .relative()
             .size_full()
@@ -806,27 +1103,38 @@ impl Render for JobPage {
                 MouseButton::Left,
                 cx.listener(|this, _, _, _| this.dragging = None),
             );
-        if self.job(cx).is_none() {
-            let note = match status {
-                Status::Failed(e) => error_message(format!("Job #{}: {e}", self.route.id), cx),
-                _ => message("Loading…", cx),
-            };
-            return page.child(note.size_full());
-        }
         let theme = theme(cx);
         let (list_open, list_width) = {
             let s = settings(cx);
             (s.job_list_open, s.job_list_width)
         };
-        let main = div()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .flex()
-            .flex_col()
-            .child(self.render_header(window, cx))
-            .child(self.render_tabs(cx))
-            .child(div().flex_1().min_h_0().child(self.render_tab(window, cx)));
+        let main = div().flex_1().min_w_0().h_full().flex().flex_col();
+        let main = match (&self.subject, status) {
+            (Subject::Job(route), status) if self.job(cx).is_none() => {
+                let note = match status {
+                    Some(Status::Failed(e)) => error_message(format!("Job #{}: {e}", route.id), cx),
+                    _ => message("Loading…", cx),
+                };
+                main.child(note.size_full())
+            }
+            (Subject::Job(_), _) => main
+                .child(self.render_header(window, cx))
+                .child(self.render_tabs(cx))
+                .child(div().flex_1().min_h_0().child(self.render_tab(window, cx))),
+            (Subject::Run, _) => match self.run.clone() {
+                Some(run) => main
+                    .child(self.render_run_header(&run, cx))
+                    .child(self.render_tabs(cx))
+                    .child(div().flex_1().min_h_0().child(self.render_tab(window, cx))),
+                None => main.child(
+                    match self.run_error.clone() {
+                        Some(e) => error_message(e, cx),
+                        None => message("Loading…", cx),
+                    }
+                    .size_full(),
+                ),
+            },
+        };
         let mut page = page.child(
             div()
                 .flex_1()
@@ -844,21 +1152,31 @@ impl Render for JobPage {
                             .border_color(theme.border_primary)
                             .child(self.render_job_list(cx))
                             .child(
-                                drag_edge("list-edge", Edge::List, list_width, cx)
-                                    .right(px(-3.0)),
+                                drag_edge("list-edge", Edge::List, list_width, cx).right(px(-3.0)),
                             ),
                     )
                 })
                 .child(main),
         );
         if self.confirm_cancel {
-            let effect = self
-                .job(cx)
-                .map_or("", |j| actions::cancel_effect(j.spec.state.kind()));
+            let (title, effect, action) = match (self.id(), &self.run) {
+                (Some(id), _) => (
+                    format!("Cancel job #{id}?"),
+                    self.job(cx)
+                        .map_or("", |j| actions::cancel_effect(j.spec.state.kind())),
+                    "Cancel job",
+                ),
+                (None, _) => (
+                    format!("Cancel {}?", self.run_label(cx).unwrap_or_default()),
+                    "Every unfinished job of the run is cancelled, with its child jobs, and its \
+                     entries still waiting in queues are removed.",
+                    "Cancel run",
+                ),
+            };
             page = page.child(Modal::confirm(
-                format!("Cancel job #{}?", self.route.id),
+                title,
                 effect,
-                "Cancel job",
+                action,
                 StateTone::Failure,
                 cx.listener(|this, _, _, cx| this.confirm_cancel(cx)),
                 cx.listener(|this, _, _, cx| {

@@ -31,7 +31,7 @@ use crate::views::queues::{QueuePage, QueuesPage};
 use crate::views::runners::{RunnerPage, RunnersPage};
 use crate::views::settings::SettingsPage;
 use crate::views::sidebar::{sidebar, toggle_sidebar};
-use crate::views::specs::{RunPage, SpecPage, SpecsPage};
+use crate::views::specs::{SpecPage, SpecsPage};
 use crate::views::webhooks::{WebhookPage, WebhooksPage};
 
 /// How a navigation changes the history.
@@ -106,7 +106,6 @@ impl Global for RootHandle {}
 enum Page {
     Login(Entity<LoginPage>),
     Home(Entity<HomePage>),
-    Run(Entity<RunPage>),
     Jobs(Entity<JobsPage>),
     Job(Entity<JobPage>),
     Runners(Entity<RunnersPage>),
@@ -259,14 +258,6 @@ impl Root {
     pub fn home_page(&self) -> Option<&Entity<HomePage>> {
         match &self.page {
             Page::Home(page) => Some(page),
-            _ => None,
-        }
-    }
-
-    /// The run page, if it is showing.
-    pub fn run_page(&self) -> Option<&Entity<RunPage>> {
-        match &self.page {
-            Page::Run(page) => Some(page),
             _ => None,
         }
     }
@@ -441,10 +432,11 @@ impl Root {
         self.page = match (route, &self.page) {
             (Route::Home, Page::Home(page)) => Page::Home(page.clone()),
             (Route::Home, _) => Page::Home(cx.new(HomePage::new)),
-            (Route::SpecRun(name, n), Page::Run(page)) if page.read(cx).is(&name, n) => {
-                Page::Run(page.clone())
+            (Route::SpecRun(name, n), Page::Job(page)) if page.read(cx).holds_run(&name, n, cx) => {
+                page.update(cx, |page, cx| page.show_run(cx));
+                Page::Job(page.clone())
             }
-            (Route::SpecRun(name, n), _) => Page::Run(cx.new(|cx| RunPage::new(name, n, cx))),
+            (Route::SpecRun(name, n), _) => Page::Job(cx.new(|cx| JobPage::for_run(name, n, cx))),
             (Route::Jobs(filter), Page::Jobs(page)) => {
                 page.update(cx, |page, cx| page.set_filter(filter, cx));
                 Page::Jobs(page.clone())
@@ -638,7 +630,6 @@ impl Root {
             Page::Login(page) => page.clone().into_any_element(),
             Page::Jobs(page) => page.clone().into_any_element(),
             Page::Home(page) => page.clone().into_any_element(),
-            Page::Run(page) => page.clone().into_any_element(),
             Page::Job(page) => page.clone().into_any_element(),
             Page::Runners(page) => page.clone().into_any_element(),
             Page::Runner(page) => page.clone().into_any_element(),

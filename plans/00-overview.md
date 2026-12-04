@@ -488,6 +488,7 @@ D159–D168 are taken by plan 17 (projects), still on its own branch.
 | D179 | Run cancel | **`POST /job_specs/{ref}/runs/{n}/cancel`** cancels every non-terminal job of the run in one transaction (D51 forms, D118 cascade). It needs `cancel` on jobs, or the token of a job in the run. CLI `spec cancel`, and buttons on the run page and row menus. |
 | D180 | Metadata card | One **shared metadata card** on spec, run, job and task views, listing **own and inherited entries** with a source tag. Closer keys hide inherited ones. Rich entries come first, then plain ones, with click to copy. |
 | D181 | Row menus | Rows for jobs and runs get a **right-click menu and a hover `⋯`**, with Open, **Re-run / Re-run with latest**, **Cancel**, **Copy link** and **Copy id**. Home and jobs rows also show Re-run on hover. |
+| D192 | One page for runs and jobs | The run page and the job page are **one page whose subject is the run or one of its jobs**. A job from a spec run holds **every job of the run**: the job list starts with the run's row, and selecting it shows the run's header with Graph and Jobs tabs. Switching subjects keeps the page, graph and job list mounted (D173). A job outside a run holds its family as before. URLs stay `/runs/…` and `/jobs/…`. |
 
 ### Job outputs (plan 20)
 

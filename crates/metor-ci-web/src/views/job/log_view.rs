@@ -269,7 +269,11 @@ impl LogView {
     /// corners; a side panel is square.
     /// The width the text has between its gutter and the right edge.
     fn text_viewport(&self, cx: &App) -> f32 {
-        let stamps = if settings(cx).log_timestamps { STAMP } else { 0.0 };
+        let stamps = if settings(cx).log_timestamps {
+            STAMP
+        } else {
+            0.0
+        };
         (f32::from(self.list.viewport_bounds().size.width) - GUTTER - stamps - TEXT_PAD).max(0.0)
     }
 
@@ -305,6 +309,70 @@ impl LogView {
     }
 
     /// The draggable scrollbars: vertical always, horizontal while lines don't wrap.
+    /// Whether the list is scrolled away from its last line.
+    fn above_bottom(&self) -> bool {
+        if self.shown == 0 || self.list.is_following_tail() {
+            return false;
+        }
+        let max = f32::from(self.list.max_offset_for_scrollbar().y);
+        let offset = -f32::from(self.list.scroll_px_offset_for_scrollbar().y);
+        max - offset > 2.0
+    }
+
+    /// A round button that pops up while the reader is above the last line and scrolls back
+    /// down, following the tail again while the log is live. It counts the lines that arrived
+    /// since the reader scrolled away.
+    fn render_jump(
+        &self,
+        new_lines: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
+        if !self.above_bottom() {
+            return None;
+        }
+        let theme = theme(cx);
+        let count = new_lines.filter(|&n| n > 0);
+        let hover = theme.selection_bg;
+        Some(
+            div()
+                .id("log-jump")
+                .absolute()
+                .bottom(px(16.0))
+                .right(px(24.0))
+                .h(px(28.0))
+                .min_w(px(28.0))
+                .px(px(if count.is_some() { 10.0 } else { 0.0 }))
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .gap(px(4.0))
+                .rounded_full()
+                .border_1()
+                .border_color(theme.border_primary)
+                .bg(theme.bg_secondary)
+                .shadow_md()
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .tooltip(|_, cx| metor_gpui::TooltipText::build("Jump to bottom".into(), cx))
+                .children(count.map(|n| {
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(theme.text_secondary)
+                        .child(match n {
+                            1 => "1 new line".to_string(),
+                            n => format!("{n} new lines"),
+                        })
+                }))
+                .child(metor_gpui::Icon::ChevronDown.svg(14.0, theme.text_primary))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.list.set_follow_mode(gpui::FollowMode::Tail);
+                    this.paused_at = None;
+                    cx.notify();
+                })),
+        )
+    }
+
     fn render_scrollbars(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity().downgrade();
         let list = self.list.clone();
@@ -328,7 +396,11 @@ impl LogView {
         let horizontal = (max_h > 0.0).then(|| {
             let view = cx.entity().downgrade();
             let text = self.text_viewport(cx);
-            let stamps = if settings(cx).log_timestamps { STAMP } else { 0.0 };
+            let stamps = if settings(cx).log_timestamps {
+                STAMP
+            } else {
+                0.0
+            };
             div()
                 .absolute()
                 .left(px(GUTTER + stamps))
@@ -715,7 +787,9 @@ impl EventEmitter<LogEvent> for LogView {}
 impl Render for LogView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme(cx);
-        let font = window.text_system().resolve_font(&window.text_style().font());
+        let font = window
+            .text_system()
+            .resolve_font(&window.text_style().font());
         if let Ok(size) = window.text_system().advance(font, px(TEXT_SIZE), 'm') {
             self.char_width = f32::from(size.width);
         }
@@ -780,24 +854,7 @@ impl Render for LogView {
                         };
                         area.child(div().absolute().top(px(8.0)).left(px(64.0)).text_color(muted(cx)).child(note))
                     })
-                    .children(new_lines.map(|n| {
-                        let label = if n > 0 {
-                            format!("Jump to bottom · {n} new lines")
-                        } else {
-                            "Jump to bottom".to_string()
-                        };
-                        div()
-                            .absolute()
-                            .bottom(px(12.0))
-                            .right(px(20.0))
-                            .child(button("log-jump", label, cx).shadow_md().on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.list.set_follow_mode(gpui::FollowMode::Tail);
-                                    this.paused_at = None;
-                                    cx.notify();
-                                }),
-                            ))
-                    })),
+                    .children(self.render_jump(new_lines, cx)),
             )
     }
 }

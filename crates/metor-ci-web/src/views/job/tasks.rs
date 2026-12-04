@@ -50,7 +50,7 @@ impl JobPage {
     ) -> impl IntoElement {
         let theme = theme(cx);
         let now = session(cx).now();
-        let Some(job) = self.job(cx).cloned() else {
+        let (Some(job), Some(at)) = (self.job(cx).cloned(), self.route().cloned()) else {
             return div().id("tasks");
         };
         let mut list = div()
@@ -63,11 +63,8 @@ impl JobPage {
             .gap(px(4.0));
         for ix in task_order(&job.spec) {
             let task = &job.spec.tasks[ix];
-            let open = self.route.task.as_ref() == Some(&task.id);
-            let route = self
-                .route
-                .clone()
-                .with_task((!open).then(|| task.id.clone()));
+            let open = at.task.as_ref() == Some(&task.id);
+            let route = at.clone().with_task((!open).then(|| task.id.clone()));
             let duration = task_duration(task, now).map(format_duration);
             let row = div()
                 .id(("task", ix))
@@ -196,7 +193,7 @@ impl JobPage {
             Level::own(&task.metadata),
             Level::from("job", &job.spec.metadata),
         ];
-        levels.extend(self.run.as_ref().map(|r| Level::from("run", &r.metadata)));
+        levels.extend(self.job_run(job).map(|r| Level::from("run", &r.metadata)));
         levels.extend(spec_meta.as_ref().map(|m| Level::from("spec", m)));
         levels.extend(project_meta.as_ref().map(|m| Level::from("project", m)));
         card(&format!("task-meta-{}", task.id.as_str()), &levels, cx)

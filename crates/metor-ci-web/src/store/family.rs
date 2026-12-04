@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use metor_ci_types::api::{JobFamily, JobFilter, MAX_FAMILY};
+use metor_ci_types::spec::SpecRunRef;
 use metor_ci_types::{Job, JobId, Object, TaskCounts};
 
 /// How one job relates to another in a family.
@@ -46,6 +47,9 @@ pub struct Family {
     pub down: BTreeSet<JobId>,
     /// The family outgrew [`MAX_FAMILY`].
     pub truncated: bool,
+    /// The spec run whose jobs these are, when the family is a whole run (D192). Every
+    /// top-level job of a run then belongs to the tree.
+    pub run: Option<SpecRunRef>,
 }
 
 impl From<JobFamily> for Family {
@@ -55,6 +59,7 @@ impl From<JobFamily> for Family {
             jobs: f.jobs.into_iter().map(|j| (j.id, j)).collect(),
             down: f.down.into_iter().collect(),
             truncated: f.truncated,
+            run: None,
         }
     }
 }
@@ -81,7 +86,9 @@ impl Family {
 
     /// The members whose parent is `id`, by id.
     pub fn children(&self, id: JobId) -> impl Iterator<Item = &Object<Job>> {
-        self.jobs.values().filter(move |j| j.spec.parent == Some(id))
+        self.jobs
+            .values()
+            .filter(move |j| j.spec.parent == Some(id))
     }
 
     /// `id`'s ancestors in the family, the root first.
@@ -133,7 +140,18 @@ impl Family {
                 stack.extend(children.into_iter().rev().map(|c| (c, depth + 1)));
             }
         };
-        if self.jobs.contains_key(&self.root) {
+        if self.run.is_some() {
+            // A run's top-level jobs are its tree, in the order they were created.
+            let tops: Vec<JobId> = self
+                .jobs
+                .values()
+                .filter(|j| j.spec.parent.is_none_or(|p| !self.jobs.contains_key(&p)))
+                .map(|j| j.id)
+                .collect();
+            for top in tops {
+                walk(top, Group::Tree, &mut places);
+            }
+        } else if self.jobs.contains_key(&self.root) {
             walk(self.root, Group::Tree, &mut places);
         }
         // Start each remaining subtree at its top: a job whose parent isn't a member.
@@ -157,7 +175,11 @@ impl Family {
                 } else {
                     Group::Upstream
                 };
-                places.push(Place { id, depth: 0, group });
+                places.push(Place {
+                    id,
+                    depth: 0,
+                    group,
+                });
                 seen.insert(id);
             }
         }
@@ -241,6 +263,7 @@ mod tests {
             jobs: jobs.into_iter().map(|j| (j.id, j)).collect(),
             down: down.iter().copied().map(JobId).collect(),
             truncated: false,
+            run: None,
         }
     }
 
@@ -280,6 +303,36 @@ mod tests {
         let ancestors: Vec<_> = f.ancestors(JobId(4)).iter().map(|j| j.id.0).collect();
         assert_eq!(ancestors, [1, 2]);
         assert!(f.ancestors(JobId(1)).is_empty());
+    }
+
+    #[test]
+    fn a_run_lists_every_top_level_job_in_its_tree() {
+        let mut f = family(
+            vec![
+                job(1, None, &[], 1),
+                job(2, Some(1), &[], 1),
+                job(3, None, &[1], 1),
+            ],
+            &[1, 2, 3],
+        );
+        f.run = Some(SpecRunRef {
+            spec: metor_ci_types::JobSpecId(7),
+            revision: 1,
+            number: 1,
+        });
+        let places: Vec<_> = f
+            .places()
+            .into_iter()
+            .map(|p| (p.id.0, p.depth, p.group))
+            .collect();
+        assert_eq!(
+            places,
+            [
+                (1, 0, Group::Tree),
+                (2, 1, Group::Tree),
+                (3, 0, Group::Tree)
+            ]
+        );
     }
 
     #[test]
@@ -324,6 +377,7 @@ mod tests {
             .collect(),
             down: [JobId(1), JobId(2)].into_iter().collect(),
             truncated: false,
+            run: None,
         };
         assert!(
             !f.merge([job(2, Some(1), &[], 1)]),

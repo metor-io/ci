@@ -275,14 +275,11 @@ impl HomeData<'_> {
                 state: Some(tone),
                 subtitle: Some(subtitle.into()),
                 // The run's progress is its root jobs' subtrees together (D178).
-                progress: jobs
-                    .iter()
-                    .any(|j| j.spec.subtree.is_some())
-                    .then(|| {
-                        crate::views::common::progress_bar(
-                            &jobs.iter().filter_map(|j| j.spec.subtree).sum(),
-                        )
-                    }),
+                progress: jobs.iter().any(|j| j.spec.subtree.is_some()).then(|| {
+                    crate::views::common::progress_bar(
+                        &jobs.iter().filter_map(|j| j.spec.subtree).sum(),
+                    )
+                }),
                 // Metadata, then the arguments as one hashed pill (D177).
                 tags: labels
                     .project_pill(labels.run_project(r))

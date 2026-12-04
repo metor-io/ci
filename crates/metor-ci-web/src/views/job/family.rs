@@ -11,7 +11,8 @@ use gpui::{
     div, prelude::*, px,
 };
 use metor_ci_types::api::{JobFilter, MAX_FAMILY};
-use metor_ci_types::{Job, JobId, JobSpecId, JobStateKind, Object, TaskKey, TaskStateKind};
+use metor_ci_types::spec::SpecRunRef;
+use metor_ci_types::{Job, JobId, JobStateKind, Object, TaskKey, TaskStateKind};
 use metor_gpui::graph::{EdgeStyle, GraphEdge, GraphEvent, GraphGroup, GraphModel, GraphView};
 use metor_gpui::theme;
 
@@ -54,10 +55,10 @@ impl From<u64> for Node {
     }
 }
 
-/// Whether `job`'s box starts expanded: the job being viewed, and every job that is
+/// Whether `job`'s box starts expanded: the job the page opened on, and every job that is
 /// unfinished or failed.
-fn expanded_at_first(job: &Object<Job>, anchor: JobId) -> bool {
-    job.id == anchor
+fn expanded_at_first(job: &Object<Job>, anchor: Option<JobId>) -> bool {
+    Some(job.id) == anchor
         || !job.spec.state.is_terminal()
         || job.spec.state.kind() == JobStateKind::Failed
 }
@@ -65,7 +66,7 @@ fn expanded_at_first(job: &Object<Job>, anchor: JobId) -> bool {
 /// The family as a graph: a box per job holding its tasks, and the links between jobs.
 pub fn family_model(
     family: &Family,
-    anchor: JobId,
+    anchor: Option<JobId>,
     toggled: &HashMap<JobId, bool>,
     now: DateTime<Utc>,
 ) -> GraphModel {
@@ -127,13 +128,21 @@ pub enum FamilyEvent {
     JobClicked(JobId),
 }
 
-/// The Graph tab.
+/// Which jobs a [`FamilyGraph`] holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Members {
+    /// A job's family. The job's box starts expanded (D124).
+    Job(JobId),
+    /// Every job of a spec run (D192).
+    Run(SpecRunRef),
+}
+
+/// The Graph tab, and the jobs the job list and header read.
 pub struct FamilyGraph {
-    /// The job the page opened on, which decides which boxes start expanded (D124); none for a
-    /// run.
-    anchor: JobId,
-    /// The job the page is about now, highlighted (D173).
-    subject: JobId,
+    /// What the graph holds, once its page knows.
+    members: Option<Members>,
+    /// The job the page is about now, highlighted (D173); none while the run is.
+    subject: Option<JobId>,
     family: Option<Family>,
     error: Option<SharedString>,
     /// Boxes opened or closed by hand; the rest follow [`expanded_at_first`].
@@ -150,53 +159,11 @@ pub struct FamilyGraph {
 impl EventEmitter<FamilyEvent> for FamilyGraph {}
 
 impl FamilyGraph {
-    /// The graph of every job of run `number` of `spec`, kept live.
-    pub fn for_run(spec: JobSpecId, number: u64, cx: &mut Context<Self>) -> Self {
-        let store = Stores::open(
-            Scope::All(JobFilter {
-                spec: Some(spec),
-                spec_run: Some(number),
-                ..JobFilter::default()
-            }),
-            cx,
-        );
-        let watching = vec![cx.observe(&store, |this, store, cx| {
-            let jobs: std::collections::BTreeMap<JobId, Object<Job>> = store
-                .read(cx)
-                .items
-                .iter()
-                .map(|j| (j.id, j.clone()))
-                .collect();
-            if jobs.is_empty() {
-                return;
-            }
-            this.family = Some(Family {
-                root: *jobs.keys().next().expect("a job"),
-                down: jobs.keys().copied().collect(),
-                jobs,
-                truncated: false,
-            });
-            this.rebuild(cx);
-        })];
+    /// An empty graph, until [`load`](Self::load) says what it holds.
+    pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
-            anchor: JobId(0),
-            subject: JobId(0),
-            family: None,
-            error: None,
-            toggled: HashMap::new(),
-            graph: None,
-            watches: vec![store],
-            _watching: watching,
-            _subscriptions: Vec::new(),
-            _fetch: Task::ready(()),
-            _tick: Self::tick(cx),
-        }
-    }
-
-    pub fn new(anchor: JobId, cx: &mut Context<Self>) -> Self {
-        let mut view = Self {
-            anchor,
-            subject: anchor,
+            members: None,
+            subject: None,
             family: None,
             error: None,
             toggled: HashMap::new(),
@@ -206,9 +173,67 @@ impl FamilyGraph {
             _subscriptions: Vec::new(),
             _fetch: Task::ready(()),
             _tick: Self::tick(cx),
-        };
-        view.fetch(cx);
-        view
+        }
+    }
+
+    /// What the graph holds, once loading has started.
+    pub fn members(&self) -> Option<Members> {
+        self.members
+    }
+
+    /// Loads `members` and keeps them live.
+    pub fn load(&mut self, members: Members, cx: &mut Context<Self>) {
+        if self.members == Some(members) {
+            return;
+        }
+        self.members = Some(members);
+        self.family = None;
+        self.graph = None;
+        self._subscriptions.clear();
+        match members {
+            Members::Job(_) => self.fetch(cx),
+            Members::Run(run) => self.watch_run(run, cx),
+        }
+    }
+
+    /// Watches every job of `run`, which children join since they inherit their parent's run.
+    fn watch_run(&mut self, run: SpecRunRef, cx: &mut Context<Self>) {
+        let store = Stores::open(
+            Scope::All(JobFilter {
+                spec: Some(run.spec),
+                spec_run: Some(run.number),
+                ..JobFilter::default()
+            }),
+            cx,
+        );
+        self._watching = vec![cx.observe(&store, move |this, store, cx| {
+            let jobs: std::collections::BTreeMap<JobId, Object<Job>> = store
+                .read(cx)
+                .items
+                .iter()
+                .map(|j| (j.id, j.clone()))
+                .collect();
+            let Some(&root) = jobs.keys().next() else {
+                return;
+            };
+            this.family = Some(Family {
+                root,
+                down: jobs.keys().copied().collect(),
+                jobs,
+                truncated: false,
+                run: Some(run),
+            });
+            this.rebuild(cx);
+        })];
+        self.watches = vec![store];
+    }
+
+    /// The job the page opened on, whose box starts expanded.
+    fn anchor(&self) -> Option<JobId> {
+        match self.members? {
+            Members::Job(id) => Some(id),
+            Members::Run(_) => None,
+        }
     }
 
     /// The family, once loaded.
@@ -226,15 +251,18 @@ impl FamilyGraph {
         self.family.as_ref()?.jobs.get(&id)
     }
 
-    /// Makes `job` the highlighted subject, expanding its box. The other boxes keep their
-    /// state, since expansion follows the job the page opened on.
-    pub fn set_subject(&mut self, job: JobId, cx: &mut Context<Self>) {
+    /// Makes `job` the highlighted subject, expanding its box, or highlights none while the
+    /// run is the subject. The other boxes keep their state, since expansion follows the job
+    /// the page opened on.
+    pub fn set_subject(&mut self, job: Option<JobId>, cx: &mut Context<Self>) {
         self.subject = job;
-        if !self.expanded(job) {
+        if let Some(job) = job
+            && !self.expanded(job)
+        {
             self.toggled.insert(job, true);
         }
         if let Some(graph) = &self.graph {
-            graph.update(cx, |g, cx| g.highlight(Some(box_id(job)), cx));
+            graph.update(cx, |g, cx| g.highlight(job.map(box_id), cx));
         }
         self.rebuild(cx);
     }
@@ -243,7 +271,7 @@ impl FamilyGraph {
     pub fn expanded(&self, job: JobId) -> bool {
         self.toggled.get(&job).copied().unwrap_or_else(|| {
             self.job(job)
-                .is_some_and(|j| expanded_at_first(j, self.anchor))
+                .is_some_and(|j| expanded_at_first(j, self.anchor()))
         })
     }
 
@@ -274,7 +302,9 @@ impl FamilyGraph {
         let Some(client) = session(cx).client().cloned() else {
             return;
         };
-        let anchor = self.anchor;
+        let Some(anchor) = self.anchor() else {
+            return;
+        };
         self.error = None;
         self._fetch = cx.spawn(async move |this, cx| {
             let result = client.jobs().family(anchor).await;
@@ -336,14 +366,14 @@ impl FamilyGraph {
         let Some(family) = &self.family else {
             return;
         };
-        let model = family_model(family, self.anchor, &self.toggled, session(cx).now());
+        let model = family_model(family, self.anchor(), &self.toggled, session(cx).now());
         match &self.graph {
             Some(graph) => graph.update(cx, |g, cx| g.set_model(model, cx)),
             None => {
-                let subject = box_id(self.subject);
+                let subject = self.subject.map(box_id);
                 let graph = cx.new(|cx| {
                     let mut view = GraphView::new(model, cx);
-                    view.highlight(Some(subject), cx);
+                    view.highlight(subject, cx);
                     view
                 });
                 let subscription = cx.subscribe(&graph, Self::on_graph);
@@ -365,7 +395,7 @@ impl FamilyGraph {
             }
             GraphEvent::GroupClicked(id) => {
                 if let Node::Box(job) = Node::from(id)
-                    && job != self.subject
+                    && Some(job) != self.subject
                 {
                     cx.emit(FamilyEvent::JobClicked(job));
                 }

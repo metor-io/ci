@@ -180,7 +180,9 @@ pub fn card(id: &str, levels: &[Level], cx: &App) -> Option<Div> {
             let linked = pill.href.is_some();
             let element = pill
                 .render(ElementId::from((id.clone(), ix)), &theme)
-                .when(!linked, |p| p.cursor_pointer().on_click(copy(e.raw.clone())));
+                .when(!linked, |p| {
+                    p.cursor_pointer().on_click(copy(e.raw.clone()))
+                });
             rich = rich.child(
                 div()
                     .flex()
@@ -239,7 +241,10 @@ mod tests {
     #[test]
     fn cards_list_own_entries_over_inherited_ones_in_rank_order() {
         let meta = |pairs: &[(&str, serde_json::Value)]| -> Metadata {
-            pairs.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect()
+            pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), v.clone()))
+                .collect()
         };
         let job = meta(&[("team", json!("ci")), ("git.branch", json!("feature"))]);
         let run = meta(&[
