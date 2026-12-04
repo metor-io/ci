@@ -289,3 +289,10 @@ Before merging, the user pushes metor-gpui and the rev is bumped, as in plan 13.
   - Arriving on the Tasks tab with no task open (from another tab, another subject or a
     fresh page) opens the running task, or the first one to start if none is running yet.
     Closing a log doesn't reopen it. The failed-task auto-open on finish is unchanged.
+- **Pruned item watches:** a store for one object watches from the object's version, the seq
+  of its last event. Once that event is pruned (after `event_retention`), the server answers
+  `resync_required`, and relisting returned the same version, so the job page showed
+  "Reconnecting" for good on any job idle for an hour. Straight after its list, with no drop
+  and no event seen, the store now resumes from the watermark: every event for the object
+  after the list comes after it. The CLI's `job follow` and `watch` and the client's queue wait
+  watch the same way and still have the problem.

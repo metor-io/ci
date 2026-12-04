@@ -267,6 +267,71 @@ async fn the_job_page_tails_a_log_and_opens_the_failed_task(pool: PgPool) {
     .await;
 }
 
+#[sqlx::test]
+async fn a_job_whose_events_were_pruned_stays_live(pool: PgPool) {
+    let db = pool.clone();
+    Harness::run(pool, None, move |h| {
+        let id = h.create_job("old");
+        let newer = h.create_job("newer");
+        // Lists report the hub's head as `as_of`; wait until it has the newer job's event, so
+        // only the old job falls below the watermark, as after a real prune.
+        let caught_up = Instant::now() + Duration::from_secs(10);
+        loop {
+            let (_, as_of) = h
+                .block(
+                    h.client
+                        .project("default")
+                        .jobs()
+                        .snapshot(Default::default()),
+                )
+                .expect("list jobs");
+            let version = h
+                .block(h.client.project("default").jobs().get(newer))
+                .expect("get job")
+                .version;
+            if as_of >= version {
+                break;
+            }
+            assert!(Instant::now() < caught_up, "the hub never caught up");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // Prune past the old job's last event, as the hourly prune does, so its version is
+        // below the watermark.
+        h.block(
+            sqlx::query(
+                "UPDATE event_watermark SET pruned_through = (SELECT max(seq) FROM events)",
+            )
+            .execute(&db),
+        )
+        .expect("prune");
+        let root = h.open();
+        go(&mut h.cx, &format!("/projects/default/jobs/{id}"));
+        let state = |root: &WindowHandle<Root>, cx: &mut TestAppContext| {
+            root.update(cx, |root, _, cx| {
+                Some(root.job_page()?.read(cx).job(cx)?.spec.state.kind())
+            })
+            .ok()
+            .flatten()
+        };
+        h.wait("the job", |cx| state(&root, cx).is_some());
+        let until = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < until {
+            h.cx.run_until_parked();
+            let reconnecting = h.cx.read(crate::store::Links::any_reconnecting);
+            assert!(
+                !reconnecting,
+                "the job's watch should resume, not reconnect"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        h.start(id);
+        h.wait("the job's next change", |cx| {
+            state(&root, cx) == Some(metor_ci_types::JobStateKind::Running)
+        });
+    })
+    .await;
+}
+
 /// The top-level job ids of the jobs table, in order.
 fn job_ids(root: &WindowHandle<Root>, cx: &mut TestAppContext) -> Vec<JobId> {
     root.update(cx, |root, _, cx| {
