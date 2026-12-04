@@ -39,9 +39,8 @@ pub struct Settings {
     pub log_wrap: bool,
     /// The project last worked in, which `/` opens (D166).
     pub last_project: Option<String>,
-    /// The job page's job list (D174): its width, and whether it shows.
+    /// The job page's job list width (D174).
     pub job_list_width: f32,
-    pub job_list_open: bool,
 }
 
 impl Default for Settings {
@@ -59,7 +58,6 @@ impl Default for Settings {
             log_wrap: false,
             last_project: None,
             job_list_width: 240.0,
-            job_list_open: true,
         }
     }
 }

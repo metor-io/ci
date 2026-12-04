@@ -296,3 +296,15 @@ Before merging, the user pushes metor-gpui and the rev is bumped, as in plan 13.
   and no event seen, the store now resumes from the watermark: every event for the object
   after the list comes after it. The CLI's `job follow` and `watch` and the client's queue wait
   watch the same way and still have the problem.
+- **Job list as side tabs (after the user's review):**
+  - Rows are metor-gpui `side_tab`s, as in the sidebar: rounded on hover, the subject drawn
+    as the active tab. `SideTab` gained `lead` (the state badge) and `indent` (nesting).
+  - The list sits below the header and tabs, beside the tab content as the log panel does.
+    It collapses to a rail of state badges with the sidebar's chevron toggle, sliding like the
+    sidebar; the tab row's sidebar-icon toggle is gone. Each page starts collapsed, at the
+    user's request: expansion lasts while the page does (across subjects) and isn't saved, so
+    the `job_list_open` setting is gone.
+  - When the page is narrower than the list plus 560 px of content, the list stacks under the
+    header, above the tabs, scrolling past 200 px; collapsed there it is a strip of badges.
+    The page width is the window less the sidebar, so a resize of the window, the sidebar or
+    the list moves between the layouts.

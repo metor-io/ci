@@ -18,7 +18,7 @@ use metor_ci_types::spec::{JobSpec, SpecRun};
 use metor_ci_types::{Job, JobId, JobSpecId, Object, Runner, TaskKey, TaskStateKind};
 use metor_gpui::gantt::{Gantt, GanttEvent};
 use metor_gpui::motion::SECTION_SLIDE;
-use metor_gpui::{Fade, Icon, List, Modal, Reveal, StateTone, theme};
+use metor_gpui::{Fade, List, Modal, Reveal, SIDE_RAIL_WIDTH, StateTone, theme};
 
 use crate::actions;
 use crate::app::{History, navigate, navigate_with};
@@ -30,7 +30,12 @@ use crate::views::common::{error_message, message, selector};
 use crate::views::items::Items;
 use crate::views::job::family::{FamilyEvent, FamilyGraph, Members};
 use crate::views::job::graph::gantt_model;
+use crate::views::job::job_list::ListLayout;
 use crate::views::job::log_view::{LogEvent, LogView};
+
+/// The narrowest the tab content gets beside the job list before the list stacks under the
+/// header instead.
+const MIN_CONTENT_WIDTH: f32 = 560.0;
 
 /// The side panel's width range in pixels.
 const PANEL_WIDTH: std::ops::RangeInclusive<f32> = 280.0..=1000.0;
@@ -125,6 +130,10 @@ pub struct JobPage {
     closing_panel: Option<Entity<LogView>>,
     pub(super) panel_width: f32,
     dragging: Option<Drag>,
+    /// How far the job list is expanded from its rail, sliding when it is toggled.
+    list_open: Fade,
+    /// Whether the job list is expanded. Each page starts with it collapsed.
+    list_expanded: bool,
     pub(super) gantt: Option<Entity<Gantt>>,
     pub(super) show_links: bool,
     pub(super) confirm_cancel: bool,
@@ -222,6 +231,8 @@ impl JobPage {
             closing_panel: None,
             panel_width: 520.0,
             dragging: None,
+            list_open: Fade::settled(0.0),
+            list_expanded: false,
             gantt: None,
             show_links: true,
             confirm_cancel: false,
@@ -876,11 +887,9 @@ impl JobPage {
         }
     }
 
-    /// The job list toggle and the subject's tab switch.
+    /// The subject's tab switch.
     fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme(cx);
-        let open = settings(cx).job_list_open;
-        let hover = theme.selection_bg;
         div()
             .flex()
             .flex_row()
@@ -890,23 +899,6 @@ impl JobPage {
             .py(px(6.0))
             .border_b_1()
             .border_color(theme.border_primary)
-            .child(
-                metor_gpui::button::icon_button(
-                    "job-list-toggle",
-                    Icon::LeftSideBar,
-                    if open {
-                        theme.text_primary
-                    } else {
-                        theme.text_tertiary
-                    },
-                    gpui::transparent_black(),
-                    if open { "Hide jobs" } else { "Show jobs" },
-                    metor_gpui::CONTROL_HEIGHT - 4.0,
-                )
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover))
-                .on_click(|_, _, cx| Settings::update(cx, |s| s.job_list_open = !s.job_list_open)),
-            )
             .child(match self.route().cloned() {
                 Some(route) => selector(
                     "job-tab",
@@ -984,6 +976,33 @@ impl JobPage {
                     }),
             )
             .into_any_element()
+    }
+
+    /// Expands the job list, or collapses it to its rail.
+    pub(super) fn toggle_list(&mut self, cx: &mut Context<Self>) {
+        self.list_expanded = !self.list_expanded;
+        if self.list_expanded {
+            self.list_open.enter(SECTION_SLIDE);
+        } else {
+            self.list_open.exit(SECTION_SLIDE);
+        }
+        cx.notify();
+    }
+
+    /// Whether the job list stacks under the header because the page is too narrow for it
+    /// beside the content, and its width when it doesn't.
+    fn list_layout(&self, window: &Window, cx: &App) -> (bool, f32) {
+        let s = settings(cx);
+        let sidebar = if s.sidebar_collapsed {
+            SIDE_RAIL_WIDTH + 1.0
+        } else {
+            s.sidebar_width
+        };
+        let page = f32::from(window.viewport_size().width) - sidebar;
+        (
+            page < s.job_list_width + MIN_CONTENT_WIDTH,
+            s.job_list_width,
+        )
     }
 
     fn render_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1104,60 +1123,84 @@ impl Render for JobPage {
                 cx.listener(|this, _, _, _| this.dragging = None),
             );
         let theme = theme(cx);
-        let (list_open, list_width) = {
-            let s = settings(cx);
-            (s.job_list_open, s.job_list_width)
+        let (stacked, list_width) = self.list_layout(window, cx);
+        let expanded = self.list_expanded;
+        let open = self.list_open.opacity(window, cx);
+        // The rail and its right border.
+        let rail = SIDE_RAIL_WIDTH + 1.0;
+        let shown = rail + (list_width - rail) * open;
+        let compact = if stacked {
+            !expanded
+        } else {
+            !expanded && open == 0.0
         };
-        let main = div().flex_1().min_w_0().h_full().flex().flex_col();
-        let main = match (&self.subject, status) {
+        let layout = if stacked {
+            ListLayout::Stacked
+        } else {
+            ListLayout::Side
+        };
+        // The header once the subject has loaded, then the content or why it is missing.
+        let (top, content): (Vec<AnyElement>, AnyElement) = match (&self.subject, status) {
             (Subject::Job(route), status) if self.job(cx).is_none() => {
                 let note = match status {
                     Some(Status::Failed(e)) => error_message(format!("Job #{}: {e}", route.id), cx),
                     _ => message("Loading…", cx),
                 };
-                main.child(note.size_full())
+                (Vec::new(), note.size_full().into_any_element())
             }
-            (Subject::Job(_), _) => main
-                .child(self.render_header(window, cx))
-                .child(self.render_tabs(cx))
-                .child(div().flex_1().min_h_0().child(self.render_tab(window, cx))),
+            (Subject::Job(_), _) => (
+                vec![self.render_header(window, cx).into_any_element()],
+                self.render_tab(window, cx),
+            ),
             (Subject::Run, _) => match self.run.clone() {
-                Some(run) => main
-                    .child(self.render_run_header(&run, cx))
-                    .child(self.render_tabs(cx))
-                    .child(div().flex_1().min_h_0().child(self.render_tab(window, cx))),
-                None => main.child(
+                Some(run) => (
+                    vec![self.render_run_header(&run, cx).into_any_element()],
+                    self.render_tab(window, cx),
+                ),
+                None => (
+                    Vec::new(),
                     match self.run_error.clone() {
                         Some(e) => error_message(e, cx),
                         None => message("Loading…", cx),
                     }
-                    .size_full(),
+                    .size_full()
+                    .into_any_element(),
                 ),
             },
         };
-        let mut page = page.child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .flex_row()
-                .when(list_open, |row| {
-                    row.child(
-                        div()
-                            .relative()
-                            .flex_none()
-                            .w(px(list_width))
-                            .h_full()
-                            .border_r_1()
-                            .border_color(theme.border_primary)
-                            .child(self.render_job_list(cx))
-                            .child(
-                                drag_edge("list-edge", Edge::List, list_width, cx).right(px(-3.0)),
-                            ),
-                    )
-                })
-                .child(main),
-        );
+        let loaded = !top.is_empty();
+        let mut page = page
+            .children(top)
+            .when(stacked, |page| {
+                page.child(self.render_job_list(layout, compact, cx))
+            })
+            .when(loaded, |page| page.child(self.render_tabs(cx)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_row()
+                    .when(!stacked, |row| {
+                        row.child(
+                            div()
+                                .relative()
+                                .flex_none()
+                                .w(px(shown))
+                                .h_full()
+                                .border_r_1()
+                                .border_color(theme.border_primary)
+                                .child(self.render_job_list(layout, compact, cx))
+                                .when(expanded, |column| {
+                                    column.child(
+                                        drag_edge("list-edge", Edge::List, list_width, cx)
+                                            .right(px(-3.0)),
+                                    )
+                                }),
+                        )
+                    })
+                    .child(div().flex_1().min_w_0().h_full().child(content)),
+            );
         if self.confirm_cancel {
             let (title, effect, action) = match (self.id(), &self.run) {
                 (Some(id), _) => (

@@ -2,7 +2,7 @@
 //! then the server's Runners, Access and Settings, as metor-gpui side tabs. Collapsed, it is a
 //! rail of icons.
 
-use gpui::{App, Entity, IntoElement, div, prelude::*, px};
+use gpui::{App, Div, ElementId, Entity, IntoElement, Stateful, div, prelude::*, px};
 use metor_gpui::{CONTROL_HEIGHT, CONTROL_RADIUS, Icon, TooltipText, side_tab, side_tabs, theme};
 
 use crate::app::navigate;
@@ -24,35 +24,13 @@ pub fn sidebar(
             .active(active == section)
             .on_click(move |_, _, cx| navigate(route.clone(), cx))
     };
-    let hover = theme.bg_primary;
     let toggle = || {
-        div()
-            .id("sidebar-toggle")
-            .flex_none()
-            .size(px(CONTROL_HEIGHT - 6.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(CONTROL_RADIUS))
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover))
-            .tooltip(move |_, cx| {
-                let label = if compact {
-                    "Expand sidebar ([)"
-                } else {
-                    "Collapse sidebar ([)"
-                };
-                TooltipText::build(label.into(), cx)
-            })
-            .child(
-                if compact {
-                    Icon::ChevronRight
-                } else {
-                    Icon::ChevronLeft
-                }
-                .svg(12.0, theme.text_secondary),
-            )
-            .on_click(|_, _, cx| toggle_sidebar(cx))
+        let (icon, label) = if compact {
+            (Icon::ChevronRight, "Expand sidebar ([)")
+        } else {
+            (Icon::ChevronLeft, "Collapse sidebar ([)")
+        };
+        collapse_toggle("sidebar-toggle", icon, label, cx).on_click(|_, _, cx| toggle_sidebar(cx))
     };
     side_tabs(cx)
         .size_full()
@@ -121,4 +99,28 @@ pub fn sidebar(
 /// Collapses the sidebar to its icon rail, or expands it again, and remembers the choice.
 pub fn toggle_sidebar(cx: &mut App) {
     Settings::update(cx, |s| s.sidebar_collapsed = !s.sidebar_collapsed);
+}
+
+/// The small chevron button that collapses or expands a column, as the sidebar's does, with
+/// `label` as its tooltip. The caller adds the click.
+pub fn collapse_toggle(
+    id: impl Into<ElementId>,
+    icon: Icon,
+    label: &'static str,
+    cx: &App,
+) -> Stateful<Div> {
+    let theme = theme(cx);
+    let hover = theme.bg_primary;
+    div()
+        .id(id)
+        .flex_none()
+        .size(px(CONTROL_HEIGHT - 6.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(CONTROL_RADIUS))
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+        .tooltip(move |_, cx| TooltipText::build(label.into(), cx))
+        .child(icon.svg(12.0, theme.text_secondary))
 }
