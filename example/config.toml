@@ -51,6 +51,7 @@ max_concurrent_jobs = 2
 # shutdown_timeout_secs = 0       # 0 = drain running jobs forever on the first SIGTERM
 # bash_path = "bash"
 # task_api_url = ""               # if tasks reach the API at a different URL than the runner
+# ca_cert = "example/keys/ca.pem" # a private CA to trust; tasks get it as METOR_CI_CA_CERT
 # env_strip = ["AWS_SECRET_ACCESS_KEY"]   # host env withheld from tasks (METOR_CI_* always is)
 # metadata_omit = ["hostname"]
 
@@ -64,8 +65,15 @@ RUST_BACKTRACE = "1"
 tags = ["local", "example"]
 
 [cli]
-api_url = "http://127.0.0.1:8420"
-# Overridden by METOR_CI_TOKEN.
-token_path = "example/keys/admin.token"
+# The current context. Contexts are servers by name; --context or METOR_CI_CONTEXT picks
+# another, and `metor-ci context list` shows them. `auth login` and `auth save-token` write here.
+context = "local"
 # output = "pretty"               # pretty | raw | json; pretty downgrades to raw when piped
 # color = "auto"                  # auto | always | never
+
+[cli.contexts.local]
+api_url = "http://127.0.0.1:8420"
+# Overridden by METOR_CI_TOKEN. `auth save-token` and `auth login` store a `token` instead.
+token_path = "example/keys/admin.token"
+# project = "default"
+# ca_cert = "example/keys/ca.pem" # a private CA to trust besides the system's

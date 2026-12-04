@@ -583,6 +583,12 @@ impl<E: Executor, C: ControlPlane> JobActor<E, C> {
             trigger: self.sync.job().spec.trigger,
             metadata,
             project,
+            ca_cert: self
+                .ctx
+                .cfg
+                .ca_cert
+                .as_ref()
+                .map(|p| p.display().to_string()),
         };
         let vars = task_env(
             std::env::vars_os()

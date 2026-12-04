@@ -39,6 +39,9 @@ pub enum CliError {
     /// `auth login` heard nothing back from the browser in time.
     #[error("timed out waiting for the browser to finish signing in")]
     LoginTimeout,
+    /// The server's CA was declined, or didn't match `--trust-ca` (D193, D200).
+    #[error("{0}")]
+    CertNotTrusted(String),
     /// Ctrl-C while following or watching (exit 130).
     #[error("{0}")]
     Interrupted(String),
@@ -75,6 +78,7 @@ impl Coded for CliError {
     fn code(&self) -> Code {
         match self {
             Self::Usage(_) => Code::Usage,
+            Self::CertNotTrusted(_) => Code::CertNotTrusted,
             Self::JobFileParse { .. } => Code::JobFileParse,
             Self::JobFileFormat(_) => Code::JobFileFormat,
             Self::BadSelector(_) => Code::BadSelector,
@@ -119,7 +123,7 @@ impl CliError {
             Self::Starlark(_) => 7,
             Self::EditAborted(_) | Self::Io(_) => 1,
             Self::WaitTimeout(_) => 24,
-            Self::LoginTimeout => 5,
+            Self::LoginTimeout | Self::CertNotTrusted(_) => 5,
             Self::Interrupted(_) => 130,
             Self::JobNotTerminal { .. } | Self::Conflict { .. } => 4,
             Self::Deleted { .. } => 3,
@@ -156,6 +160,7 @@ fn client_exit(e: &metor_ci_client::Error) -> u8 {
             _ => 1,
         },
         E::ResyncRequired { .. } | E::Aborted(_) => 1,
+        E::BadCa(_) => 2,
         _ => 6,
     }
 }

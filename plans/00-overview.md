@@ -30,6 +30,7 @@ Base design: [`../DESIGN.md`](../DESIGN.md).
 | 18 | [Project isolation](18-project-isolation.md) | all crates | 17 |
 | 19 | [Job page, rows and runs](19-gui-polish.md) | web, metor-gpui, types, server, client, CLI | 01–17 |
 | 20 | [Job outputs](20-job-outputs.md) | all crates | 01–19 |
+| 21 | [CLI contexts and private CAs](21-cli-contexts.md) | client, CLI, runner | 01–19 |
 
 Plans 03 and 04 run in parallel. Both code against the contract and client from plan 02.
 
@@ -504,6 +505,20 @@ D159–D168 are taken by plan 17 (projects), still on its own branch.
 | D189 | Offer rights | A new **`run` op on resource `offer`**, globbed by label, given to `admin` and `user` by default. Job tokens can't run offers. |
 | D190 | GUI | The job page gains **Artifacts and Tests tabs**. Annotations are cards under the header, offers are header buttons beside Re-run, and task rows show file and test-count pills. |
 | D191 | Download links | The browser downloads through **short-lived signed URLs**: `POST /artifacts/{id}/link` returns `/dl/{signed}`, valid for minutes, served without a bearer. The CLI downloads with its token. |
+
+### CLI contexts and private CAs (plan 21)
+
+| # | Decision | Choice |
+|---|---|---|
+| D193 | What is trusted | Trust on first use saves the **top certificate the server presents** (its CA, or a self-signed certificate) and trusts it **alongside the OS store** for that context, hostnames still checked. A later mismatch is an error; `auth login` re-prompts showing both fingerprints. |
+| D194 | One TLS setup | HTTP and websockets share **one rustls config**: rustls-platform-verifier plus the extra CAs. Watches stop using the bundled Mozilla roots. |
+| D195 | Contexts | **Named contexts**, kubectl-style, under `[cli.contexts.NAME]`: `api_url`, `token` or `token_path`, `project`, and `ca_cert_pem` (inline, with `ca_fingerprint`) or `ca_cert` (a path). `[cli] context` is current; `--context` and `METOR_CI_CONTEXT` pick one. A context's token and CA go only to its own URL. |
+| D196 | Tokens in the config | Tokens live **in the config file**, written 0600 with `toml_edit` to **whichever file is in use**; the CLI warns when a file holding a token is readable by others. |
+| D197 | Login and contexts | `auth login` and `auth save-token` create or update `--context`, else the current context when no URL is given, else one **named after the URL's host**, and make it current. |
+| D198 | Migration | Old `[cli]` keys and saved token files **migrate into a context named `default`** on first load, and the old keys and files are removed. |
+| D199 | Context commands | `context list`, `use`, `show` and `remove` (`--sign-out`). |
+| D200 | Scripted trust | `--ca-cert` / `METOR_CI_CA_CERT` name a PEM for one run; `--trust-ca sha256:…` accepts a matching CA without a prompt. |
+| D201 | Runners | `[runner] ca_cert` or `ca_cert_pem`, passed to tasks as `METOR_CI_CA_CERT`. |
 
 The type sketches and the transition table near the top of this file are superseded by D25–D60 wherever they conflict. That includes If-Match (now D33), the "job role" (now D30) and the cancel forms (now D51).
 

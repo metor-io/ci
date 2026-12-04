@@ -47,6 +47,15 @@ pub enum Error {
     /// Returned by a [`retry_on_conflict`](crate::Api::retry_on_conflict) closure to stop.
     #[error("aborted: {0}")]
     Aborted(String),
+    /// A connection outside reqwest, such as a TLS probe, failed.
+    #[error("cannot reach server: {0}")]
+    Unreachable(#[source] std::io::Error),
+    /// The server's certificate failed verification (D193).
+    #[error("the server's certificate isn't trusted: {0}")]
+    UntrustedCert(String),
+    /// A CA given to trust isn't a PEM certificate.
+    #[error("invalid CA certificate: {0}")]
+    BadCa(String),
 }
 
 /// `Result` with [`Error`] as the default error.
@@ -54,6 +63,10 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 impl From<reqwest::Error> for Error {
     fn from(e: reqwest::Error) -> Self {
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(reason) = crate::tls::cert_error(&e) {
+            return Self::UntrustedCert(reason);
+        }
         if e.is_timeout() {
             Self::Timeout(e)
         } else if is_connect(&e) {
@@ -110,7 +123,11 @@ impl Error {
     /// 408/429/502/503/504.
     pub fn is_transient(&self) -> bool {
         match self {
-            Self::Connect(_) | Self::Timeout(_) | Self::Http(_) | Self::WebSocket(_) => true,
+            Self::Connect(_)
+            | Self::Timeout(_)
+            | Self::Http(_)
+            | Self::WebSocket(_)
+            | Self::Unreachable(_) => true,
             Self::Api { status, error } => {
                 error.code == Code::Unavailable || matches!(status, 408 | 429 | 502..=504)
             }
@@ -144,6 +161,9 @@ impl Coded for Error {
             Self::Url(_) => Code::ClientInvalidUrl,
             Self::MissingEnv(_) => Code::ClientMissingEnv,
             Self::Aborted(_) => Code::ClientAborted,
+            Self::Unreachable(_) => Code::ClientConnect,
+            Self::UntrustedCert(_) => Code::ClientUntrustedCert,
+            Self::BadCa(_) => Code::ClientBadCa,
         }
     }
 

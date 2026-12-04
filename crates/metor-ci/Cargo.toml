@@ -39,3 +39,6 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 chrono.workspace = true
 futures-util.workspace = true
 reqwest.workspace = true
+rcgen.workspace = true
+rustls.workspace = true
+tokio-rustls.workspace = true

@@ -2,6 +2,7 @@
 
 mod access;
 mod auth;
+mod context;
 mod job;
 mod meta;
 mod project;
@@ -36,6 +37,7 @@ pub async fn run(ctx: &Ctx, cmd: Command) -> Result<u8> {
         Command::RoleBinding(c) => access::bindings(ctx, c).await,
         Command::Session(c) => access::sessions(ctx, c).await,
         Command::Config(c) => config(ctx, c),
+        Command::Context(c) => context::run(ctx, c).await,
         Command::Version => version(ctx).await,
     }
 }
@@ -141,7 +143,6 @@ fn config(ctx: &Ctx, c: ConfigCmd) -> Result<u8> {
         ConfigCmd::Show => {
             let (url, url_src) = ctx.api_url();
             let (project, project_src) = ctx.project();
-            let (tpath, tpath_src) = ctx.token_path();
             // Only the last six characters of the token, which identify it without leaking it.
             let token = match ctx.token()? {
                 Some((t, src)) => {
@@ -157,14 +158,22 @@ fn config(ctx: &Ctx, c: ConfigCmd) -> Result<u8> {
                 .global
                 .explicit_format(&ctx.cfg)
                 .map_or("auto", |f| f.as_str());
+            let (context, context_src) = ctx
+                .context()
+                .map_or(("-".to_owned(), Source::Default), |(name, _, src)| {
+                    (name.to_owned(), src)
+                });
+            let (ca, ca_src) = ctx.ca_certs()?;
+            let ca = match ca.as_slice() {
+                [] => "system".to_owned(),
+                [one] => metor_ci_client::tls::fingerprint(one),
+                many => format!("{} CAs", many.len()),
+            };
             for (k, v, s) in [
+                ("context", context, context_src.as_str()),
                 ("api_url", url.to_string(), url_src.as_str()),
-                (
-                    "token_path",
-                    tpath.display().to_string(),
-                    tpath_src.as_str(),
-                ),
                 ("token", token.0, token.1.as_str()),
+                ("ca", ca, ca_src.as_str()),
                 ("project", project, project_src.as_str()),
                 ("output", fmt.to_string(), ""),
             ] {

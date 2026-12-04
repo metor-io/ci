@@ -150,6 +150,8 @@
 | MCI-5008 | `client_missing_env` | – | set METOR_CI_API_URL and METOR_CI_TOKEN or a config file |
 | MCI-5009 | `client_aborted` | – | the operation was aborted |
 | MCI-5010 | `client_unknown_code` | – | the server sent an error code this client does not know; upgrade metor-ci |
+| MCI-5011 | `client_untrusted_cert` | – | the server's certificate isn't trusted; run `metor-ci auth login` to trust its CA, or pass --ca-cert |
+| MCI-5012 | `client_bad_ca` | – | the configured CA must be a PEM certificate |
 
 ## CLI (5100–5199)
 
@@ -165,6 +167,7 @@
 | MCI-5108 | `interrupted` | – | interrupted; the job keeps running |
 | MCI-5109 | `io` | – | an I/O error occurred |
 | MCI-5110 | `login_timeout` | – | the browser didn't finish signing in within five minutes; run `metor-ci auth login` again |
+| MCI-5111 | `cert_not_trusted` | – | the server's CA was not trusted; answer the prompt, or pass --trust-ca with its fingerprint |
 
 ## Config (5200–5999)
 
@@ -175,3 +178,5 @@
 | MCI-5203 | `config_block_missing` | – | the config file lacks the block this role needs |
 | MCI-5204 | `token_file_unreadable` | – | check token_path |
 | MCI-5205 | `config_invalid` | – | a config value is invalid (see message) |
+| MCI-5206 | `context_not_found` | – | run `metor-ci context list` to see the contexts, or `metor-ci auth login` to add one |
+| MCI-5207 | `context_mismatch` | – | a context's token and CA only go to its own api_url; drop --api-url or pick another context |

@@ -195,6 +195,8 @@ codes! {
     ClientMissingEnv = 5008, "client_missing_env", -, "set METOR_CI_API_URL and METOR_CI_TOKEN or a config file";
     ClientAborted = 5009, "client_aborted", -, "the operation was aborted";
     ClientUnknownCode = 5010, "client_unknown_code", -, "the server sent an error code this client does not know; upgrade metor-ci";
+    ClientUntrustedCert = 5011, "client_untrusted_cert", -, "the server's certificate isn't trusted; run `metor-ci auth login` to trust its CA, or pass --ca-cert";
+    ClientBadCa = 5012, "client_bad_ca", -, "the configured CA must be a PEM certificate";
     // 5100–5199: CLI
     Usage = 5101, "usage", -, "see --help";
     JobFileParse = 5102, "job_file_parse", -, "the job file could not be parsed";
@@ -206,12 +208,15 @@ codes! {
     Interrupted = 5108, "interrupted", -, "interrupted; the job keeps running";
     Io = 5109, "io", -, "an I/O error occurred";
     LoginTimeout = 5110, "login_timeout", -, "the browser didn't finish signing in within five minutes; run `metor-ci auth login` again";
+    CertNotTrusted = 5111, "cert_not_trusted", -, "the server's CA was not trusted; answer the prompt, or pass --trust-ca with its fingerprint";
     // 5200–5299: config (shared by CLI, server, and runner)
     ConfigNotFound = 5201, "config_not_found", -, "pass --config, set METOR_CI_CONFIG, or create $XDG_CONFIG_HOME/metor-ci/config.toml";
     ConfigParse = 5202, "config_parse", -, "the config file is not valid TOML";
     ConfigBlockMissing = 5203, "config_block_missing", -, "the config file lacks the block this role needs";
     TokenFileUnreadable = 5204, "token_file_unreadable", -, "check token_path";
     ConfigInvalid = 5205, "config_invalid", -, "a config value is invalid (see message)";
+    ContextNotFound = 5206, "context_not_found", -, "run `metor-ci context list` to see the contexts, or `metor-ci auth login` to add one";
+    ContextMismatch = 5207, "context_mismatch", -, "a context's token and CA only go to its own api_url; drop --api-url or pick another context";
 }
 
 impl Code {

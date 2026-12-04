@@ -177,7 +177,7 @@ metor-ci spec check -f example/specs/release.star -a dry_run=true   # evaluate l
 
 Specs, jobs, webhooks and queues live in a **project** (plan 17). Everything above went into
 `default`, which the server creates. Commands use `--project`, else `$METOR_CI_PROJECT` (which
-every task has), else `project` in the `[cli]` config, else `default`:
+every task has), else the context's `project`, else `default`:
 
 ```sh
 metor-ci project create fsw --description "Flight software"
@@ -193,6 +193,30 @@ In the GUI, the **Specs** page lists them, and a spec's **Run** button opens a d
 from its inputs. Webhooks run specs too: a webhook names a spec, and a Starlark `args` turns
 the delivery into its arguments. [`docs/starlark.md`](../docs/starlark.md) lists the
 builtins.
+
+## 8. Contexts and private CAs
+
+The CLI keeps the servers it talks to as **contexts** in its config file (plan 21): each has a
+URL, a token, a default project and a CA to trust. This example's `[cli]` block has one,
+`local`. `auth login` and `auth save-token` create or update one and make it current:
+
+```sh
+metor-ci auth login --api-url https://ci.internal:8443          # a context named ci.internal:8443
+metor-ci auth save-token --context prod --api-url https://ci.example.com < prod.token
+metor-ci context list                    # * marks the current one
+metor-ci context use local
+metor-ci --context prod job list         # one command against another server
+```
+
+When the server's certificate comes from a CA this machine doesn't trust, `auth login` and
+`auth save-token` show the CA and its SHA-256 fingerprint and ask whether to trust it. A
+trusted CA is saved into the context and trusted next to the system's. Scripts pass the
+fingerprint instead: `--trust-ca sha256:…`. `--ca-cert ca.pem` or `METOR_CI_CA_CERT` trusts a
+PEM file for one command, and a runner's `ca_cert` trusts one for the runner and its tasks.
+
+The config file holds tokens, so the CLI writes it with mode 0600. Settings from before
+contexts (`api_url`, `token_path` and `project` in `[cli]`, and a token saved by `auth login`)
+move into a context named `default` the first time the CLI runs.
 
 ## Notes
 

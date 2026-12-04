@@ -90,9 +90,23 @@ async fn cli_main(
     global: metor_ci_cli::GlobalOpts,
     path: Option<std::path::PathBuf>,
 ) -> ExitCode {
-    let cfg = match config::load::<CliOnly>(path.as_deref()) {
+    let early_json = global.output == Some(OutputFormat::Json);
+    let mut cfg = match config::load::<CliOnly>(path.as_deref()) {
         Ok(c) => c.cli,
-        Err(e) => return fail(e.into(), global.output == Some(OutputFormat::Json)),
+        Err(e) => return fail(e.into(), early_json),
+    };
+    // Settings from before contexts move into one (D198), once.
+    let path = match config::migrate(path.as_deref(), &mut cfg) {
+        Ok(Some(written)) => {
+            eprintln!(
+                "moved the CLI settings into the context `{}` in {}",
+                config::MIGRATED_CONTEXT,
+                written.display()
+            );
+            Some(written)
+        }
+        Ok(None) => path,
+        Err(e) => return fail(e.into(), early_json),
     };
     install_hook(global.color_choice(&cfg));
     let json = global.explicit_format(&cfg) == Some(OutputFormat::Json);

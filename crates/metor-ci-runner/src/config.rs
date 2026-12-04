@@ -64,6 +64,14 @@ pub struct RunnerConfig {
     /// The API URL tasks use, if they reach the API differently from the runner.
     #[serde(default)]
     pub task_api_url: Option<String>,
+    /// A PEM file of CAs to trust besides the system's, for a server behind a private CA
+    /// (D201). Tasks get its path as `METOR_CI_CA_CERT`.
+    #[serde(default)]
+    pub ca_cert: Option<PathBuf>,
+    /// The same as inline PEM. The runner writes it to `ca.pem` in its work directory for
+    /// tasks.
+    #[serde(default)]
+    pub ca_cert_pem: Option<String>,
     /// Host env names withheld from tasks; `METOR_CI_*` is always withheld.
     #[serde(default)]
     pub env_strip: Vec<String>,
@@ -135,6 +143,8 @@ impl RunnerConfig {
             shutdown_timeout_secs: 0,
             bash_path: d::bash(),
             task_api_url: None,
+            ca_cert: None,
+            ca_cert_pem: None,
             env_strip: Vec::new(),
             metadata_omit: Vec::new(),
             log_chunk_max_bytes: d::chunk(),
@@ -175,6 +185,12 @@ impl RunnerConfig {
                 .map_err(|e| RunnerError::Config(format!("work_dir {}: {e}", dir.display())))?;
             self.work_dir = Some(abs);
         }
+        // Tasks get the CA file's path, and they run elsewhere.
+        if let Some(path) = &self.ca_cert {
+            let abs = std::path::absolute(path)
+                .map_err(|e| RunnerError::Config(format!("ca_cert {}: {e}", path.display())))?;
+            self.ca_cert = Some(abs);
+        }
         if self.max_concurrent_jobs == 0 || self.heartbeat_secs == 0 {
             return Err(RunnerError::Config(
                 "max_concurrent_jobs and heartbeat_secs must be positive".into(),
@@ -193,6 +209,30 @@ impl RunnerConfig {
             ));
         }
         Ok(self)
+    }
+
+    /// The CAs to trust besides the system's, writing an inline `ca_cert_pem` to `ca.pem` in
+    /// the work directory and pointing `ca_cert` at it, so tasks get a file. Call after
+    /// [`Self::finalize`], once the work directory exists.
+    pub fn load_ca(&mut self) -> Result<Vec<metor_ci_client::tls::Certificate>, RunnerError> {
+        let bad = |what: String| RunnerError::Config(what);
+        if let Some(pem) = &self.ca_cert_pem {
+            let certs = metor_ci_client::tls::parse_pem(pem)
+                .map_err(|e| bad(format!("ca_cert_pem: {e}")))?;
+            let path = self.work_dir().join("ca.pem");
+            std::fs::write(&path, pem).map_err(|e| bad(format!("{}: {e}", path.display())))?;
+            self.ca_cert = Some(path);
+            return Ok(certs);
+        }
+        match &self.ca_cert {
+            Some(path) => {
+                let pem = std::fs::read_to_string(path)
+                    .map_err(|e| bad(format!("ca_cert {}: {e}", path.display())))?;
+                metor_ci_client::tls::parse_pem(&pem)
+                    .map_err(|e| bad(format!("ca_cert {}: {e}", path.display())))
+            }
+            None => Ok(Vec::new()),
+        }
     }
 
     /// The validated name. Call after [`Self::finalize`].

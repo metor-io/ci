@@ -113,6 +113,8 @@
 5008 client_missing_env
 5009 client_aborted
 5010 client_unknown_code
+5011 client_untrusted_cert
+5012 client_bad_ca
 5101 usage
 5102 job_file_parse
 5103 job_file_format
@@ -123,8 +125,11 @@
 5108 interrupted
 5109 io
 5110 login_timeout
+5111 cert_not_trusted
 5201 config_not_found
 5202 config_parse
 5203 config_block_missing
 5204 token_file_unreadable
 5205 config_invalid
+5206 context_not_found
+5207 context_mismatch

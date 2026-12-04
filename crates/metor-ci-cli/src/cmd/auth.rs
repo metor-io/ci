@@ -1,7 +1,5 @@
 //! `auth` commands: local root/session key and token management, plus browser sign-in/sign-out.
 
-use std::io::Write;
-use std::path::Path;
 use std::time::SystemTime;
 
 use chrono::{DateTime, Utc};
@@ -17,6 +15,7 @@ use crate::output::{DelegateOut, KeygenOut, MintOut, TokenOut};
 use crate::style::{DIM, OK};
 
 mod login;
+mod trust;
 
 pub async fn run(ctx: &Ctx, cmd: AuthCmd) -> Result<u8> {
     let p = &ctx.p;
@@ -24,7 +23,8 @@ pub async fn run(ctx: &Ctx, cmd: AuthCmd) -> Result<u8> {
         AuthCmd::Login {
             provider,
             no_browser,
-        } => return login::login(ctx, provider, no_browser).await,
+            trust_ca,
+        } => return login::login(ctx, provider, no_browser, trust_ca).await,
         AuthCmd::Logout => return login::logout(ctx).await,
         AuthCmd::Keygen {
             out_dir,
@@ -140,13 +140,17 @@ pub async fn run(ctx: &Ctx, cmd: AuthCmd) -> Result<u8> {
                 verified,
             })?;
         }
-        AuthCmd::SaveToken { token } => {
+        AuthCmd::SaveToken { token, trust_ca } => {
             let token = read_token_arg(token.as_deref().unwrap_or("-"))?;
             TokenInfo::inspect(&token)?;
-            let (path, _) = ctx.token_path();
-            write_secret(&path, &token)?;
+            let (name, mut context) = ctx.login_target()?;
+            trust::ensure(ctx, &mut context, trust_ca.as_deref()).await?;
+            context.token = Some(token);
+            context.token_path = None;
+            let path = ctx.save_context(&name, &context)?;
+            login::warn_overridden(ctx);
             p.status(format!(
-                " {} saved token to {}",
+                " {} saved the token to context {name} in {}",
                 p.paint_err(OK, "✓"),
                 path.display()
             ));
@@ -165,24 +169,3 @@ fn read_token_arg(t: &str) -> Result<String> {
     Ok(t.trim().to_string())
 }
 
-/// Atomically writes `data` with mode 0600, creating parent directories if needed.
-pub(super) fn write_secret(path: &Path, data: &str) -> Result<()> {
-    let dir = match path.parent() {
-        Some(d) if !d.as_os_str().is_empty() => {
-            std::fs::create_dir_all(d)?;
-            d
-        }
-        _ => Path::new("."),
-    };
-    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        tmp.as_file()
-            .set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    }
-    writeln!(tmp, "{data}")?;
-    tmp.as_file().sync_all()?;
-    tmp.persist(path).map_err(|e| e.error)?;
-    Ok(())
-}

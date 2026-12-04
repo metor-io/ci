@@ -942,15 +942,27 @@ async fn auth_keygen_mint_inspect_roundtrip() {
     assert!(info["expires_at"].is_string());
     run(&["auth", "inspect", "garbage"]).fails(2, "MCI-2005");
 
-    // save-token, then inspect reads the configured token.
+    // save-token puts the token in a context named after the server (D197), and inspect reads
+    // it from there.
     let mut c = Command::new(cargo_bin!("metor-ci"));
     c.args(["auth", "save-token", token])
         .env("XDG_CONFIG_HOME", home.path())
         .env("XDG_STATE_HOME", home.path())
-        .env_remove("METOR_CI_TOKEN");
-    assert!(c.output().unwrap().status.success());
-    let saved = home.path().join("metor-ci/token");
-    assert_eq!(std::fs::read_to_string(&saved).unwrap().trim(), token);
+        .env_remove("METOR_CI_TOKEN")
+        .env_remove("METOR_CI_API_URL")
+        .env_remove("METOR_CI_CONFIG");
+    let out = Out(c.output().unwrap());
+    out.ok();
+    let saved = home.path().join("metor-ci/config.toml");
+    let text = std::fs::read_to_string(&saved).unwrap();
+    assert!(text.contains("[cli.contexts.\"127.0.0.1:8420\"]"), "{text}");
+    assert!(text.contains(token), "{text}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&saved).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
     let raw = run(&["auth", "inspect"]).ok();
     assert!(raw.starts_with("runner\tgpu\t-\t"), "{raw}");
 
@@ -1009,11 +1021,14 @@ async fn config_lookup_and_precedence() {
         Out(c.output().unwrap())
     };
     let path = cfg.to_str().unwrap();
-    let show = run(&["--config", path, "config", "show"], &[]).ok();
-    assert!(
-        show.contains("api_url\thttp://file:1/\tconfig file"),
-        "{show}"
-    );
+    // The old [cli] keys move into the `default` context (D198), keeping the other blocks.
+    let out = run(&["--config", path, "config", "show"], &[]);
+    let show = out.ok();
+    assert!(out.stderr().contains("context `default`"), "{}", out.stderr());
+    assert!(show.contains("context\tdefault\tconfig file"), "{show}");
+    assert!(show.contains("api_url\thttp://file:1/\tcontext"), "{show}");
+    let text = std::fs::read_to_string(&cfg).unwrap();
+    assert!(text.contains("[server]") && text.contains("[cli.contexts.default]"), "{text}");
     assert!(show.contains("output\tjson"), "{show}");
     let show = run(
         &["config", "show"],
@@ -1184,8 +1199,18 @@ async fn sign_in_end_to_end(pool: PgPool) {
     .await
     .unwrap();
     assert!(status.success());
-    let session = state.path().join("metor-ci/session.token");
-    assert!(session.exists());
+    // The session lands in a context for the server, made current (D197).
+    let context = |env: &Env| {
+        let mut c = env.cmd(None, &["-o", "json", "context", "show"]);
+        c.env_remove("METOR_CI_API_URL");
+        c
+    };
+    let shown = env.run_with(context(&env)).await.json();
+    assert_eq!(shown["api_url"], format!("{}/", env.server.url.trim_end_matches('/')));
+    assert!(
+        shown["token"].as_str().unwrap().starts_with("session (corp)"),
+        "{shown}"
+    );
 
     // The CLI now uses the session.
     let mut c = env.cmd(None, &["-o", "json", "session", "list"]);
@@ -1201,7 +1226,7 @@ async fn sign_in_end_to_end(pool: PgPool) {
     let mut c = env.cmd(None, &["auth", "logout"]);
     c.env("XDG_STATE_HOME", state.path());
     env.run_with(c).await.ok();
-    assert!(!session.exists());
+    assert!(env.run_with(context(&env)).await.json()["token"].is_null());
     let sessions = env
         .admin(&["-o", "json", "session", "list", "--all"])
         .await

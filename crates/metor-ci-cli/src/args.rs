@@ -47,6 +47,9 @@ pub enum Command {
     /// Show the CLI configuration
     #[command(subcommand)]
     Config(ConfigCmd),
+    /// List, switch, show and remove the servers the CLI knows
+    #[command(subcommand)]
+    Context(ContextCmd),
     /// Client and server versions
     Version,
 }
@@ -890,13 +893,43 @@ pub enum AuthCmd {
         /// Print the URL instead of opening a browser
         #[arg(long)]
         no_browser: bool,
+        /// Trust the server's CA without asking if its SHA-256 fingerprint is this
+        #[arg(long, value_name = "SHA256")]
+        trust_ca: Option<String>,
     },
     /// Sign out: revoke the session and forget its token
     Logout,
-    /// Save a token to token_path (mode 0600)
+    /// Save a token into a context (the config file, mode 0600)
     SaveToken {
         /// A token, or - for stdin [default: -]
         token: Option<String>,
+        /// Trust the server's CA without asking if its SHA-256 fingerprint is this
+        #[arg(long, value_name = "SHA256")]
+        trust_ca: Option<String>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ContextCmd {
+    /// List the contexts, marking the current one
+    List,
+    /// Make a context current
+    Use {
+        /// The context's name
+        name: String,
+    },
+    /// Show a context's settings, with the token described but not shown
+    Show {
+        /// The context's name [default: the current one]
+        name: Option<String>,
+    },
+    /// Delete a context
+    Remove {
+        /// The context's name
+        name: String,
+        /// End its session on the server first
+        #[arg(long)]
+        sign_out: bool,
     },
 }
 

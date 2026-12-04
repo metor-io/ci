@@ -5,6 +5,7 @@
 
 mod access;
 mod auth;
+mod context;
 mod job;
 mod logs;
 mod meta;
@@ -29,6 +30,7 @@ pub use access::{
     SessionListOut,
 };
 pub use auth::{DelegateOut, KeygenOut, MintOut, TokenOut};
+pub use context::{ContextList, ContextOut};
 pub use job::{JobCreated, JobList, JobView};
 pub use logs::LogPrinter;
 pub use meta::MetaOut;

@@ -10,6 +10,8 @@ mod backoff;
 mod error;
 mod logs;
 mod time;
+#[cfg(not(target_family = "wasm"))]
+pub mod tls;
 mod watch;
 mod ws;
 
@@ -54,6 +56,9 @@ struct Inner {
     token: Option<String>,
     /// Set on wasm, whose HTTP client has no timeout of its own.
     request_timeout: Option<Duration>,
+    /// The websocket's TLS: the platform's roots and the extra CAs (D194).
+    #[cfg(not(target_family = "wasm"))]
+    ws_tls: Arc<rustls::ClientConfig>,
 }
 
 impl std::fmt::Debug for Client {
@@ -71,6 +76,9 @@ pub struct ClientBuilder {
     timeout: Duration,
     user_agent: String,
     http: Option<reqwest::Client>,
+    /// CAs to trust besides the platform's.
+    #[cfg(not(target_family = "wasm"))]
+    ca_certs: Vec<tls::Certificate>,
 }
 
 impl std::fmt::Debug for ClientBuilder {
@@ -107,6 +115,15 @@ impl ClientBuilder {
         self
     }
 
+    /// Trusts `certs` besides the platform's roots, for plain requests and websockets alike
+    /// (D193). A preconfigured [`Self::http_client`] keeps its own trust for plain requests.
+    #[cfg(not(target_family = "wasm"))]
+    #[must_use]
+    pub fn ca_certs(mut self, certs: impl IntoIterator<Item = tls::Certificate>) -> Self {
+        self.ca_certs.extend(certs);
+        self
+    }
+
     /// Uses a preconfigured reqwest client instead of building one.
     #[must_use]
     pub fn http_client(mut self, http: reqwest::Client) -> Self {
@@ -128,17 +145,21 @@ impl ClientBuilder {
         // The browser's fetch has no client-wide timeout, so wasm builds set it per request.
         let (http, request_timeout) = match self.http {
             Some(h) => (h, None),
-            None => (
-                default_http(self.timeout, self.user_agent)?,
-                cfg!(target_family = "wasm").then_some(self.timeout),
-            ),
+            #[cfg(not(target_family = "wasm"))]
+            None => (default_http(self.timeout, self.user_agent, &self.ca_certs)?, None),
+            #[cfg(target_family = "wasm")]
+            None => (default_http(self.timeout, self.user_agent)?, Some(self.timeout)),
         };
+        #[cfg(not(target_family = "wasm"))]
+        let ws_tls = tls::ws_config(&self.ca_certs)?;
         Ok(Client {
             inner: Arc::new(Inner {
                 http,
                 base,
                 token: self.token,
                 request_timeout,
+                #[cfg(not(target_family = "wasm"))]
+                ws_tls,
             }),
         })
     }
@@ -146,13 +167,25 @@ impl ClientBuilder {
 
 /// The HTTP client [`ClientBuilder::build`] makes when none is given.
 #[cfg(not(target_family = "wasm"))]
-fn default_http(timeout: Duration, user_agent: String) -> reqwest::Result<reqwest::Client> {
+fn default_http(
+    timeout: Duration,
+    user_agent: String,
+    ca_certs: &[tls::Certificate],
+) -> Result<reqwest::Client> {
     install_crypto_provider();
-    reqwest::Client::builder()
+    let mut builder = reqwest::Client::builder()
         .timeout(timeout)
         .connect_timeout(CONNECT_TIMEOUT)
-        .user_agent(user_agent)
-        .build()
+        .user_agent(user_agent);
+    if !ca_certs.is_empty() {
+        let certs = ca_certs
+            .iter()
+            .map(|c| reqwest::Certificate::from_der(c.as_ref()))
+            .collect::<reqwest::Result<Vec<_>>>()
+            .map_err(|e| Error::BadCa(e.to_string()))?;
+        builder = builder.tls_certs_merge(certs);
+    }
+    Ok(builder.build()?)
 }
 
 /// The HTTP client [`ClientBuilder::build`] makes when none is given. Timeouts are set per
@@ -165,7 +198,7 @@ fn default_http(_timeout: Duration, user_agent: String) -> reqwest::Result<reqwe
 /// Installs aws-lc-rs as the process rustls provider, so the first `wss://` connect cannot panic
 /// when several providers are compiled in.
 #[cfg(not(target_family = "wasm"))]
-fn install_crypto_provider() {
+pub(crate) fn install_crypto_provider() {
     use std::sync::Once;
 
     static ONCE: Once = Once::new();
@@ -188,6 +221,8 @@ impl Client {
             timeout: DEFAULT_TIMEOUT,
             user_agent: concat!("metor-ci-client/", env!("CARGO_PKG_VERSION")).into(),
             http: None,
+            #[cfg(not(target_family = "wasm"))]
+            ca_certs: Vec::new(),
         }
     }
 
