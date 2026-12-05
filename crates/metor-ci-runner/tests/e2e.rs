@@ -231,10 +231,12 @@ fn times(j: &Object<Job>, key: &str) -> (DateTime<Utc>, DateTime<Utc>) {
 
 /// Running or sleeping (a zombie is dead, just not reaped yet).
 fn pid_alive(pid: &str) -> bool {
-    std::fs::read_to_string(format!("/proc/{}/stat", pid.trim())).is_ok_and(|s| {
-        s.rsplit_once(") ")
-            .is_some_and(|(_, rest)| !rest.starts_with('Z'))
-    })
+    let out = std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", pid.trim()])
+        .output()
+        .unwrap();
+    let state = String::from_utf8_lossy(&out.stdout);
+    !state.trim().is_empty() && !state.trim_start().starts_with('Z')
 }
 
 #[sqlx::test(migrations = false)]

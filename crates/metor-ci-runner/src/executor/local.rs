@@ -329,9 +329,16 @@ pub struct LocalTask {
 /// `killpg`, treating an already gone group as success.
 fn killpg_quiet(pgid: Pid, sig: Signal) -> Result<(), ExecError> {
     match killpg(pgid, sig) {
-        Ok(()) | Err(Errno::ESRCH) => Ok(()),
-        Err(e) => Err(ExecError::Io(io::Error::from(e))),
+        Err(e) if !group_gone(e) => Err(ExecError::Io(io::Error::from(e))),
+        _ => Ok(()),
     }
+}
+
+/// Whether `killpg` failed because nothing in the group is left to signal. Apple kernels
+/// answer `EPERM` instead of `ESRCH` for a group whose members are all zombies, which is the
+/// moment just after a task's processes were killed and before they're reaped.
+fn group_gone(e: Errno) -> bool {
+    e == Errno::ESRCH || (cfg!(target_vendor = "apple") && e == Errno::EPERM)
 }
 
 impl TaskHandle for LocalTask {
@@ -478,7 +485,72 @@ fn group_belongs_to(pgid: i32, job: &str) -> bool {
     })
 }
 
-#[cfg(not(target_os = "linux"))]
+/// Whether a live process in group `pgid` carries `METOR_CI_JOB_ID=<job>`: macOS lists the
+/// group's members with libproc and reads each one's environment with `KERN_PROCARGS2`.
+#[cfg(target_os = "macos")]
+fn group_belongs_to(pgid: i32, job: &str) -> bool {
+    let needle = format!("METOR_CI_JOB_ID={job}");
+    group_members(pgid).into_iter().any(|pid| {
+        process_args(pid)
+            .is_some_and(|args| args.split(|&b| b == 0).any(|v| v == needle.as_bytes()))
+    })
+}
+
+/// The pids in process group `pgid`.
+#[cfg(target_os = "macos")]
+fn group_members(pgid: i32) -> Vec<i32> {
+    let mut pids = vec![0 as libc::pid_t; 1024];
+    let bytes = i32::try_from(std::mem::size_of_val(pids.as_slice())).unwrap_or(i32::MAX);
+    // SAFETY: the buffer is valid for writes of `bytes` bytes, and the call writes at most that.
+    let n = unsafe { libc::proc_listpgrppids(pgid, pids.as_mut_ptr().cast(), bytes) };
+    pids.truncate(usize::try_from(n).unwrap_or(0));
+    pids.retain(|&p| p > 0);
+    pids
+}
+
+/// Process `pid`'s argument count, executable path, arguments and environment, separated by
+/// NULs, as `KERN_PROCARGS2` returns them. `None` for a process this user can't read.
+#[cfg(target_os = "macos")]
+fn process_args(pid: i32) -> Option<Vec<u8>> {
+    let mut argmax: libc::c_int = 0;
+    let mut size = std::mem::size_of::<libc::c_int>();
+    let mut mib = [libc::CTL_KERN, libc::KERN_ARGMAX];
+    // SAFETY: `mib` names two levels and `argmax` is valid for `size` bytes.
+    let ok = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            2,
+            (&raw mut argmax).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if ok != 0 || argmax <= 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; usize::try_from(argmax).ok()?];
+    let mut size = buf.len();
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    // SAFETY: `mib` names three levels and `buf` is valid for `size` bytes.
+    let ok = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            3,
+            buf.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if ok != 0 {
+        return None;
+    }
+    buf.truncate(size);
+    Some(buf)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn group_belongs_to(_pgid: i32, _job: &str) -> bool {
     false
 }
@@ -524,7 +596,7 @@ fn recover_blocking(work_dir: &Path, max_kept: usize) -> io::Result<RecoveryRepo
                     tracing::info!(pgid, job = job_id, "killed leftover task process group");
                     report.killed_groups += 1;
                 }
-                Err(Errno::ESRCH) => {}
+                Err(e) if group_gone(e) => {}
                 Err(e) => return Err(e.into()),
             }
         }
@@ -627,12 +699,14 @@ mod tests {
         }
     }
 
-    /// Dead or a zombie.
+    /// Dead or a zombie, asked of `ps`, which Linux and macOS both have.
     fn dead(pid: i32) -> bool {
-        match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-            Err(_) => true,
-            Ok(s) => s[s.rfind(')').unwrap() + 1..].split_whitespace().next() == Some("Z"),
-        }
+        let out = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .unwrap();
+        let state = String::from_utf8_lossy(&out.stdout);
+        state.trim().is_empty() || state.trim_start().starts_with('Z')
     }
 
     async fn wait_dead(pid: i32) {
@@ -772,9 +846,10 @@ mod tests {
     async fn stdin_is_dev_null() {
         let f = fixture();
         let env = f.exec.prepare(&ctx(7)).await.unwrap();
-        let r = run(&env, "readlink /proc/$$/fd/0\ncat\necho eof", &[]).await;
+        let script = "[ /dev/stdin -ef /dev/null ] && echo null\ncat\necho eof";
+        let r = run(&env, script, &[]).await;
         assert_eq!(r.outcome, ExitOutcome::Exited(0));
-        assert_eq!(r.stdout, "/dev/null\neof\n");
+        assert_eq!(r.stdout, "null\neof\n");
     }
 
     #[tokio::test]
