@@ -156,7 +156,12 @@ pub(crate) fn cert_error(error: &(dyn std::error::Error + 'static)) -> Option<St
     let mut at = Some(error);
     while let Some(e) = at {
         if let Some(rustls::Error::InvalidCertificate(c)) = e.downcast_ref::<rustls::Error>() {
-            return Some(c.to_string());
+            // The platform verifier's own reasons come wrapped in `Other`, whose `Display` is
+            // its `Debug`.
+            return Some(match c {
+                rustls::CertificateError::Other(other) => other.to_string(),
+                c => c.to_string(),
+            });
         }
         // An io::Error's `source` skips the error it wraps, so look at that first.
         if let Some(inner) = e

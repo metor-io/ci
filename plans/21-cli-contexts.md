@@ -193,6 +193,9 @@ runner's work directory), so the CLI inside a job reaches the server too.
   group of zombies, which made a task's final cleanup fail intermittently; that counts as the
   group being gone there. The process tests use `ps` (in the runner image as `procps`) and a
   `-ef` stdin check instead of `/proc`.
-- **Not yet checked:** the interactive prompt by hand at a terminal (the tests cover
-  `--trust-ca` and the no-terminal error), a runner against a TLS server end to end, and the
-  Linux build of the per-platform runner code, which this machine can't type-check.
+- The prompt was checked by hand at a terminal against `openssl s_server` with a throwaway CA:
+  it trusts and saves the CA, and later requests verify with it. That pass dropped the
+  platform verifier's own log line (`rustls_platform_verifier=off` in the CLI's default
+  filter) and shows the platform's reason instead of rustls' `Other(OtherError(…))`.
+- **Not yet checked:** a runner against a TLS server end to end, and the Linux build of the
+  per-platform runner code, which this machine can't type-check.

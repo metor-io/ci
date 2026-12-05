@@ -125,8 +125,11 @@ fn init_tracing(verbose: u8, daemon: bool) {
     const LEVELS: [&str; 5] = ["error", "warn", "info", "debug", "trace"];
     let base = if daemon { 2 } else { 1 };
     let level = LEVELS[(base + verbose as usize).min(LEVELS.len() - 1)];
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(level));
+    // The platform verifier logs every certificate it rejects; the error that follows says it
+    // better, and trust on first use rejects one on purpose.
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+        tracing_subscriber::EnvFilter::new(format!("{level},rustls_platform_verifier=off"))
+    });
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(std::io::stderr)
