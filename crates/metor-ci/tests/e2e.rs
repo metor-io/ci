@@ -44,6 +44,8 @@ impl Env {
             .env_remove("METOR_CI_JOB_ID")
             .env_remove("METOR_CI_PROJECT")
             .env_remove("METOR_CI_TOKEN")
+            .env_remove("METOR_CI_CONTEXT")
+            .env_remove("METOR_CI_CA_CERT")
             .stdin(Stdio::null());
         if let Some(t) = token {
             c.env("METOR_CI_TOKEN", t);
@@ -884,7 +886,6 @@ verify = { kind = "github" }
     env.admin(&["webhook", "delete", "gh", "--yes"]).await.ok();
 }
 
-#[ignore]
 #[tokio::test]
 async fn auth_keygen_mint_inspect_roundtrip() {
     let home = TempDir::new().unwrap();
@@ -895,6 +896,11 @@ async fn auth_keygen_mint_inspect_roundtrip() {
             .env("XDG_STATE_HOME", home.path())
             .env_remove("METOR_CI_TOKEN")
             .env_remove("METOR_CI_OUTPUT")
+            .env_remove("METOR_CI_API_URL")
+            .env_remove("METOR_CI_CONFIG")
+            .env_remove("METOR_CI_CONTEXT")
+            .env_remove("METOR_CI_CA_CERT")
+            .env_remove("METOR_CI_PROJECT")
             .stdin(Stdio::null())
             .output()
             .unwrap();
@@ -951,7 +957,9 @@ async fn auth_keygen_mint_inspect_roundtrip() {
         .env("XDG_STATE_HOME", home.path())
         .env_remove("METOR_CI_TOKEN")
         .env_remove("METOR_CI_API_URL")
-        .env_remove("METOR_CI_CONFIG");
+        .env_remove("METOR_CI_CONFIG")
+        .env_remove("METOR_CI_CONTEXT")
+        .env_remove("METOR_CI_CA_CERT");
     let out = Out(c.output().unwrap());
     out.ok();
     let saved = home.path().join("metor-ci/config.toml");
@@ -1015,7 +1023,10 @@ async fn config_lookup_and_precedence() {
             .env_remove("METOR_CI_API_URL")
             .env_remove("METOR_CI_TOKEN")
             .env_remove("METOR_CI_OUTPUT")
-            .env_remove("METOR_CI_CONFIG");
+            .env_remove("METOR_CI_CONFIG")
+            .env_remove("METOR_CI_CONTEXT")
+            .env_remove("METOR_CI_CA_CERT")
+            .env_remove("METOR_CI_PROJECT");
         for (k, v) in env {
             c.env(k, v);
         }
@@ -1025,11 +1036,18 @@ async fn config_lookup_and_precedence() {
     // The old [cli] keys move into the `default` context (D198), keeping the other blocks.
     let out = run(&["--config", path, "config", "show"], &[]);
     let show = out.ok();
-    assert!(out.stderr().contains("context `default`"), "{}", out.stderr());
+    assert!(
+        out.stderr().contains("context `default`"),
+        "{}",
+        out.stderr()
+    );
     assert!(show.contains("context\tdefault\tconfig file"), "{show}");
     assert!(show.contains("api_url\thttp://file:1/\tcontext"), "{show}");
     let text = std::fs::read_to_string(&cfg).unwrap();
-    assert!(text.contains("[server]") && text.contains("[cli.contexts.default]"), "{text}");
+    assert!(
+        text.contains("[server]") && text.contains("[cli.contexts.default]"),
+        "{text}"
+    );
     assert!(show.contains("output\tjson"), "{show}");
     let show = run(
         &["config", "show"],
@@ -1207,9 +1225,15 @@ async fn sign_in_end_to_end(pool: PgPool) {
         c
     };
     let shown = env.run_with(context(&env)).await.json();
-    assert_eq!(shown["api_url"], format!("{}/", env.server.url.trim_end_matches('/')));
+    assert_eq!(
+        shown["api_url"],
+        format!("{}/", env.server.url.trim_end_matches('/'))
+    );
     assert!(
-        shown["token"].as_str().unwrap().starts_with("session (corp)"),
+        shown["token"]
+            .as_str()
+            .unwrap()
+            .starts_with("session (corp)"),
         "{shown}"
     );
 

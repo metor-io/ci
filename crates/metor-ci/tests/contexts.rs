@@ -92,7 +92,11 @@ fn old_settings_migrate_and_contexts_switch() {
     // The first run moves the old keys and the session token into `default` (D198).
     let out = run(home.path(), &["config", "show"]);
     let show = out.ok();
-    assert!(out.stderr().contains("context `default`"), "{}", out.stderr());
+    assert!(
+        out.stderr().contains("context `default`"),
+        "{}",
+        out.stderr()
+    );
     for line in [
         "context\tdefault\tconfig file",
         "api_url\thttp://old:1/\tcontext",
@@ -106,17 +110,31 @@ fn old_settings_migrate_and_contexts_switch() {
     let text = std::fs::read_to_string(dir.join("config.toml")).unwrap();
     assert!(text.contains("# mine"), "{text}");
     let cli = &text[text.find("[cli]").unwrap()..text.find("[cli.contexts.default]").unwrap()];
-    assert!(!cli.contains("api_url") && !cli.contains("project"), "{text}");
+    assert!(
+        !cli.contains("api_url") && !cli.contains("project"),
+        "{text}"
+    );
 
     // An unknown context, and a context with another server's URL, fail when used.
     run(home.path(), &["--context", "nope", "config", "show"]).fails(2, "MCI-5206");
     run(
         home.path(),
-        &["--context", "default", "--api-url", "http://other:2", "config", "show"],
+        &[
+            "--context",
+            "default",
+            "--api-url",
+            "http://other:2",
+            "config",
+            "show",
+        ],
     )
     .fails(2, "MCI-5207");
     // A URL alone picks the context for it.
-    let show = run(home.path(), &["--api-url", "http://old:1", "config", "show"]).ok();
+    let show = run(
+        home.path(),
+        &["--api-url", "http://old:1", "config", "show"],
+    )
+    .ok();
     assert!(show.contains("token\t…en-abc\tcontext"), "{show}");
 
     // save-token for another server adds a context named after it and makes it current.
@@ -160,7 +178,8 @@ fn pki() -> Pki {
     ca.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
     let ca = CertifiedIssuer::self_signed(ca, KeyPair::generate().unwrap()).unwrap();
     let mut leaf = CertificateParams::new(vec!["localhost".to_owned()]).unwrap();
-    leaf.distinguished_name.push(DnType::CommonName, "localhost");
+    leaf.distinguished_name
+        .push(DnType::CommonName, "localhost");
     leaf.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
     leaf.key_usages = vec![KeyUsagePurpose::DigitalSignature];
     let key = KeyPair::generate().unwrap();
@@ -216,7 +235,11 @@ async fn save_token_trusts_a_private_ca_on_first_use() {
         let out = save(&[]);
         out.fails(5, "MCI-5111");
         assert!(out.stderr().contains(&fingerprint), "{}", out.stderr());
-        assert!(out.stderr().contains("metor-ci test CA"), "{}", out.stderr());
+        assert!(
+            out.stderr().contains("metor-ci test CA"),
+            "{}",
+            out.stderr()
+        );
         save(&["--trust-ca", "sha256:00"]).fails(5, "MCI-5111");
 
         // The right fingerprint trusts it into the context (D200).
@@ -224,7 +247,10 @@ async fn save_token_trusts_a_private_ca_on_first_use() {
         let shown = run(&home, &["-o", "json", "context", "show"]).json();
         assert_eq!(shown["ca"], fingerprint.as_str());
         let show = run(&home, &["config", "show"]).ok();
-        assert!(show.contains(&format!("ca\t{fingerprint}\tcontext")), "{show}");
+        assert!(
+            show.contains(&format!("ca\t{fingerprint}\tcontext")),
+            "{show}"
+        );
         // Saving again needs no trust: the context's CA verifies the server.
         save(&[]).ok();
     })
