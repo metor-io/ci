@@ -151,3 +151,48 @@ runner's work directory), so the CLI inside a job reaches the server too.
 | T4 | Runner `ca_cert`, `METOR_CI_CA_CERT` in tasks; docs and the example |
 
 ## Implementation notes
+- **Client (T1):** `metor_ci_client::tls` holds the shared pieces: `parse_pem`, `to_pem`,
+  `fingerprint` (`sha256:` and lowercase hex without colons; `fingerprint_matches` ignores
+  case, colons and the prefix) and `probe`. Plain requests trust extra CAs through reqwest's
+  `tls_certs_merge`, which adds them to its platform verifier, rather than a preconfigured
+  rustls config, whose API reqwest marks unstable. Websockets connect through a rustls config
+  built from the same platform verifier and CAs.
+- `probe` completes a handshake with a verifier that records the chain and defers to the
+  platform's, within 10 s. Any certificate error is offered for trust; after the user accepts,
+  the CLI probes again with only the new CA, so a certificate that still fails, for example
+  for another hostname, is reported instead of saved.
+- A certificate failure is `Error::UntrustedCert` (5011) from reqwest and from the websocket
+  alike, found by walking the error's sources (and the error inside an `io::Error`, whose
+  `source` skips it). Watches treat it as terminal instead of retrying forever.
+- **Config (T2):** contexts are `[cli.contexts.NAME]`, so the server's and runner's blocks, which
+  reject unknown keys, never see them. `ConfigEdit` edits with `toml_edit` key by key, keeping
+  comments and other blocks, and saves atomically with mode 0600. Inline PEMs come out as
+  multi-line strings.
+- `Ctx::new` doesn't fail on an unknown `--context` or one whose URL differs from `--api-url`.
+  The error is raised when a command needs the token or CA, so `auth login --context new`
+  works. A URL given without `--context` picks the context with that URL, if any.
+- `auth login` and `auth save-token` pick the context as D197 says. A new context named after
+  a host that another context already uses for a different URL is a usage error asking for
+  `--context`. Re-pointing an existing context at another URL keeps only its project, since
+  its token and CA belonged to the old server. `--ca-cert` given to them is saved as the
+  context's `ca_cert` path.
+- Migration runs before the context is resolved, on every command, and does nothing once a
+  context exists or when there is nothing to move, which keeps tasks (no config, tokens in the
+  environment) untouched. A configured `token_path` stays a `token_path`; otherwise the
+  session token, then the old `$XDG_CONFIG_HOME/metor-ci/token`, moves in as `token` and its
+  file is deleted. The example configs were rewritten to contexts so the first run doesn't
+  rewrite the checked-in files.
+- `config show` gained `context` and `ca` rows and lost `token_path`. `context show` and
+  `context list` describe a token by kind and expiry (`session (github), expires …`,
+  `admin token`) and never print it.
+- **Runner (T4):** `load_ca` writes an inline `ca_cert_pem` to `ca.pem` in the work directory and
+  points `ca_cert` at it; `finalize` makes `ca_cert` absolute since tasks run elsewhere.
+- **macOS:** the runner's recovery only recognised a leftover task group as its job's on
+  Linux (`/proc/*/environ`), so on macOS it never killed leftovers. It now uses libproc's
+  `proc_listpgrppids` and `KERN_PROCARGS2`. Apple kernels answer `EPERM` for `killpg` on a
+  group of zombies, which made a task's final cleanup fail intermittently; that counts as the
+  group being gone there. The process tests use `ps` (in the runner image as `procps`) and a
+  `-ef` stdin check instead of `/proc`.
+- **Not yet checked:** the interactive prompt by hand at a terminal (the tests cover
+  `--trust-ca` and the no-terminal error), a runner against a TLS server end to end, and the
+  Linux build of the per-platform runner code, which this machine can't type-check.
