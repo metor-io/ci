@@ -69,6 +69,12 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /data
+            # HOME, and the hook's mc config. The image has no /tmp.
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
   volumeClaimTemplates:
     - metadata:
         name: data
