@@ -83,6 +83,7 @@ impl JobPage {
             .child(title)
             .child(self.fields(&job, cx))
             .children(self.metadata_card(&job, cx))
+            .children(self.render_cards(cx))
     }
 
     /// The run, then each ancestor, then the job's own `#id name` in primary text.

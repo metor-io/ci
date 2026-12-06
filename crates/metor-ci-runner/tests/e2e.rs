@@ -1180,6 +1180,9 @@ async fn db_e2e_outputs_reach_the_store(pool: PgPool) {
             "\"$MCI\" -o raw artifact upload notes.txt",
             "mkdir dl && \"$MCI\" -o raw artifact download notes.txt -d dl",
             "test \"$(cat dl/notes.txt)\" = 'by hand'",
+            "echo 'Deployed **staging**' | \"$MCI\" -o raw annotate --style warning --card deploy",
+            "\"$MCI\" -o raw annotate --card gone 'soon gone'",
+            "\"$MCI\" -o raw annotate --card gone --remove",
             "exit 3",
         ],
         &[],
@@ -1195,15 +1198,42 @@ async fn db_e2e_outputs_reach_the_store(pool: PgPool) {
         "{done:#?}\n{out}\n{system}"
     );
     assert!(system.contains("exited with code 3"), "{system}\n{out}");
-    assert!(system.contains("uploaded dist/app.tar.gz (6 B) as artifact #"), "{system}");
     assert!(
-        system.contains("uploaded junit.xml as test report #") && system.contains("1 passed, 1 failed"),
+        system.contains("uploaded dist/app.tar.gz (6 B) as artifact #"),
+        "{system}"
+    );
+    assert!(
+        system.contains("uploaded junit.xml as test report #")
+            && system.contains("1 passed, 1 failed"),
         "{system}"
     );
 
     let api = env.admin.artifacts();
+    let cards = metor_ci_types::api::ArtifactFilter {
+        job: Some(vec![j.id]),
+        kind: Some(vec![metor_ci_types::ArtifactKindName::Annotation]),
+        ..Default::default()
+    };
+    let cards = api.list(&cards, &Default::default()).await.unwrap().items;
+    assert_eq!(cards.len(), 1, "{cards:#?}");
+    match &cards[0].spec.kind {
+        metor_ci_types::artifact::ArtifactKind::Annotation {
+            context,
+            style,
+            body,
+        } => {
+            assert_eq!(context, "deploy");
+            assert_eq!(*style, metor_ci_types::artifact::AnnotationStyle::Warning);
+            assert_eq!(body, "Deployed **staging**\n");
+        }
+        other => panic!("{other:?}"),
+    }
     let filter = metor_ci_types::api::ArtifactFilter {
         job: Some(vec![j.id]),
+        kind: Some(vec![
+            metor_ci_types::ArtifactKindName::File,
+            metor_ci_types::ArtifactKindName::TestReport,
+        ]),
         ..Default::default()
     };
     let mut got = api.list(&filter, &Default::default()).await.unwrap().items;
@@ -1221,13 +1251,31 @@ async fn db_e2e_outputs_reach_the_store(pool: PgPool) {
             ("notes.txt", File),
         ]
     );
-    assert!(got.iter().all(|a| a.spec.task.as_ref().is_some_and(|k| k.as_str() == "build")));
-    assert!(got.iter().all(|a| a.spec.blob().is_some_and(|b| b.is_ready())));
-    let bytes = api.download(got[0].id).await.unwrap().bytes().await.unwrap();
+    assert!(
+        got.iter()
+            .all(|a| a.spec.task.as_ref().is_some_and(|k| k.as_str() == "build"))
+    );
+    assert!(
+        got.iter()
+            .all(|a| a.spec.blob().is_some_and(|b| b.is_ready()))
+    );
+    let bytes = api
+        .download(got[0].id)
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
     assert_eq!(&bytes[..], b"bundle");
-    let cases: Vec<metor_ci_types::test_report::TestCase> =
-        serde_json::from_slice(&api.download(got[1].id).await.unwrap().bytes().await.unwrap())
-            .unwrap();
+    let cases: Vec<metor_ci_types::test_report::TestCase> = serde_json::from_slice(
+        &api.download(got[1].id)
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(cases.len(), 2);
     assert_eq!(cases[1].output.as_deref(), Some("trace"));
     match &got[1].spec.kind {

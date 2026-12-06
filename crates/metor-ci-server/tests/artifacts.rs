@@ -74,7 +74,10 @@ async fn db_file_uploads_and_downloads_through_presigned_urls(pool: PgPool) {
     assert!(e.is(Code::BlobAlreadyUploaded), "{e}");
 
     let resp = c.artifacts().download(a.id).await.unwrap();
-    let disposition = resp.headers()["content-disposition"].to_str().unwrap().to_owned();
+    let disposition = resp.headers()["content-disposition"]
+        .to_str()
+        .unwrap()
+        .to_owned();
     assert!(
         disposition.contains("filename=\"hello world.txt\""),
         "{disposition}"
@@ -118,7 +121,16 @@ async fn db_store_rejects_other_bytes(pool: PgPool) {
     let e = c.artifacts().complete(a.id).await.unwrap_err();
     assert!(e.is(Code::ArtifactUploadMismatch), "{e}");
     c.artifacts().put_blob(&url, declared).await.unwrap();
-    assert!(c.artifacts().complete(a.id).await.unwrap().spec.blob().unwrap().is_ready());
+    assert!(
+        c.artifacts()
+            .complete(a.id)
+            .await
+            .unwrap()
+            .spec
+            .blob()
+            .unwrap()
+            .is_ready()
+    );
 
     // Over the size limit, and paths that leave the work directory.
     let mut big = file(job, "big", b"");
@@ -165,7 +177,10 @@ async fn db_annotations_replace_by_context_without_a_store(pool: PgPool) {
         .unwrap();
     assert_eq!(second.id, first.id, "the same context replaces the card");
     assert!(second.version > first.version);
-    c.artifacts().create(&note(job, "deploy", "ok")).await.unwrap();
+    c.artifacts()
+        .create(&note(job, "deploy", "ok"))
+        .await
+        .unwrap();
     let page = c
         .artifacts()
         .list(
@@ -257,13 +272,22 @@ async fn db_expired_bytes_are_deleted_and_the_artifact_kept(pool: PgPool) {
     assert_eq!(artifact::abandon(&pool, later, 100).await.unwrap(), 1);
     let expired = c.artifacts().get(a.id).await.unwrap();
     assert!(
-        matches!(expired.spec.blob(), Some(BlobState::Expired { size: 3, .. })),
+        matches!(
+            expired.spec.blob(),
+            Some(BlobState::Expired { size: 3, .. })
+        ),
         "{expired:?}"
     );
     let e = c.artifacts().link(a.id).await.unwrap_err();
     assert!(e.is(Code::ArtifactExpired), "{e}");
     assert_eq!(e.http_status(), 410);
-    assert!(c.artifacts().get(stuck.id).await.unwrap_err().is_not_found());
+    assert!(
+        c.artifacts()
+            .get(stuck.id)
+            .await
+            .unwrap_err()
+            .is_not_found()
+    );
     let swept = sweep_once(&pool, &store).await.unwrap().unwrap();
     assert_eq!(swept.deleted, 2, "{swept:?}");
     assert_eq!(store.head(&store.key(job, a.id)).await.unwrap(), None);
@@ -286,14 +310,22 @@ async fn db_job_tokens_write_only_their_own_jobs_artifacts(pool: PgPool) {
     let job_tok = attenuate_for_job(&runner_tok, mine.0, std::time::SystemTime::now()).unwrap();
     let task = client(&server, &job_tok);
 
-    let card = task.artifacts().create(&note(mine, "n", "hi")).await.unwrap();
+    let card = task
+        .artifacts()
+        .create(&note(mine, "n", "hi"))
+        .await
+        .unwrap();
     let e = task
         .artifacts()
         .create(&note(other, "n", "hi"))
         .await
         .unwrap_err();
     assert!(e.is(Code::Forbidden), "{e}");
-    let theirs = admin.artifacts().create(&note(other, "n", "x")).await.unwrap();
+    let theirs = admin
+        .artifacts()
+        .create(&note(other, "n", "x"))
+        .await
+        .unwrap();
     let mut edit = theirs.clone();
     if let ArtifactKind::Annotation { body, .. } = &mut edit.spec.kind {
         *body = "y".into();
@@ -303,11 +335,19 @@ async fn db_job_tokens_write_only_their_own_jobs_artifacts(pool: PgPool) {
     // Users read artifacts but don't write or delete them.
     let user = client(&server, &server.mint(Role::User, None));
     assert_eq!(user.artifacts().get(card.id).await.unwrap(), card);
-    let e = user.artifacts().create(&note(mine, "u", "x")).await.unwrap_err();
+    let e = user
+        .artifacts()
+        .create(&note(mine, "u", "x"))
+        .await
+        .unwrap_err();
     assert!(e.is(Code::Forbidden), "{e}");
     let e = user.artifacts().delete(card.id).await.unwrap_err();
     assert!(e.is(Code::Forbidden), "{e}");
-    admin.artifacts().delete(card.id).await.unwrap();
+    // A task takes back its own job's cards, not another job's.
+    let e = task.artifacts().delete(theirs.id).await.unwrap_err();
+    assert!(e.is(Code::Forbidden), "{e}");
+    task.artifacts().delete(card.id).await.unwrap();
+    admin.artifacts().delete(theirs.id).await.unwrap();
 }
 
 async fn new_job_http(c: &metor_ci_client::Client) -> JobId {
@@ -344,8 +384,15 @@ async fn db_watches_filter_by_job_and_kind(pool: PgPool) {
         .unwrap()
         .as_of;
     let mut w = c.artifacts().watch(filter, Some(as_of));
-    c.artifacts().create(&note(other, "n", "elsewhere")).await.unwrap();
-    let card = c.artifacts().create(&note(mine, "n", "here")).await.unwrap();
+    c.artifacts()
+        .create(&note(other, "n", "elsewhere"))
+        .await
+        .unwrap();
+    let card = c
+        .artifacts()
+        .create(&note(mine, "n", "here"))
+        .await
+        .unwrap();
     let ev = tokio::time::timeout(std::time::Duration::from_secs(30), w.next())
         .await
         .unwrap()

@@ -4,7 +4,7 @@
 #
 # `report` writes a file and a JUnit report with one failing test, and declares both. The
 # runner uploads them when the task ends, whatever its result. `notes` uploads one more file
-# with the CLI, as the task's own job token.
+# with the CLI, as the task's own job token, and puts two markdown cards on the job's page.
 name = "outputs"
 
 [[tasks]]
@@ -34,4 +34,10 @@ id = "notes"
 cmds = [
   "echo 'written by hand' > notes.md",
   "metor-ci artifact upload notes.md",
+  "metor-ci annotate --style success --card deploy 'Deployed **v1.2** to [staging](https://example.com)'",
+  """metor-ci annotate --style warning --card lint <<'MD'
+### 2 lint warnings
+- `src/math.rs:12` unused variable `x`
+- `src/net.rs:40` this `match` could be `if let`
+MD""",
 ]

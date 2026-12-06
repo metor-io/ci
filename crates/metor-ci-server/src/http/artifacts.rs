@@ -6,14 +6,12 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use metor_ci_auth::{Operation, ResourceKind};
 use metor_ci_types::api::{ArtifactFilter, CreateArtifact, PageParams, Put, Ref};
-use metor_ci_types::{Artifact, ArtifactId, Job, Object};
+use metor_ci_types::{Artifact, ArtifactId, ArtifactKindName, Job, Object};
 
 use super::ApiJson;
 use super::ApiQuery;
 use super::extract::{Item, Scope};
-use super::objects::{
-    DeleteParams, check_put, expected_version, list_response, object_response,
-};
+use super::objects::{DeleteParams, check_put, expected_version, list_response, object_response};
 use crate::AppState;
 use crate::auth::{Authed, Target};
 use crate::db::{ObjectQueries, Tx, with_retry};
@@ -132,7 +130,8 @@ pub async fn put_artifact(
     Ok(object_response(&s, StatusCode::OK, obj))
 }
 
-/// Admins, or whoever may delete the artifact's job.
+/// Admins, or whoever may delete the artifact's job. An annotation may also be removed by
+/// whoever may update its job's artifacts, so a task can take back its own card (D187).
 pub async fn delete_artifact(
     State(s): State<AppState>,
     authed: Authed,
@@ -142,11 +141,20 @@ pub async fn delete_artifact(
     ApiQuery(q): ApiQuery<DeleteParams>,
 ) -> Result<StatusCode> {
     let current = load(&s, &scope, &id).await?;
-    authed.authorize(
+    let as_job = authed.authorize(
         Operation::Delete,
         ResourceKind::Job,
         Target::object(current.spec.job.0),
-    )?;
+    );
+    if as_job.is_err() && current.spec.kind_name() == ArtifactKindName::Annotation {
+        authed.authorize(
+            Operation::Update,
+            ResourceKind::Artifact,
+            on_job(current.spec.job),
+        )?;
+    } else {
+        as_job?;
+    }
     let expected = expected_version(&headers, q.version)?;
     let tx = Tx::begin(&s.pool).await?;
     model::artifact::delete(tx, current.id, expected)
@@ -173,7 +181,8 @@ pub async fn upload_url(
         s.artifacts.as_deref(),
         audience(&authed),
         current.id,
-    ).await?;
+    )
+    .await?;
     Ok(Json(url).into_response())
 }
 
@@ -212,6 +221,7 @@ pub async fn link(
         s.artifacts.as_deref(),
         audience(&authed),
         current.id,
-    ).await?;
+    )
+    .await?;
     Ok(Json(link).into_response())
 }

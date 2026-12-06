@@ -239,5 +239,6 @@ impl JobPage {
                     .child(arg_pills(&run.args, cx)),
             )
             .children(card("run-meta", &levels, cx))
+            .children(self.render_cards(cx))
     }
 }

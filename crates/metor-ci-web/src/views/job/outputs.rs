@@ -10,19 +10,24 @@ use std::rc::Rc;
 
 use gpui::{App, Context, Div, IntoElement, SharedString, div, prelude::*, px};
 use metor_ci_types::api::ArtifactFilter;
-use metor_ci_types::artifact::{ArtifactKind, BlobState, TestCounts};
+use metor_ci_types::artifact::{AnnotationStyle, ArtifactKind, BlobState, TestCounts};
 use metor_ci_types::test_report::TestCase;
 use metor_ci_types::{Artifact, ArtifactId, ArtifactKindName, JobId, Object, TaskKey};
-use metor_gpui::{CONTROL_RADIUS, MetaPill, SelectableText, StateTone, Theme, theme};
+use metor_gpui::{CONTROL_RADIUS, Markdown, MetaPill, SelectableText, StateTone, Theme, theme};
 
 use crate::platform;
 use crate::route::{JobRoute, Route};
 use crate::session::{Session, session};
 use crate::store::{Scope, Status, Stores};
-use crate::views::common::{TimeStyle, button, error_message, link, message, muted, tone_pill};
+use crate::views::common::{
+    CARD_RADIUS, TimeStyle, button, error_message, link, message, muted, tone_pill,
+};
 use crate::views::job::JobPage;
 use crate::views::job::family::Members;
 use crate::views::job::header::job_label;
+
+/// How many cards show before the rest collapse behind a button.
+const COLLAPSED_CARDS: usize = 3;
 
 /// A test report's cases as the Tests tab has them.
 #[derive(Clone, Debug)]
@@ -137,10 +142,138 @@ impl JobPage {
         }
         let store = Stores::open(Scope::All(filter), cx);
         self.outputs_sub = Some(cx.observe(&store, |this, _, cx| {
+            this.sync_cards(cx);
             this.sync_run_list(cx);
             cx.notify();
         }));
         self.outputs = Some(store);
+        self.sync_cards(cx);
+    }
+
+    /// Refreshes the annotation cards from the store, parsing only new versions.
+    fn sync_cards(&mut self, cx: &App) {
+        let Some(store) = &self.outputs else {
+            return;
+        };
+        let mut old: std::collections::HashMap<ArtifactId, (Object<Artifact>, Markdown)> = self
+            .cards
+            .drain(..)
+            .map(|(a, md)| (a.id, (a, md)))
+            .collect();
+        let mut cards: Vec<(Object<Artifact>, Markdown)> = store
+            .read(cx)
+            .items
+            .iter()
+            .filter_map(|a| {
+                let ArtifactKind::Annotation { body, .. } = &a.spec.kind else {
+                    return None;
+                };
+                let md = match old.remove(&a.id) {
+                    Some((held, md)) if held.version == a.version => md,
+                    _ => Markdown::parse(body),
+                };
+                Some((a.clone(), md))
+            })
+            .collect();
+        cards.sort_by_key(|(a, _)| (a.created_at, a.id));
+        self.cards = cards;
+    }
+
+    /// The cards the subject shows, oldest first: every held job's for the run; a job's own,
+    /// and for a root job its family's too.
+    pub fn shown_cards(&self, cx: &App) -> Vec<&(Object<Artifact>, Markdown)> {
+        let jobs: Option<BTreeSet<JobId>> = self.id().map(|id| {
+            let root = self
+                .family
+                .read(cx)
+                .job(id)
+                .or_else(|| self.job(cx))
+                .is_some_and(|j| j.spec.parent.is_none());
+            if root {
+                self.subtree(id, cx)
+            } else {
+                BTreeSet::from([id])
+            }
+        });
+        self.cards
+            .iter()
+            .filter(|(a, _)| jobs.as_ref().is_none_or(|j| j.contains(&a.spec.job)))
+            .collect()
+    }
+
+    /// The cards under the header (D187): every held job's for the run; a job's own, and for a
+    /// root job its family's too. Cards of other jobs are labelled with theirs. More than
+    /// [`COLLAPSED_CARDS`] collapse behind a button.
+    pub(super) fn render_cards(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let subject = self.id();
+        let shown = self.shown_cards(cx);
+        if shown.is_empty() {
+            return None;
+        }
+        let theme = theme(cx);
+        let total = shown.len();
+        let collapse = total > COLLAPSED_CARDS + 1 && !self.cards_expanded;
+        let mut column = div().flex().flex_col().gap(px(6.0));
+        for (a, md) in shown
+            .into_iter()
+            .take(if collapse { COLLAPSED_CARDS } else { total })
+        {
+            let ArtifactKind::Annotation { context, style, .. } = &a.spec.kind else {
+                continue;
+            };
+            let accent = match style {
+                AnnotationStyle::Info => theme.state_color(StateTone::Active),
+                AnnotationStyle::Success => theme.state_color(StateTone::Success),
+                AnnotationStyle::Warning => theme.line_colors[6],
+                AnnotationStyle::Error => theme.state_color(StateTone::Failure),
+            };
+            let job = (subject != Some(a.spec.job)).then(|| {
+                self.family
+                    .read(cx)
+                    .job(a.spec.job)
+                    .map_or_else(|| format!("#{}", a.spec.job), job_label)
+            });
+            let label = match job {
+                Some(job) => format!("{job} · {context}"),
+                None => context.clone(),
+            };
+            column = column.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .px(px(12.0))
+                    .py(px(8.0))
+                    .rounded(px(CARD_RADIUS))
+                    .border_1()
+                    .border_color(Theme::dim(accent, 0.5))
+                    .border_l_4()
+                    .bg(Theme::dim(accent, 0.08))
+                    .text_color(theme.text_primary)
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(theme.text_tertiary)
+                            .child(label),
+                    )
+                    .child(md.render(format!("card-{}", a.id), cx)),
+            );
+        }
+        if total > COLLAPSED_CARDS + 1 {
+            let expanded = self.cards_expanded;
+            let label = if expanded {
+                "Show fewer".to_string()
+            } else {
+                format!("Show {} more", total - COLLAPSED_CARDS)
+            };
+            column = column.child(div().flex().flex_row().child(
+                button("cards-more", label, cx).on_click(cx.listener(move |this, _, _, cx| {
+                    this.cards_expanded = !expanded;
+                    cx.notify();
+                })),
+            ));
+        }
+        Some(column)
     }
 
     /// `id` and its descendants among the held jobs.

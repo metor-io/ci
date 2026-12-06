@@ -5351,10 +5351,11 @@ dependencies = [
 [[package]]
 name = "metor-gpui"
 version = "0.14.2"
-source = "git+https://github.com/metor-io/metor?rev=4bca60eb464cfeb07b200c5ce4b25236a02508ea#4bca60eb464cfeb07b200c5ce4b25236a02508ea"
+source = "git+https://github.com/metor-io/metor?rev=5864cbb6b1e5ba00aa5c26a879df009d55d9d586#5864cbb6b1e5ba00aa5c26a879df009d55d9d586"
 dependencies = [
  "gpui",
  "jiff 0.2.46",
+ "pulldown-cmark",
  "serde",
  "serde_json",
  "smallvec",
@@ -6963,6 +6964,17 @@ checksum = "4dcd034599e63b970727f70d79e02d62390a4a84f7c6b827c27c46d5ac3fa622"
 dependencies = [
  "ar_archive_writer",
  "cc",
+]
+
+[[package]]
+name = "pulldown-cmark"
+version = "0.13.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3db2be46835f013dd3f4fa7f5f7402c537787b54ebb6fe2b94bbdd7e2669bb7b"
+dependencies = [
+ "bitflags 2.13.2",
+ "memchr",
+ "unicase",
 ]
 
 [[package]]

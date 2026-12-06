@@ -37,6 +37,9 @@ pub enum Command {
     /// Files and test reports jobs produce: upload them from a task, list and download them
     #[command(subcommand)]
     Artifact(ArtifactCmd),
+    /// Add a markdown card to a job's page, or replace or remove one. Inside a task it goes on
+    /// the task's job
+    Annotate(AnnotateArgs),
     /// Identity providers people sign in through (admin only to change)
     #[command(subcommand, name = "identity-provider")]
     IdentityProvider(IdentityProviderCmd),
@@ -96,6 +99,34 @@ pub enum MetaCmd {
         #[command(flatten)]
         target: MetaTarget,
     },
+}
+
+/// `annotate` (plan 20 §7).
+#[derive(Args, Debug)]
+pub struct AnnotateArgs {
+    /// The card's markdown; read from stdin when omitted
+    pub body: Option<String>,
+    #[arg(long, value_enum, default_value_t = AnnotationStyleArg::Info)]
+    pub style: AnnotationStyleArg,
+    /// The card's name: a card replaces the job's card of the same name; "default" when
+    /// omitted. (`--context` picks the server, as everywhere.)
+    #[arg(long, value_name = "NAME")]
+    pub card: Option<String>,
+    /// Remove the job's card of this name instead
+    #[arg(long, conflicts_with = "body")]
+    pub remove: bool,
+    /// The job, by id; defaults to $METOR_CI_JOB_ID or a job token's job
+    #[arg(long)]
+    pub job: Option<i64>,
+}
+
+/// How an annotation card looks.
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnnotationStyleArg {
+    Info,
+    Success,
+    Warning,
+    Error,
 }
 
 /// `artifact` commands (plan 20).

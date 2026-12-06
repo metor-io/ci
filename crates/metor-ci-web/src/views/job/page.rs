@@ -164,6 +164,10 @@ pub struct JobPage {
     /// The Tests tab's table of every case and its search field.
     pub(super) case_table: Entity<Table<CaseRows>>,
     pub(super) case_search: Entity<Input>,
+    /// The held jobs' annotation cards, oldest first, each parsed once per version.
+    pub(super) cards: Vec<(Object<Artifact>, metor_gpui::Markdown)>,
+    /// Whether every card shows, when there are more than fit collapsed.
+    pub(super) cards_expanded: bool,
     /// What the case table was last filled from, so it is only refilled when that changes.
     pub(super) case_rows_key: Option<String>,
     pub(super) show_links: bool,
@@ -276,6 +280,8 @@ impl JobPage {
             case_table,
             case_search,
             case_rows_key: None,
+            cards: Vec::new(),
+            cards_expanded: false,
             show_links: true,
             confirm_cancel: false,
             error: None,

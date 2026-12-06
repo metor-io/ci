@@ -235,9 +235,9 @@ The runner and the CLI parse JUnit XML; the server never parses XML.
 ## 7. Annotations (D187)
 
 ```sh
-metor-ci annotate --style warning --context clippy < clippy.md
+metor-ci annotate --style warning --card clippy < clippy.md
 metor-ci annotate "Deployed to **staging**: https://staging.example"
-metor-ci annotate --context clippy --remove
+metor-ci annotate --card clippy --remove
 ```
 
 - They attach to the task's **job**. Writing an existing context replaces its card.
@@ -477,3 +477,41 @@ Files and test results then work end to end, CLI to GUI, before annotations and 
 - **Tests:** `the_job_page_shows_artifacts_and_tests` runs against MinIO. It covers the listing,
   a download opening a signed URL, cases loaded from the store with failures first, and the
   task row's pills. The look is for the user to check in a browser.
+
+### O5 (annotations), as built
+
+- **The flag is `--card NAME`,** not the plan's `--context`: `--context` is the global flag that
+  picks a CLI server context (plan 21). The user chose `--card`. The API field stays `context`.
+  `metor-ci annotate [BODY] [--style info|success|warning|error] [--card NAME] [--remove]
+  [--job ID]` reads the body from stdin when it's omitted and stdin isn't a terminal. A card
+  written inside a task records the task. `--remove` of a card that doesn't exist warns and
+  succeeds, so scripts can clear a card that may not be there.
+- **Removing a card from a task.** Job tokens can't delete their job, so `DELETE` of an
+  annotation is also allowed with `update` on its job's artifacts, the right a job token has.
+  Files and test reports still need the right to delete the job.
+- **Markdown lives in metor-gpui** (`markdown.rs`, `Markdown::parse` then `render`), on
+  `sphw/gpui-markdown` in metor, branched off `origin/main`. Main's metor-gpui was branch commit
+  `8f36370dc`; the five later commits metor-ci relies on (`MetaPill`, draggable scrollbars,
+  `ProgressBar`, row menus, side-tab lead and indent) were cherry-picked onto it before
+  Markdown. metor-panel builds with them.
+  - The user picked writing it on pulldown-cmark over Zed's `markdown` crate (tree-sitter,
+    settings, theme and ui: too heavy for the wasm bundle), gpui-component's `TextView` (a
+    whole kit with its own theme) and Zorite's `gpui-markdown` (GPL-3.0).
+  - GFM tables, strikethrough and task lists. Bare URLs aren't autolinked (`<https://…>` is),
+    as in plain CommonMark.
+  - Raw HTML shows as text and images as their alt text, so nothing is fetched. Only `http`,
+    `https` and `mailto` links open, through `cx.open_url` (a new tab on the web): a
+    `javascript:` URL opened from the app's origin would run there. Containers deeper than 12
+    flatten, so a hostile body can't overflow the stack.
+  - Overlapping spans (bold in a link) become disjoint segments with merged styles, which
+    gpui's text runs need. Text without links is selectable; `SelectableText` gained font
+    family overrides for inline code. Text with links isn't, since a press opens the link.
+- **Cards** are parsed once per version when the page's artifact store changes, and drawn under
+  the header in creation order: a tinted card with a left bar in the style's tone (warning is
+  the palette's yellow, as for metadata), the card's name, and the job's label when it's
+  another job's. More than four collapse to three behind "Show N more".
+- **Tests:** parsing, link filtering, nesting and segments in metor-gpui, plus a render test in a
+  gpui window. In metor-ci, a GUI test covers a root job showing its child's card, replacement
+  and removal. The runner e2e test runs `annotate` from stdin with a style, and `--remove`, as
+  the task's job token. The server rights test covers a task removing its own job's card and
+  not another's.

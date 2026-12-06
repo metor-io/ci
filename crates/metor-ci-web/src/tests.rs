@@ -1353,3 +1353,71 @@ async fn the_job_page_shows_artifacts_and_tests(pool: PgPool) {
     )
     .await;
 }
+
+/// Annotation cards (D187): a job shows its own, a root job its children's too, a card with
+/// the same context replaces the old one, and removing it takes it off the page.
+#[sqlx::test]
+async fn annotation_cards_follow_the_job_and_its_children(pool: PgPool) {
+    use metor_ci_types::api::{CreateArtifact, NewArtifact};
+    use metor_ci_types::artifact::{AnnotationStyle, ArtifactKind};
+
+    Harness::run(pool, None, |h| {
+        let root_id = h.create_job("root");
+        let child = h.create(spec("child", &[], Some(root_id)));
+        let api = h.client.artifacts();
+        let note = |job, context: &str, body: &str| CreateArtifact {
+            job,
+            task: None,
+            kind: NewArtifact::Annotation {
+                context: Some(context.into()),
+                style: AnnotationStyle::Warning,
+                body: body.into(),
+            },
+        };
+        h.block(api.create(&note(root_id, "deploy", "Deployed **v1**")))
+            .unwrap();
+        let theirs = h
+            .block(api.create(&note(child, "lint", "3 warnings")))
+            .unwrap();
+
+        let root = h.open();
+        let cards = |root: &WindowHandle<Root>, cx: &mut TestAppContext| -> Vec<(JobId, String)> {
+            root.update(cx, |root, _, cx| {
+                root.job_page().map_or_else(Vec::new, |p| {
+                    p.read(cx)
+                        .shown_cards(cx)
+                        .into_iter()
+                        .map(|(a, md)| {
+                            let ArtifactKind::Annotation { body, .. } = &a.spec.kind else {
+                                unreachable!()
+                            };
+                            assert!(!md.is_empty());
+                            (a.spec.job, body.clone())
+                        })
+                        .collect()
+                })
+            })
+            .unwrap()
+        };
+        go(&mut h.cx, &format!("/projects/default/jobs/{root_id}"));
+        h.wait("the root's and its child's cards", |cx| {
+            cards(&root, cx)
+                == [
+                    (root_id, "Deployed **v1**".to_string()),
+                    (child, "3 warnings".to_string()),
+                ]
+        });
+        h.block(api.create(&note(root_id, "deploy", "Deployed **v2**")))
+            .unwrap();
+        h.wait("the replaced card", |cx| {
+            cards(&root, cx).first().map(|c| c.1.as_str()) == Some("Deployed **v2**")
+        });
+        go(&mut h.cx, &format!("/projects/default/jobs/{child}"));
+        h.wait("only the child's own card", |cx| {
+            cards(&root, cx) == [(child, "3 warnings".to_string())]
+        });
+        h.block(api.delete(theirs.id)).unwrap();
+        h.wait("no cards", |cx| cards(&root, cx).is_empty());
+    })
+    .await;
+}
