@@ -5,8 +5,8 @@
 #   example/k8s/migrate.sh user@new-machine
 #
 # 1. Builds the server, runner, MinIO and cloudflared images with Nix, copies them to the new
-#    machine and imports them into its containerd. That and reading its k3s.yaml use sudo
-#    there, in one SSH session, so the password is asked once.
+#    machine and imports them into its containerd. That and reading its k3s.yaml use sudo (unless you
+#    connect as root) there, in one SSH session, so the password is asked once.
 # 2. Reaches the new cluster's API through an SSH tunnel to its 127.0.0.1:6443, which k3s's
 #    certificate always covers, with its own admin kubeconfig.
 # 3. Stops the old cluster's tunnel, reporter, server, deployer and runners. Runners drain
@@ -75,13 +75,13 @@ fi
 step "importing the images and reading k3s.yaml on $host (sudo)"
 # shellcheck disable=SC2016 # expanded on the new machine
 ssh -t "$host" "set -e; dir=$rdir"'
-    sudo -v
+    as_root=; [ "$(id -u)" = 0 ] || { as_root=sudo; sudo -v; }
     for f in "$dir"/*.tar.gz; do
         [ -e "$f" ] || continue
         echo "importing ${f##*/}"
-        gunzip -c "$f" | sudo k3s ctr images import - >/dev/null
+        gunzip -c "$f" | $as_root k3s ctr images import - >/dev/null
     done
-    sudo install -m 600 -o "$(id -un)" /etc/rancher/k3s/k3s.yaml "$dir/k3s.yaml"'
+    $as_root install -m 600 -o "$(id -un)" /etc/rancher/k3s/k3s.yaml "$dir/k3s.yaml"'
 scp -q "$host:$rdir/k3s.yaml" "$work/k3s.yaml"
 ssh "$host" rm -rf "$rdir"
 sed -i "s#server: https://.*#server: https://127.0.0.1:$port#" "$work/k3s.yaml"
