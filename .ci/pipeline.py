@@ -68,7 +68,8 @@ build = nix_job(
         # starts its own Postgres in the checkout.
         cargo(
             "test",
-            "unset $(compgen -e | grep '^METOR_CI_')\n"
+            # The shell `nix develop` runs has no `compgen`, so list the names with `env`.
+            "unset $(env | sed -n 's/^\\(METOR_CI_[A-Za-z0-9_]*\\)=.*/\\1/p')\n"
             "just db-up\n"
             "trap 'just db-down' EXIT\n"
             "cargo nextest run --workspace --locked --no-fail-fast",
