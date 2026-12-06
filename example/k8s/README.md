@@ -111,3 +111,10 @@ Terraform provider.
 - **Tear down:** `kubectl delete -k example/k8s/base` deletes the namespace, and with it the
   database and work volumes. To keep the data, delete only the workloads:
   `kubectl -n metor-ci delete sts,deploy --all`.
+
+## Moving to another machine
+
+[`migrate.sh`](migrate.sh) moves the `github` overlay's deployment to the k3s on another
+machine, over SSH: `example/k8s/migrate.sh user@new-machine`. It imports the images there,
+stops CI here, copies Postgres and the artifact bucket, and starts it there with the same
+secrets. Its header lists the steps and how to back out.
