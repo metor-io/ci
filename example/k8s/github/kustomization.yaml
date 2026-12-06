@@ -1,6 +1,7 @@
 # CI for metor-io/ci on top of example/k8s/base: a Cloudflare Tunnel that serves the server at
 # ci.metor.io with sign-in through identity providers, a reporter that posts job results to
-# GitHub as commit statuses, and Docker Hub credentials for publishing the images. See
+# GitHub as commit statuses, Docker Hub credentials for publishing the images, and a deployer
+# that rolls the cluster to a commit's published images (deployer.yaml). See
 # README.md; run ../setup.sh and ./setup.sh first, because the secrets below come from files they write.
 #
 #   kubectl apply -k example/k8s/github
@@ -16,6 +17,7 @@ resources:
   - ../base
   - cloudflared.yaml
   - reporter.yaml
+  - deployer.yaml
 
 patches:
   - path: server-session.yaml
@@ -32,6 +34,9 @@ configMapGenerator:
   - name: github-reporter
     files:
       - reporter.sh
+  - name: metor-ci-deployer-config
+    files:
+      - config.toml=deployer.toml
 
 secretGenerator:
   # From `cloudflared tunnel create`. TUNNEL_ID is read out of it by setup.sh.
@@ -50,6 +55,10 @@ secretGenerator:
   - name: dockerhub
     envs:
       - secrets/dockerhub.env
+  # METOR_CI_TOKEN for the deployer, a runner token for metor-ci-deployer-0.
+  - name: metor-ci-deployer-token
+    envs:
+      - secrets/deployer.env
   # The server's session key and its certificate from the root key, for sign-in.
   - name: metor-ci-session
     files:

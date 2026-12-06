@@ -7,6 +7,7 @@
 #   session.key        the server's session key, for sign-in through identity providers
 #   session.cert       its certificate from the root key, capped at the admin role
 #   dockerhub.env      DOCKERHUB_USERNAME and DOCKERHUB_TOKEN, for the runner to push images
+#   deployer.env       METOR_CI_TOKEN for the deployer, a runner token for metor-ci-deployer-0
 #
 # Run ../setup.sh first: minting needs its root key. Existing files are kept, so re-running it
 # only fills in what's missing. Set GITHUB_TOKEN to store or replace the reporter's token, and
@@ -51,6 +52,12 @@ if [ ! -f "$dir/session.key" ]; then
     "${mci[@]}" auth keygen --session --out-dir "$dir"
     "${mci[@]}" auth delegate --session-pub "$dir/session.pub" --max-role admin \
         --private-key "$root_key" > "$dir/session.cert"
+fi
+
+if [ ! -f "$dir/deployer.env" ]; then
+    token=$("${mci[@]}" auth mint --role runner --runner-name metor-ci-deployer-0 \
+        --private-key "$root_key")
+    echo "METOR_CI_TOKEN=$token" > "$dir/deployer.env"
 fi
 
 touch "$dir/dockerhub.env"

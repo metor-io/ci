@@ -1,0 +1,12 @@
+# The deployer's runner config (deployer.yaml): ../base/config.toml's [runner], tagged `deploy`
+# alone, so only jobs that select that tag (.ci/deploy.star's) are meant for it. A job with no
+# selector matches every runner, this one included.
+
+[runner]
+api_url = "http://metor-ci-server.metor-ci.svc:8420"
+executor = "local"
+work_dir = "/work"
+max_concurrent_jobs = 1
+
+[runner.metadata]
+tags = ["deploy"]
