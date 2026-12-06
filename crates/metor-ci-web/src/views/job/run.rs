@@ -3,13 +3,13 @@
 use gpui::{App, Context, Div, IntoElement, div, prelude::*, px};
 use metor_ci_types::spec::{RunTrigger, SpecRun};
 use metor_ci_types::{Job, Object, TaskCounts};
-use metor_gpui::{Banner, ListRow, SelectableText, StateTone, theme};
+use metor_gpui::{ListRow, SelectableText, StateTone, theme};
 
 use crate::route::{JobRoute, Route};
 use crate::session::session;
 use crate::tone::Tone;
 use crate::views::common::{
-    TimeStyle, arg_pills, button, link, muted, primary_button, progress, tone_pill,
+    TimeStyle, arg_pairs, button, link, muted, primary_button, progress, tone_pill,
 };
 use crate::views::items::{Item, Line};
 use crate::views::job::JobPage;
@@ -89,7 +89,7 @@ impl JobPage {
                         outputs.iter().filter(|a| subtree.contains(&a.spec.job)),
                     ) {
                         row.tags
-                            .push(crate::views::job::outputs::counts_pill(&counts, &theme(cx)));
+                            .push(crate::views::job::outputs::counts_pill(&counts));
                     }
                     row
                 },
@@ -211,38 +211,17 @@ impl JobPage {
                     .on_click(cx.listener(|this, _, _, cx| this.rerun(true, cx)))
             }))
             .meta(Some(field_row(fields, cx)));
-        div()
-            .flex()
-            .flex_col()
-            .children(self.error.clone().map(|e| {
-                Banner::new(StateTone::Failure, e).end(
-                    button("run-dismiss", "Dismiss", cx).on_click(cx.listener(|this, _, _, cx| {
-                        this.error = None;
-                        cx.notify();
-                    })),
-                )
-            }))
-            .child(header)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .px(px(16.0))
-                    .py(px(10.0))
-                    .border_b_1()
-                    .border_color(theme.border_primary)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_start()
-                            .gap(px(8.0))
-                            .child(div().text_color(muted(cx)).child("args"))
-                            .child(arg_pills(&run.args, cx)),
-                    )
-                    .children(card("run-meta", &levels, cx))
-                    .children(self.render_cards(cx)),
-            )
+        div().flex().flex_col().child(header).child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .px(px(16.0))
+                .py(px(10.0))
+                .border_b_1()
+                .border_color(theme.border_primary)
+                .children(card("run-meta", &levels, &arg_pairs(&run.args), cx))
+                .children(self.render_cards(cx)),
+        )
     }
 }

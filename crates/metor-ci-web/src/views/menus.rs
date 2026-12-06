@@ -3,8 +3,8 @@
 //! the family graph's box headers.
 //!
 //! One menu is open at a time, held in the [`RowMenu`] global and drawn by the root view, which
-//! also draws the cancel confirmation and any error, so pages only say which row was clicked
-//! and where.
+//! also draws the cancel confirmation, so pages only say which row was clicked and where.
+//! A failed action shows as a toast.
 
 use std::rc::Rc;
 
@@ -15,13 +15,12 @@ use gpui::{
 use metor_ci_types::spec::SpecRunRef;
 use metor_ci_types::{Job, JobId, JobSpecId, JobStateKind, Object, ProjectId};
 use metor_gpui::menu::{floating, menu_card, menu_item, menu_separator};
-use metor_gpui::{Banner, Icon, Modal, StateTone, theme};
+use metor_gpui::{Icon, Modal, StateTone, theme};
 
 use crate::actions;
 use crate::app::navigate;
 use crate::platform;
 use crate::route::{JobRoute, Route, Within};
-use crate::views::common::button;
 
 /// What a row stands for.
 #[derive(Clone, Debug, PartialEq)]
@@ -117,14 +116,13 @@ impl Target {
     }
 }
 
-/// The open menu, the cancel waiting for confirmation, and the last action's error.
+/// The open menu and the cancel waiting for confirmation.
 #[derive(Default)]
 pub struct RowMenu {
     open: Option<(Target, Point<Pixels>)>,
     /// How many menus have opened, keying each one's entrance.
     opened: usize,
     confirm: Option<Target>,
-    error: Option<SharedString>,
 }
 
 impl Global for RowMenu {}
@@ -246,11 +244,13 @@ fn rerun(target: &Target, latest: bool, cx: &mut App) {
     report(task, "Couldn't re-run", cx);
 }
 
-/// Shows a failed action's error in the root's banner.
+/// Shows a failed action's error as a toast.
 fn report(task: gpui::Task<Result<(), SharedString>>, what: &'static str, cx: &mut App) {
     cx.spawn(async move |cx| {
         if let Err(e) = task.await {
-            cx.update(|cx| RowMenu::update(cx, |m| m.error = Some(format!("{what}: {e}").into())));
+            cx.update(|cx| {
+                metor_gpui::Toasts::push(StateTone::Failure, format!("{what}: {e}"), cx)
+            });
         }
     })
     .detach();
@@ -313,19 +313,13 @@ pub fn items(target: &Target, done: Rc<dyn Fn(&mut App)>, cx: &App) -> Vec<AnyEl
     items
 }
 
-/// What the root view draws over the page: the open menu, the cancel confirmation and the
-/// last error.
+/// What the root view draws over the page: the open menu and the cancel confirmation.
 pub fn render(_window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
     let mut layers = Vec::new();
     let Some(menu) = cx.try_global::<RowMenu>() else {
         return layers;
     };
-    let (open, opened, confirm, error) = (
-        menu.open.clone(),
-        menu.opened,
-        menu.confirm.clone(),
-        menu.error.clone(),
-    );
+    let (open, opened, confirm) = (menu.open.clone(), menu.opened, menu.confirm.clone());
     if let Some((target, at)) = open {
         let close: Rc<dyn Fn(&mut App)> = Rc::new(|cx| RowMenu::update(cx, |m| m.open = None));
         let card = menu_card(cx)
@@ -367,24 +361,6 @@ pub fn render(_window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
                 |_, _, cx| RowMenu::update(cx, |m| m.confirm = None),
             )
             .into_any_element(),
-        );
-    }
-    if let Some(error) = error {
-        layers.push(
-            div()
-                .absolute()
-                .top(px(8.0))
-                .left_0()
-                .right_0()
-                .flex()
-                .justify_center()
-                .child(
-                    Banner::new(StateTone::Failure, error).end(
-                        button("row-menu-dismiss", "Dismiss", cx)
-                            .on_click(|_, _, cx| RowMenu::update(cx, |m| m.error = None)),
-                    ),
-                )
-                .into_any_element(),
         );
     }
     layers

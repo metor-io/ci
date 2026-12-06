@@ -386,6 +386,32 @@ async fn the_jobs_table_updates_a_cancelled_job_in_place(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn a_rerun_from_the_jobs_list_lands_in_the_jobs_project(pool: PgPool) {
+    Harness::run(pool, None, |h| {
+        let id = h.create_job("first");
+        h.block(h.client.project("default").jobs().cancel(id))
+            .expect("cancel");
+        crate::platform::replace("/projects/default/jobs");
+        let root = h.open();
+        h.wait("the job listed", |cx| job_ids(&root, cx) == [id]);
+
+        // Creating a job needs its project's route, so the copy must name the project. The
+        // action runs on the app's executor, so the test waits through the app, not the runtime.
+        let outcome = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let sink = outcome.clone();
+        h.cx.update(|cx| {
+            let task = crate::actions::rerun(id, false, cx);
+            cx.spawn(async move |_| *sink.borrow_mut() = Some(task.await))
+                .detach();
+        });
+        h.wait("the re-run to finish", |_| outcome.borrow().is_some());
+        assert_eq!(outcome.borrow_mut().take(), Some(Ok(())));
+        h.wait("the copy listed", |cx| job_ids(&root, cx).len() == 2);
+    })
+    .await;
+}
+
+#[sqlx::test]
 async fn a_waiting_parent_stays_active_until_its_child_finishes(pool: PgPool) {
     Harness::run(pool, None, |h| {
         let parent = h.create_job("parent");
@@ -1385,7 +1411,7 @@ async fn the_job_page_shows_artifacts_and_tests(pool: PgPool) {
                         .collect::<Vec<_>>()
                 })
                 .unwrap();
-            assert_eq!(pills, ["1 file", "1 passed · 1 failed"]);
+            assert_eq!(pills, ["1 file", "tests: 1 failed · 1 passed"]);
         },
     )
     .await;

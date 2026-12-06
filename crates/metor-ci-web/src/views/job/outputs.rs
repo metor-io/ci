@@ -41,19 +41,20 @@ pub enum Cases {
     Failed(SharedString),
 }
 
-/// `120 passed · 2 failed`, leaving out the zero counts other than passed.
+/// `2 failed · 120 passed · 3 skipped`: failures first, leaving out the zero counts other
+/// than passed (D232).
 pub fn counts_label(c: &TestCounts) -> String {
-    let mut parts = vec![format!("{} passed", c.passed)];
-    for (n, what) in [
+    [
         (c.failed, "failed"),
         (c.errored, "errored"),
+        (c.passed, "passed"),
         (c.skipped, "skipped"),
-    ] {
-        if n > 0 {
-            parts.push(format!("{n} {what}"));
-        }
-    }
-    parts.join(" · ")
+    ]
+    .into_iter()
+    .filter(|(n, what)| *n > 0 || *what == "passed")
+    .map(|(n, what)| format!("{n} {what}"))
+    .collect::<Vec<_>>()
+    .join(" · ")
 }
 
 /// The tone of a set of test results: failure when any failed or errored.
@@ -101,9 +102,9 @@ pub fn size_label(bytes: u64) -> String {
     }
 }
 
-/// A count pill of test totals, in their tone's color.
-pub fn counts_pill(c: &TestCounts, theme: &Theme) -> Pill {
-    Pill::count(theme.state_color(counts_tone(c)), counts_label(c))
+/// A state pill of test totals in their worst tone, like the job's own state pill (D232).
+pub fn counts_pill(c: &TestCounts) -> Pill {
+    Pill::state(counts_tone(c), format!("tests: {}", counts_label(c)))
 }
 
 impl JobPage {
@@ -350,7 +351,6 @@ impl JobPage {
                     .rounded(px(CARD_RADIUS))
                     .border_1()
                     .border_color(Theme::dim(accent, 0.5))
-                    .border_l_4()
                     .bg(Theme::dim(accent, 0.08))
                     .text_color(theme.text_primary)
                     .child(
@@ -457,13 +457,12 @@ impl JobPage {
         Some(
             div()
                 .flex_none()
-                .child(counts_pill(&counts, &theme(cx)).render("tests-pill", &theme(cx))),
+                .child(counts_pill(&counts).render("tests-pill", &theme(cx))),
         )
     }
 
     /// The pills of one task's row: how many files it uploaded, and its test totals.
     pub fn task_output_pills(&self, job: JobId, task: &TaskKey, cx: &App) -> Vec<Pill> {
-        let theme = theme(cx);
         let Some(store) = &self.outputs else {
             return Vec::new();
         };
@@ -485,7 +484,7 @@ impl JobPage {
             }));
         }
         if let Some(counts) = total_counts(mine.iter().copied()) {
-            pills.push(counts_pill(&counts, &theme));
+            pills.push(counts_pill(&counts));
         }
         pills
     }
@@ -500,10 +499,13 @@ impl JobPage {
             async move |this, cx| match client.artifacts().link(id).await {
                 Ok(link) => platform::open(&link.url),
                 Err(e) => {
-                    this.update(cx, |this, cx| {
+                    this.update(cx, |_, cx| {
                         if !Session::expire(&e, cx) {
-                            this.error = Some(format!("Couldn't download #{id}: {e}").into());
-                            cx.notify();
+                            metor_gpui::Toasts::push(
+                                metor_gpui::StateTone::Failure,
+                                format!("Couldn't download #{id}: {e}"),
+                                cx,
+                            );
                         }
                     })
                     .ok();
@@ -719,10 +721,9 @@ impl JobPage {
                 };
                 let expired = matches!(blob, BlobState::Expired { .. });
                 let detail = match &a.spec.kind {
-                    ArtifactKind::TestReport { counts, .. } => Some(
-                        counts_pill(counts, &theme)
-                            .render(("artifact-counts", id.0 as usize), &theme),
-                    ),
+                    ArtifactKind::TestReport { counts, .. } => {
+                        Some(counts_pill(counts).render(("artifact-counts", id.0 as usize), &theme))
+                    }
                     _ => None,
                 };
                 let action = match &blob {
@@ -791,7 +792,7 @@ mod tests {
             skipped: 3,
             duration_ms: None,
         };
-        assert_eq!(counts_label(&c), "120 passed · 2 failed · 3 skipped");
+        assert_eq!(counts_label(&c), "2 failed · 120 passed · 3 skipped");
         assert_eq!(counts_tone(&c), StateTone::Failure);
         assert_eq!(size_label(1536), "1.5 KiB");
     }

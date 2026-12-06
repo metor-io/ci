@@ -553,6 +553,10 @@ D159–D168 are taken by plan 17 (projects), still on its own branch.
 | D227 | Filter popover | **Below its button with elevation**, states **grouped Active / Waiting / Finished** with group toggles, **Clear** and a primary Apply, and a count on the Filter button. |
 | D228 | Project switcher | On server-wide pages it shows the **last project**. |
 | D229 | Switch knob | Fixed in metor-gpui: **knob radius = track radius minus padding**. |
+| D230 | Neutral fill | No third grey: neutral pills, inline code and tracks use the **control look**, `bg_elevated` fill with a `border_primary` border, radius 3. Inline code gets padded, rounded boxes. |
+| D231 | Progress bar | A **bordered track**: 8 px, radius 3, `border_primary` border on the control fill, solid segments inside. |
+| D232 | Tests pill | A **state-style pill in the worst tone**, worded failure first: "tests: 1 failed · 1 passed · 1 skipped". |
+| D233 | Metadata section | **Git chips on one header line, everything else in one property list**: muted sentence-case labels, plain values, provenance in a muted trailing column. Args become rows. |
 
 The type sketches and the transition table near the top of this file are superseded by D25–D60 wherever they conflict. That includes If-Match (now D33), the "job role" (now D30) and the cancel forms (now D51).
 

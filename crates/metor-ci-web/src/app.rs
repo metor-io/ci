@@ -147,6 +147,10 @@ pub struct Root {
     sidebar_open: Fade,
     /// The collapse setting `sidebar_open` last slid toward.
     sidebar_collapsed: bool,
+    /// How far the drawer has slid in over the page, in [`SidebarMode::Drawer`].
+    drawer: Fade,
+    /// Whether `drawer` last slid toward open.
+    drawer_shown: bool,
     _subscriptions: Vec<Subscription>,
     _pops: Task<()>,
     refresh_task: Option<Task<()>>,
@@ -194,6 +198,8 @@ impl Root {
             resizing: None,
             sidebar_open: Fade::settled(if collapsed { 0.0 } else { 1.0 }),
             sidebar_collapsed: collapsed,
+            drawer: Fade::settled(0.0),
+            drawer_shown: false,
             _subscriptions: subscriptions,
             _pops: pops,
             refresh_task: None,
@@ -732,6 +738,16 @@ impl Render for Root {
             }
         }
         let open = self.sidebar_open.opacity(window, cx);
+        if layout.drawer_open != self.drawer_shown {
+            self.drawer_shown = layout.drawer_open;
+            if layout.drawer_open {
+                self.drawer.enter(SECTION_SLIDE);
+            } else {
+                self.drawer.exit(SECTION_SLIDE);
+            }
+        }
+        // The drawer slides in from the left as the scrim darkens, and back out on close.
+        let slid = self.drawer.opacity(window, cx);
         let width = self.resizing.unwrap_or(settings(cx).sidebar_width);
         // The rail and its right border.
         let rail = SIDE_RAIL_WIDTH + 1.0;
@@ -802,8 +818,9 @@ impl Render for Root {
                     .child(div().flex_1().min_h_0().child(self.page_element(cx))),
             );
         // The drawer: the full sidebar over a scrim that closes it on a click.
-        let scrim = metor_gpui::Theme::dim(theme.bg_primary, 0.7);
-        root.when(layout.drawer_open, |root| {
+        let scrim = metor_gpui::Theme::dim(theme.bg_primary, 0.7 * slid);
+        let drawer_width = width.min(viewport - 48.0);
+        root.when(slid > 0.0, |root| {
             root.child(
                 div()
                     .id("drawer-scrim")
@@ -820,9 +837,9 @@ impl Render for Root {
                     .id("drawer")
                     .absolute()
                     .top_0()
-                    .left_0()
+                    .left(px(-drawer_width * (1.0 - slid)))
                     .h_full()
-                    .w(px(width.min(viewport - 48.0)))
+                    .w(px(drawer_width))
                     .bg(theme.bg_primary)
                     .border_r_1()
                     .border_color(theme.border_primary)
@@ -833,5 +850,6 @@ impl Render for Root {
         })
         .children(self.picker.read(cx).dialog())
         .children(crate::views::menus::render(window, cx))
+        .children(metor_gpui::Toasts::render(window, cx))
     }
 }

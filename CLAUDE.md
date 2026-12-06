@@ -96,8 +96,8 @@ it as a metor-ci job.
 - The GUI's shared building blocks (theme, `TextField`, tables, the graph and Gantt views,
   motion, selectable text, menus, Markdown) live in **`metor-gpui`**, a crate in the metor repo
   (`libs/metor-gpui` of github.com/metor-io/metor, on main since #82). This workspace pins it by
-  git `rev` in the root `Cargo.toml`, now on branch `sphw/gpui-markdown`: main plus the
-  Markdown element. To change both at once, branch off metor's main, switch this to a `path`
+  git `rev` in the root `Cargo.toml`, now on branch `sphw/gpui-ui-polish`: main plus the
+  Markdown element and plan 22's primitives. To change both at once, branch off metor's main, switch this to a `path`
   dependency on that checkout, then push the metor branch and bump the rev before committing
   here.
 - **gpui** comes from metor's Zed fork (github.com/metor-io/zed) at the rev metor pins. The
@@ -111,9 +111,9 @@ it as a metor-ci job.
 
 ## Open threads
 
-- **metor-gpui branch:** plan 22's primitives (`Pill`, `PageHeader`, the allowed tone, the
-  fitted switch whose knob now nests, D229) are on metor branch `sphw/gpui-ui-polish`, used
-  through a `path` dependency. Push it and pin the rev before merging.
+- **metor-gpui branch:** plan 22's primitives (`Pill`, `PageHeader`, `Toasts`, the allowed
+  tone, the fitted switch whose knob now nests, D229) are on metor branch
+  `sphw/gpui-ui-polish`, which isn't on metor's main yet.
 - **Bundle size:** the GUI is 22 MB of wasm (4.8 MB with brotli), about 14 MB of it metor-gpui's
   Nerd Font files. Loading fonts over HTTP or subsetting them is an open question.
 - **Open GUI questions:**

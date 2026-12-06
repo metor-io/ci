@@ -220,24 +220,6 @@ pub fn args_pill(args: &serde_json::Map<String, serde_json::Value>) -> Option<me
     )
 }
 
-/// A run's arguments as wrapping pills, or "none".
-pub fn arg_pills(args: &serde_json::Map<String, serde_json::Value>, cx: &App) -> Div {
-    let theme = theme(cx);
-    if args.is_empty() {
-        return div().text_color(muted(cx)).child("none");
-    }
-    arg_pairs(args).into_iter().enumerate().fold(
-        div().flex().flex_row().flex_wrap().gap(px(4.0)),
-        |row, (ix, (k, v))| {
-            row.child(
-                metor_gpui::Pill::new(v)
-                    .key(k)
-                    .render(("arg-pill", ix), &theme),
-            )
-        },
-    )
-}
-
 /// The List/Table switch of a list page, saved per page.
 pub fn view_selector(page: &'static str, cx: &App) -> Stateful<Div> {
     let chosen = crate::settings::settings(cx).view(page);

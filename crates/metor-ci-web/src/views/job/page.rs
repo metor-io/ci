@@ -179,7 +179,6 @@ pub struct JobPage {
     pub(super) case_rows_key: Option<String>,
     pub(super) show_links: bool,
     pub(super) confirm_cancel: bool,
-    pub(super) error: Option<SharedString>,
     /// Whether the job was already finished at the last update, so the first failed task opens
     /// once per finish.
     auto_opened: bool,
@@ -295,7 +294,6 @@ impl JobPage {
             run_dialog_sub: None,
             show_links: true,
             confirm_cancel: false,
-            error: None,
             auto_opened: false,
             open_running: false,
             store_sub: None,
@@ -436,7 +434,6 @@ impl JobPage {
         self.gantt = None;
         self.gantt_sub = None;
         self.confirm_cancel = false;
-        self.error = None;
         self.family
             .update(cx, |family, cx| family.set_subject(None, cx));
         cx.notify();
@@ -510,7 +507,6 @@ impl JobPage {
         self.gantt = None;
         self.gantt_sub = None;
         self.confirm_cancel = false;
-        self.error = None;
         self.auto_opened = false;
         self.sync_outputs(cx);
         self.job_changed(cx);
@@ -829,13 +825,15 @@ impl JobPage {
                 None => return,
             },
         };
-        cx.spawn(async move |this, cx| {
+        cx.spawn(async move |_, cx| {
             if let Err(e) = task.await {
-                this.update(cx, |this, cx| {
-                    this.error = Some(format!("Couldn't cancel: {e}").into());
-                    cx.notify();
-                })
-                .ok();
+                cx.update(|cx| {
+                    metor_gpui::Toasts::push(
+                        StateTone::Failure,
+                        format!("Couldn't cancel: {e}"),
+                        cx,
+                    );
+                });
             }
         })
         .detach();
@@ -857,13 +855,15 @@ impl JobPage {
             (None, Some(id)) => actions::rerun(id, true, cx),
             (None, None) => return,
         };
-        cx.spawn(async move |this, cx| {
+        cx.spawn(async move |_, cx| {
             if let Err(e) = task.await {
-                this.update(cx, |this, cx| {
-                    this.error = Some(format!("Couldn't re-run: {e}").into());
-                    cx.notify();
-                })
-                .ok();
+                cx.update(|cx| {
+                    metor_gpui::Toasts::push(
+                        StateTone::Failure,
+                        format!("Couldn't re-run: {e}"),
+                        cx,
+                    );
+                });
             }
         })
         .detach();
@@ -938,9 +938,8 @@ impl JobPage {
                 {
                     return true;
                 }
-                if self.confirm_cancel || self.error.is_some() {
+                if self.confirm_cancel {
                     self.confirm_cancel = false;
-                    self.error = None;
                     cx.notify();
                 } else if let (Some(_), Some(route)) = (&self.panel, self.route()) {
                     navigate(Route::Job(route.clone().with_open(None)), cx);

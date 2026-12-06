@@ -127,8 +127,23 @@ impl SettingsPage {
                 let name = palette.name.to_string();
                 let on = name == saved;
                 let hovered = name.clone();
-                metor_gpui::menu::menu_item(ix, palette.name.clone(), on, cx)
-                    .child(swatch(&palette))
+                // The saved theme's row stays filled, the way a selected row is, rather than
+                // carrying a check mark beside its swatch.
+                metor_gpui::row::row_base(ix, on, cx)
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(if on {
+                                theme.text_primary
+                            } else {
+                                theme.text_secondary
+                            })
+                            .child(palette.name.clone()),
+                    )
+                    .child(div().flex_none().child(swatch(&palette)))
                     .on_hover(move |inside, _, cx| {
                         if *inside {
                             Self::preview(Some(&hovered), cx);

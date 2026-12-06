@@ -1,13 +1,13 @@
 //! Metadata in the GUI (plan 16 §8, D158): pills for well-known and typed entries in list rows,
-//! and one Metadata card on project, spec, run, job and task views listing every entry, its own
-//! and inherited (D180).
+//! and one metadata section on project, spec, run, job and task views listing every entry, its
+//! own and inherited (D180), as a line of git pills over a property list (D233).
 
 use gpui::{App, ClipboardItem, Div, ElementId, SharedString, div, prelude::*, px};
 use metor_ci_types::Metadata;
 use metor_ci_types::metadata::{Entry, Tone, well_known};
 use metor_gpui::{Pill, PillKind, StateTone, Theme, TooltipText, theme};
 
-use crate::views::common::{heading, muted};
+use crate::views::common::muted;
 
 /// Nerd Font glyphs (Octicons) for the well-known entries.
 mod glyph {
@@ -50,14 +50,7 @@ pub fn pill(key: &str, entry: &Entry, repo: Option<&str>, theme: &Theme) -> Pill
         _ => entry.text(),
     };
     let accent = match entry {
-        Entry::Status { tone, .. } => match tone {
-            Tone::Success => Some(theme.state_color(StateTone::Success)),
-            Tone::Failure => Some(theme.state_color(StateTone::Failure)),
-            // The palette's yellow: line colors are theme tokens, and every palette's sixth
-            // is its yellow.
-            Tone::Warning => Some(theme.line_colors[6]),
-            Tone::Neutral => None,
-        },
+        Entry::Status { tone, .. } => tone_color(*tone, theme),
         _ => None,
     };
     Pill {
@@ -148,91 +141,167 @@ pub fn card_entries(levels: &[Level]) -> Vec<CardEntry> {
     entries
 }
 
-/// The Metadata card for an object whose metadata and inherited levels are `levels`, closest
-/// first, or nothing when every level is empty (D180).
+/// The width of the property list's label column.
+const LABEL_WIDTH: f32 = 120.0;
+
+/// `key` as a property label: its first letter capitalized, as every label in the list is
+/// (D233).
+fn label(key: &str) -> String {
+    let mut chars = key.chars();
+    chars
+        .next()
+        .map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
+}
+
+/// The metadata section for an object whose metadata and inherited levels are `levels`,
+/// closest first, and whose run took `args`, or nothing when there is neither (D180, D233).
 ///
-/// Rich entries show as pills and plain ones as key and value rows. Inherited entries carry
-/// a muted "from …" tag. Clicking a value that isn't a link copies its raw text.
-pub fn card(id: &str, levels: &[Level], cx: &App) -> Option<Div> {
+/// Git and GitHub entries show as one line of pills, the way CI pages lead with the branch
+/// and commit. Everything else, the arguments first, is one property list: a muted label
+/// column, the value, and a muted "from …" column for inherited entries. Clicking a value
+/// that isn't a link copies its raw text.
+pub fn card(
+    id: &str,
+    levels: &[Level],
+    args: &[(SharedString, SharedString)],
+    cx: &App,
+) -> Option<Div> {
     let entries = card_entries(levels);
-    if entries.is_empty() {
+    if entries.is_empty() && args.is_empty() {
         return None;
     }
     let theme = theme(cx);
     let repo = nearest_repo(levels.iter().map(|l| l.metadata));
     let id = SharedString::from(id.to_owned());
-    let source_tag = |source: Option<&'static str>| {
-        source.map(|s| {
-            div()
-                .text_size(px(11.0))
-                .text_color(muted(cx))
-                .child(format!("from {s}"))
-        })
-    };
     let copy = |raw: String| {
         move |_: &gpui::ClickEvent, _: &mut gpui::Window, cx: &mut App| {
             cx.write_to_clipboard(ClipboardItem::new_string(raw.clone()));
         }
     };
-    let mut rich = div().flex().flex_row().flex_wrap().gap(px(6.0));
-    let mut plain = div().flex().flex_col();
-    for (ix, e) in entries.into_iter().enumerate() {
-        if rank(&e.entry) < 2 {
-            let pill = pill(&e.key, &e.entry, repo.as_deref(), &theme);
-            let linked = pill.href.is_some();
-            let element = pill
-                .render(ElementId::from((id.clone(), ix)), &theme)
+    let (git, rest): (Vec<_>, Vec<_>) = entries.into_iter().partition(|e| rank(&e.entry) == 0);
+
+    let mut line = div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.0));
+    for (ix, e) in git.iter().enumerate() {
+        let mut pill = pill(&e.key, &e.entry, repo.as_deref(), &theme);
+        // Provenance rides in the tooltip, so the line stays one row of pills.
+        pill.tooltip = Some(
+            match e.source {
+                Some(source) => format!("{}, from {source}", e.key),
+                None => e.key.clone(),
+            }
+            .into(),
+        );
+        let linked = pill.href.is_some();
+        line = line.child(
+            pill.render(ElementId::from((id.clone(), ix)), &theme)
                 .when(!linked, |p| {
                     p.cursor_pointer().on_click(copy(e.raw.clone()))
-                });
-            rich = rich.child(
+                }),
+        );
+    }
+
+    let row = |ix: usize,
+               key: &str,
+               value: gpui::AnyElement,
+               raw: String,
+               href: Option<String>,
+               source: Option<&'static str>| {
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .min_h(px(22.0))
+            .child(
                 div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(4.0))
-                    .child(element)
-                    .children(source_tag(e.source)),
-            );
-        } else {
-            let key = e.key.clone();
-            plain = plain.child(
+                    .w(px(LABEL_WIDTH))
+                    .flex_none()
+                    .truncate()
+                    .text_color(theme.text_tertiary)
+                    .child(label(key)),
+            )
+            .child(
                 div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .min_h(px(22.0))
-                    .child(
-                        div()
-                            .w(px(140.0))
-                            .flex_none()
-                            .text_color(theme.text_tertiary)
-                            .child(key),
-                    )
-                    .child(
-                        div()
-                            .id(ElementId::from((id.clone(), ix)))
-                            .min_w_0()
+                    .id(ElementId::from((id.clone(), git.len() + ix)))
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .cursor_pointer()
+                    .map(|v| match href {
+                        Some(href) => v
+                            .text_color(theme.link())
+                            .on_click(move |_, _, cx| cx.open_url(&href)),
+                        None => v
                             .text_color(theme.text_primary)
-                            .cursor_pointer()
                             .tooltip(|_, cx| TooltipText::build("Click to copy".into(), cx))
-                            .on_click(copy(e.raw.clone()))
-                            .child(e.entry.text()),
-                    )
-                    .children(source_tag(e.source)),
-            );
-        }
+                            .on_click(copy(raw)),
+                    })
+                    .child(value),
+            )
+            .children(source.map(|s| {
+                div()
+                    .flex_none()
+                    .text_size(px(11.0))
+                    .text_color(muted(cx))
+                    .child(format!("from {s}"))
+            }))
+    };
+    let mut list = div().flex().flex_col();
+    for (ix, (key, value)) in args.iter().enumerate() {
+        let text = value.clone().into_any_element();
+        list = list.child(row(ix, key, text, value.to_string(), None, None));
+    }
+    for (ix, e) in rest.iter().enumerate() {
+        let value = match &e.entry {
+            // A status keeps its tone as a dot before its value.
+            Entry::Status { tone, .. } => div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .children(
+                    tone_color(*tone, &theme)
+                        .map(|c| div().flex_none().size(px(6.0)).rounded_full().bg(c)),
+                )
+                .child(e.entry.text())
+                .into_any_element(),
+            entry => entry.text().into_any_element(),
+        };
+        let href = e.entry.href(repo.as_deref());
+        list = list.child(row(
+            args.len() + ix,
+            &e.key,
+            value,
+            e.raw.clone(),
+            href,
+            e.source,
+        ));
     }
     Some(
         div()
             .flex()
             .flex_col()
-            .gap(px(6.0))
-            .child(heading("Metadata", cx))
-            .child(rich)
-            .child(plain),
+            .gap(px(8.0))
+            .when(!git.is_empty(), |c| c.child(line))
+            .when(!args.is_empty() || !rest.is_empty(), |c| c.child(list)),
     )
+}
+
+/// A status tone's color, or `None` for neutral.
+fn tone_color(tone: Tone, theme: &Theme) -> Option<gpui::Hsla> {
+    match tone {
+        Tone::Success => Some(theme.state_color(StateTone::Success)),
+        Tone::Failure => Some(theme.state_color(StateTone::Failure)),
+        // The palette's yellow: line colors are theme tokens, and every palette's sixth is its
+        // yellow.
+        Tone::Warning => Some(theme.line_colors[6]),
+        Tone::Neutral => None,
+    }
 }
 
 #[cfg(test)]
@@ -269,6 +338,14 @@ mod tests {
                 ("attempt", Some("run"), "2"),
                 ("team", None, "ci"),
             ]
+        );
+    }
+
+    #[test]
+    fn labels_are_capitalized_like_every_other() {
+        assert_eq!(
+            ["team", "pr", "git.commit", ""].map(label),
+            ["Team", "Pr", "Git.commit", ""]
         );
     }
 

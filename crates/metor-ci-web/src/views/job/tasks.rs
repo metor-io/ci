@@ -197,7 +197,7 @@ impl JobPage {
         levels.extend(self.job_run(job).map(|r| Level::from("run", &r.metadata)));
         levels.extend(spec_meta.as_ref().map(|m| Level::from("spec", m)));
         levels.extend(project_meta.as_ref().map(|m| Level::from("project", m)));
-        card(&format!("task-meta-{}", task.id.as_str()), &levels, cx)
+        card(&format!("task-meta-{}", task.id.as_str()), &levels, &[], cx)
             .map(|c| c.flex_none().px(px(10.0)).py(px(6.0)))
     }
 }

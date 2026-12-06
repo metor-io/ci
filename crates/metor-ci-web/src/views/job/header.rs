@@ -4,7 +4,7 @@
 use chrono::{DateTime, Utc};
 use gpui::{AnyElement, App, Context, Div, IntoElement, SharedString, Window, div, prelude::*, px};
 use metor_ci_types::{Job, JobFailure, JobId, JobState, Object};
-use metor_gpui::{Banner, SelectableText, StateTone, TooltipText, theme};
+use metor_gpui::{SelectableText, TooltipText, theme};
 
 use crate::actions;
 use crate::route::{JobRoute, Route};
@@ -94,14 +94,6 @@ impl JobPage {
         div()
             .flex()
             .flex_col()
-            .children(self.error.clone().map(|e| {
-                Banner::new(StateTone::Failure, e).end(
-                    button("job-dismiss", "Dismiss", cx).on_click(cx.listener(|this, _, _, cx| {
-                        this.error = None;
-                        cx.notify();
-                    })),
-                )
-            }))
             .child(header)
             .when(!cards.is_empty(), |col| {
                 col.child(
@@ -306,7 +298,7 @@ impl JobPage {
         if let Some(m) = &project_meta {
             levels.push(Level::from("project", m));
         }
-        metadata::card("job-meta", &levels, cx)
+        metadata::card("job-meta", &levels, &[], cx)
     }
 }
 

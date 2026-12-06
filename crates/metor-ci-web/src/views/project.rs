@@ -433,6 +433,7 @@ impl Render for ProjectPage {
                     .children(metadata::card(
                         "project-meta",
                         &[metadata::Level::own(&project.spec.metadata)],
+                        &[],
                         cx,
                     ))
                     .when(project.spec.metadata.is_empty(), |c| {

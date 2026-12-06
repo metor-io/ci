@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use gpui::{
     Anchor, AnyElement, Context, Entity, IntoElement, MouseButton, MouseDownEvent, Pixels, Point,
-    Render, SharedString, Subscription, Task, Window, div, prelude::*, px,
+    Render, Subscription, Task, Window, div, prelude::*, px,
 };
 use metor_ci_types::api::{JobFilter, RunnerFilter};
 use metor_ci_types::{Job, JobId, JobStateKind, Object, Runner, RunnerId};
@@ -101,7 +101,6 @@ pub struct JobsPage {
     unknown_runner: bool,
     /// The job a cancel is being confirmed for.
     confirm: Option<JobId>,
-    error: Option<SharedString>,
     subscriptions: Vec<Subscription>,
     _filter_changed: Subscription,
     _tick: Task<()>,
@@ -152,7 +151,6 @@ impl JobsPage {
             filter_closed_at: None,
             unknown_runner: false,
             confirm: None,
-            error: None,
             subscriptions: Vec::new(),
             _filter_changed: filter_changed,
             _tick: tick,
@@ -373,13 +371,15 @@ impl JobsPage {
             return;
         };
         let task = actions::cancel(id, cx);
-        cx.spawn(async move |this, cx| {
+        cx.spawn(async move |_, cx| {
             if let Err(e) = task.await {
-                this.update(cx, |this, cx| {
-                    this.error = Some(format!("Couldn't cancel #{id}: {e}").into());
-                    cx.notify();
-                })
-                .ok();
+                cx.update(|cx| {
+                    metor_gpui::Toasts::push(
+                        StateTone::Failure,
+                        format!("Couldn't cancel #{id}: {e}"),
+                        cx,
+                    );
+                });
             }
         })
         .detach();
@@ -388,13 +388,15 @@ impl JobsPage {
 
     pub fn rerun(&mut self, id: JobId, cx: &mut Context<Self>) {
         let task = actions::rerun(id, true, cx);
-        cx.spawn(async move |this, cx| {
+        cx.spawn(async move |_, cx| {
             if let Err(e) = task.await {
-                this.update(cx, |this, cx| {
-                    this.error = Some(format!("Couldn't re-run #{id}: {e}").into());
-                    cx.notify();
-                })
-                .ok();
+                cx.update(|cx| {
+                    metor_gpui::Toasts::push(
+                        StateTone::Failure,
+                        format!("Couldn't re-run #{id}: {e}"),
+                        cx,
+                    );
+                });
             }
         })
         .detach();
@@ -443,9 +445,8 @@ impl JobsPage {
                 cx.notify();
                 true
             }
-            "escape" if self.confirm.is_some() || self.error.is_some() => {
+            "escape" if self.confirm.is_some() => {
                 self.confirm = None;
-                self.error = None;
                 cx.notify();
                 true
             }
@@ -568,8 +569,9 @@ impl JobsPage {
                     ),
             )
             .when(open_here, |b| b.children(self.render_filter_menu(cx)));
-        let pill_bg = theme.pill_bg;
-        let pill_border = theme.pill_border;
+        // Filter chips take the control look (D230).
+        let pill_bg = theme.bg_elevated;
+        let pill_border = theme.border_primary;
         let chips = chips.into_iter().enumerate().map(|(ix, (label, rest))| {
             div()
                 .id(("filter-chip", ix))
@@ -617,14 +619,6 @@ impl Render for JobsPage {
         );
         if self.filter_menu.as_ref().is_some_and(|m| m.at.is_some()) {
             page = page.children(self.render_filter_menu(cx));
-        }
-        if let Some(error) = self.error.clone() {
-            page = page.child(metor_gpui::Banner::new(StateTone::Failure, error).end(
-                button("dismiss-error", "Dismiss", cx).on_click(cx.listener(|this, _, _, cx| {
-                    this.error = None;
-                    cx.notify();
-                })),
-            ));
         }
         if self.unknown_runner {
             page = page.child(message(

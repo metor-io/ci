@@ -131,11 +131,25 @@ pub fn rerun(id: JobId, open: bool, cx: &mut App) -> Task<Result<(), SharedStrin
         return Task::ready(Err("not signed in".into()));
     };
     cx.spawn(async move |cx| {
-        let api = client.jobs();
-        let created = match api.get(id).await {
-            Ok(job) => api.create(&rerun_request(&job)).await,
-            Err(e) => Err(e),
+        let job = match client.jobs().get(id).await {
+            Ok(job) => job,
+            Err(e) => {
+                cx.update(|cx| Session::expire(&e, cx));
+                return Err(e.to_string().into());
+            }
         };
+        // Creating a job takes its project's route, so the copy goes into the same project.
+        let project = job
+            .project
+            .and_then(|p| cx.update(|cx| crate::project::Projects::name(p, cx)));
+        let Some(project) = project else {
+            return Err(format!("job #{id}'s project isn't loaded").into());
+        };
+        let created = client
+            .project(&project)
+            .jobs()
+            .create(&rerun_request(&job))
+            .await;
         match created {
             Ok(job) => {
                 if open {

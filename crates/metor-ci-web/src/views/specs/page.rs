@@ -436,7 +436,7 @@ impl Render for SpecPage {
                     .metadata()
                     .map(|m| Level::from("project", m)),
             );
-            card("spec-meta", &levels, cx)
+            card("spec-meta", &levels, &[], cx)
         };
         let body = match self.tab {
             Tab::Runs => self.runs_tab(cx),

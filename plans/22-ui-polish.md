@@ -263,3 +263,39 @@ user pushes metor-gpui and the rev is bumped.
   - GUI (`TestAppContext`): `the_specs_list_follows_each_specs_last_run`
   - unit: `only_finished_targets_offer_a_rerun`, `the_sidebar_steps_down_as_the_window_narrows`
   - metor-gpui unit: allowed-failure progress, fitted switch positions, ruler offsets
+- **Review fixes (D230–D233).** After the first look in a browser:
+  - The drawer slides in from the left over a darkening scrim, on the sidebar's
+    `SECTION_SLIDE` fade, and slides back out on close. Motion off shows it at once.
+  - Annotation cards lose their thick left stripe and keep the accent border and dimmed fill.
+  - No third grey (D230). `Pill`'s Meta kind and the jobs filter chips use the control look;
+    Count pills take their colour's border around a dimmed fill. Inline Markdown code is
+    drawn on rounded, bordered boxes by a new `SelectableText::with_boxes`, padded by a
+    no-break space each side, which a copy keeps. Code inside a paragraph with links can't be
+    boxed, because linked text isn't a `SelectableText`, so it keeps a flat control-colour
+    fill. `pill_bg` stays in the theme for metor-panel.
+  - The progress bar is a bordered 8 px track (D231).
+  - The tests pill is a state pill, worded failures first: "tests: 1 failed · 1 passed" (D232).
+    `counts_label` puts failures first everywhere, the Tests tab included.
+  - The metadata section (D233) drops its "Metadata" heading and the separate "args" row. Git
+    and GitHub entries form one line of pills, and their provenance moves into the tooltip.
+    Arguments, then status, link and plain entries, form one property list with a 120 px label
+    column, capitalized labels, and values truncated to one line. Inherited entries end in a
+    muted "from …" column.
+- **Second review pass.**
+  - **Toasts.** metor-gpui's new `Toasts` global stacks notices in the window's bottom-right
+    corner, above the page. Failures stay until dismissed, and anything else leaves after 5 s;
+    at most four show, a new one dropping the oldest. They fade and rise in unless motion is
+    off. Every action error (cancel, re-run, download, row-menu actions) now goes there. The
+    per-page error banners and `RowMenu`'s floating banner, which covered the page header, are
+    gone. Form errors on the login and project pages stay inline beside their forms, and the
+    connection banner ("Reconnecting…") stays a banner, since it is the page's state rather
+    than an action's outcome.
+  - **Re-run bug.** Re-running a job that isn't from a spec created the copy on the global
+    jobs route, which needs a project and answered "this route needs a project". It now
+    creates it in the job's own project (`a_rerun_from_the_jobs_list_lands_in_the_jobs_project`).
+  - **Code boxes on centered or wrapped text.** `TextLayout::position_for_index` ignores text
+    alignment and places the character starting a wrapped row at the end of the row before.
+    `SelectableText` places characters itself from the wrap boundaries and adds each row's
+    alignment shift, for boxes and for the selection highlight.
+  - **Theme menu.** The saved theme's row is filled like a selected row instead of carrying a
+    check mark, and long names truncate before the swatch.
