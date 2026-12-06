@@ -431,9 +431,10 @@ Files and test results then work end to end, CLI to GUI, before annotations and 
     them; else as given when relative and below the current directory; else by file name.
   - `list` without a job, outside a task, lists the current project's.
   - A path given to `download` is looked up among the job's files and test reports.
-- **Our CI:** the test task runs nextest's `ci` profile, which writes JUnit, and copies the
-  report from the shared target directory into the work directory, since globs can't leave
-  it. It exits with nextest's status. The `web` task declares `src/dist/**/*`.
+- **Our CI:** the test task runs nextest's `ci` profile, which writes JUnit, and declares
+  `src/target/nextest/ci/junit.xml`: nextest's store is the workspace's own `target/nextest`,
+  not CARGO_TARGET_DIR, so the report is in the checkout. (The first version copied it from
+  the shared target dir, where it never was.) The `web` task declares `src/dist/**/*`.
 - **Tests:** unit tests for parsing, globs, names and validation. The fake control plane records
   uploads with the number of PUTs before them, to check they precede the terminal PUT.
   `db_e2e_outputs_reach_the_store` runs a real runner, server and MinIO: declared globs and a
