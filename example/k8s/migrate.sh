@@ -73,15 +73,21 @@ if [ -z "${SKIP_IMAGES:-}" ]; then
     scp "${images[@]}" "$host:$rdir/"
 fi
 step "importing the images and reading k3s.yaml on $host (sudo)"
-# shellcheck disable=SC2016 # expanded on the new machine
-ssh -t "$host" "set -e; dir=$rdir"'
-    as_root=; [ "$(id -u)" = 0 ] || { as_root=sudo; sudo -v; }
-    for f in "$dir"/*.tar.gz; do
-        [ -e "$f" ] || continue
-        echo "importing ${f##*/}"
-        gunzip -c "$f" | $as_root k3s ctr images import - >/dev/null
-    done
-    $as_root install -m 600 -o "$(id -un)" /etc/rancher/k3s/k3s.yaml "$dir/k3s.yaml"'
+# The login shell there may not be POSIX (fish), so the script goes over as a file for sh.
+# shellcheck disable=SC2029 # $rdir is this side's value
+ssh "$host" "cat > $rdir/import.sh" <<'SH'
+set -e
+dir=$1
+as_root=
+[ "$(id -u)" = 0 ] || { as_root=sudo; sudo -v; }
+for f in "$dir"/*.tar.gz; do
+    [ -e "$f" ] || continue
+    echo "importing ${f##*/}"
+    gunzip -c "$f" | $as_root k3s ctr images import - >/dev/null
+done
+$as_root install -m 600 -o "$(id -un)" /etc/rancher/k3s/k3s.yaml "$dir/k3s.yaml"
+SH
+ssh -t "$host" sh "$rdir/import.sh" "$rdir"
 scp -q "$host:$rdir/k3s.yaml" "$work/k3s.yaml"
 ssh "$host" rm -rf "$rdir"
 sed -i "s#server: https://.*#server: https://127.0.0.1:$port#" "$work/k3s.yaml"
