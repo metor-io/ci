@@ -64,6 +64,13 @@ fn summary(p: &Printer, a: &Artifact) -> String {
         ArtifactKind::Annotation { style, .. } => {
             p.paint_out(DIM, format!("{style:?}").to_lowercase())
         }
+        ArtifactKind::Action { inputs, .. } => p.paint_out(
+            DIM,
+            match inputs.len() {
+                1 => "1 input".to_string(),
+                n => format!("{n} inputs"),
+            },
+        ),
     }
 }
 
@@ -79,7 +86,7 @@ fn row_raw(a: &Object<Artifact>) -> String {
                 counts.passed, counts.failed, counts.errored, counts.skipped
             ),
         ),
-        ArtifactKind::Annotation { .. } => ("-", "-".into()),
+        ArtifactKind::Annotation { .. } | ArtifactKind::Action { .. } => ("-", "-".into()),
     };
     format!(
         "{}\t{}\t{}\t{}\t{}\t{state}\t{detail}",
@@ -158,6 +165,26 @@ impl Render for ArtifactView {
                     p.field(w, 12, "duration", format!("{:.1}s", ms as f64 / 1000.0))?;
                 }
                 p.field(w, 12, "size", blob_painted(p, blob))?;
+            }
+            ArtifactKind::Action {
+                description,
+                inputs,
+                ..
+            } => {
+                if !description.is_empty() {
+                    p.field(w, 12, "about", description)?;
+                }
+                let names: Vec<&str> = inputs.iter().map(|i| i.name.as_str()).collect();
+                p.field(
+                    w,
+                    12,
+                    "inputs",
+                    if names.is_empty() {
+                        "—".to_string()
+                    } else {
+                        names.join(", ")
+                    },
+                )?;
             }
             ArtifactKind::Annotation { style, body, .. } => {
                 p.field(w, 12, "style", format!("{style:?}").to_lowercase())?;

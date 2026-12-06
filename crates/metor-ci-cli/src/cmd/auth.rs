@@ -168,4 +168,3 @@ fn read_token_arg(t: &str) -> Result<String> {
     };
     Ok(t.trim().to_string())
 }
-

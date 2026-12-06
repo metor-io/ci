@@ -403,3 +403,125 @@ async fn db_watches_filter_by_job_and_kind(pool: PgPool) {
         other => panic!("expected the card's create, got {other:?}"),
     }
 }
+
+/// Actions (plan 20 §8, D188, D189): a task publishes a checked program, the same label
+/// replaces it, and running it creates plain root jobs that see the publishing job. Users
+/// run actions; job tokens and runners don't, and bindings can grant `run` by label.
+#[sqlx::test(migrations = false)]
+async fn db_actions_run_their_program_as_root_jobs(pool: PgPool) {
+    use metor_ci_types::api::{JobFilter, RunAction};
+    use metor_ci_types::artifact::ArtifactKind;
+
+    let server = spawn_test_server(pool).await;
+    let admin = client(&server, &server.admin_token);
+    let runner_tok = server.mint(Role::Runner, Some("box"));
+    let runner = client(&server, &runner_tok);
+    let me = runner
+        .runners()
+        .register("box", Default::default())
+        .await
+        .unwrap();
+    let mine = new_job_http(&admin).await;
+    http_claim_running(&runner, mine, me.id).await;
+    let job_tok = attenuate_for_job(&runner_tok, mine.0, std::time::SystemTime::now()).unwrap();
+    let task = client(&server, &job_tok);
+    let action = |label: &str, program: &str| CreateArtifact {
+        job: mine,
+        task: None,
+        kind: NewArtifact::Action {
+            label: label.into(),
+            description: Some("Ship it".into()),
+            program: program.into(),
+        },
+    };
+
+    // A program without main fails the upload, as a spec's would.
+    let e = task
+        .artifacts()
+        .create(&action("Deploy", "x = 1"))
+        .await
+        .unwrap_err();
+    assert!(e.is(Code::SpecInvalid), "{e}");
+    let first = task
+        .artifacts()
+        .create(&action("Deploy", "def main():\n    return []"))
+        .await
+        .unwrap();
+    let program = "def main(target = choice(['staging', 'prod'], default = 'staging'), ctx = None):\n    \
+        print('deploying', target)\n    \
+        return job('deploy-' + target, [task('t', 'echo %d' % ctx.action.job)])";
+    let deploy = task
+        .artifacts()
+        .create(&action("Deploy", program))
+        .await
+        .unwrap();
+    assert_eq!(deploy.id, first.id, "the same label replaces the action");
+    let ArtifactKind::Action { inputs, .. } = &deploy.spec.kind else {
+        panic!("{deploy:?}");
+    };
+    assert_eq!(inputs[0].name, "target");
+
+    // Job tokens and runners can't run it; a user can.
+    let run = |args: serde_json::Value| RunAction {
+        args: args.as_object().unwrap().clone(),
+    };
+    for c in [&task, &runner] {
+        let e = c
+            .artifacts()
+            .run(deploy.id, &run(serde_json::json!({})))
+            .await
+            .unwrap_err();
+        assert!(e.is(Code::Forbidden), "{e}");
+    }
+    let user = client(&server, &server.mint(Role::User, None));
+    let e = user
+        .artifacts()
+        .run(deploy.id, &run(serde_json::json!({"target": "moon"})))
+        .await
+        .unwrap_err();
+    assert!(e.is(Code::BadArgs), "{e}");
+    let ran = user
+        .artifacts()
+        .run(deploy.id, &run(serde_json::json!({"target": "prod"})))
+        .await
+        .unwrap();
+    assert_eq!(ran.printed, ["deploying prod"]);
+    let made = admin.jobs().get(ran.jobs[0]).await.unwrap();
+    assert_eq!(made.name, "deploy-prod");
+    assert_eq!(made.spec.parent, None);
+    assert_eq!(made.spec.spec_run, None);
+    assert_eq!(
+        made.spec.trigger,
+        Some(Trigger::Action {
+            artifact_id: deploy.id
+        })
+    );
+    assert_eq!(made.spec.tasks[0].cmds, [format!("echo {}", mine.0)]);
+    assert!(made.spec.created_by.is_some());
+    let by_action = admin
+        .jobs()
+        .list(
+            &JobFilter {
+                action: Some(deploy.id),
+                ..JobFilter::default()
+            },
+            &Default::default(),
+        )
+        .await
+        .unwrap()
+        .items;
+    assert_eq!(by_action.iter().map(|j| j.id).collect::<Vec<_>>(), ran.jobs);
+
+    // Files can't be run.
+    let note_card = admin
+        .artifacts()
+        .create(&note(mine, "n", "hi"))
+        .await
+        .unwrap();
+    let e = admin
+        .artifacts()
+        .run(note_card.id, &run(serde_json::json!({})))
+        .await
+        .unwrap_err();
+    assert!(e.is(Code::BadAction), "{e}");
+}

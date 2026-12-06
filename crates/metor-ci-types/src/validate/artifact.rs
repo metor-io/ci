@@ -8,6 +8,11 @@ use crate::codes::Code;
 /// The longest artifact path, in bytes.
 pub const MAX_ARTIFACT_PATH: usize = 1024;
 
+/// The longest action label, in characters.
+pub const MAX_ACTION_LABEL: usize = 64;
+/// The longest action description, in characters.
+pub const MAX_ACTION_DESCRIPTION: usize = 1000;
+
 const MAX_CONTENT_TYPE: usize = 255;
 const MAX_CONTEXT: usize = 64;
 
@@ -36,6 +41,37 @@ pub fn validate_artifact_create(req: &CreateArtifact) -> Result<(), ValidationEr
                 v.extend(check_context(c));
             }
             v.extend(check_body(body));
+        }
+        NewArtifact::Action {
+            label,
+            description,
+            program,
+        } => {
+            let bad = |at: &str, why: String| Violation::new(at, Code::BadAction, why);
+            let chars = label.chars().count();
+            if label.trim().is_empty() || chars > MAX_ACTION_LABEL {
+                v.push(bad(
+                    "/label",
+                    format!("labels are 1-{MAX_ACTION_LABEL} characters"),
+                ));
+            } else if label.chars().any(char::is_control) {
+                v.push(bad("/label", "labels have no control characters".into()));
+            }
+            if description
+                .as_ref()
+                .is_some_and(|d| d.chars().count() > MAX_ACTION_DESCRIPTION)
+            {
+                v.push(bad(
+                    "/description",
+                    format!("descriptions are at most {MAX_ACTION_DESCRIPTION} characters"),
+                ));
+            }
+            if program.trim().is_empty() || program.len() > super::MAX_PROGRAM {
+                v.push(bad(
+                    "/program",
+                    format!("programs are 1 byte to {} KiB", super::MAX_PROGRAM >> 10),
+                ));
+            }
         }
     }
     ValidationError::check(v)
@@ -76,7 +112,7 @@ pub fn validate_artifact_update(old: &Artifact, new: &Artifact) -> Result<(), Va
         _ => v.push(Violation::new(
             "",
             Code::BadArtifact,
-            "only annotations can be changed; files and test reports are immutable",
+            "only annotations can be changed; files, test reports and actions are immutable",
         )),
     }
     ValidationError::check(v)
@@ -131,7 +167,10 @@ fn check_relative(at: &str, what: &str, path: &str) -> Option<Violation> {
     if path.chars().any(|c| c.is_control() || c == '\\') {
         return bad("has a control character or backslash");
     }
-    if path.split('/').any(|p| p.is_empty() || p == "." || p == "..") {
+    if path
+        .split('/')
+        .any(|p| p.is_empty() || p == "." || p == "..")
+    {
         return bad("has an empty, `.` or `..` part");
     }
     None
@@ -210,10 +249,24 @@ mod tests {
 
     #[test]
     fn paths() {
-        for ok in ["a", "dist/x.tar.gz", "target/nextest/ci/junit.xml", ".hidden/f"] {
+        for ok in [
+            "a",
+            "dist/x.tar.gz",
+            "target/nextest/ci/junit.xml",
+            ".hidden/f",
+        ] {
             assert!(validate_artifact_create(&file(ok, SHA)).is_ok(), "{ok}");
         }
-        for bad in ["", "/etc/passwd", "a/../b", "./a", "a//b", "a/", "a\\b", "a\nb"] {
+        for bad in [
+            "",
+            "/etc/passwd",
+            "a/../b",
+            "./a",
+            "a//b",
+            "a/",
+            "a\\b",
+            "a\nb",
+        ] {
             let e = validate_artifact_create(&file(bad, SHA)).unwrap_err();
             assert_eq!(e.code(), Code::BadArtifact, "{bad:?}");
         }

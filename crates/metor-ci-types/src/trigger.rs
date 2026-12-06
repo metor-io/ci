@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::ids::{DeliveryId, WebhookId};
+use crate::ids::{ArtifactId, DeliveryId, WebhookId};
 
 /// The controller that created a job. Set by the server at creation and immutable after.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -14,4 +14,6 @@ pub enum Trigger {
         webhook_id: WebhookId,
         delivery_id: DeliveryId,
     },
+    /// Someone ran an action from its job's page (D188).
+    Action { artifact_id: ArtifactId },
 }

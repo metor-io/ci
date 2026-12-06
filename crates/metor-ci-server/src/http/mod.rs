@@ -125,7 +125,8 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/artifacts/{id}/upload", post(artifacts::upload_url))
         .route("/artifacts/{id}/complete", post(artifacts::complete))
-        .route("/artifacts/{id}/link", post(artifacts::link));
+        .route("/artifacts/{id}/link", post(artifacts::link))
+        .route("/artifacts/{id}/run", post(artifacts::run_action));
     let api = Router::new()
         .route("/info", get(info::info))
         .merge(projected.clone())

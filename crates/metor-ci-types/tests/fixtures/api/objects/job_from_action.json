@@ -1,0 +1,56 @@
+{
+  "id": 61,
+  "name": "deploy",
+  "version": 1080,
+  "created_at": "2026-11-26T22:00:00Z",
+  "updated_at": "2026-11-26T22:00:00Z",
+  "derived": {
+    "task_counts": {
+      "pending": 1,
+      "running": 0,
+      "succeeded": 0,
+      "failed": 0,
+      "cancelled": 0,
+      "skipped": 0
+    }
+  },
+  "tasks": [
+    {
+      "id": "deploy",
+      "name": null,
+      "env_vars": {},
+      "cmds": [
+        "./deploy.sh"
+      ],
+      "depends_on": [],
+      "timeout_secs": null,
+      "allow_failure": false,
+      "state": {
+        "state": "pending"
+      }
+    }
+  ],
+  "state": {
+    "state": "pending"
+  },
+  "depends_on": [],
+  "parent": null,
+  "queue": null,
+  "queue_entry": null,
+  "enqueued_at": null,
+  "trigger": {
+    "kind": "action",
+    "artifact_id": 315
+  },
+  "created_by": {
+    "kind": "session",
+    "provider": "github",
+    "subject": "1234",
+    "name": "Ada"
+  },
+  "runner_selector": {
+    "kind": "all",
+    "selectors": []
+  },
+  "allow_failure": false
+}

@@ -42,6 +42,8 @@ fixtures! { ALL;
         ARTIFACT_FILE = "artifact_file",
         ARTIFACT_TEST_REPORT = "artifact_test_report",
         ARTIFACT_ANNOTATION = "artifact_annotation",
+        ARTIFACT_ACTION = "artifact_action",
+        JOB_FROM_ACTION = "job_from_action",
     }
     write {
         CREATE_JOB_MIN = "create_job_min",
@@ -60,6 +62,9 @@ fixtures! { ALL;
         CREATE_IDENTITY_PROVIDER = "create_identity_provider",
         CREATE_ROLE_BINDING = "create_role_binding",
         CREATE_ARTIFACT_FILE = "create_artifact_file",
+        CREATE_ARTIFACT_ACTION = "create_artifact_action",
+        RUN_ACTION = "run_action",
+        ACTION_RUN = "action_run",
         UPLOAD_URL = "upload_url",
         DOWNLOAD_LINK = "download_link",
     }

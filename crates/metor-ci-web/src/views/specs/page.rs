@@ -149,7 +149,7 @@ impl SpecPage {
         let sub = cx.subscribe(&dialog, |this, _, event: &RunEvent, cx| {
             this.dialog = None;
             this.dialog_sub = None;
-            if let RunEvent::Ran(_) = event {
+            if let RunEvent::Ran = event {
                 this.load_runs(cx);
             }
             cx.notify();

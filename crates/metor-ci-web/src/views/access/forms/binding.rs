@@ -49,6 +49,7 @@ const RESOURCES: &[(&str, ResourceKind)] = &[
     ("queue", ResourceKind::Queue),
     ("spec", ResourceKind::JobSpec),
     ("webhook", ResourceKind::Webhook),
+    ("artifact", ResourceKind::Artifact),
 ];
 
 /// One right being edited.

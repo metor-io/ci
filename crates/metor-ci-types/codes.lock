@@ -36,6 +36,7 @@
 1035 bad_metadata
 1036 cross_project
 1037 bad_artifact
+1038 bad_action
 1100 immutable_field
 1101 illegal_transition
 1102 server_only_transition

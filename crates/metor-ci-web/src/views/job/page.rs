@@ -168,6 +168,13 @@ pub struct JobPage {
     pub(super) cards: Vec<(Object<Artifact>, metor_gpui::Markdown)>,
     /// Whether every card shows, when there are more than fit collapsed.
     pub(super) cards_expanded: bool,
+    /// The jobs each held action's runs made, newest first, by action.
+    pub(super) action_jobs: HashMap<ArtifactId, Entity<Store<Job>>>,
+    /// The action that made the subject, when an action did, for its header.
+    pub(super) made_by: Option<Entity<Store<Artifact>>>,
+    /// The Run dialog of an action, while open.
+    pub(super) run_dialog: Option<Entity<crate::views::specs::run_dialog::RunDialog>>,
+    pub(super) run_dialog_sub: Option<Subscription>,
     /// What the case table was last filled from, so it is only refilled when that changes.
     pub(super) case_rows_key: Option<String>,
     pub(super) show_links: bool,
@@ -282,6 +289,10 @@ impl JobPage {
             case_rows_key: None,
             cards: Vec::new(),
             cards_expanded: false,
+            action_jobs: HashMap::new(),
+            made_by: None,
+            run_dialog: None,
+            run_dialog_sub: None,
             show_links: true,
             confirm_cancel: false,
             error: None,
@@ -635,6 +646,7 @@ impl JobPage {
         };
         follow_project(job.project, cx);
         self.hold(&job, cx);
+        self.follow_made_by(&job, cx);
         self.ensure_tab(cx);
         let spec = &job.spec;
         if let Some(gantt) = &self.gantt {
@@ -1266,6 +1278,9 @@ impl Render for JobPage {
                     })
                     .child(div().flex_1().min_w_0().h_full().child(content)),
             );
+        if let Some(dialog) = self.run_dialog.clone() {
+            page = page.child(dialog);
+        }
         if self.confirm_cancel {
             let (title, effect, action) = match (self.id(), &self.run) {
                 (Some(id), _) => (

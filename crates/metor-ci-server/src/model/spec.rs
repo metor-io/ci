@@ -52,7 +52,7 @@ pub fn starlark_error(e: starlark::Error) -> ServerError {
 }
 
 /// Runs `f` on the blocking pool, since evaluation is CPU-bound.
-async fn blocking<R: Send + 'static>(
+pub(crate) async fn blocking<R: Send + 'static>(
     f: impl FnOnce() -> std::result::Result<R, starlark::Error> + Send + 'static,
 ) -> Result<R> {
     tokio::task::spawn_blocking(f)
@@ -351,7 +351,7 @@ fn to_json<T: serde::Serialize>(v: &T) -> Json {
 ///
 /// A job with a queue may wait as a queue entry, which has no id yet, so it may have no
 /// children or dependents in the run.
-async fn create_tree(
+pub(crate) async fn create_tree(
     tx: &mut Tx,
     project: ProjectId,
     output: &SpecOutput,

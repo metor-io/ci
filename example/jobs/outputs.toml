@@ -4,7 +4,9 @@
 #
 # `report` writes a file and a JUnit report with one failing test, and declares both. The
 # runner uploads them when the task ends, whatever its result. `notes` uploads one more file
-# with the CLI, as the task's own job token, and puts two markdown cards on the job's page.
+# with the CLI, as the task's own job token, puts two markdown cards on the job's page, and
+# publishes a Deploy action: a button that runs a program, which sees this job as
+# `ctx.action.job`.
 name = "outputs"
 
 [[tasks]]
@@ -40,4 +42,8 @@ cmds = [
 - `src/math.rs:12` unused variable `x`
 - `src/net.rs:40` this `match` could be `if let`
 MD""",
+  """metor-ci action add --label Deploy --description 'Ship this build' -f - <<'STAR'
+def main(target = choice(["staging", "prod"], default = "staging"), ctx = None):
+    return job("deploy-" + target, [task("deploy", "echo deploying job %d to %s" % (ctx.action.job, target))])
+STAR""",
 ]

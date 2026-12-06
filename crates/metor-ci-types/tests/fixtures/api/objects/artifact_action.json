@@ -1,0 +1,18 @@
+{
+  "id": 315,
+  "name": "Deploy",
+  "project": 1,
+  "version": 1405,
+  "created_at": "2026-11-26T20:00:00Z",
+  "updated_at": "2026-11-26T20:00:00Z",
+  "derived": null,
+  "job": 42,
+  "task": "build",
+  "kind": "action",
+  "label": "Deploy",
+  "description": "Ship this build to staging",
+  "program": "def main(target = choice([\"staging\", \"prod\"], default = \"staging\"), ctx = None):\n    return job(\"deploy\", [task(\"t\", \"deploy %s %d\" % (target, ctx.action.job))])\n",
+  "inputs": [
+    { "name": "target", "kind": "choice", "options": ["staging", "prod"], "default": "staging" }
+  ]
+}

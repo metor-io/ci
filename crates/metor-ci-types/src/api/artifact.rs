@@ -56,6 +56,14 @@ pub enum NewArtifact {
         style: AnnotationStyle,
         body: String,
     },
+    /// A spec program to run from the job's page. One with the label the job already has
+    /// replaces it (200).
+    Action {
+        label: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+        program: String,
+    },
 }
 
 /// `POST /artifacts/{id}/upload`: where to `PUT` an uploading artifact's bytes.
@@ -119,4 +127,21 @@ impl ArtifactFilter {
         }
         Ok(())
     }
+}
+
+/// `POST /artifacts/{id}/run`: runs an action with `args`, checked against its inputs.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct RunAction {
+    #[serde(default)]
+    pub args: serde_json::Map<String, serde_json::Value>,
+}
+
+/// What running an action created: plain root jobs with `trigger: action` (D188).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ActionRun {
+    /// The jobs created, top-level first. A job that waits in a queue has no id yet.
+    pub jobs: Vec<crate::ids::JobId>,
+    /// What the program printed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub printed: Vec<String>,
 }

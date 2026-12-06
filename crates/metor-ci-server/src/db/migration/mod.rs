@@ -16,6 +16,7 @@ mod m20261201_000011_project_type;
 mod m20261201_000012_projects;
 mod m20261206_000013_artifact_type;
 mod m20261206_000014_artifacts;
+mod m20261206_000015_actions;
 
 pub struct Migrator;
 
@@ -37,6 +38,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261201_000012_projects::Migration),
             Box::new(m20261206_000013_artifact_type::Migration),
             Box::new(m20261206_000014_artifacts::Migration),
+            Box::new(m20261206_000015_actions::Migration),
         ]
     }
 }

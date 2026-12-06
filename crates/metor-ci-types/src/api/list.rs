@@ -106,6 +106,9 @@ pub struct JobFilter {
     /// Jobs created by this webhook's deliveries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub webhook: Option<WebhookId>,
+    /// Jobs created by running this action (D188).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<crate::ids::ArtifactId>,
     /// `?ids=4,7,9`: these jobs, at most [`MAX_FILTER_IDS`].
     #[serde(
         default,

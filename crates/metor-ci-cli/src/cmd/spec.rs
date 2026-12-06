@@ -93,11 +93,8 @@ pub async fn run(ctx: &Ctx, cmd: SpecCmd) -> Result<u8> {
                 done.jobs,
                 if done.jobs == 1 { "job" } else { "jobs" },
             );
-            ctx.p.object_line(
-                &done,
-                pretty,
-                format!("{}\t{}", done.jobs, done.entries),
-            )?;
+            ctx.p
+                .object_line(&done, pretty, format!("{}\t{}", done.jobs, done.entries))?;
             Ok(0)
         }
         SpecCmd::Runs {
@@ -224,7 +221,11 @@ async fn apply(
 
 /// The run's arguments: `-a NAME=VALUE` pairs, checked against the inputs, plus answers
 /// to prompts for required inputs left out, when stdin is a terminal.
-fn collect_args(ctx: &Ctx, inputs: &[Input], given: &[String]) -> Result<Map<String, Value>> {
+pub(super) fn collect_args(
+    ctx: &Ctx,
+    inputs: &[Input],
+    given: &[String],
+) -> Result<Map<String, Value>> {
     let mut args = Map::new();
     for a in given {
         let (k, v) = parse_kv(a)?;

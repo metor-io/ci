@@ -57,6 +57,18 @@ pub enum ArtifactKind {
         /// CommonMark, at most [`MAX_ANNOTATION_BYTES`].
         body: String,
     },
+    /// A spec program people can run from the job's page, as a button (D188). One per label
+    /// and job.
+    Action {
+        label: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        description: String,
+        /// A Starlark spec program; `ctx.action.job` is the publishing job.
+        program: String,
+        /// `main`'s inputs, read by the server when the action is added (D141).
+        #[serde(default)]
+        inputs: Vec<crate::spec::Input>,
+    },
 }
 
 /// The kind of an artifact, without its fields.
@@ -66,11 +78,12 @@ pub enum ArtifactKindName {
     File,
     TestReport,
     Annotation,
+    Action,
 }
 
 impl ArtifactKindName {
     /// Every kind.
-    pub const ALL: [Self; 3] = [Self::File, Self::TestReport, Self::Annotation];
+    pub const ALL: [Self; 4] = [Self::File, Self::TestReport, Self::Annotation, Self::Action];
 
     /// The wire name, such as `"test_report"`.
     pub const fn as_str(self) -> &'static str {
@@ -78,6 +91,7 @@ impl ArtifactKindName {
             Self::File => "file",
             Self::TestReport => "test_report",
             Self::Annotation => "annotation",
+            Self::Action => "action",
         }
     }
 }
@@ -111,8 +125,14 @@ pub const DEFAULT_CONTEXT: &str = "default";
 pub enum BlobState {
     /// Declared on create and not yet confirmed. The store rejects an upload whose bytes
     /// differ from the declared size and digest (D202).
-    Uploading { size: u64, sha256: String },
-    Ready { size: u64, sha256: String },
+    Uploading {
+        size: u64,
+        sha256: String,
+    },
+    Ready {
+        size: u64,
+        sha256: String,
+    },
     /// Past `retention_days`: the bytes are gone, the object stays (D185).
     Expired {
         size: u64,
@@ -125,9 +145,9 @@ impl BlobState {
     /// The declared or stored size in bytes.
     pub fn size(&self) -> u64 {
         match self {
-            Self::Uploading { size, .. } | Self::Ready { size, .. } | Self::Expired { size, .. } => {
-                *size
-            }
+            Self::Uploading { size, .. }
+            | Self::Ready { size, .. }
+            | Self::Expired { size, .. } => *size,
         }
     }
 
@@ -191,6 +211,7 @@ impl Artifact {
             ArtifactKind::File { .. } => ArtifactKindName::File,
             ArtifactKind::TestReport { .. } => ArtifactKindName::TestReport,
             ArtifactKind::Annotation { .. } => ArtifactKindName::Annotation,
+            ArtifactKind::Action { .. } => ArtifactKindName::Action,
         }
     }
 
@@ -198,7 +219,7 @@ impl Artifact {
     pub fn blob(&self) -> Option<&BlobState> {
         match &self.kind {
             ArtifactKind::File { blob, .. } | ArtifactKind::TestReport { blob, .. } => Some(blob),
-            ArtifactKind::Annotation { .. } => None,
+            ArtifactKind::Annotation { .. } | ArtifactKind::Action { .. } => None,
         }
     }
 
@@ -206,15 +227,17 @@ impl Artifact {
     pub fn blob_mut(&mut self) -> Option<&mut BlobState> {
         match &mut self.kind {
             ArtifactKind::File { blob, .. } | ArtifactKind::TestReport { blob, .. } => Some(blob),
-            ArtifactKind::Annotation { .. } => None,
+            ArtifactKind::Annotation { .. } | ArtifactKind::Action { .. } => None,
         }
     }
 
-    /// The object name: the path of a file or report, the context of an annotation.
+    /// The object name: the path of a file or report, the context of an annotation, the label
+    /// of an action.
     pub fn name(&self) -> &str {
         match &self.kind {
             ArtifactKind::File { path, .. } | ArtifactKind::TestReport { path, .. } => path,
             ArtifactKind::Annotation { context, .. } => context,
+            ArtifactKind::Action { label, .. } => label,
         }
     }
 
@@ -224,6 +247,7 @@ impl Artifact {
             ArtifactKind::File { content_type, .. } => content_type,
             ArtifactKind::TestReport { .. } => "application/json",
             ArtifactKind::Annotation { .. } => "text/markdown",
+            ArtifactKind::Action { .. } => "text/x-starlark",
         }
     }
 }

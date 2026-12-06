@@ -43,6 +43,9 @@ impl Matches<Job> for JobFilter {
             && self.webhook.is_none_or(|hook| {
                 matches!(spec.trigger, Some(metor_ci_types::Trigger::Webhook { webhook_id, .. }) if webhook_id == hook)
             })
+            && self.action.is_none_or(|action| {
+                spec.trigger == Some(metor_ci_types::Trigger::Action { artifact_id: action })
+            })
             && self.ids.as_ref().is_none_or(|ids| ids.contains(&job.id))
             && self.linked_to.as_ref().is_none_or(|ids| {
                 spec.parent.is_some_and(|p| ids.contains(&p))

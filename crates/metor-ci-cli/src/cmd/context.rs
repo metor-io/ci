@@ -46,11 +46,8 @@ pub async fn run(ctx: &Ctx, cmd: ContextCmd) -> Result<u8> {
         ContextCmd::Remove { name, sign_out } => {
             let context = get(&name)?.clone();
             if sign_out && context.token.is_some() {
-                let client = Ctx::client_for(
-                    &context.api_url,
-                    context.ca_certs()?,
-                    context.token.clone(),
-                )?;
+                let client =
+                    Ctx::client_for(&context.api_url, context.ca_certs()?, context.token.clone())?;
                 // An ended session is already signed out.
                 match client.sign_out().await {
                     Ok(()) | Err(metor_ci_client::Error::Api { status: 401, .. }) => {}
@@ -73,7 +70,11 @@ fn out(name: &str, context: &ContextConfig, current: bool) -> ContextOut {
         (None, Some(path)) => Some(format!("file {}", expand_tilde(path).display())),
         (None, None) => None,
     };
-    let ca = match (&context.ca_fingerprint, &context.ca_cert_pem, &context.ca_cert) {
+    let ca = match (
+        &context.ca_fingerprint,
+        &context.ca_cert_pem,
+        &context.ca_cert,
+    ) {
         (Some(f), _, _) => Some(f.clone()),
         (None, Some(_), _) => Some("inline PEM".into()),
         (None, None, Some(path)) => Some(format!("file {}", path.display())),

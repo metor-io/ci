@@ -1,20 +1,22 @@
-//! The Run dialog: one control per input of a spec, starting from the defaults,
+//! The Run dialog: one control per input of a spec or an action, starting from the defaults,
 //! each checked with the same rules as the server before the run is sent.
 //!
-//! The inputs come from the spec's stored `inputs`, which the server read from its program, so
-//! the GUI never runs Starlark.
+//! The inputs come from the spec's or action's stored `inputs`, which the server read from its
+//! program, so the GUI never runs Starlark.
 
+use futures_util::FutureExt;
 use gpui::{
     App, Context, Entity, EventEmitter, IntoElement, Render, SharedString, Subscription, Window,
     div, prelude::*, px,
 };
-use metor_ci_types::Object;
+use metor_ci_types::api::RunAction;
 use metor_ci_types::spec::{Input, InputKind, JobSpec};
+use metor_ci_types::{ArtifactId, Object};
 use metor_gpui::{DialogButton, Modal, StateTone, theme};
 use serde_json::{Map, Value};
 
 use crate::app::navigate;
-use crate::route::Route;
+use crate::route::{JobRoute, Route};
 use crate::session::{Session, session};
 use crate::views::common::{button, error_message, muted, primary_button};
 use crate::views::input::{Input as TextInput, InputEvent};
@@ -22,9 +24,28 @@ use crate::views::input::{Input as TextInput, InputEvent};
 /// What the dialog tells its owner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RunEvent {
-    /// The spec ran; carries the run's number.
-    Ran(u64),
+    /// The spec or action ran, and the app went to what it made.
+    Ran,
     Closed,
+}
+
+/// What the dialog runs.
+enum Runs {
+    Spec(Object<JobSpec>),
+    /// An action (plan 20 §8): its jobs are plain root jobs, and the first one opens.
+    Action {
+        id: ArtifactId,
+        label: String,
+    },
+}
+
+impl Runs {
+    fn title(&self) -> String {
+        match self {
+            Self::Spec(spec) => format!("Run {}", spec.name),
+            Self::Action { label, .. } => label.clone(),
+        }
+    }
 }
 
 /// One input's control and its current value.
@@ -69,9 +90,9 @@ impl Field {
     }
 }
 
-/// Runs one spec with arguments picked from its inputs.
+/// Runs one spec or action with arguments picked from its inputs.
 pub struct RunDialog {
-    spec: Object<JobSpec>,
+    runs: Runs,
     fields: Vec<Field>,
     error: Option<SharedString>,
     running: bool,
@@ -91,10 +112,23 @@ fn default_text(v: &Option<Value>) -> String {
 
 impl RunDialog {
     pub fn new(spec: Object<JobSpec>, cx: &mut Context<Self>) -> Self {
+        let inputs = spec.spec.inputs.clone();
+        Self::with_inputs(Runs::Spec(spec), &inputs, cx)
+    }
+
+    /// The dialog for action `id`, labelled `label`, with its inputs.
+    pub fn for_action(
+        id: ArtifactId,
+        label: String,
+        inputs: &[Input],
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::with_inputs(Runs::Action { id, label }, inputs, cx)
+    }
+
+    fn with_inputs(runs: Runs, inputs: &[Input], cx: &mut Context<Self>) -> Self {
         let mut subscriptions = Vec::new();
-        let fields = spec
-            .spec
-            .inputs
+        let fields = inputs
             .iter()
             .enumerate()
             .map(|(i, input)| {
@@ -157,7 +191,7 @@ impl RunDialog {
             })
             .collect();
         Self {
-            spec,
+            runs,
             fields,
             error: None,
             running: false,
@@ -221,20 +255,37 @@ impl RunDialog {
         let Some(client) = session(cx).client().cloned() else {
             return;
         };
-        let id = self.spec.id;
         self.running = true;
         self.error = None;
+        let run = match &self.runs {
+            Runs::Spec(spec) => {
+                let (id, name) = (spec.id, spec.name.clone());
+                let api = client.job_specs();
+                async move {
+                    let created = api.run(id, args).await?;
+                    Ok(Some(Route::SpecRun(name, created.run.number)))
+                }
+                .boxed_local()
+            }
+            Runs::Action { id, .. } => {
+                let (id, api) = (*id, client.artifacts());
+                async move {
+                    let ran = api.run(id, &RunAction { args }).await?;
+                    Ok(ran.jobs.first().map(|j| Route::Job(JobRoute::new(*j))))
+                }
+                .boxed_local()
+            }
+        };
         cx.spawn(async move |this, cx| {
-            let result = client.job_specs().run(id, args).await;
+            let result: Result<Option<Route>, metor_ci_client::Error> = run.await;
             this.update(cx, |this, cx| {
                 this.running = false;
                 match result {
-                    Ok(created) => {
-                        cx.emit(RunEvent::Ran(created.run.number));
-                        navigate(
-                            Route::SpecRun(this.spec.name.clone(), created.run.number),
-                            cx,
-                        );
+                    Ok(route) => {
+                        cx.emit(RunEvent::Ran);
+                        if let Some(route) = route {
+                            navigate(route, cx);
+                        }
                     }
                     Err(e) => {
                         if !Session::expire(&e, cx) {
@@ -357,16 +408,12 @@ impl Render for RunDialog {
             .flex_col()
             .gap(px(14.0))
             .when(fields.is_empty(), |b| {
-                b.child(
-                    div()
-                        .text_color(muted(cx))
-                        .child("This spec takes no inputs."),
-                )
+                b.child(div().text_color(muted(cx)).child("This takes no inputs."))
             })
             .children(fields)
             .children(self.error.clone().map(|e| error_message(e, cx).p(px(0.0))));
         let label = if self.running { "Running…" } else { "Run" };
-        Modal::new(format!("Run {}", self.spec.name))
+        Modal::new(self.runs.title())
             .child(body)
             .action(
                 DialogButton::new("run-cancel", "Cancel", None)

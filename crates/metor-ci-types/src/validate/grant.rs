@@ -40,11 +40,13 @@ fn right_problem(r: &Right) -> Option<String> {
     if r.op == Operation::LogsAppend {
         return Some("logs_append belongs to runners and can't be granted".into());
     }
-    if r.op == Operation::Run && r.resource != ResourceKind::JobSpec {
-        return Some("run applies to job_spec only".into());
+    // Actions are artifacts, run by label (D189).
+    let runs_actions = r.op == Operation::Run && r.resource == ResourceKind::Artifact;
+    if r.op == Operation::Run && r.resource != ResourceKind::JobSpec && !runs_actions {
+        return Some("run applies to job_spec and artifact (actions) only".into());
     }
     let name = r.name.as_deref()?;
-    if !r.resource.is_named() {
+    if !r.resource.is_named() && !runs_actions {
         return Some(format!("{} names are labels; drop `name`", r.resource));
     }
     if name.is_empty() || name.len() > MAX_GLOB || !name.chars().all(Right::glob_char_ok) {
@@ -91,5 +93,22 @@ mod tests {
                 .map(|i| (format!("/grant/rights/{i}"), Code::BadRight))
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn actions_run_by_label() {
+        let grant = Grant {
+            role: None,
+            rights: vec![
+                r(Operation::Run, ResourceKind::Artifact, Some("Deploy*")),
+                r(Operation::Run, ResourceKind::Job, None),
+                r(Operation::Read, ResourceKind::Artifact, Some("x")),
+            ],
+        };
+        let paths: Vec<_> = validate_grant("/grant", &grant)
+            .into_iter()
+            .map(|v| v.path)
+            .collect();
+        assert_eq!(paths, ["/grant/rights/1", "/grant/rights/2"]);
     }
 }

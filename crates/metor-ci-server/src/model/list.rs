@@ -1,13 +1,13 @@
 //! Paged, filtered reads over `objects`.
 
 use metor_ci_types::api::{
-    ArtifactFilter, IdentityProviderFilter, JobFilter, JobSpecFilter, ListResponse, Order, PageParams,
-    ProjectFilter, QueueFilter, RoleBindingFilter, RunnerFilter, WebhookFilter,
+    ArtifactFilter, IdentityProviderFilter, JobFilter, JobSpecFilter, ListResponse, Order,
+    PageParams, ProjectFilter, QueueFilter, RoleBindingFilter, RunnerFilter, WebhookFilter,
 };
 use metor_ci_types::spec::JobSpec;
 use metor_ci_types::{
-    Artifact, IdentityProvider, Job, Object, ObjectType, Project, ProjectId, Queue, RoleBinding, Runner,
-    Spec, Webhook,
+    Artifact, IdentityProvider, Job, Object, ObjectType, Project, ProjectId, Queue, RoleBinding,
+    Runner, Spec, Webhook,
 };
 use sqlx::{PgPool, Postgres, QueryBuilder};
 
@@ -258,6 +258,10 @@ pub(crate) fn push_job_where(qb: &mut QueryBuilder<Postgres>, f: &JobFilter) {
         qb.push(" AND (payload->'trigger'->>'webhook_id')::bigint = ")
             .push_bind(hook.0);
     }
+    if let Some(action) = f.action {
+        qb.push(" AND payload->'trigger'->>'kind' = 'action' AND (payload->'trigger'->>'artifact_id')::bigint = ")
+            .push_bind(action.0);
+    }
     if let Some(ids) = &f.ids {
         let raw: Vec<i64> = ids.iter().map(|i| i.0).collect();
         qb.push(" AND id = ANY(").push_bind(raw).push(")");
@@ -305,7 +309,9 @@ pub(crate) fn push_artifact_where(qb: &mut QueryBuilder<Postgres>, f: &ArtifactF
     }
     if let Some(kinds) = &f.kind {
         let list: Vec<String> = kinds.iter().map(|k| k.as_str().to_owned()).collect();
-        qb.push(" AND payload->>'kind' = ANY(").push_bind(list).push(")");
+        qb.push(" AND payload->>'kind' = ANY(")
+            .push_bind(list)
+            .push(")");
     }
     if let Some(spec) = f.spec {
         qb.push(" AND (payload->'spec_run'->>'spec')::bigint = ")

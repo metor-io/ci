@@ -2,14 +2,17 @@
 
 use chrono::{DateTime, Utc};
 use metor_ci_types::api::{
-    ApiError, CreateArtifact, DownloadLink, NewArtifact, Put, UploadUrl,
+    ActionRun, ApiError, CreateArtifact, DownloadLink, NewArtifact, Put, UploadUrl,
 };
 use metor_ci_types::artifact::DEFAULT_CONTEXT;
 use metor_ci_types::codes::Code;
+use metor_ci_types::spec::Input;
 use metor_ci_types::validate::{validate_artifact_create, validate_artifact_update};
 use metor_ci_types::{
-    Artifact, ArtifactId, ArtifactKind, BlobState, Job, JobId, Object, ValidationError, Violation,
+    Artifact, ArtifactId, ArtifactKind, ArtifactKindName, BlobState, Job, JobId, Object,
+    ValidationError, Violation,
 };
+use metor_ci_types::{Principal, Trigger};
 use serde_json::json;
 use sqlx::PgPool;
 
@@ -26,7 +29,8 @@ const OCTET_STREAM: &str = "application/octet-stream";
 pub enum Created {
     /// A new artifact.
     New(Object<Artifact>),
-    /// The job's annotation with the same context, replaced (D187).
+    /// The job's annotation with the same context, or action with the same label, replaced
+    /// (D187, D188).
     Replaced(Object<Artifact>),
 }
 
@@ -42,11 +46,13 @@ impl Created {
 /// `POST /artifacts`: an artifact on a job, in the job's project.
 ///
 /// Files and test reports need a store (D203) and start `uploading`. An annotation replaces
-/// the job's annotation with the same context.
+/// the job's annotation with the same context, and an action the job's action with the same
+/// label. `inputs` are an action's, read from its program before the transaction.
 pub async fn create(
     mut tx: Tx,
     store: Option<&ArtifactStore>,
     req: CreateArtifact,
+    inputs: Vec<Input>,
 ) -> Result<Created> {
     validate_artifact_create(&req)?;
     // Keeps the job from being deleted meanwhile, without holding up its runner's updates.
@@ -104,6 +110,16 @@ pub async fn create(
             style,
             body,
         },
+        NewArtifact::Action {
+            label,
+            description,
+            program,
+        } => ArtifactKind::Action {
+            label,
+            description: description.unwrap_or_default(),
+            program,
+            inputs,
+        },
     };
     let artifact = Artifact {
         job: job.id,
@@ -112,10 +128,15 @@ pub async fn create(
         kind,
     };
     let name = artifact.name().to_owned();
-    if let ArtifactKind::Annotation { context, .. } = &artifact.kind {
-        let existing: Option<i64> = sqlx::query_scalar(sql::FIND_ANNOTATION)
+    let kind = artifact.kind_name();
+    if matches!(
+        kind,
+        ArtifactKindName::Annotation | ArtifactKindName::Action
+    ) {
+        let existing: Option<i64> = sqlx::query_scalar(sql::FIND_NAMED_ARTIFACT)
             .bind(job.id.0)
-            .bind(context)
+            .bind(&name)
+            .bind(kind.as_str())
             .fetch_optional(tx.conn())
             .await?;
         if let Some(id) = existing {
@@ -403,4 +424,44 @@ fn no_bytes(id: ArtifactId) -> ServerError {
         Code::BadRequest,
         format!("artifact {id} is an annotation and has no bytes"),
     )
+}
+
+/// `POST /artifacts/{id}/run`: evaluates an action's program with `args` and creates its jobs
+/// as plain root jobs in the action's project, with `trigger: action` and no spec run (D188).
+/// The program sees the publishing job as `ctx.action.job`.
+pub async fn run(
+    mut tx: Tx,
+    id: ArtifactId,
+    args: serde_json::Map<String, serde_json::Value>,
+    created_by: Principal,
+) -> Result<ActionRun> {
+    // Keeps the action, and so its job, from being deleted while its jobs are created.
+    let action = tx.lock::<Artifact>(id, LockMode::KeyShare, None).await?;
+    let ArtifactKind::Action { label, program, .. } = &action.spec.kind else {
+        return Err(ServerError::api(
+            Code::BadAction,
+            format!("artifact {id} isn't an action"),
+        ));
+    };
+    let project = action
+        .project
+        .ok_or_else(|| ServerError::api(Code::Internal, "the action has no project"))?;
+    let ctx = json!({
+        "action": {"id": id.0, "label": label, "job": action.spec.job.0},
+        "trigger": {"kind": "action", "artifact_id": id.0},
+    });
+    let program = program.clone();
+    let evaluated =
+        super::spec::blocking(move || metor_ci_starlark::run(&program, &args, &ctx)).await?;
+    let origin = super::job::Origin {
+        trigger: Some(Trigger::Action { artifact_id: id }),
+        created_by: Some(created_by),
+        spec_run: None,
+    };
+    let jobs = super::spec::create_tree(&mut tx, project, &evaluated.output, None, &origin).await?;
+    tx.commit().await?;
+    Ok(ActionRun {
+        jobs,
+        printed: evaluated.printed,
+    })
 }

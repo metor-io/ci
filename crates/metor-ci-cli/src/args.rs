@@ -40,6 +40,9 @@ pub enum Command {
     /// Add a markdown card to a job's page, or replace or remove one. Inside a task it goes on
     /// the task's job
     Annotate(AnnotateArgs),
+    /// Actions: spec programs a task publishes as buttons on its job's page
+    #[command(subcommand)]
+    Action(ActionCmd),
     /// Identity providers people sign in through (admin only to change)
     #[command(subcommand, name = "identity-provider")]
     IdentityProvider(IdentityProviderCmd),
@@ -98,6 +101,39 @@ pub enum MetaCmd {
         keys: Vec<String>,
         #[command(flatten)]
         target: MetaTarget,
+    },
+}
+
+/// `action` commands (plan 20 §8).
+#[derive(Subcommand, Debug)]
+pub enum ActionCmd {
+    /// Publish a spec program as a button on a job's page; one with the same label replaces it
+    Add {
+        /// The button's text
+        #[arg(long)]
+        label: String,
+        #[arg(long)]
+        description: Option<String>,
+        /// The Starlark program, or - for stdin; `ctx.action.job` is the publishing job
+        #[arg(short = 'f', long)]
+        file: PathBuf,
+        /// The job, by id; defaults to $METOR_CI_JOB_ID or a job token's job
+        #[arg(long)]
+        job: Option<i64>,
+    },
+    /// List a job's actions
+    List {
+        /// The job, by id; defaults to $METOR_CI_JOB_ID or a job token's job
+        #[arg(long)]
+        job: Option<i64>,
+    },
+    /// Run an action, creating the jobs its program returns
+    Run {
+        /// The action's id
+        id: i64,
+        /// An input, NAME=VALUE; choices take a comma-separated list
+        #[arg(short = 'a', long = "arg")]
+        args: Vec<String>,
     },
 }
 

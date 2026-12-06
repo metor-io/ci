@@ -203,6 +203,7 @@ impl WatchFilter {
                     || f.name.is_some()
                     || f.queue.is_some()
                     || f.webhook.is_some()
+                    || f.action.is_some()
                     || f.ids.is_some()
                     || f.linked_to.is_some()
                     || f.spec.is_some()
@@ -289,6 +290,13 @@ impl WatchFilter {
                             .and_then(Value::as_i64)
                             == Some(w.0)
                     })
+                    && f.action.is_none_or(|a| {
+                        object
+                            .get("trigger")
+                            .and_then(|t| t.get("artifact_id"))
+                            .and_then(Value::as_i64)
+                            == Some(a.0)
+                    })
                     && f.ids.as_ref().is_none_or(|ids| {
                         let id = object.get("id").and_then(Value::as_i64);
                         ids.iter().any(|i| Some(i.0) == id)
@@ -336,7 +344,9 @@ impl WatchFilter {
                         .is_none_or(|ks| ks.iter().any(|k| Some(k.as_str()) == kind))
                     && f.spec.is_none_or(|s| field("spec") == Some(s.0))
                     && f.spec_run.is_none_or(|n| {
-                        i64::try_from(n).ok().is_some_and(|n| field("number") == Some(n))
+                        i64::try_from(n)
+                            .ok()
+                            .is_some_and(|n| field("number") == Some(n))
                     })
             }
             _ => unreachable!("handled by name_only"),

@@ -48,7 +48,10 @@ pub async fn ensure(
     for (label, text) in describe(&offer) {
         eprintln!("  {}  {text}", p.paint_err(DIM, format!("{label:<8}")));
     }
-    eprintln!("  {}  {fingerprint}", p.paint_err(DIM, format!("{:<8}", "sha256")));
+    eprintln!(
+        "  {}  {fingerprint}",
+        p.paint_err(DIM, format!("{:<8}", "sha256"))
+    );
     if let Some(saved) = &context.ca_fingerprint {
         p.warn(format!(
             "this context trusted a different CA before ({saved}); make sure the server's CA \
@@ -62,11 +65,9 @@ pub async fn ensure(
                 "the CA's fingerprint is {fingerprint}, not {given}"
             )));
         }
-        None if ctx.interactive() => {
-            cliclack::confirm(format!("Trust this CA for {host}?"))
-                .initial_value(false)
-                .interact()?
-        }
+        None if ctx.interactive() => cliclack::confirm(format!("Trust this CA for {host}?"))
+            .initial_value(false)
+            .interact()?,
         None => {
             return Err(CliError::CertNotTrusted(format!(
                 "{} isn't trusted; pass --trust-ca {fingerprint} to trust its CA",
@@ -105,10 +106,7 @@ fn describe(cert: &Certificate) -> Vec<(&'static str, String)> {
     }
     lines.push((
         "valid",
-        format!(
-            "{} to {}",
-            tbs.validity.not_before, tbs.validity.not_after
-        ),
+        format!("{} to {}", tbs.validity.not_before, tbs.validity.not_after),
     ));
     lines
 }

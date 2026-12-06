@@ -8,11 +8,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-use gpui::{App, Context, Div, IntoElement, SharedString, div, prelude::*, px};
-use metor_ci_types::api::ArtifactFilter;
+use gpui::{App, Context, Div, Entity, IntoElement, SharedString, div, prelude::*, px};
+use metor_ci_types::api::{ArtifactFilter, JobFilter};
 use metor_ci_types::artifact::{AnnotationStyle, ArtifactKind, BlobState, TestCounts};
 use metor_ci_types::test_report::TestCase;
-use metor_ci_types::{Artifact, ArtifactId, ArtifactKindName, JobId, Object, TaskKey};
+use metor_ci_types::{
+    Artifact, ArtifactId, ArtifactKindName, Job, JobId, Object, TaskKey, Trigger,
+};
 use metor_gpui::{CONTROL_RADIUS, Markdown, MetaPill, SelectableText, StateTone, Theme, theme};
 
 use crate::platform;
@@ -25,6 +27,7 @@ use crate::views::common::{
 use crate::views::job::JobPage;
 use crate::views::job::family::Members;
 use crate::views::job::header::job_label;
+use crate::views::specs::run_dialog::{RunDialog, RunEvent};
 
 /// How many cards show before the rest collapse behind a button.
 const COLLAPSED_CARDS: usize = 3;
@@ -143,11 +146,114 @@ impl JobPage {
         let store = Stores::open(Scope::All(filter), cx);
         self.outputs_sub = Some(cx.observe(&store, |this, _, cx| {
             this.sync_cards(cx);
+            this.sync_action_jobs(cx);
             this.sync_run_list(cx);
             cx.notify();
         }));
         self.outputs = Some(store);
         self.sync_cards(cx);
+        self.sync_action_jobs(cx);
+    }
+
+    /// Keeps a live list of the jobs each held action made, for the Artifacts tab.
+    fn sync_action_jobs(&mut self, cx: &mut Context<Self>) {
+        let Some(store) = &self.outputs else {
+            return;
+        };
+        let actions: Vec<ArtifactId> = store
+            .read(cx)
+            .items
+            .iter()
+            .filter(|a| a.spec.kind_name() == ArtifactKindName::Action)
+            .map(|a| a.id)
+            .collect();
+        self.action_jobs.retain(|id, _| actions.contains(id));
+        for id in actions {
+            if self.action_jobs.contains_key(&id) {
+                continue;
+            }
+            let jobs = Stores::open(
+                Scope::Paged(JobFilter {
+                    action: Some(id),
+                    ..JobFilter::default()
+                }),
+                cx,
+            );
+            cx.observe(&jobs, |_, _, cx| cx.notify()).detach();
+            self.action_jobs.insert(id, jobs);
+        }
+    }
+
+    /// Follows the action that made the subject, when one did, for the header.
+    pub(super) fn follow_made_by(&mut self, job: &Object<Job>, cx: &mut Context<Self>) {
+        let Some(Trigger::Action { artifact_id }) = job.spec.trigger else {
+            self.made_by = None;
+            return;
+        };
+        if self
+            .made_by
+            .as_ref()
+            .is_some_and(|s| matches!(s.read(cx).scope(), Scope::One(id) if *id == artifact_id))
+        {
+            return;
+        }
+        let store = Stores::open(Scope::One(artifact_id), cx);
+        cx.observe(&store, |_, _, cx| cx.notify()).detach();
+        self.made_by = Some(store);
+    }
+
+    /// The action that made the subject, once loaded.
+    pub(super) fn made_by<'a>(&self, cx: &'a App) -> Option<&'a Object<Artifact>> {
+        self.made_by.as_ref()?.read(cx).object()
+    }
+
+    /// The actions of `job`, in label order.
+    pub fn actions_of(&self, job: JobId, cx: &App) -> Vec<Object<Artifact>> {
+        let mut actions: Vec<Object<Artifact>> = self
+            .outputs_of(Some(job), cx)
+            .into_iter()
+            .filter(|a| a.spec.kind_name() == ArtifactKindName::Action)
+            .collect();
+        actions.sort_by(|a, b| a.spec.name().cmp(b.spec.name()));
+        actions
+    }
+
+    /// Opens the Run dialog of `action` (D188).
+    pub fn open_action(&mut self, action: &Object<Artifact>, cx: &mut Context<Self>) {
+        let ArtifactKind::Action { label, inputs, .. } = &action.spec.kind else {
+            return;
+        };
+        let (id, label, inputs) = (action.id, label.clone(), inputs.clone());
+        let dialog = cx.new(|cx| RunDialog::for_action(id, label, &inputs, cx));
+        self.run_dialog_sub = Some(cx.subscribe(&dialog, |this, _, _: &RunEvent, cx| {
+            this.run_dialog = None;
+            this.run_dialog_sub = None;
+            cx.notify();
+        }));
+        self.run_dialog = Some(dialog);
+        cx.notify();
+    }
+
+    /// The open Run dialog of an action, for tests.
+    pub fn run_dialog(&self) -> Option<&Entity<RunDialog>> {
+        self.run_dialog.as_ref()
+    }
+
+    /// The header's buttons for the subject's own actions, beside Re-run.
+    pub(super) fn action_buttons(
+        &self,
+        job: JobId,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
+        self.actions_of(job, cx)
+            .into_iter()
+            .map(|a| {
+                let label = a.spec.name().to_string();
+                button(("action", a.id.0 as usize), label, cx)
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_action(&a, cx)))
+                    .into_any_element()
+            })
+            .collect()
     }
 
     /// Refreshes the annotation cards from the store, parsing only new versions.
@@ -313,7 +419,7 @@ impl JobPage {
             .read(cx)
             .items
             .iter()
-            .filter(|a| a.spec.kind_name() != ArtifactKindName::Annotation)
+            .filter(|a| a.spec.blob().is_some())
             .filter(|a| jobs.as_ref().is_none_or(|j| j.contains(&a.spec.job)))
             .cloned()
             .collect();
@@ -444,6 +550,79 @@ impl JobPage {
         }
     }
 
+    /// One action: its label, description and job, a Run button, and the jobs its runs made.
+    fn action_row(
+        &self,
+        a: Object<Artifact>,
+        now: chrono::DateTime<chrono::Utc>,
+        time: &TimeStyle,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let theme = theme(cx);
+        let ArtifactKind::Action { description, .. } = &a.spec.kind else {
+            return div();
+        };
+        let description = description.clone();
+        let id = a.id;
+        let made: Vec<Object<Job>> = self
+            .action_jobs
+            .get(&id)
+            .map(|s| s.read(cx).items.iter().take(5).cloned().collect())
+            .unwrap_or_default();
+        let source = self.outputs_span_jobs().then(|| {
+            self.family
+                .read(cx)
+                .job(a.spec.job)
+                .map_or_else(|| format!("#{}", a.spec.job), job_label)
+        });
+        let label = a.spec.name().to_string();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .p(px(10.0))
+            .rounded(px(CONTROL_RADIUS))
+            .border_1()
+            .border_color(theme.border_primary)
+            .bg(theme.bg_secondary)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(div().text_color(theme.text_primary).child(label))
+                    .children(source.map(|s| div().text_color(muted(cx)).child(s)))
+                    .child(div().flex_1())
+                    .child(
+                        button(("action-run", id.0 as usize), "Run", cx)
+                            .on_click(cx.listener(move |this, _, _, cx| this.open_action(&a, cx))),
+                    ),
+            )
+            .when(!description.is_empty(), |c| {
+                c.child(div().text_color(muted(cx)).child(description))
+            })
+            .children(made.into_iter().enumerate().map(|(ix, j)| {
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(crate::views::common::pill(j.spec.state.kind(), cx))
+                    .child(link(
+                        ("action-job", id.0 as usize * 8 + ix),
+                        job_label(&j),
+                        Route::Job(JobRoute::new(j.id)),
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .text_color(muted(cx))
+                            .child(time.format(j.created_at, now)),
+                    )
+            }))
+    }
+
     /// A group's heading: the job, when outputs span jobs, and the task.
     fn group_heading(&self, job: JobId, task: Option<&TaskKey>, ix: usize, cx: &App) -> Div {
         let task_name = task.map_or_else(|| "job".to_string(), |t| t.as_str().to_string());
@@ -493,6 +672,26 @@ impl JobPage {
         }
         if let Some(note) = self.outputs_status(cx) {
             return list.child(note);
+        }
+        let actions: Vec<Object<Artifact>> = match self.output_jobs(cx) {
+            Some(jobs) => jobs.iter().flat_map(|j| self.actions_of(*j, cx)).collect(),
+            None => self
+                .outputs_of(None, cx)
+                .into_iter()
+                .filter(|a| a.spec.kind_name() == ArtifactKindName::Action)
+                .collect(),
+        };
+        if !actions.is_empty() {
+            list = list.child(
+                div()
+                    .pt(px(4.0))
+                    .text_size(px(11.0))
+                    .text_color(theme.text_tertiary)
+                    .child("Actions"),
+            );
+            for a in actions {
+                list = list.child(self.action_row(a, now, &time, cx));
+            }
         }
         let shown = self.shown_outputs(cx);
         if shown.is_empty() {

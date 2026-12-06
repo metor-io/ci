@@ -23,7 +23,9 @@ pub use access::{
     LoginAttemptList, LoginOutcome, ProviderButton, RoleBindingFilter, Session, SessionFilter,
     SessionList,
 };
-pub use artifact::{ArtifactFilter, CreateArtifact, DownloadLink, NewArtifact, UploadUrl};
+pub use artifact::{
+    ActionRun, ArtifactFilter, CreateArtifact, DownloadLink, NewArtifact, RunAction, UploadUrl,
+};
 pub use error::ApiError;
 pub use info::{CallerInfo, ServerInfo};
 pub use list::{

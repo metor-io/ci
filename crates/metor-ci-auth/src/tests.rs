@@ -452,6 +452,17 @@ fn policy_matrix() {
         check(t, req(Read, Artifact), ok);
         check(t, on_job(Delete, 42), deny);
     }
+    // actions (D189): users and admins run them; runner and job tokens don't.
+    let action = RequestFacts {
+        object_name: Some("Deploy".into()),
+        ..req(Run, Artifact)
+    };
+    for t in [&user, &admin] {
+        check(t, action.clone(), ok);
+    }
+    for t in [&runner, &job] {
+        check(t, action.clone(), deny);
+    }
     // job token without the server-established job_scope fact
     let unscoped = job.authorize(&req(Read, Job));
     assert_eq!(code(unscoped), Code::TokenScopeInvalid);

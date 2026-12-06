@@ -73,6 +73,15 @@ When `main` has a `ctx` parameter, it receives:
 - `ctx.trigger`: `{kind: "manual"}`, `{kind: "webhook", webhook_id, delivery_id}` or
   `{kind: "job", job_id}`.
 
+An action's program (`metor-ci action add`, plan 20) runs without a spec or a run number. Its
+`ctx` has instead:
+
+- `ctx.action.id`, `ctx.action.label`, and `ctx.action.job`, the job that published it;
+- `ctx.trigger`: `{kind: "action", artifact_id}`.
+
+Its jobs are plain root jobs in the publishing job's project, and `run(..., metadata = ...)`'s
+metadata has no run to go on, so it is dropped.
+
 ### Jobs
 
 - `job(name, tasks, depends_on = [], children = [], runner = None, queue = None,

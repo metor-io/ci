@@ -140,13 +140,13 @@ pub async fn logout(ctx: &Ctx) -> Result<u8> {
     let p = &ctx.p;
     let (name, mut context) = match ctx.context() {
         Some((name, context, _)) if context.token.is_some() => (name.to_owned(), context.clone()),
-        _ => return Err(CliError::Usage("not signed in (the context has no token)".into())),
+        _ => {
+            return Err(CliError::Usage(
+                "not signed in (the context has no token)".into(),
+            ));
+        }
     };
-    let client = Ctx::client_for(
-        &context.api_url,
-        context.ca_certs()?,
-        context.token.clone(),
-    )?;
+    let client = Ctx::client_for(&context.api_url, context.ca_certs()?, context.token.clone())?;
     // An ended session is already signed out.
     match client.sign_out().await {
         Ok(()) => {}

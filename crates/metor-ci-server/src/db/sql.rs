@@ -209,9 +209,10 @@ pub const REAPER_KEY: i64 = 0x6d63_695f_7265_6170; // "mci_reap"
 pub const PRUNE_KEY: i64 = 0x6d63_695f_7072_756e; // "mci_prun"
 pub const ARTIFACT_SWEEP_KEY: i64 = 0x6d63_695f_6172_7466; // "mci_artf"
 
-/// The id of a job's annotation with a context, if it has one.
-pub const FIND_ANNOTATION: &str = "SELECT id FROM objects WHERE type = 'artifact' \
-     AND (payload->>'job')::bigint = $1 AND name = $2 AND payload->>'kind' = 'annotation'";
+/// The id of a job's artifact of kind `$3` named `$2`: an annotation's context or an action's
+/// label, which are unique per job.
+pub const FIND_NAMED_ARTIFACT: &str = "SELECT id FROM objects WHERE type = 'artifact' \
+     AND (payload->>'job')::bigint = $1 AND name = $2 AND payload->>'kind' = $3";
 /// The ids of a job's artifacts, ascending.
 pub const ARTIFACTS_OF_JOB: &str = "SELECT id FROM objects WHERE type = 'artifact' \
      AND (payload->>'job')::bigint = $1 ORDER BY id";

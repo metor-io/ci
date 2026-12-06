@@ -3,7 +3,7 @@
 
 mod list;
 mod page;
-mod run_dialog;
+pub mod run_dialog;
 
 pub use list::SpecsPage;
 pub use page::SpecPage;

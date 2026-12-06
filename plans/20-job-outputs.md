@@ -266,9 +266,9 @@ metor-ci action add --label "Deploy" --description "Ship this build to staging" 
   `Trigger::Action { artifact_id }`, and `created_by` the user who ran it. There is no spec run
   and no run number. `JobFilter` gains `action`, so the publishing job's page lists the jobs each
   action made. This is a wire change.
-- **Rights (D189):** a new op `run` on resource `action`, with a glob on the label (D105 grants),
-  so a binding can limit `deploy*` to a group. The `admin` and `user` roles have it by default,
-  as for specs (D137). Job tokens cannot run actions.
+- **Rights (D189):** `run` on resource `artifact`, with a glob on the action's label (D105
+  grants), so a binding can limit `Deploy*` to a group. The `admin` and `user` roles have it by
+  default, as for specs (D137). Job tokens cannot run actions.
 - The program can see the publishing job through a builtin context value, `ctx.action.job`, the way
   webhook runs see their delivery.
 
@@ -515,3 +515,42 @@ Files and test results then work end to end, CLI to GUI, before annotations and 
   and removal. The runner e2e test runs `annotate` from stdin with a style, and `--remove`, as
   the task's job token. The server rights test covers a task removing its own job's card and
   not another's.
+
+### O6 (actions), as built
+
+- **The right is `run` on `artifact`, by label,** not a new `action` resource: the user chose it,
+  since resource kinds are object types and actions are artifacts. The server names the label
+  as the target's name. Grant validation, the session check and the policy allow `run` on
+  `artifact` beside `job_spec`, and only there may an unnamed resource's right carry a glob.
+  The binding form offers `artifact`. Job tokens' attenuation block never allowed `run`, so they
+  can't run actions.
+- **The same label replaces the action** (the user's choice), as a card's name does: a unique
+  index on job and label, migration 15, and `create` answering 200.
+- **`ArtifactKind::Action { label, description, program, inputs }`.** `inputs` are read by
+  `describe` before the create transaction, so a bad program fails with `spec_invalid`, as a
+  spec's does. `bad_action` (1038) covers the label (1-64 characters), the description (at
+  most 1000) and the program's size, and running an artifact that isn't an action. Actions are
+  immutable; adding again replaces them.
+- **Running:** `POST /artifacts/{id}/run` takes `{args}` and answers 201 `{jobs, printed}`. The
+  program runs as a spec's does, in the transaction that creates its jobs through the spec
+  run's `create_tree`, with `trigger: action`, `created_by` the caller and no spec run. `ctx` is
+  `{action: {id, label, job}, trigger}`, and a `run(..., metadata)`'s metadata is dropped.
+  `JobFilter.action` lists the jobs an action made, with an index (migration 15), in the hub's
+  watch filter and in the GUI's matcher. The runner sets `METOR_CI_ACTION_ID` for them.
+- **CLI:** `metor-ci action add --label L [--description D] -f FILE|-`, `action list [--job]`,
+  `action run ID [-a NAME=VALUE]`.
+- **GUI:**
+  - The job header has a button per action of the job, before Re-run.
+  - The Artifacts tab lists the actions first, each with Run and the last five jobs it made.
+  - A job an action made names it in its header (`action Deploy · from #42`), linking to the
+    publishing job's Artifacts tab.
+  - The Run dialog (`views/specs/run_dialog.rs`) now runs a spec or an action. An action's run
+    goes to the first job it made.
+  - The job's row menu doesn't list actions yet: menus are built without the job's artifacts.
+- **Tests:**
+  - The server test covers a bad program, label replacement, inputs, rights (job token, runner,
+    user), argument checks, the root job with its trigger and `ctx.action.job`, the `action`
+    filter, and running a card.
+  - Policy and grant validation cases.
+  - A GUI test runs an action through the dialog and lands on its job.
+  - The runner e2e test publishes an action with `action add` from a task.

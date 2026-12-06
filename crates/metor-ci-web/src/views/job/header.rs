@@ -53,6 +53,7 @@ impl JobPage {
                     },
                 )))
             })
+            .children(self.action_buttons(job.id, cx))
             .child(
                 button("job-rerun", "Re-run", cx)
                     .on_click(cx.listener(|this, _, _, cx| this.rerun(false, cx))),
@@ -196,6 +197,19 @@ impl JobPage {
                     ),
                 cx,
             ));
+        }
+        if let Some(metor_ci_types::Trigger::Action { artifact_id }) = job.spec.trigger {
+            let shown = match self.made_by(cx) {
+                Some(a) => link(
+                    "field-action",
+                    format!("{} · from #{}", a.spec.name(), a.spec.job),
+                    Route::Job(JobRoute::new(a.spec.job).with_tab(crate::route::JobTab::Artifacts)),
+                    cx,
+                )
+                .into_any_element(),
+                None => div().child(format!("#{artifact_id}")).into_any_element(),
+            };
+            fields.push(labelled("action", shown, cx));
         }
         if let Some(by) = &job.spec.created_by {
             let label = match by {
