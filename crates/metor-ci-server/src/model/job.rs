@@ -323,6 +323,7 @@ pub async fn delete(mut tx: Tx, id: JobId, expected: Option<i64>) -> Result<()> 
         };
         return Err(err.into());
     }
+    super::artifact::delete_for_job(&mut tx, id).await?;
     tx.delete(&old).await?;
     tx.commit().await
 }

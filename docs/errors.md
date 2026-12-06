@@ -42,6 +42,7 @@
 | MCI-1034 | `unknown_spec` | 422 | no spec by that name or id; create it with `metor-ci spec apply` |
 | MCI-1035 | `bad_metadata` | 422 | metadata keys are 1-64 characters of [a-z0-9_.-]; at most 64 keys and 16 KiB per object |
 | MCI-1036 | `cross_project` | 422 | references stay within one project: children, dependencies, queues and specs must be in the job's, run's or webhook's project |
+| MCI-1037 | `bad_artifact` | 422 | artifact paths are relative with no `.` or `..` parts, digests are lowercase hex SHA-256, contexts are [a-z0-9_.-], and annotation bodies are at most 64 KiB |
 
 ## Update and transition validation (1100–1999)
 
@@ -111,6 +112,12 @@
 | MCI-3026 | `project_not_empty` | 409 | delete the project's jobs, specs, webhooks and queues first |
 | MCI-3027 | `project_required` | 400 | names are unique per project: use /api/v1/projects/{project}/... or pass --project |
 | MCI-3028 | `default_project` | 409 | the default project can't be deleted |
+| MCI-3029 | `artifact_store_failed` | 502 | the artifact store couldn't be reached or refused the request; see the server logs |
+| MCI-3030 | `artifact_not_ready` | 409 | the artifact's bytes haven't been uploaded and completed yet |
+| MCI-3031 | `artifact_expired` | 410 | the artifact's bytes passed the server's retention_days and were deleted |
+| MCI-3032 | `blob_already_uploaded` | 409 | the artifact is already complete; create a new one to upload again |
+| MCI-3033 | `artifact_upload_mismatch` | 409 | the store doesn't hold the declared bytes; upload them to the URL from /upload, then complete again |
+| MCI-3034 | `artifacts_disabled` | 501 | files and test reports need an S3 store: configure [server.artifacts] |
 
 ## Internal and database (3090–3099)
 
@@ -152,6 +159,7 @@
 | MCI-5010 | `client_unknown_code` | – | the server sent an error code this client does not know; upgrade metor-ci |
 | MCI-5011 | `client_untrusted_cert` | – | the server's certificate isn't trusted; run `metor-ci auth login` to trust its CA, or pass --ca-cert |
 | MCI-5012 | `client_bad_ca` | – | the configured CA must be a PEM certificate |
+| MCI-5013 | `client_store_failed` | – | the artifact store refused the transfer; an upload must send exactly the declared bytes before its URL expires |
 
 ## CLI (5100–5199)
 

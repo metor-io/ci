@@ -19,11 +19,12 @@ pub enum ObjectType {
     RoleBinding,
     JobSpec,
     Project,
+    Artifact,
 }
 
 impl ObjectType {
     /// Every object type.
-    pub const ALL: [ObjectType; 8] = [
+    pub const ALL: [ObjectType; 9] = [
         ObjectType::Job,
         ObjectType::Runner,
         ObjectType::Queue,
@@ -32,6 +33,7 @@ impl ObjectType {
         ObjectType::RoleBinding,
         ObjectType::JobSpec,
         ObjectType::Project,
+        ObjectType::Artifact,
     ];
 
     /// The collection segment in API paths, such as `"jobs"`.
@@ -46,6 +48,7 @@ impl ObjectType {
             Self::RoleBinding => "role_bindings",
             Self::JobSpec => "job_specs",
             Self::Project => "projects",
+            Self::Artifact => "artifacts",
         }
     }
 
@@ -61,13 +64,14 @@ impl ObjectType {
             Self::RoleBinding => "role_binding",
             Self::JobSpec => "job_spec",
             Self::Project => "project",
+            Self::Artifact => "artifact",
         }
     }
 
     /// Returns `true` if objects of this type have unique names a right can match.
     #[must_use]
     pub const fn is_named(self) -> bool {
-        !matches!(self, Self::Job)
+        !matches!(self, Self::Job | Self::Artifact)
     }
 
     /// Returns `true` if this type controls access itself, or sits above the objects access
@@ -83,12 +87,13 @@ impl ObjectType {
     }
 
     /// Returns `true` if objects of this type belong to a project (D159): jobs, specs,
-    /// webhooks and queues. Their names are unique within the project.
+    /// webhooks, queues, and artifacts, which are in their job's. Names that are unique are
+    /// unique within the project.
     #[must_use]
     pub const fn in_project(self) -> bool {
         matches!(
             self,
-            Self::Job | Self::JobSpec | Self::Webhook | Self::Queue
+            Self::Job | Self::JobSpec | Self::Webhook | Self::Queue | Self::Artifact
         )
     }
 }

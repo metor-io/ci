@@ -1,5 +1,6 @@
 export DATABASE_URL := env_var_or_default("DATABASE_URL", "postgres://metor@127.0.0.1:54329/metor_ci")
 pgdata := justfile_directory() / ".dev/pg"
+s3data := justfile_directory() / ".dev/minio"
 
 default:
     @just --list
@@ -16,6 +17,26 @@ db-down:
 db-reset: db-down
     rm -rf {{pgdata}}
     just db-up migrate
+
+# The artifact store for dev and tests (D204): MinIO on 127.0.0.1:54330 with the `metor-ci`
+# bucket, signed in with the dev shell's TEST_S3_* credentials. MinIO allows every CORS origin
+# unless MINIO_API_CORS_ALLOW_ORIGIN says otherwise, so the GUI can fetch from it.
+s3-up:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export MC_HOST_dev="http://$TEST_S3_ACCESS_KEY:$TEST_S3_SECRET_KEY@127.0.0.1:54330"
+    if ! mc ready dev --retry=false >/dev/null 2>&1; then
+        mkdir -p {{s3data}}
+        MINIO_ROOT_USER="$TEST_S3_ACCESS_KEY" MINIO_ROOT_PASSWORD="$TEST_S3_SECRET_KEY" \
+            nohup minio server {{s3data}}/data --address 127.0.0.1:54330 \
+            --console-address 127.0.0.1:54331 >{{s3data}}/log 2>&1 &
+        echo $! >{{s3data}}/pid
+        timeout 30 mc ready dev >/dev/null || { tail -n 20 {{s3data}}/log; exit 1; }
+    fi
+    mc mb --ignore-existing dev/metor-ci >/dev/null
+
+s3-down:
+    -kill "$(cat {{s3data}}/pid)"
 
 migrate *args="up":
     cargo run -q -p metor-ci-server --bin metor-ci-migrate -- {{args}}

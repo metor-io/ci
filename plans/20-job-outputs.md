@@ -61,9 +61,9 @@ pub enum ArtifactKind {
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum BlobState {
     /// Size and digest as declared on create; S3 rejects a PUT whose bytes differ (D202).
-    Uploading { size: u64, digest: String /* sha256, hex */ },
-    Ready { size: u64, digest: String },
-    Expired { size: u64, digest: String, expired_at: DateTime<Utc> },
+    Uploading { size: u64, sha256: String /* hex */ },
+    Ready { size: u64, sha256: String },
+    Expired { size: u64, sha256: String, expired_at: DateTime<Utc> },
 }
 ```
 
@@ -75,11 +75,12 @@ pub enum BlobState {
   change by `PUT`, which replaces body and style. Actions are immutable.
 - **Project:** an artifact is in its job's project (D159), set by the server. The routes are
   flat by id, and `ArtifactFilter` takes `project` as the other filters do.
-- **Filters:** `ArtifactFilter { job, task, kind, run, project }`, all watchable. `run` matches artifacts
-  of every job in a spec run, through the job's `spec_run`.
+- **Filters:** `ArtifactFilter { job, task, kind, spec, spec_run, project }`, all watchable; `job`
+  and `kind` take comma lists. `spec` and `spec_run` match every job's artifacts in a spec run,
+  through `spec_run`, which the server copies from the job.
 - **Deletion:** deleting a job deletes its artifacts in the same transaction, with their events,
-  using an index on `payload->'job'`. Their bytes are deleted after commit; a sweep in the
-  reaper removes blobs whose object is gone.
+  using an index on `payload->'job'`. Their keys are queued in `blob_deletions` in that
+  transaction, and the artifact sweeper deletes the bytes.
 - **Wire:** the D23 `artifacts` field leaves `TaskState`. Fixtures change.
 
 ## 2. Storage (D183, D203, D204)
@@ -88,7 +89,8 @@ pub enum BlobState {
 [server.artifacts]
 bucket = "metor-ci"
 endpoint = "https://s3.us-east-1.amazonaws.com"   # or MinIO, R2, Garage, …
-# public_endpoint = "https://s3.example.com"       # what clients reach, when it differs
+# public_endpoint = "https://s3.example.com"       # what browsers and the CLI reach, if not endpoint
+# runner_endpoint = "http://minio.ci.svc:9000"     # what runners and their tasks reach, if not endpoint
 region = "us-east-1"
 prefix = "artifacts/"
 path_style = false                # true for most MinIO setups
@@ -138,7 +140,8 @@ download_url_secs = 300
 
 | Endpoint | What |
 |---|---|
-| `POST /artifacts` | Create any kind. Files and test reports declare `size` and `sha256` and start `uploading`. The response carries a presigned PUT: `upload: {url, headers, expires_at}`. |
+| `POST /artifacts` | Create any kind. Files and test reports declare `size` and `sha256` and start `uploading`. An annotation with a context its job already has replaces that one (200). |
+| `POST /artifacts/{id}/upload` | A presigned PUT for an uploading artifact: `{url, headers, expires_at}`. |
 | `POST /artifacts/{id}/complete` | After the PUT. The server HEADs the object, checks its size and checksum, and sets `ready`. Missing or different bytes are 409 (`artifact_upload_mismatch`). |
 | `POST /artifacts/{id}/link` | A presigned download URL (§4), for the CLI and the browser. |
 | `PUT /artifacts/{id}` | Annotations only: replace body and style. |
@@ -341,3 +344,52 @@ Files and test results then work end to end, CLI to GUI, before annotations and 
   the GUI tabs come before annotations and actions, and our own CI became O3's first user.
 - **Actions were first called offers.** The user renamed them before building (D188): offer
   read oddly, and action fits every use (deploys, publishing docs, a rerun with debug).
+
+### O1 and O2 (types, store, server, client), as built
+
+- **Signing: rusty-s3.** It is sans-IO and signs extra headers, so the upload URL covers
+  `content-length`, `content-type` and `x-amz-checksum-sha256`. Checked against MinIO: other
+  bytes of the same length fail the checksum, another length or checksum header fails the
+  signature, and a PUT without the checksum header is refused. The server's own requests (HEAD
+  with checksum mode, DELETE) are signed the same way and sent with reqwest.
+- **Upload URLs have their own endpoint,** `POST /artifacts/{id}/upload`, rather than riding on
+  the create response. Creating stays the generic `Api::create`, and a client whose URL expired
+  can ask again.
+- **`complete` on a ready artifact returns it** instead of `blob_already_uploaded`, so a client
+  can retry it after a lost response. `blob_already_uploaded` is what `/upload` answers then.
+- **`runner_endpoint`.** Kubernetes needs URLs for two hosts: browsers on the node reach MinIO
+  through the Ingress, runners through the cluster service. URLs asked for with runner and job
+  tokens are signed for `runner_endpoint`, everyone else's for `public_endpoint`; both default
+  to `endpoint`.
+- **Credentials** are `access_key_id` with `secret_access_key_path`, or `AWS_ACCESS_KEY_ID`,
+  `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`. Instance metadata and web identity (IRSA) are
+  not supported yet; they would need the AWS credential chain.
+- **Byte deletion goes through a queue.** Deleting an artifact, its job, or expiring it inserts
+  its key, without the store's prefix, into `blob_deletions` in the same transaction; the
+  sweeper deletes the bytes and the row. So nothing lists the bucket, and no orphan sweep is
+  needed.
+- **The sweeper** is its own task (`tasks/artifacts.rs`), every `sweep_interval_secs` (300) under
+  an advisory lock: expiry, uploads still `uploading` an hour after their URL expired, then queued
+  deletions, 500 at a time.
+- **Rights.** The job-token block gains `create` and `update` on `artifact` with
+  `object_parent({job})`, and the policy a matching rule; the server names the artifact's job as
+  `object_parent`. Job tokens minted by older runners lack it until those runners are upgraded.
+  Users and plain runner tokens read artifacts but don't write them. Deleting one is authorized
+  as deleting its job.
+- **Names:** `BlobState` says `sha256` rather than `digest`, and the filter `spec`/`spec_run`
+  as `JobFilter` does, rather than `run`. The artifact carries the job's `spec_run`.
+- **The action kind** waits for O6, with its wire change.
+- **Codes:** `bad_artifact` 1037; `artifact_store_failed` 3029 (502), `artifact_not_ready` 3030,
+  `artifact_expired` 3031, `blob_already_uploaded` 3032, `artifact_upload_mismatch` 3033,
+  `artifacts_disabled` 3034 (501); and `client_store_failed` 5013 for a store refusing a
+  transfer.
+- **CORS:** MinIO applies one server-wide setting, `MINIO_API_CORS_ALLOW_ORIGIN`, which allows
+  every origin by default, so `just s3-up` sets no bucket rule. A store such as AWS S3 needs one
+  for the Tests tab.
+- **Kubernetes:** MinIO is built by Nix (`.#minio-image`) like the other images, its bucket is
+  made by a `postStart` hook, and an Ingress sends `/metor-ci-artifacts` to it so presigned
+  URLs for `http://127.0.0.1` work from the node. Not yet deployed or built here: the manifests
+  and the image were only evaluated.
+- **D23's field** is gone from `TaskState`; stored payloads that still carry it parse, since
+  unknown fields are ignored.
+

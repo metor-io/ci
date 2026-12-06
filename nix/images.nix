@@ -110,6 +110,18 @@ in {
     };
   };
 
+  # MinIO, the artifact store for the Kubernetes example (D204), with `mc` and a shell for the
+  # hook that creates its bucket. The same build as the dev shell's.
+  minio = dockerTools.buildLayeredImage {
+    name = "metor-ci-minio";
+    tag = "dev";
+    contents = [pkgs.minio pkgs.minio-client pkgs.bashInteractive pkgs.coreutils dockerTools.fakeNss];
+    config = {
+      Entrypoint = ["${pkgs.minio}/bin/minio"];
+      User = "65534:65534";
+    };
+  };
+
   # A runner. Tasks run inside it: Debian with the tools above, and a working single-user Nix.
   # The tools live in the Nix store, so they and the store sit in layers owned by the runner's
   # user rather than in Debian's directories, which only gain links.

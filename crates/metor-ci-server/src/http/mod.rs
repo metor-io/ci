@@ -1,6 +1,7 @@
 //! The HTTP surface: the router and the handler modules.
 
 mod access;
+mod artifacts;
 mod extract;
 mod hooks;
 mod info;
@@ -20,7 +21,9 @@ use axum::routing::{delete, get, patch, post, put};
 use metor_ci_types::api::Ref;
 use metor_ci_types::api::routes::{LOGS, LOGS_WATCH, PREFIX};
 use metor_ci_types::spec::JobSpec;
-use metor_ci_types::{IdentityProvider, Job, JobId, Project, Queue, RoleBinding, Runner, Webhook};
+use metor_ci_types::{
+    Artifact, IdentityProvider, Job, JobId, Project, Queue, RoleBinding, Runner, Webhook,
+};
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::sensitive_headers::SetSensitiveRequestHeadersLayer;
 use tower_http::trace::TraceLayer;
@@ -33,7 +36,7 @@ use crate::error::{Result, ServerError};
 
 /// The full router.
 pub fn router(state: AppState) -> Router {
-    // Jobs, specs, webhooks and queues: mounted flat, where ids work and lists span every
+    // Jobs, specs, webhooks, queues and artifacts: mounted flat, where ids work and lists span every
     // project, and under `/projects/{project}`, where creates and names work (D165).
     let projected = Router::new()
         .route("/jobs", get(objects::list_jobs).post(objects::create_job))
@@ -108,7 +111,21 @@ pub fn router(state: AppState) -> Router {
             "/job_specs/{id}/runs/{n}/metadata",
             patch(metadata::merge_run),
         )
-        .route("/job_specs/{id}/revisions", get(specs::list_revisions));
+        .route("/job_specs/{id}/revisions", get(specs::list_revisions))
+        .route(
+            "/artifacts",
+            get(artifacts::list_artifacts).post(artifacts::create_artifact),
+        )
+        .route("/artifacts/watch", get(watch::watch_collection::<Artifact>))
+        .route(
+            "/artifacts/{id}",
+            get(artifacts::get_artifact)
+                .put(artifacts::put_artifact)
+                .delete(artifacts::delete_artifact),
+        )
+        .route("/artifacts/{id}/upload", post(artifacts::upload_url))
+        .route("/artifacts/{id}/complete", post(artifacts::complete))
+        .route("/artifacts/{id}/link", post(artifacts::link));
     let api = Router::new()
         .route("/info", get(info::info))
         .merge(projected.clone())

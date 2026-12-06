@@ -304,7 +304,7 @@ fn verified_token_is_send_sync() {
 #[test]
 fn policy_matrix() {
     use Operation::*;
-    use metor_ci_types::ObjectType::{Job, Queue, Runner, Webhook};
+    use metor_ci_types::ObjectType::{Artifact, Job, Queue, Runner, Webhook};
     let root = KeyPair::new();
     let pk = TrustedKeys::root(root.public());
     let tok = |role, name| {
@@ -433,6 +433,24 @@ fn policy_matrix() {
     }
     for t in [&user, &runner, &job] {
         check(t, req(Read, Webhook), ok);
+    }
+    // artifacts (plan 20): job tokens write their own job's; everyone reads; only admins
+    // write any job's.
+    let on_job = |op, job| RequestFacts {
+        object_parent: Some(job),
+        ..req(op, Artifact)
+    };
+    for op in [Create, Update] {
+        check(&job, on_job(op, 42), ok);
+        check(&job, on_job(op, 7), deny);
+        check(&admin, on_job(op, 7), ok);
+        for t in [&user, &runner] {
+            check(t, on_job(op, 42), deny);
+        }
+    }
+    for t in [&user, &runner, &job] {
+        check(t, req(Read, Artifact), ok);
+        check(t, on_job(Delete, 42), deny);
     }
     // job token without the server-established job_scope fact
     let unscoped = job.authorize(&req(Read, Job));

@@ -429,7 +429,6 @@ async fn db_runner_self_fail_runner_error(pool: PgPool) {
             message: "clone".into(),
         },
         finished_at: Default::default(),
-        artifacts: vec![],
     };
     let done = update_job(&db, Actor::Runner(r.id), &job, |j| {
         j.tasks[0].state = err.clone()

@@ -25,6 +25,9 @@ const MAX_ATTEMPTS: u32 = 4;
 /// Row-level lock mode for [`Tx::lock`] and [`Tx::lock_many`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LockMode {
+    /// `FOR KEY SHARE`: prevents deletes only, so updates go on (a reference held while
+    /// writing something that points at the row).
+    KeyShare,
     /// `FOR SHARE`: prevents concurrent updates or deletes while allowing other shared locks.
     Share,
     /// `FOR NO KEY UPDATE`: serializes payload updates while allowing `FOR KEY SHARE` FKs.
@@ -36,6 +39,7 @@ pub enum LockMode {
 impl LockMode {
     fn lock_one_sql(self) -> &'static str {
         match self {
+            Self::KeyShare => sql::LOCK_OBJECT_KEY_SHARE,
             Self::Share => sql::LOCK_OBJECT_SHARE,
             Self::NoKeyUpdate => sql::LOCK_OBJECT_NO_KEY_UPDATE,
             Self::Update => sql::LOCK_OBJECT_UPDATE,
@@ -44,6 +48,7 @@ impl LockMode {
 
     fn lock_many_sql(self) -> &'static str {
         match self {
+            Self::KeyShare => sql::LOCK_MANY_KEY_SHARE,
             Self::Share => sql::LOCK_MANY_SHARE,
             Self::NoKeyUpdate => sql::LOCK_MANY_NO_KEY_UPDATE,
             Self::Update => sql::LOCK_MANY_UPDATE,

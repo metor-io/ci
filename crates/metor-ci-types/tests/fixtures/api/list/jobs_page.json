@@ -116,7 +116,6 @@
               "message": "spawn bash: No such file or directory (os error 2)"
             },
             "finished_at": "2026-11-26T22:01:07Z",
-            "artifacts": [],
             "started_at": null
           }
         },

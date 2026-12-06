@@ -223,14 +223,12 @@ impl FakeRunner {
                     TaskState::Succeeded {
                         started_at: None,
                         finished_at: t0,
-                        artifacts: vec![],
                     }
                 } else {
                     TaskState::Failed {
                         started_at: None,
                         reason: TaskFailure::ExitCode { code: exit },
                         finished_at: t0,
-                        artifacts: vec![],
                     }
                 };
             }

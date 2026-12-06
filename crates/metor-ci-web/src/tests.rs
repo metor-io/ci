@@ -196,7 +196,6 @@ impl Harness {
                 task.state = TaskState::Succeeded {
                     started_at: None,
                     finished_at: DateTime::default(),
-                    artifacts: vec![],
                 };
             }
         });
@@ -210,7 +209,6 @@ impl Harness {
                     reason: TaskFailure::ExitCode { code: exit },
                     started_at: None,
                     finished_at: DateTime::default(),
-                    artifacts: vec![],
                 };
             }
         });

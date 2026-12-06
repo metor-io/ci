@@ -252,6 +252,11 @@ impl Client {
         self.api()
     }
 
+    /// The artifacts collection: files, test reports and annotations (plan 20).
+    pub fn artifacts(&self) -> Api<metor_ci_types::Artifact> {
+        self.api()
+    }
+
     /// The runners collection.
     pub fn runners(&self) -> Api<Runner> {
         self.api()

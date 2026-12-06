@@ -7,12 +7,12 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use futures_util::{Stream, StreamExt, TryStreamExt, pin_mut};
 use metor_ci_types::api::{
-    CreateJob, CreateRunner, Delivery, DeliveryList, Enqueued, HookResponse, JobFamily, JobFilter,
+    CreateArtifact, CreateJob, DownloadLink, UploadUrl, CreateRunner, Delivery, DeliveryList, Enqueued, HookResponse, JobFamily, JobFilter,
     ListResponse, LoginAttemptList, Order, PageParams, Put, Ref, Resource, SetSecret, headers,
     list, routes,
 };
 use metor_ci_types::{
-    Code, DeliveryId, Event, IdentityProvider, Job, JobId, JobState, Metadata, Object, Queue,
+    Artifact, ArtifactId, Code, DeliveryId, Event, IdentityProvider, Job, JobId, JobState, Metadata, Object, Queue,
     QueueEntryId, QueueId, Runner, TaskKey, Webhook,
 };
 use reqwest::Method;
@@ -466,6 +466,84 @@ impl<R: Resource> Api<R> {
         let req = self.req(Method::DELETE, &format!("{}/secret", routes::item_path(&r)));
         self.client.send(req).await
     }
+}
+
+/// How long one upload or download through a presigned URL may take: an upload URL's default
+/// lifetime.
+const BLOB_TIMEOUT: Duration = Duration::from_secs(3600);
+
+impl Api<Artifact> {
+    /// `POST /artifacts/{id}/upload`: where to `PUT` an uploading artifact's bytes.
+    pub async fn upload_url(&self, id: ArtifactId) -> Result<UploadUrl> {
+        let path = format!("{}/upload", routes::item_path::<Artifact>(&Ref::Id(id)));
+        self.client.send(self.req(Method::POST, &path)).await
+    }
+
+    /// `POST /artifacts/{id}/complete`: marks the artifact ready once its bytes are stored.
+    pub async fn complete(&self, id: ArtifactId) -> Result<Object<Artifact>> {
+        let path = format!("{}/complete", routes::item_path::<Artifact>(&Ref::Id(id)));
+        self.client.send(self.req(Method::POST, &path)).await
+    }
+
+    /// `POST /artifacts/{id}/link`: a presigned URL for a ready artifact's bytes (D191).
+    pub async fn link(&self, id: ArtifactId) -> Result<DownloadLink> {
+        let path = format!("{}/link", routes::item_path::<Artifact>(&Ref::Id(id)));
+        self.client.send(self.req(Method::POST, &path)).await
+    }
+
+    /// `PUT`s `body` to a presigned upload URL, with the headers its signature covers and no
+    /// bearer token.
+    pub async fn put_blob(&self, url: &UploadUrl, body: impl Into<reqwest::Body>) -> Result<()> {
+        let mut req = self
+            .client
+            .unauthenticated(Method::PUT, &url.url)
+            .timeout(BLOB_TIMEOUT);
+        // Every header, the length included: the signature covers it, and a streamed body
+        // would otherwise go chunked.
+        for (k, v) in &url.headers {
+            req = req.header(k, v);
+        }
+        let resp = req.body(body).send().await?;
+        store_ok(resp).await.map(drop)
+    }
+
+    /// Creates a file or test report, uploads `body`, whose size and digest `req` declares,
+    /// and completes it.
+    pub async fn upload(
+        &self,
+        req: &CreateArtifact,
+        body: impl Into<reqwest::Body>,
+    ) -> Result<Object<Artifact>> {
+        let created = self.create(req).await?;
+        let url = self.upload_url(created.id).await?;
+        self.put_blob(&url, body).await?;
+        self.complete(created.id).await
+    }
+
+    /// GETs a ready artifact's bytes through a fresh download link. The response streams.
+    pub async fn download(&self, id: ArtifactId) -> Result<reqwest::Response> {
+        let link = self.link(id).await?;
+        let resp = self
+            .client
+            .unauthenticated(Method::GET, &link.url)
+            .timeout(BLOB_TIMEOUT)
+            .send()
+            .await?;
+        store_ok(resp).await
+    }
+}
+
+/// The response, or [`Error::Store`](crate::Error::Store) with the store's own error body.
+async fn store_ok(resp: reqwest::Response) -> Result<reqwest::Response> {
+    let status = resp.status();
+    if status.is_success() {
+        return Ok(resp);
+    }
+    let body = resp.text().await.unwrap_or_default();
+    Err(crate::Error::Store {
+        status: status.as_u16(),
+        body,
+    })
 }
 
 impl Api<Webhook> {

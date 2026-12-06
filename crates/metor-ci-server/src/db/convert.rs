@@ -72,6 +72,7 @@ pub fn parse_object_type(s: &str) -> Result<ObjectType, ConvertError> {
         "role_binding" => Ok(ObjectType::RoleBinding),
         "job_spec" => Ok(ObjectType::JobSpec),
         "project" => Ok(ObjectType::Project),
+        "artifact" => Ok(ObjectType::Artifact),
         other => Err(ConvertError::UnknownType(other.to_owned())),
     }
 }

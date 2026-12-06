@@ -35,11 +35,12 @@ where it deviated from the plan.
 ## Commands
 
 Everything runs inside `nix develop`. It provides the toolchain (stable 1.98, with the wasm32
-target), Postgres 17, just, cargo-nextest, wasm-bindgen-cli, binaryen and brotli.
+target), Postgres 17, MinIO, just, cargo-nextest, wasm-bindgen-cli, binaryen and brotli.
 
 ```sh
 just db-up          # dev Postgres on 127.0.0.1:54329, data in .dev/pg (DATABASE_URL is set by the shell)
-just test           # cargo nextest run --workspace (needs db-up)
+just s3-up          # dev MinIO on 127.0.0.1:54330, data in .dev/minio (TEST_S3_* are set by the shell)
+just test           # cargo nextest run --workspace (needs db-up and s3-up)
 just check          # clippy -D warnings, plus a wasm32 check of types, client and web
 just gen-errors     # after adding error codes: updates codes.lock and docs/errors.md
 just web            # GUI bundle into dist/ (wasm-release profile, wasm-bindgen, wasm-opt, brotli/gzip)
@@ -47,8 +48,8 @@ just build-web      # just web, then cargo build -p metor-ci --features web
 ```
 
 `nix build .#metor-ci` builds the binary with the GUI embedded (`.#metor-ci-web` is the bundle
-alone), and `.#server-image` / `.#runner-image` are OCI images (`nix/images.nix`).
-`example/k8s/` deploys Postgres, the server and runners to Kubernetes with kustomize, and its
+alone), and `.#server-image` / `.#runner-image` / `.#minio-image` are OCI images (`nix/images.nix`).
+`example/k8s/` deploys Postgres, MinIO, the server and runners to Kubernetes with kustomize, and its
 `github/` overlay runs this repository's CI there (plan 12). The pipeline lives in `.ci/`:
 `main.toml` runs `pipeline.py`, which creates the jobs through `metor_ci.py` (standard-library
 Python). `python3 .ci/pipeline.py` outside a job prints them.
@@ -63,6 +64,8 @@ it as a metor-ci job.
   database creation saturates a slow disk. It's not yet confirmed that 4 is low enough everywhere.
 - Plain `cargo test` or `cargo build` rebuilds `target/debug/metor-ci` without the `web`
   feature. Run `just build-web` again before serving the GUI.
+- Artifact tests need MinIO (`just s3-up`). `metor_ci_server::testing::test_store()` gives each
+  test its own key prefix in the `metor-ci-test` bucket.
 - Tests must not depend on `METOR_CI_*` variables: they're set inside every metor-ci task, so
   the suite has to pass when it runs as a CI job.
 - Headless browsers can't render gpui_web without a GPU. GUI changes are checked by the user in

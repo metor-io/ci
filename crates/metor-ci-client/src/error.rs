@@ -56,6 +56,9 @@ pub enum Error {
     /// A CA given to trust isn't a PEM certificate.
     #[error("invalid CA certificate: {0}")]
     BadCa(String),
+    /// The artifact store refused an upload or download through a presigned URL.
+    #[error("the artifact store answered {status}: {body}")]
+    Store { status: u16, body: String },
 }
 
 /// `Result` with [`Error`] as the default error.
@@ -164,6 +167,7 @@ impl Coded for Error {
             Self::Unreachable(_) => Code::ClientConnect,
             Self::UntrustedCert(_) => Code::ClientUntrustedCert,
             Self::BadCa(_) => Code::ClientBadCa,
+            Self::Store { .. } => Code::ClientStoreFailed,
         }
     }
 

@@ -463,7 +463,6 @@
                 "message": "spawn bash: No such file or directory (os error 2)"
               },
               "finished_at": "$timestamp",
-              "artifacts": [],
               "started_at": null
             }
           },
@@ -559,7 +558,6 @@
                 "message": "spawn bash: No such file or directory (os error 2)"
               },
               "finished_at": "$timestamp",
-              "artifacts": [],
               "started_at": null
             }
           },

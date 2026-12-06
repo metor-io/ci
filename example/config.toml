@@ -31,6 +31,26 @@ root_public_key_path = "example/keys/root.pub"
 # public_url = "http://127.0.0.1:8420"
 # session_ttl_hours = 12
 
+# Files and test reports (plan 20) in the dev shell's MinIO, which `just s3-up` starts. Without
+# this block the server still takes annotations, but no files or test reports.
+[server.artifacts]
+bucket = "metor-ci"
+endpoint = "http://127.0.0.1:54330"
+path_style = true
+# The dev shell's MinIO credentials (TEST_S3_* in flake.nix); not a secret.
+access_key_id = "metor"
+secret_access_key_path = "example/s3.secret"
+# Optional, shown with their defaults:
+# public_endpoint = ""            # the host browsers and the CLI reach, if not `endpoint`
+# runner_endpoint = ""            # the host runners and their tasks reach, if not `endpoint`
+# region = "us-east-1"
+# prefix = "artifacts/"
+# max_artifact_bytes = 1073741824
+# retention_days = 30             # 0 keeps bytes until their job is deleted
+# upload_url_secs = 3600
+# download_url_secs = 300
+# sweep_interval_secs = 300
+
 [runner]
 api_url = "http://127.0.0.1:8420"
 # Overridden by METOR_CI_TOKEN.

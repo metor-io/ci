@@ -37,6 +37,8 @@ allow if role("runner"), job_scope($j), resource("queue"), operation("update");
 allow if role("runner"), job_scope($j), resource("job_spec"), operation("run");
 // the server names the token's job as request_parent only for a run that job belongs to
 allow if role("runner"), job_scope($j), resource("job_spec"), operation("update"), request_parent($j);
+// artifacts on the token's own job; the server names that job as object_parent (plan 20)
+allow if role("runner"), job_scope($j), resource("artifact"), operation($op), ["create", "update"].contains($op), object_parent($j);
 // session rights: a name pattern matches named targets; ".*" also covers unnamed ones
 allow if right($r, $op, $re), resource($r), operation($op), object_name($n), $n.matches($re);
 allow if right($r, $op, ".*"), resource($r), operation($op);

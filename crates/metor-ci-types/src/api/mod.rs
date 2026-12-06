@@ -2,6 +2,7 @@
 //! bodies, query parameters, routes and headers. Wasm-safe: no HTTP crates.
 
 pub mod access;
+pub mod artifact;
 pub mod error;
 #[cfg(feature = "fixtures")]
 pub mod fixtures;
@@ -22,6 +23,7 @@ pub use access::{
     LoginAttemptList, LoginOutcome, ProviderButton, RoleBindingFilter, Session, SessionFilter,
     SessionList,
 };
+pub use artifact::{ArtifactFilter, CreateArtifact, DownloadLink, NewArtifact, UploadUrl};
 pub use error::ApiError;
 pub use info::{CallerInfo, ServerInfo};
 pub use list::{

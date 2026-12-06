@@ -6,14 +6,15 @@ A single-machine setup: one API server, one local runner, and the CLI, all confi
 [`config.toml`](config.toml). Run every command from the **repository root**, because the
 config's paths (`example/keys/…`, `example/work`) are relative.
 
-## 1. Build and start Postgres
+## 1. Build and start Postgres and MinIO
 
 ```sh
-nix develop                      # toolchain, Postgres 17, just
+nix develop                      # toolchain, Postgres 17, MinIO, just
 cargo build -p metor-ci
 export PATH="$PWD/target/debug:$PATH"
 export METOR_CI_CONFIG="$PWD/example/config.toml"
 just db-up                       # Postgres on 127.0.0.1:54329, database metor_ci
+just s3-up                       # MinIO on 127.0.0.1:54330, bucket metor-ci, for job artifacts
 ```
 
 ## 2. Keys and tokens

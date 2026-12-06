@@ -1,12 +1,12 @@
 //! Paged, filtered reads over `objects`.
 
 use metor_ci_types::api::{
-    IdentityProviderFilter, JobFilter, JobSpecFilter, ListResponse, Order, PageParams,
+    ArtifactFilter, IdentityProviderFilter, JobFilter, JobSpecFilter, ListResponse, Order, PageParams,
     ProjectFilter, QueueFilter, RoleBindingFilter, RunnerFilter, WebhookFilter,
 };
 use metor_ci_types::spec::JobSpec;
 use metor_ci_types::{
-    IdentityProvider, Job, Object, ObjectType, Project, ProjectId, Queue, RoleBinding, Runner,
+    Artifact, IdentityProvider, Job, Object, ObjectType, Project, ProjectId, Queue, RoleBinding, Runner,
     Spec, Webhook,
 };
 use sqlx::{PgPool, Postgres, QueryBuilder};
@@ -86,6 +86,24 @@ pub async fn job_specs(
     as_of: i64,
 ) -> Result<ListResponse<Object<JobSpec>>> {
     run(pool, job_spec_query(f), page, as_of).await
+}
+
+/// `GET /artifacts`: returns one page of artifacts matching `f`.
+pub async fn artifacts(
+    pool: &PgPool,
+    f: &ArtifactFilter,
+    page: &PageParams,
+    as_of: i64,
+) -> Result<ListResponse<Object<Artifact>>> {
+    run(pool, artifact_query(f), page, as_of).await
+}
+
+/// Builds a query selecting artifacts matching `f`.
+pub fn artifact_query(f: &ArtifactFilter) -> QueryBuilder<Postgres> {
+    let mut qb = select_objects(ObjectType::Artifact);
+    push_project_where(&mut qb, f.project);
+    push_artifact_where(&mut qb, f);
+    qb
 }
 
 /// Returns the ids of every object selected by `qb`, unpaged.
@@ -271,6 +289,32 @@ pub(crate) fn push_job_where(qb: &mut QueryBuilder<Postgres>, f: &JobFilter) {
             .push("::jsonb OR payload->'metadata' @> ")
             .push_bind(typed)
             .push("::jsonb)");
+    }
+}
+
+pub(crate) fn push_artifact_where(qb: &mut QueryBuilder<Postgres>, f: &ArtifactFilter) {
+    if let Some(jobs) = &f.job {
+        let raw: Vec<i64> = jobs.iter().map(|j| j.0).collect();
+        qb.push(" AND (payload->>'job')::bigint = ANY(")
+            .push_bind(raw)
+            .push(")");
+    }
+    if let Some(task) = &f.task {
+        qb.push(" AND payload->>'task' = ")
+            .push_bind(task.as_str().to_owned());
+    }
+    if let Some(kinds) = &f.kind {
+        let list: Vec<String> = kinds.iter().map(|k| k.as_str().to_owned()).collect();
+        qb.push(" AND payload->>'kind' = ANY(").push_bind(list).push(")");
+    }
+    if let Some(spec) = f.spec {
+        qb.push(" AND (payload->'spec_run'->>'spec')::bigint = ")
+            .push_bind(spec.0);
+    }
+    if let Some(n) = f.spec_run {
+        let n = i64::try_from(n).unwrap_or(i64::MAX);
+        qb.push(" AND (payload->'spec_run'->>'number')::bigint = ")
+            .push_bind(n);
     }
 }
 

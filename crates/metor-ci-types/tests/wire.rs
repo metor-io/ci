@@ -156,12 +156,11 @@ fn every_state_variant_golden() {
             message: "spawn".into(),
         },
         finished_at: at,
-        artifacts: vec![],
     };
     assert_eq!(
         serde_json::to_value(&failed).unwrap(),
         json!({"state": "failed", "reason": {"kind": "runner_error", "code": "MCI-4002", "message": "spawn"}, "started_at": null,
-               "finished_at": "2026-01-01T00:00:00Z", "artifacts": []})
+               "finished_at": "2026-01-01T00:00:00Z"})
     );
     assert_eq!(
         serde_json::to_value(TaskFailure::ExitCode { code: 2 }).unwrap(),

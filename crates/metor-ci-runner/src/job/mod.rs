@@ -634,7 +634,6 @@ impl<E: Executor, C: ControlPlane> JobActor<E, C> {
                     reason: runner_error(code, e.to_string()),
                     started_at: None,
                     finished_at: Default::default(),
-                    artifacts: vec![],
                 };
                 self.finish_after_flush(key, log, state);
             }

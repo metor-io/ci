@@ -96,7 +96,6 @@ fn done(finished_at: DateTime<Utc>) -> TaskState {
     TaskState::Succeeded {
         started_at: None,
         finished_at,
-        artifacts: vec![],
     }
 }
 
@@ -105,7 +104,6 @@ fn failed(reason: TaskFailure) -> TaskState {
         started_at: None,
         reason,
         finished_at: earlier(),
-        artifacts: vec![],
     }
 }
 
@@ -1231,7 +1229,6 @@ fn finished_task_keeps_server_started_at() {
     new.tasks[0].state = TaskState::Succeeded {
         started_at: Some(bogus),
         finished_at: bogus,
-        artifacts: vec![],
     };
     stamp_job_update(&old.spec, &mut new, now());
     assert_eq!(
@@ -1239,7 +1236,6 @@ fn finished_task_keeps_server_started_at() {
         TaskState::Succeeded {
             started_at: Some(earlier()),
             finished_at: now(),
-            artifacts: vec![]
         }
     );
     assert_eq!(

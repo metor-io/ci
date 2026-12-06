@@ -425,7 +425,6 @@
                 "kind": "runner_lost"
               },
               "finished_at": "$timestamp",
-              "artifacts": [],
               "started_at": "$timestamp"
             }
           },

@@ -123,6 +123,11 @@ fn check_typed(rel: &str, v: &Value) {
         ("objects", "webhook") => roundtrip::<Object<Webhook>>(rel, v),
         ("objects", "identity_provider") => roundtrip::<Object<IdentityProvider>>(rel, v),
         ("objects", "role_binding") => roundtrip::<Object<RoleBinding>>(rel, v),
+        ("objects", s) if s.starts_with("artifact_") => roundtrip::<Object<Artifact>>(rel, v),
+        ("write", "create_artifact_file") => roundtrip::<CreateArtifact>(rel, v),
+        ("write", "upload_url") => roundtrip::<UploadUrl>(rel, v),
+        ("write", "download_link") => roundtrip::<DownloadLink>(rel, v),
+        ("list", "artifacts_page") => roundtrip::<ListResponse<Object<Artifact>>>(rel, v),
         ("write", "create_identity_provider") => roundtrip::<CreateIdentityProvider>(rel, v),
         ("write", "create_role_binding") => roundtrip::<CreateRoleBinding>(rel, v),
         ("list", "sessions_page") => roundtrip::<SessionList>(rel, v),
@@ -182,6 +187,8 @@ fn every_object_fixture_parses_as_put() {
             put_matches_object::<IdentityProvider>(rel, v);
         } else if rel.ends_with("role_binding.json") {
             put_matches_object::<RoleBinding>(rel, v);
+        } else if rel.contains("/artifact_") {
+            put_matches_object::<Artifact>(rel, v);
         } else {
             put_matches_object::<Job>(rel, v);
         }

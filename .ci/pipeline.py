@@ -56,10 +56,11 @@ done
 """
 
 # The test task. The shell `nix develop` runs has no `compgen`, so the METOR_CI_* names come
-# from `env`. Postgres runs as a child of this shell instead of through `just db-up`, whose
-# pg_ctl starts it in a session of its own: there it outlived a cancelled task and held the
-# port against every later one on the runner. As a child it stays in the task's process group,
-# which the runner kills when the task ends, however it ends.
+# from `env`. Postgres and MinIO run as children of this shell instead of through `just db-up`
+# and `just s3-up`: pg_ctl starts Postgres in a session of its own, where it outlived a
+# cancelled task and held the port against every later one on the runner. As children they
+# stay in the task's process group, which the runner kills when the task ends, however it ends.
+# MinIO takes the dev shell's TEST_S3_* credentials, which the artifact tests read (D204).
 TEST = """\
 unset $(env | sed -n 's/^\\(METOR_CI_[A-Za-z0-9_]*\\)=.*/\\1/p')
 pg="$PWD/.dev/pg"
@@ -67,13 +68,22 @@ rm -rf "$pg"
 initdb -D "$pg" -U metor --auth=trust >/dev/null
 postgres -D "$pg" -p 54329 -k "$pg" -c listen_addresses=127.0.0.1 >"$pg.log" 2>&1 &
 pgpid=$!
-trap 'kill "$pgpid" 2>/dev/null || true' EXIT
+s3="$PWD/.dev/minio"
+rm -rf "$s3"
+mkdir -p "$s3"
+MINIO_ROOT_USER="$TEST_S3_ACCESS_KEY" MINIO_ROOT_PASSWORD="$TEST_S3_SECRET_KEY" \\
+    minio server "$s3/data" --address 127.0.0.1:54330 --console-address 127.0.0.1:54331 \\
+    >"$s3.log" 2>&1 &
+s3pid=$!
+trap 'kill "$pgpid" "$s3pid" 2>/dev/null || true' EXIT
 for _ in $(seq 150); do
     pg_isready -q -h 127.0.0.1 -p 54329 && break
     sleep 0.2
 done
 pg_isready -q -h 127.0.0.1 -p 54329 || { tail -n 20 "$pg.log"; exit 1; }
 createdb -h 127.0.0.1 -p 54329 -U metor metor_ci
+MC_HOST_ci="http://$TEST_S3_ACCESS_KEY:$TEST_S3_SECRET_KEY@127.0.0.1:54330" \\
+    timeout 30 mc --config-dir "$s3/mc" ready ci >/dev/null || { tail -n 20 "$s3.log"; exit 1; }
 cargo nextest run --workspace --locked --no-fail-fast"""
 
 

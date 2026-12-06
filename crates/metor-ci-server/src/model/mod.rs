@@ -4,6 +4,7 @@
 //! [`Tx`]: crate::db::Tx
 //! [`ObjectQueries`]: crate::db::ObjectQueries
 
+pub mod artifact;
 pub mod children;
 pub mod deps;
 pub mod family;

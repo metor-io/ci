@@ -39,6 +39,9 @@ fixtures! { ALL;
         WEBHOOK = "webhook",
         IDENTITY_PROVIDER = "identity_provider",
         ROLE_BINDING = "role_binding",
+        ARTIFACT_FILE = "artifact_file",
+        ARTIFACT_TEST_REPORT = "artifact_test_report",
+        ARTIFACT_ANNOTATION = "artifact_annotation",
     }
     write {
         CREATE_JOB_MIN = "create_job_min",
@@ -56,6 +59,9 @@ fixtures! { ALL;
         HOOK_RESPONSE_SKIPPED = "hook_response_skipped",
         CREATE_IDENTITY_PROVIDER = "create_identity_provider",
         CREATE_ROLE_BINDING = "create_role_binding",
+        CREATE_ARTIFACT_FILE = "create_artifact_file",
+        UPLOAD_URL = "upload_url",
+        DOWNLOAD_LINK = "download_link",
     }
     errors {
         UNAUTHENTICATED = "unauthenticated",
@@ -88,6 +94,7 @@ fixtures! { ALL;
         SESSIONS_PAGE = "sessions_page",
         LOGIN_ATTEMPTS_PAGE = "login_attempts_page",
         JOB_FAMILY = "job_family",
+        ARTIFACTS_PAGE = "artifacts_page",
     }
     watch {
         CAUGHT_UP = "caught_up",

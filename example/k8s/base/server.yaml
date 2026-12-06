@@ -64,6 +64,9 @@ spec:
             - name: root-key
               mountPath: /etc/metor-ci/keys
               readOnly: true
+            - name: s3-secret
+              mountPath: /etc/metor-ci/s3
+              readOnly: true
       volumes:
         - name: config
           configMap:
@@ -71,6 +74,9 @@ spec:
         - name: root-key
           secret:
             secretName: metor-ci-root-key
+        - name: s3-secret
+          secret:
+            secretName: metor-ci-s3-secret
 ---
 # The GUI and API on port 80 of every node, through k3s's Traefik.
 apiVersion: networking.k8s.io/v1

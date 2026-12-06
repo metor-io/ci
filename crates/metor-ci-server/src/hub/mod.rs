@@ -100,6 +100,7 @@ fn event_frame(row: &EventRow, ctx: &DeriveCtx) -> Result<Utf8Bytes, ConvertErro
         ObjectType::RoleBinding => typed::<RoleBinding>(row, ctx)?,
         ObjectType::JobSpec => typed::<metor_ci_types::spec::JobSpec>(row, ctx)?,
         ObjectType::Project => typed::<metor_ci_types::Project>(row, ctx)?,
+        ObjectType::Artifact => typed::<metor_ci_types::Artifact>(row, ctx)?,
     };
     Ok(text.into())
 }

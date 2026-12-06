@@ -21,12 +21,16 @@ pub const FIND_OBJECT_BY_ID: &str = "SELECT id, type::text AS type, name, projec
      FROM objects WHERE id = $1 AND type = $2::object_type";
 pub const FIND_OBJECT_BY_NAME: &str = "SELECT id, type::text AS type, name, project_id, version, payload, created_at, updated_at \
      FROM objects WHERE type = $1::object_type AND name = $2 AND project_id IS NOT DISTINCT FROM $3";
+pub const LOCK_OBJECT_KEY_SHARE: &str = "SELECT id, type::text AS type, name, project_id, version, payload, created_at, updated_at \
+     FROM objects WHERE id = $1 AND type = $2::object_type FOR KEY SHARE";
 pub const LOCK_OBJECT_SHARE: &str = "SELECT id, type::text AS type, name, project_id, version, payload, created_at, updated_at \
      FROM objects WHERE id = $1 AND type = $2::object_type FOR SHARE";
 pub const LOCK_OBJECT_NO_KEY_UPDATE: &str = "SELECT id, type::text AS type, name, project_id, version, payload, created_at, updated_at \
      FROM objects WHERE id = $1 AND type = $2::object_type FOR NO KEY UPDATE";
 pub const LOCK_OBJECT_UPDATE: &str = "SELECT id, type::text AS type, name, project_id, version, payload, created_at, updated_at \
      FROM objects WHERE id = $1 AND type = $2::object_type FOR UPDATE";
+pub const LOCK_MANY_KEY_SHARE: &str = "SELECT id, type::text AS type, name, project_id, version, payload, created_at, updated_at \
+     FROM objects WHERE id = ANY($1) AND type = $2::object_type ORDER BY id ASC FOR KEY SHARE";
 pub const LOCK_MANY_SHARE: &str = "SELECT id, type::text AS type, name, project_id, version, payload, created_at, updated_at \
      FROM objects WHERE id = ANY($1) AND type = $2::object_type ORDER BY id ASC FOR SHARE";
 pub const LOCK_MANY_NO_KEY_UPDATE: &str = "SELECT id, type::text AS type, name, project_id, version, payload, created_at, updated_at \
@@ -203,6 +207,22 @@ pub const RUNNER_ACTIVE_JOBS: &str = "SELECT id FROM objects WHERE type = 'job' 
 /// Advisory lock keys for the single-sweeper background tasks (one sweeper across replicas).
 pub const REAPER_KEY: i64 = 0x6d63_695f_7265_6170; // "mci_reap"
 pub const PRUNE_KEY: i64 = 0x6d63_695f_7072_756e; // "mci_prun"
+pub const ARTIFACT_SWEEP_KEY: i64 = 0x6d63_695f_6172_7466; // "mci_artf"
+
+/// The id of a job's annotation with a context, if it has one.
+pub const FIND_ANNOTATION: &str = "SELECT id FROM objects WHERE type = 'artifact' \
+     AND (payload->>'job')::bigint = $1 AND name = $2 AND payload->>'kind' = 'annotation'";
+/// The ids of a job's artifacts, ascending.
+pub const ARTIFACTS_OF_JOB: &str = "SELECT id FROM objects WHERE type = 'artifact' \
+     AND (payload->>'job')::bigint = $1 ORDER BY id";
+/// Artifacts whose blob is in state `$1` and that were created before `$2`, oldest first.
+pub const ARTIFACTS_IN_STATE_BEFORE: &str = "SELECT id FROM objects WHERE type = 'artifact' \
+     AND payload->'blob'->>'state' = $1 AND created_at < $2 ORDER BY created_at LIMIT $3";
+pub const QUEUE_BLOB_DELETION: &str =
+    "INSERT INTO blob_deletions (key) VALUES ($1) ON CONFLICT (key) DO NOTHING";
+pub const QUEUED_BLOB_DELETIONS: &str =
+    "SELECT key FROM blob_deletions ORDER BY queued_at LIMIT $1";
+pub const DELETE_BLOB_DELETION: &str = "DELETE FROM blob_deletions WHERE key = $1";
 pub const TRY_ADVISORY_LOCK: &str = "SELECT pg_try_advisory_lock($1)";
 pub const ADVISORY_UNLOCK: &str = "SELECT pg_advisory_unlock($1)";
 

@@ -60,6 +60,9 @@ pub struct ServerConfig {
     /// How long a session lasts before signing in again.
     #[serde(default = "defaults::session_ttl_hours")]
     pub session_ttl_hours: u64,
+    /// The S3 store for files and test reports (D183). Without it they are disabled (D203).
+    #[serde(default)]
+    pub artifacts: Option<crate::store::ArtifactsConfig>,
     /// Where the GUI's files come from. Not a config key: always the embedded bundle, except in
     /// tests.
     #[serde(skip)]
@@ -131,6 +134,7 @@ impl ServerConfig {
             session_cert_path: None,
             public_url: None,
             session_ttl_hours: defaults::session_ttl_hours(),
+            artifacts: None,
             web: WebAssets::default(),
         }
     }

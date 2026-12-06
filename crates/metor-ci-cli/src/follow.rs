@@ -411,7 +411,6 @@ mod tests {
             started_at: None,
             reason: TaskFailure::ExitCode { code: 101 },
             finished_at: at(112),
-            artifacts: vec![],
         };
         let failed = JobState::Failed {
             runner_id: None,

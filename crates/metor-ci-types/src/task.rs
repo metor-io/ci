@@ -53,8 +53,6 @@ pub enum TaskState {
         started_at: Option<DateTime<Utc>>,
         #[serde(default)]
         finished_at: DateTime<Utc>,
-        #[serde(default)]
-        artifacts: Vec<serde_json::Value>,
     },
     Failed {
         reason: TaskFailure,
@@ -63,8 +61,6 @@ pub enum TaskState {
         started_at: Option<DateTime<Utc>>,
         #[serde(default)]
         finished_at: DateTime<Utc>,
-        #[serde(default)]
-        artifacts: Vec<serde_json::Value>,
     },
     Cancelled {
         /// When the task started running; `None` if it never ran.

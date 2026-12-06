@@ -115,3 +115,56 @@ pub async fn spawn_test_server_with(
     server.admin_token = server.mint(Role::Admin, None);
     server
 }
+
+/// The bucket the tests' artifact stores share.
+pub const TEST_BUCKET: &str = "metor-ci-test";
+
+/// An artifact store config for the dev shell's MinIO (`just s3-up`, D204), from
+/// `TEST_S3_ENDPOINT`, `TEST_S3_ACCESS_KEY` and `TEST_S3_SECRET_KEY`. Each call gets a prefix of
+/// its own, so tests don't see each other's keys. Creates [`TEST_BUCKET`] if it's missing.
+///
+/// # Panics
+///
+/// If the variables are unset or the store can't be reached.
+pub async fn test_store() -> crate::store::ArtifactsConfig {
+    use rusty_s3::actions::CreateBucket;
+    use rusty_s3::{Bucket, Credentials, S3Action, UrlStyle};
+
+    let var = |k: &str| {
+        std::env::var(k).unwrap_or_else(|_| {
+            panic!("{k} is unset: run the tests in `nix develop`, after `just s3-up`")
+        })
+    };
+    let (endpoint, key, secret) = (
+        var("TEST_S3_ENDPOINT"),
+        var("TEST_S3_ACCESS_KEY"),
+        var("TEST_S3_SECRET_KEY"),
+    );
+    let secret_path = std::env::temp_dir().join(format!("metor-ci-test-s3-{key}.secret"));
+    std::fs::write(&secret_path, &secret).expect("write the test S3 secret");
+    let bucket = Bucket::new(
+        endpoint.parse().expect("TEST_S3_ENDPOINT"),
+        UrlStyle::Path,
+        TEST_BUCKET,
+        "us-east-1",
+    )
+    .expect("bucket");
+    let creds = Credentials::new(key.clone(), secret);
+    let create = CreateBucket::new(&bucket, &creds).sign(Duration::from_secs(60));
+    let resp = reqwest::Client::new()
+        .put(create)
+        .send()
+        .await
+        .unwrap_or_else(|e| panic!("can't reach {endpoint}: {e}; run `just s3-up`"));
+    // 409 is BucketAlreadyOwnedByYou.
+    assert!(
+        resp.status().is_success() || resp.status() == reqwest::StatusCode::CONFLICT,
+        "creating {TEST_BUCKET}: {}",
+        resp.status()
+    );
+    let mut cfg = crate::store::ArtifactsConfig::new(endpoint, TEST_BUCKET);
+    cfg.prefix = format!("test-{:016x}/", rand::random::<u64>());
+    cfg.access_key_id = Some(key);
+    cfg.secret_access_key_path = Some(secret_path);
+    cfg
+}

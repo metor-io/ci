@@ -165,7 +165,6 @@ mod tests {
                     TaskState::Succeeded {
                         started_at: Some(at(0)),
                         finished_at: at(5),
-                        artifacts: vec![],
                     },
                 ),
             ],

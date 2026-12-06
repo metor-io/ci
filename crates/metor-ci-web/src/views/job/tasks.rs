@@ -222,7 +222,6 @@ mod tests {
                 reason,
                 started_at: None,
                 finished_at: DateTime::default(),
-                artifacts: vec![],
             },
         }
     }
