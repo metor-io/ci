@@ -54,5 +54,6 @@ web-sys = { version = "0.3.107", features = [
 gpui = { workspace = true, features = ["test-support"] }
 metor-ci-server.workspace = true
 metor-ci-auth.workspace = true
+tempfile.workspace = true
 sqlx = { workspace = true, features = ["migrate"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }

@@ -1,0 +1,37 @@
+# A job with outputs, for the Artifacts and Tests tabs (plan 20). Needs MinIO (`just s3-up`),
+# which example/config.toml uses as the artifact store.
+#   metor-ci job create -f example/jobs/outputs.toml --follow
+#
+# `report` writes a file and a JUnit report with one failing test, and declares both. The
+# runner uploads them when the task ends, whatever its result. `notes` uploads one more file
+# with the CLI, as the task's own job token.
+name = "outputs"
+
+[[tasks]]
+id = "report"
+artifacts = ["dist/*"]
+junit = ["junit.xml"]
+cmds = [
+  "mkdir -p dist && echo 'a build output' > dist/app.txt",
+  """cat > junit.xml <<'XML'
+<testsuites time="0.42">
+  <testsuite name="example">
+    <testcase name="adds numbers" classname="math" time="0.01"/>
+    <testcase name="divides by zero" classname="math" time="0.02">
+      <failure message="assertion failed: left == right">left: 1
+right: 2
+at src/math.rs:12</failure>
+      <system-out>computing 1 / 0</system-out>
+    </testcase>
+    <testcase name="talks to the network" classname="net"><skipped message="offline"/></testcase>
+  </testsuite>
+</testsuites>
+XML""",
+]
+
+[[tasks]]
+id = "notes"
+cmds = [
+  "echo 'written by hand' > notes.md",
+  "metor-ci artifact upload notes.md",
+]

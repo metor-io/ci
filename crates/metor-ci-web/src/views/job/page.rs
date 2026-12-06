@@ -6,6 +6,7 @@
 //! changes the subject without rebuilding the page, so the graph keeps its pan, zoom and
 //! collapsed boxes.
 
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use gpui::{
@@ -15,10 +16,12 @@ use gpui::{
 use metor_ci_client::ProjectApi;
 use metor_ci_types::api::{Ref, RunnerFilter};
 use metor_ci_types::spec::{JobSpec, SpecRun};
-use metor_ci_types::{Job, JobId, JobSpecId, Object, Runner, TaskKey, TaskStateKind};
+use metor_ci_types::{
+    Artifact, ArtifactId, Job, JobId, JobSpecId, Object, Runner, TaskKey, TaskStateKind,
+};
 use metor_gpui::gantt::{Gantt, GanttEvent};
 use metor_gpui::motion::SECTION_SLIDE;
-use metor_gpui::{Fade, List, Modal, Reveal, SIDE_RAIL_WIDTH, StateTone, theme};
+use metor_gpui::{Fade, List, Modal, Reveal, SIDE_RAIL_WIDTH, StateTone, Table, theme};
 
 use crate::actions;
 use crate::app::{History, navigate, navigate_with};
@@ -27,11 +30,14 @@ use crate::session::{Session, session};
 use crate::settings::{JOB_LIST_WIDTH, Settings, settings};
 use crate::store::{Scope, Status, Store, Stores};
 use crate::views::common::{error_message, message, selector};
+use crate::views::input::{Input, InputEvent};
 use crate::views::items::Items;
 use crate::views::job::family::{FamilyEvent, FamilyGraph, Members};
 use crate::views::job::graph::gantt_model;
 use crate::views::job::job_list::ListLayout;
 use crate::views::job::log_view::{LogEvent, LogView};
+use crate::views::job::outputs::Cases;
+use crate::views::job::tests_tab::CaseRows;
 
 /// The narrowest the tab content gets beside the job list before the list stacks under the
 /// header instead.
@@ -41,14 +47,21 @@ const MIN_CONTENT_WIDTH: f32 = 560.0;
 const PANEL_WIDTH: std::ops::RangeInclusive<f32> = 280.0..=1000.0;
 
 /// The tab switch's choices for a job.
-const TABS: [(&str, JobTab); 3] = [
+const TABS: [(&str, JobTab); 5] = [
     ("Graph", JobTab::Graph),
     ("Tasks", JobTab::Tasks),
     ("Timeline", JobTab::Timeline),
+    ("Artifacts", JobTab::Artifacts),
+    ("Tests", JobTab::Tests),
 ];
 
 /// The tab switch's choices for a run.
-const RUN_TABS: [(&str, RunTab); 2] = [("Graph", RunTab::Graph), ("Jobs", RunTab::Jobs)];
+const RUN_TABS: [(&str, RunTab); 4] = [
+    ("Graph", RunTab::Graph),
+    ("Jobs", RunTab::Jobs),
+    ("Artifacts", RunTab::Artifacts),
+    ("Tests", RunTab::Tests),
+];
 
 /// What the page is about (D173, D192).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,6 +79,10 @@ pub enum RunTab {
     Graph,
     /// The run's top-level jobs, each expanding to its tasks.
     Jobs,
+    /// Every job's files and test reports.
+    Artifacts,
+    /// Every job's test results.
+    Tests,
 }
 
 /// How the page names its run: the spec as a URL gave it, by name or id, and the number.
@@ -135,6 +152,20 @@ pub struct JobPage {
     /// Whether the job list is expanded. Each page starts with it collapsed.
     list_expanded: bool,
     pub(super) gantt: Option<Entity<Gantt>>,
+    /// The artifacts of every job the page holds, kept live (plan 20 §9).
+    pub(super) outputs: Option<Entity<Store<Artifact>>>,
+    pub(super) outputs_sub: Option<Subscription>,
+    /// Whether a job subject's Artifacts and Tests tabs include its child jobs' outputs.
+    pub(super) with_children: bool,
+    /// Test reports' cases, fetched from the store when the Tests tab first needs them.
+    pub(super) cases: HashMap<ArtifactId, Cases>,
+    /// Failed cases expanded on the Tests tab, by report and index.
+    pub(super) expanded_cases: HashSet<(ArtifactId, usize)>,
+    /// The Tests tab's table of every case and its search field.
+    pub(super) case_table: Entity<Table<CaseRows>>,
+    pub(super) case_search: Entity<Input>,
+    /// What the case table was last filled from, so it is only refilled when that changes.
+    pub(super) case_rows_key: Option<String>,
     pub(super) show_links: bool,
     pub(super) confirm_cancel: bool,
     pub(super) error: Option<SharedString>,
@@ -177,10 +208,13 @@ impl JobPage {
         );
         let family = cx.new(FamilyGraph::new);
         let run_list = cx.new(|cx| List::new(Items::new("This run made no jobs."), cx));
+        let case_table = cx.new(|_| Table::new(CaseRows::default()));
+        let case_search = cx.new(|cx| Input::new("Search tests", cx));
         let subscriptions = vec![
             cx.observe(&runners, |_, _, cx| cx.notify()),
             cx.observe(&specs, |_, _, cx| cx.notify()),
             cx.observe(&family, |this, _, cx| this.family_changed(cx)),
+            cx.subscribe(&case_search, |_, _, _: &InputEvent, cx| cx.notify()),
             cx.subscribe(&family, |this, _, event: &FamilyEvent, cx| {
                 // From the run, a job opens on its graph; from a job, on the same tab.
                 let base = |id| match &this.subject {
@@ -234,6 +268,14 @@ impl JobPage {
             list_open: Fade::settled(0.0),
             list_expanded: false,
             gantt: None,
+            outputs: None,
+            outputs_sub: None,
+            with_children: false,
+            cases: HashMap::new(),
+            expanded_cases: HashSet::new(),
+            case_table,
+            case_search,
+            case_rows_key: None,
             show_links: true,
             confirm_cancel: false,
             error: None,
@@ -344,6 +386,11 @@ impl JobPage {
         self.log.as_ref()
     }
 
+    /// The Tests tab's table of every case.
+    pub fn case_table(&self) -> &Entity<Table<CaseRows>> {
+        &self.case_table
+    }
+
     /// The family view.
     pub fn family(&self) -> &Entity<FamilyGraph> {
         &self.family
@@ -448,6 +495,7 @@ impl JobPage {
         self.confirm_cancel = false;
         self.error = None;
         self.auto_opened = false;
+        self.sync_outputs(cx);
         self.job_changed(cx);
     }
 
@@ -668,6 +716,7 @@ impl JobPage {
     /// Follows the family: fetches the run again when its jobs changed, and refreshes the
     /// run's Jobs tab.
     fn family_changed(&mut self, cx: &mut Context<Self>) {
+        self.sync_outputs(cx);
         let Some(family) = self.family.read(cx).family() else {
             cx.notify();
             return;
@@ -1010,6 +1059,8 @@ impl JobPage {
             return match self.run_tab {
                 RunTab::Graph => self.family.clone().into_any_element(),
                 RunTab::Jobs => self.run_list.clone().into_any_element(),
+                RunTab::Artifacts => self.render_artifacts(cx).into_any_element(),
+                RunTab::Tests => self.render_tests(cx).into_any_element(),
             };
         };
         match tab {
@@ -1017,6 +1068,14 @@ impl JobPage {
             JobTab::Graph => {
                 let family = self.family.clone().into_any_element();
                 self.with_panel(family, window, cx)
+            }
+            JobTab::Artifacts => {
+                let content = self.render_artifacts(cx).into_any_element();
+                self.with_panel(content, window, cx)
+            }
+            JobTab::Tests => {
+                let content = self.render_tests(cx).into_any_element();
+                self.with_panel(content, window, cx)
             }
             JobTab::Timeline => match self.gantt.clone() {
                 Some(gantt) => {

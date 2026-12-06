@@ -57,6 +57,7 @@ metor-ci job run --wait -- 'echo a shell line; exit 3'  # a lone argument after 
 metor-ci job create -f example/jobs/hello.toml --follow
 metor-ci job create -f example/jobs/diamond.json --follow   # a DAG; lint may fail without failing the job
 metor-ci job create -f example/jobs/fan-out.toml --follow   # a task that spawns child jobs
+metor-ci job create -f example/jobs/outputs.toml --follow   # a file and a JUnit report, for the Artifacts and Tests tabs
 ```
 
 Inspect and control them:

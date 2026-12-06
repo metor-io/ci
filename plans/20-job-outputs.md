@@ -438,3 +438,42 @@ Files and test results then work end to end, CLI to GUI, before annotations and 
   uploads with the number of PUTs before them, to check they precede the terminal PUT.
   `db_e2e_outputs_reach_the_store` runs a real runner, server and MinIO: declared globs and a
   failing task, plus `artifact upload` and `download` from inside the task with its job token.
+
+### O4 (GUI tabs, pills, downloads), as built
+
+- **One store per page.** The page opens one live `Store<Artifact>`: a run's by `spec` and
+  `spec_run`, else the family's by job ids (the subject alone until the family loads). It is
+  reopened when the family's members change. The tabs filter it to the subject, so switching
+  subjects fetches nothing. `ArtifactFilter` gained a client-side `Matches`.
+- **Tabs:** Artifacts and Tests on jobs (`/jobs/{id}/artifacts`, `/jobs/{id}/tests`) and on the
+  run (local state, like its Graph and Jobs). On a job they keep the side panel log, so a
+  failed case's Log link opens its task's log beside the tab (`/jobs/{id}/tests/tasks/{key}`).
+- **"Family" means the job and its child jobs, all the way down.** The toggle reads "Include
+  child jobs" and shows only when the job has children. Outputs spanning jobs (a run, or the
+  toggle on) are labelled `#id name › task`.
+- **Artifacts tab:** groups by job and task, each row with the path, a counts pill for test
+  reports, size, age and Download. Uploading rows show a pill and expired ones are dimmed,
+  neither with a button. Annotations are left for O5.
+- **Tests tab:**
+  - The totals bar puts failed and errored together in the failure tone.
+  - Up to 100 failed and errored cases are listed first, each expanding to its message and
+    output; any more are in the table.
+  - The table (status, name, suite, duration, from) sorts failures first and searches name,
+    suite and classname.
+  - Cases are fetched per report on first view and kept, since a ready report never changes.
+    An expired report, or one whose cases fail to load (a store without CORS), says so above
+    the table.
+- **Downloads** fetch the link on click and assign it to `window.location`. The
+  `attachment` disposition makes that a download without leaving the page, and unlike
+  `window.open` after an `await`, popup blockers don't stop it.
+- **Pills:**
+  - Task rows on the Tasks tab show `N files` and the test totals.
+  - The job header shows the job's own totals, and the run header the run's.
+  - The run's Jobs tab rows show each job's totals, children included.
+  - The narrow job list beside the tabs, Home and the jobs list don't show them yet: those need
+    artifact queries for every listed job.
+- `example/jobs/outputs.toml` makes a file, a JUnit report with a failure and a skip, and a
+  CLI upload, so the tabs have data in the example setup.
+- **Tests:** `the_job_page_shows_artifacts_and_tests` runs against MinIO. It covers the listing,
+  a download opening a signed URL, cases loaded from the store with failures first, and the
+  task row's pills. The look is for the user to check in a browser.

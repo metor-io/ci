@@ -76,9 +76,21 @@ impl JobPage {
                             ))
                     })
                     .collect(),
-                row: ListRow {
-                    badge: None,
-                    ..labels.row(job)
+                row: {
+                    let mut row = ListRow {
+                        badge: None,
+                        ..labels.row(job)
+                    };
+                    // The test totals of the job and its children (D190).
+                    let outputs = self.outputs_of(None, cx);
+                    let subtree = self.subtree(job.id, cx);
+                    if let Some(counts) = crate::views::job::outputs::total_counts(
+                        outputs.iter().filter(|a| subtree.contains(&a.spec.job)),
+                    ) {
+                        row.tags
+                            .push(crate::views::job::outputs::counts_pill(&counts, &theme(cx)));
+                    }
+                    row
                 },
             })
             .collect();
@@ -173,6 +185,15 @@ impl JobPage {
                 self.run_state(cx)
                     .map(|(tone, label)| tone_pill(tone, label, cx)),
             )
+            .children({
+                let jobs = self
+                    .family
+                    .read(cx)
+                    .family()
+                    .map(|f| f.jobs.keys().copied().collect())
+                    .unwrap_or_default();
+                self.tests_pill(&jobs, cx)
+            })
             .child(div().flex_1())
             .when(self.run_active(cx), |row| {
                 row.child(button("run-cancel", "Cancel", cx).on_click(cx.listener(

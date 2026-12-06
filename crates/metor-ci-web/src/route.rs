@@ -202,11 +202,21 @@ pub enum JobTab {
     Graph,
     Tasks,
     Timeline,
+    /// Files and test reports (plan 20 §9).
+    Artifacts,
+    /// Test results from the job's reports.
+    Tests,
 }
 
 impl JobTab {
     /// Every tab, in display order.
-    pub const ALL: [Self; 3] = [Self::Graph, Self::Tasks, Self::Timeline];
+    pub const ALL: [Self; 5] = [
+        Self::Graph,
+        Self::Tasks,
+        Self::Timeline,
+        Self::Artifacts,
+        Self::Tests,
+    ];
 
     /// The path segment, which is also the label in lowercase.
     pub const fn as_str(self) -> &'static str {
@@ -214,6 +224,8 @@ impl JobTab {
             Self::Tasks => "tasks",
             Self::Graph => "graph",
             Self::Timeline => "timeline",
+            Self::Artifacts => "artifacts",
+            Self::Tests => "tests",
         }
     }
 
@@ -223,6 +235,8 @@ impl JobTab {
             Self::Tasks => "Tasks",
             Self::Graph => "Graph",
             Self::Timeline => "Timeline",
+            Self::Artifacts => "Artifacts",
+            Self::Tests => "Tests",
         }
     }
 

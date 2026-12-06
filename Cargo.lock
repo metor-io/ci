@@ -5340,6 +5340,7 @@ dependencies = [
  "serde_json",
  "smallvec",
  "sqlx",
+ "tempfile",
  "tokio",
  "url",
  "wasm-bindgen",

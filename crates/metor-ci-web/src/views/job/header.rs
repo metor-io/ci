@@ -36,6 +36,7 @@ impl JobPage {
             .gap(px(10.0))
             .child(self.breadcrumb(&job, family.as_ref(), cx))
             .child(pill(state.kind(), cx))
+            .children(self.tests_pill(&std::collections::BTreeSet::from([job.id]), cx))
             .when(job.spec.allow_failure, |row| {
                 row.child(tone_pill(StateTone::Skipped, "allow failure", cx))
             })

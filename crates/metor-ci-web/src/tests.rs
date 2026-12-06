@@ -11,7 +11,7 @@ use gpui::{TestAppContext, WindowHandle};
 use metor_ci_auth::Role;
 use metor_ci_client::Client;
 use metor_ci_client::Mutate;
-use metor_ci_server::testing::{TestServer, spawn_test_server};
+use metor_ci_server::testing::{TestServer, spawn_test_server_with, test_store};
 use metor_ci_types::api::{CreateJob, CreateTask, LogChunkIn};
 use metor_ci_types::{
     Job, JobId, JobState, JobStateKind, LogStream, Object, RunnerId, TaskFailure, TaskKey,
@@ -44,7 +44,17 @@ impl Harness {
         token: Option<&str>,
         body: impl FnOnce(&mut Harness) + Send + 'static,
     ) {
-        let server = std::sync::Arc::new(spawn_test_server(pool).await);
+        Self::run_with(pool, token, |_| {}, body).await;
+    }
+
+    /// Like [`Harness::run`], adjusting the server's config first.
+    pub async fn run_with(
+        pool: PgPool,
+        token: Option<&str>,
+        adjust: impl FnOnce(&mut metor_ci_server::ServerConfig),
+        body: impl FnOnce(&mut Harness) + Send + 'static,
+    ) {
+        let server = std::sync::Arc::new(spawn_test_server_with(pool, adjust).await);
         let shared = server.clone();
         let url = server.url.clone();
         let admin = server.admin_token.clone();
@@ -1228,5 +1238,118 @@ async fn projects_scope_pages_and_the_all_view_mixes_them(pool: PgPool) {
                 .unwrap_or_default()
         });
     })
+    .await;
+}
+
+/// Outputs on the job page (plan 20 §9): the Artifacts tab lists the files and reports and
+/// downloads through a fresh link, the Tests tab loads the cases from the store with the
+/// failures first, and the task's row sums them up.
+#[sqlx::test]
+async fn the_job_page_shows_artifacts_and_tests(pool: PgPool) {
+    use metor_ci_types::artifact::TestCounts;
+    use metor_ci_types::test_report::{TestCase, TestReport, TestStatus};
+
+    let store = test_store().await;
+    Harness::run_with(
+        pool,
+        None,
+        |c| c.artifacts = Some(store),
+        |h| {
+            let id = h.create_job("outputs");
+            h.start(id);
+            let runner = h.server.mint(Role::Runner, Some("fake-1"));
+            let token =
+                metor_ci_auth::attenuate_for_job(&runner, id.0, std::time::SystemTime::now())
+                    .expect("job token");
+            let job = Client::new(&h.server.url, token).unwrap().artifacts();
+            let main = Some(TaskKey::new("main").unwrap());
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("app.txt");
+            std::fs::write(&file, "bundle").unwrap();
+            h.block(job.upload_file(id, main.clone(), &file, "dist/app.txt"))
+                .expect("upload a file");
+            let case = |name: &str, status| TestCase {
+                suite: "s".into(),
+                name: name.into(),
+                classname: None,
+                status,
+                duration_ms: Some(5),
+                message: None,
+                output: Some(format!("{name} output")),
+            };
+            let cases = vec![
+                case("passes", TestStatus::Passed),
+                case("fails", TestStatus::Failed),
+            ];
+            let report = TestReport {
+                counts: TestCounts::of(&cases, Some(10)),
+                cases,
+            };
+            h.block(job.upload_report(id, main.clone(), "junit.xml", &report))
+                .expect("upload a report");
+
+            let root = h.open();
+            go(&mut h.cx, &format!("/projects/default/jobs/{id}/artifacts"));
+            let names = |root: &WindowHandle<Root>, cx: &mut TestAppContext| -> Vec<String> {
+                root.update(cx, |root, _, cx| {
+                    root.job_page().map_or_else(Vec::new, |p| {
+                        p.read(cx)
+                            .shown_outputs(cx)
+                            .iter()
+                            .map(|a| a.spec.name().to_string())
+                            .collect()
+                    })
+                })
+                .unwrap()
+            };
+            h.wait("both artifacts", |cx| {
+                names(&root, cx) == ["dist/app.txt", "junit.xml"]
+            });
+            // A download asks for a link on the click and opens it.
+            root.update(&mut h.cx, |root, _, cx| {
+                let page = root.job_page().unwrap().clone();
+                let first = page.read(cx).shown_outputs(cx)[0].id;
+                page.update(cx, |p, cx| p.download(first, cx));
+            })
+            .unwrap();
+            h.wait("the download link", |_| {
+                crate::platform::opened()
+                    .iter()
+                    .any(|u| u.contains("metor-ci-test") && u.contains("X-Amz-Signature"))
+            });
+
+            go(&mut h.cx, &format!("/projects/default/jobs/{id}/tests"));
+            h.wait("the cases, failures first", |cx| {
+                root.update(cx, |root, _, cx| {
+                    let page = root.job_page().unwrap().read(cx);
+                    let rows: Vec<(TestStatus, String)> = page
+                        .case_table()
+                        .read(cx)
+                        .delegate()
+                        .rows()
+                        .iter()
+                        .map(|r| (r.case.status, r.case.name.clone()))
+                        .collect();
+                    rows == [
+                        (TestStatus::Failed, "fails".to_string()),
+                        (TestStatus::Passed, "passes".to_string()),
+                    ]
+                })
+                .unwrap()
+            });
+            let pills = root
+                .update(&mut h.cx, |root, _, cx| {
+                    root.job_page()
+                        .unwrap()
+                        .read(cx)
+                        .task_output_pills(id, &TaskKey::new("main").unwrap(), cx)
+                        .into_iter()
+                        .map(|p| p.text.to_string())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap();
+            assert_eq!(pills, ["1 file", "1 passed · 1 failed"]);
+        },
+    )
     .await;
 }

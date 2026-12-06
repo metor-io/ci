@@ -122,6 +122,7 @@ impl JobPage {
                     );
                     crate::views::metadata::row_pills(&task.metadata, repo.as_deref(), &theme)
                         .into_iter()
+                        .chain(self.task_output_pills(job.id, &task.id, cx))
                         .enumerate()
                         .map(|(i, p)| p.render(("task-meta", ix * 64 + i), &theme))
                         .collect::<Vec<_>>()
