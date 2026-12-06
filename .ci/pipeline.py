@@ -55,6 +55,28 @@ for image in server runner; do
 done
 """
 
+# The test task. The shell `nix develop` runs has no `compgen`, so the METOR_CI_* names come
+# from `env`. Postgres runs as a child of this shell instead of through `just db-up`, whose
+# pg_ctl starts it in a session of its own: there it outlived a cancelled task and held the
+# port against every later one on the runner. As a child it stays in the task's process group,
+# which the runner kills when the task ends, however it ends.
+TEST = """\
+unset $(env | sed -n 's/^\\(METOR_CI_[A-Za-z0-9_]*\\)=.*/\\1/p')
+pg="$PWD/.dev/pg"
+rm -rf "$pg"
+initdb -D "$pg" -U metor --auth=trust >/dev/null
+postgres -D "$pg" -p 54329 -k "$pg" -c listen_addresses=127.0.0.1 >"$pg.log" 2>&1 &
+pgpid=$!
+trap 'kill "$pgpid" 2>/dev/null || true' EXIT
+for _ in $(seq 150); do
+    pg_isready -q -h 127.0.0.1 -p 54329 && break
+    sleep 0.2
+done
+pg_isready -q -h 127.0.0.1 -p 54329 || { tail -n 20 "$pg.log"; exit 1; }
+createdb -h 127.0.0.1 -p 54329 -U metor metor_ci
+cargo nextest run --workspace --locked --no-fail-fast"""
+
+
 build = nix_job(
     "build",
     [
@@ -66,15 +88,7 @@ build = nix_job(
         ),
         # The suite must not see this job's token or the live server's URL, and it
         # starts its own Postgres in the checkout.
-        cargo(
-            "test",
-            # The shell `nix develop` runs has no `compgen`, so list the names with `env`.
-            "unset $(env | sed -n 's/^\\(METOR_CI_[A-Za-z0-9_]*\\)=.*/\\1/p')\n"
-            "just db-up\n"
-            "trap 'just db-down' EXIT\n"
-            "cargo nextest run --workspace --locked --no-fail-fast",
-            depends_on=["clippy"],
-        ),
+        cargo("test", TEST, depends_on=["clippy"]),
     ],
 )
 
