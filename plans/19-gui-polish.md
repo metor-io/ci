@@ -14,7 +14,7 @@ A pass over the GUI after plans 13–16, from a backlog of rough edges found by 
 Decisions: D172 (plan split), D173 (selection is the subject), D174 (job list), D175 (tabs),
 D176 (header), D177 (row arguments), D178 (progress rollup), D179 (run cancel), D180 (metadata
 card), D181 (row menus). Branch `gui-polish`. Job outputs (artifacts, test results, annotations
-and offers) are plan 20.
+and actions) are plan 20.
 
 ## 1. The selected job is the subject (D173)
 

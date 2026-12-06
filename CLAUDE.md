@@ -7,7 +7,7 @@ for the idea and `plans/` for how it is built.
 ## Working with the user
 
 - **The user makes the consequential design decisions.** `plans/00-overview.md` holds the
-  binding decision log (D1–D201). Check it before proposing anything. When a choice it doesn't
+  binding decision log (D1–D204). Check it before proposing anything. When a choice it doesn't
   settle has real consequences (wire formats, schema, config keys, UX direction, durability),
   ask, offering a recommended option, rather than deciding inline. They often pick the option
   you didn't recommend, so the question is worth asking. Record small choices you make yourself

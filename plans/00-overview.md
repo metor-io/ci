@@ -479,7 +479,7 @@ D159–D168 are taken by plan 17 (projects), still on its own branch.
 
 | # | Decision | Choice |
 |---|---|---|
-| D172 | Plan split | The GUI backlog is **plan 19** (job page, rows, runs) on the branch `gui-polish`. Artifacts, test results, annotations and offers are **plan 20**. |
+| D172 | Plan split | The GUI backlog is **plan 19** (job page, rows, runs) on the branch `gui-polish`. Artifacts, test results, annotations and actions are **plan 20**. |
 | D173 | Selection is the subject | Clicking a task or a job header in any family-graph box makes that job the page's **subject**: the header, Tasks and Timeline switch to it and the URL follows, while the page, graph and panel **stay mounted**. A task click also opens its log in the side panel. |
 | D174 | Job list | A **left column listing the family** (root, indented children, dependencies) with state, duration and subtree progress, on **every tab**, resizable and collapsible. Selecting a row makes it the subject. The Tasks tab keeps its expanding rows for the subject's tasks. |
 | D175 | Tabs | The job page's tabs become the standard **sliding switch** (`selector`), as on the run page. |
@@ -495,16 +495,19 @@ D159–D168 are taken by plan 17 (projects), still on its own branch.
 
 | # | Decision | Choice |
 |---|---|---|
-| D182 | Artifact object (replaces D23) | **`artifact` is an object type** owned by a job (and optionally a task), with kinds **file, test report, annotation and offer**. Versioned, evented, watchable, filtered by job, task, kind and run, and deleted with its job. D23's placeholder field leaves `TaskState`, which is a wire change. |
-| D183 | Storage | `[server.artifacts]` picks a **filesystem or S3** store. Bytes **stream through the server**, so clients never hold store credentials. Postgres holds only the objects. |
+| D182 | Artifact object (replaces D23) | **`artifact` is an object type** owned by a job (and optionally a task), with kinds **file, test report, annotation and action**. Versioned, evented, watchable, filtered by job, task, kind and run, and deleted with its job. D23's placeholder field leaves `TaskState`, which is a wire change. |
+| D183 | Storage | `[server.artifacts]` configures an **S3-compatible store; there is no filesystem store**. The server holds the credentials and **hands out presigned URLs**, so bytes go between clients and S3 directly. Postgres holds only the objects. |
 | D184 | Upload | **Both** declared globs (`task(artifacts=[…], junit=[…])`, uploaded by the runner when the task ends, even on failure) and **`metor-ci artifact upload`** from inside a task with the job token. |
 | D185 | Retention | Artifacts are deleted with their job, and their bytes **expire after `retention_days`** (default 30, 0 never). Expired artifacts stay listed. |
 | D186 | Test reports | **The runner or CLI parses JUnit** and posts a test report. **Every case** is kept: counts in the object, the full case list as the report's blob in the store. |
-| D187 | Annotations | **Markdown cards** (info, success, warning, error) set by `metor-ci annotate`, replaced by context, attached to the **job**. A job page shows its own; the run page and the root job's page show the whole run's or family's, labelled by job. |
-| D188 | Offers | A task publishes a spec with **`metor-ci spec offer`**, checked like a spec. It is an **action button, not a gate**: reusable for as long as its job exists. Running one creates **plain root jobs** with `trigger: offer`, and no spec run. |
-| D189 | Offer rights | A new **`run` op on resource `offer`**, globbed by label, given to `admin` and `user` by default. Job tokens can't run offers. |
-| D190 | GUI | The job page gains **Artifacts and Tests tabs**. Annotations are cards under the header, offers are header buttons beside Re-run, and task rows show file and test-count pills. |
-| D191 | Download links | The browser downloads through **short-lived signed URLs**: `POST /artifacts/{id}/link` returns `/dl/{signed}`, valid for minutes, served without a bearer. The CLI downloads with its token. |
+| D187 | Annotations | **Markdown cards** (info, success, warning, error) set by `metor-ci annotate`, replaced by context, attached to the **job**. On the one run and job page (D192), a run shows every job's, a job its own, and a root job its family's too, labelled by job. |
+| D188 | Actions | A task publishes a spec with **`metor-ci action add`**, checked like a spec. It is a **button, not a gate**: reusable for as long as its job exists. Running one creates **plain root jobs** with `trigger: action`, and no spec run. First drafted as "offers". |
+| D189 | Action rights | A new **`run` op on resource `action`**, globbed by label, given to `admin` and `user` by default. Job tokens can't run actions. |
+| D190 | GUI | The job page gains **Artifacts and Tests tabs**. Annotations are cards under the header, actions are header buttons beside Re-run, and task rows show file and test-count pills. With a **run** as the page's subject (D192) the tabs show every job's outputs, labelled by job; with a **job**, its own, with a toggle for its family. |
+| D191 | Download links | **Every download goes through a short-lived presigned S3 GET**: `POST /artifacts/{id}/link` returns it, valid for minutes. The CLI and the browser both use it. |
+| D202 | Uploads | **Presigned PUT.** Creating a file or test report declares its size and sha256; the server returns a PUT URL signed with both, so S3 rejects other bytes. `POST /artifacts/{id}/complete` HEADs the object and sets it `ready`. |
+| D203 | No store configured | **Files and test reports are disabled** (`artifacts_disabled`), and the runner logs and skips declared globs. Annotations and actions still work. |
+| D204 | Dev and test store | **MinIO from `nix develop`**, started by `just s3-up` like Postgres, and by CI's test task. |
 
 ### CLI contexts and private CAs (plan 21)
 

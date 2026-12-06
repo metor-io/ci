@@ -6,13 +6,15 @@ finished task states. This plan designs what jobs produce besides logs and state
 - **files**, such as tarballs, binaries and reports;
 - **test reports**: JUnit results parsed into pass/fail counts and a list of every case;
 - **annotations**: markdown cards a job puts on its page, Buildkite-style;
-- **offers**: specs a job publishes for people to run later, such as "Deploy this build".
+- **actions**: specs a job publishes for people to run later, such as "Deploy this build".
 
 All four are one object type, `artifact`, with a kind.
 
 Decisions: D182 (artifact object), D183 (storage), D184 (upload), D185 (retention), D186 (test
-reports), D187 (annotations), D188 (offers), D189 (offer rights), D190 (GUI), D191 (download links). Branch
-`job-outputs` off `gui-polish`.
+reports), D187 (annotations), D188 (actions), D189 (action rights), D190 (GUI), D191 (download
+links), D202 (presigned uploads), D203 (no store configured), D204 (MinIO for dev and tests). Branch
+`job-outputs` off `cli-contexts`, which contains `gui-polish`, so the `artifact` CLI gets
+contexts and private CAs (plan 21).
 
 ## 1. The artifact object (D182)
 
@@ -48,7 +50,7 @@ pub enum ArtifactKind {
         style: AnnotationStyle,      // info | success | warning | error
         body: String,                // CommonMark, at most 64 KiB
     },
-    Offer {
+    Action {
         label: String,
         description: Option<String>,
         program: String,             // Starlark, checked like a spec (D139)
@@ -58,8 +60,9 @@ pub enum ArtifactKind {
 
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum BlobState {
-    Uploading,
-    Ready { size: u64, digest: String /* sha256 */ },
+    /// Size and digest as declared on create; S3 rejects a PUT whose bytes differ (D202).
+    Uploading { size: u64, digest: String /* sha256, hex */ },
+    Ready { size: u64, digest: String },
     Expired { size: u64, digest: String, expired_at: DateTime<Utc> },
 }
 ```
@@ -69,7 +72,7 @@ pub enum BlobState {
 - **Uniqueness:** a partial unique index on `(job, context)` for annotations, so one context
   holds one card.
 - **Mutability:** files and test reports change only by the server (blob state). Annotations
-  change by `PUT`, which replaces body and style. Offers are immutable.
+  change by `PUT`, which replaces body and style. Actions are immutable.
 - **Project:** an artifact is in its job's project (D159), set by the server. The routes are
   flat by id, and `ArtifactFilter` takes `project` as the other filters do.
 - **Filters:** `ArtifactFilter { job, task, kind, run, project }`, all watchable. `run` matches artifacts
@@ -79,28 +82,55 @@ pub enum BlobState {
   reaper removes blobs whose object is gone.
 - **Wire:** the D23 `artifacts` field leaves `TaskState`. Fixtures change.
 
-## 2. Storage (D183)
+## 2. Storage (D183, D203, D204)
 
 ```toml
 [server.artifacts]
-store = "filesystem"          # or "s3"
-dir = "/var/lib/metor-ci/artifacts"
-# store = "s3"
-# bucket = "metor-ci"
-# endpoint = "https://s3.us-east-1.amazonaws.com"   # or MinIO, R2, …
-# region = "us-east-1"
-# prefix = "artifacts/"
+bucket = "metor-ci"
+endpoint = "https://s3.us-east-1.amazonaws.com"   # or MinIO, R2, Garage, …
+# public_endpoint = "https://s3.example.com"       # what clients reach, when it differs
+region = "us-east-1"
+prefix = "artifacts/"
+path_style = false                # true for most MinIO setups
+# access_key_id = "…"             # else the standard AWS environment and instance metadata
+# secret_access_key_path = "/etc/metor-ci/s3.secret"
 max_artifact_bytes = 1073741824   # 1 GiB
 retention_days = 30               # D185; 0 keeps them until their job is deleted
+upload_url_secs = 3600
+download_url_secs = 300
 ```
 
-- **Backends:** the `object_store` crate, which has local filesystem and S3 implementations
-  behind one API. S3 credentials come from the standard AWS environment and instance metadata.
+- **S3 only:** any S3-compatible store. There is no filesystem store, so every blob can be
+  reached through a presigned URL.
+- **Bytes skip the server:** the server holds the credentials and signs URLs. Runners, the CLI
+  and the browser PUT and GET against S3 directly (D202, D191) and never see credentials. The
+  server itself only HEADs, deletes and lists.
 - **Keys:** `{prefix}{job}/{artifact id}`, so deleting a job's blobs is one prefix.
-- **Streaming:** uploads and downloads stream through the server. Runners, the CLI and the GUI
-  never see store credentials or store URLs.
-- Without a `[server.artifacts]` block, the filesystem store under the server's data directory
-  is used, so the example setup needs no config.
+- **`public_endpoint`:** SigV4 signs the host, so URLs are signed for the host clients reach. A
+  MinIO at `http://minio:9000` inside a cluster works for runners but not for a browser. The
+  server's own calls use `endpoint`.
+- **CORS:** the Tests tab fetches case lists from wasm, so the bucket needs a CORS rule allowing
+  `GET` from the GUI's origin. Downloads are navigations and need none. `just s3-up` sets the
+  rule, and the example README shows it.
+- **TLS:** clients reach S3 with the same TLS setup as the server (D194), so a context's trusted
+  CA, or `--ca-cert`, covers an S3 endpoint behind the same private CA. Trust on first use probes
+  only the metor-ci server.
+- **No store configured (D203):** files and test reports are disabled. Creating one fails with
+  `artifacts_disabled`, and the runner writes one `system` log line for a task's declared globs
+  and skips them. Annotations and actions have no bytes and still work.
+- **Signing:** `object_store`'s signer signs only the host, which can't pin the length and
+  checksum D202 needs. The crate is chosen in O1 (aws-sdk-s3's presigning or rusty-s3), checked
+  against MinIO that a PUT with different bytes is rejected.
+
+**Dev and tests (D204):** MinIO, like Postgres, comes from `nix develop`.
+
+- `just s3-up` starts MinIO on `127.0.0.1:54330` with its data in `.dev/minio`, and creates the
+  `metor-ci` bucket and its CORS rule with `mc`.
+- Tests that need S3 read `TEST_S3_ENDPOINT`, `TEST_S3_ACCESS_KEY` and `TEST_S3_SECRET_KEY`,
+  which the dev shell sets as it sets `DATABASE_URL`. They aren't the `AWS_*` names, so a
+  developer's real credentials aren't shadowed. Each test uses its own prefix.
+- CI's test task starts MinIO as a child of the task shell, as it does Postgres.
+- The example setup starts it too, and `example/k8s` gains a MinIO deployment.
 
 ## 3. Upload (D184)
 
@@ -108,16 +138,23 @@ retention_days = 30               # D185; 0 keeps them until their job is delete
 
 | Endpoint | What |
 |---|---|
-| `POST /artifacts` | Create any kind. Files and test reports start `uploading`. |
-| `PUT /artifacts/{id}/blob` | Stream the bytes. The server computes size and digest and sets `ready`. |
-| `GET /artifacts/{id}/blob` | Download with the bearer token, with `Content-Type` and `Content-Disposition`. 410 when expired. The CLI uses this. |
-| `POST /artifacts/{id}/link` | A short-lived signed download URL (D191), for the browser. |
-| `GET /dl/{signed}` | Download through a signed URL. Outside `/api/v1`, no bearer. |
+| `POST /artifacts` | Create any kind. Files and test reports declare `size` and `sha256` and start `uploading`. The response carries a presigned PUT: `upload: {url, headers, expires_at}`. |
+| `POST /artifacts/{id}/complete` | After the PUT. The server HEADs the object, checks its size and checksum, and sets `ready`. Missing or different bytes are 409 (`artifact_upload_mismatch`). |
+| `POST /artifacts/{id}/link` | A presigned download URL (§4), for the CLI and the browser. |
 | `PUT /artifacts/{id}` | Annotations only: replace body and style. |
 | `DELETE /artifacts/{id}` | Admins, or `delete` on jobs. |
 
 **Rights:** a job token may create artifacts of every kind on its own job and update its own
-annotations. Everyone with `read` reads them. Uploads are rejected once a blob is `ready`.
+annotations. Everyone with `read` reads them. `complete` is rejected once a blob is `ready`.
+
+**Presigned uploads (D202):**
+
+- The PUT URL signs `Content-Length`, `Content-Type` and `x-amz-checksum-sha256`, so S3 itself
+  rejects bytes that differ from what was declared. A declared size over `max_artifact_bytes`
+  fails on create (`bad_artifact`).
+- URLs last `upload_url_secs` (1 hour). An upload that's never completed is deleted, object and
+  bytes, by the reaper an hour after its URL expires.
+- The PUT carries no bearer token.
 
 **Declared globs.** `CreateTask` gains `artifacts: Vec<String>` and `junit: Vec<String>`, and
 Starlark's `task()` gains `artifacts = []` and `junit = []`. Globs are relative to the job's
@@ -139,29 +176,23 @@ metor-ci artifact download ID|PATH [-o DIR]       # PATH looked up in the curren
 ```
 
 `upload` defaults to the current job and task (`METOR_CI_JOB_ID`, `METOR_CI_TASK_KEY`), as
-`meta` does. Client methods: `Api<Artifact>::upload`, `download` and `list`.
+`meta` does. Client methods: `Api<Artifact>::upload` (create, PUT, complete), `download` (link,
+GET) and `list`.
 
-## 4. Signed download links (D191)
+## 4. Download links (D191)
 
 A browser can't attach the bearer token to a plain link or an `<a download>`, and fetching a
-file into memory doesn't scale to large ones. So the GUI asks for a signed URL and lets the
-browser download it natively.
+file into memory doesn't scale to large ones. So every download, from the CLI or the GUI, starts
+by asking the server for a presigned S3 GET.
 
-- **`POST /artifacts/{id}/link`** needs `read` and a `ready` blob. It answers
-  `{url: "/dl/{signed}", expires_at}`.
-- **The signed part** is the artifact id, the expiry and an HMAC-SHA256 over both, base64url:
-  `{id}.{expires}.{mac}`. Links last **5 minutes** (`download_link_secs` in `[server.artifacts]`).
-- **The key** is 32 random bytes the server generates on first start and keeps in a new
-  one-row `server_secrets` table, so links survive restarts and work on any replica. It doesn't
-  depend on the session key, which is optional (plan 10).
-- **`GET /dl/{signed}`** checks the MAC in constant time and the expiry, then streams the blob
-  with `Content-Disposition: attachment` and `Cache-Control: private, no-store`. A bad or expired
-  link is 403 (`download_link_invalid`); an expired blob is 410.
-- **What a link grants:** one artifact's bytes until it expires, to whoever holds the URL. Links
-  aren't recorded and can't be revoked; the short lifetime is the limit. Range requests work, so
-  a resumed download within the window succeeds.
-- **No other use:** links can't list, read objects or reach anything else, and `/dl/` serves
-  nothing but blobs.
+- **`POST /artifacts/{id}/link`** needs `read` and a `ready` blob. It answers `{url,
+  expires_at}`, signed for `public_endpoint`. An expired blob is 410.
+- The URL signs `response-content-disposition: attachment; filename="…"` and
+  `response-content-type`, so the browser saves the file under its own name.
+- Links last `download_url_secs` (**5 minutes**).
+- **What a link grants:** one object's bytes until it expires, to whoever holds the URL. Links
+  aren't recorded and can't be revoked; the short lifetime is the limit. S3 serves range
+  requests, so a resumed download within the window succeeds.
 
 ## 5. Retention (D185)
 
@@ -169,7 +200,7 @@ browser download it natively.
 - **Expiry:** files and test reports older than `retention_days` have their bytes deleted by the
   reaper. Their objects stay, moved to `BlobState::Expired`, so pages still list them, greyed,
   with their size.
-- Annotations and offers have no bytes and live as long as their job.
+- Annotations and actions have no bytes and live as long as their job.
 
 ## 6. Test reports (D186)
 
@@ -207,40 +238,43 @@ metor-ci annotate --context clippy --remove
 ```
 
 - They attach to the task's **job**. Writing an existing context replaces its card.
-- **Where they show:** a job page shows its own annotations. The run page and the root job's page
-  show every annotation in the run or family, each labelled with its job.
+- **Where they show:** on the one page for runs and jobs (D192), a run as subject shows every
+  job's annotations, each labelled with its job. A job as subject shows its own, and a root job
+  also shows its family's, labelled the same way.
 - **Rendering:** CommonMark (headings, emphasis, lists, code, tables, links) through
   `pulldown-cmark` into gpui elements, in a new metor-gpui `Markdown` element. Raw HTML is shown
   as text. Links open in a new tab. Cards are styled by `style` with the state palette's tones.
 
-## 8. Offers (D188, D189)
+## 8. Actions (D188, D189)
 
 A task publishes a spec for people to run later, as a button on the job's pages.
 
 ```sh
-metor-ci spec offer --label "Deploy" --description "Ship this build to staging" -f deploy.star
+metor-ci action add --label "Deploy" --description "Ship this build to staging" -f deploy.star
 ```
 
 - **Checked on create** like a saved spec (D139, D141): the server reads `main`'s inputs and
-  stores them on the offer, and a bad program fails the upload.
+  stores them on the action, and a bad program fails the upload.
 - **An action, not a gate:** nothing waits on it. It can be run any number of times while its job
   exists.
 - **Running it:** `POST /artifacts/{id}/run` with args, checked against the inputs. The program is
-  evaluated as a spec is, and its jobs are created as **plain root jobs** in the offering job's project with a new
+  evaluated as a spec is, and its jobs are created as **plain root jobs** in the publishing job's project with a new
   trigger,
-  `Trigger::Offer { artifact_id }`, and `created_by` the user who ran it. There is no spec run
-  and no run number. `JobFilter` gains `offer`, so the offering job's page lists the jobs each
-  offer made. This is a wire change.
-- **Rights (D189):** a new op `run` on resource `offer`, with a glob on the label (D105 grants),
+  `Trigger::Action { artifact_id }`, and `created_by` the user who ran it. There is no spec run
+  and no run number. `JobFilter` gains `action`, so the publishing job's page lists the jobs each
+  action made. This is a wire change.
+- **Rights (D189):** a new op `run` on resource `action`, with a glob on the label (D105 grants),
   so a binding can limit `deploy*` to a group. The `admin` and `user` roles have it by default,
-  as for specs (D137). Job tokens cannot run offers.
-- The program can see the offering job through a builtin context value, `ctx.offer.job`, the way
+  as for specs (D137). Job tokens cannot run actions.
+- The program can see the publishing job through a builtin context value, `ctx.action.job`, the way
   webhook runs see their delivery.
 
 ## 9. GUI (D190)
 
-- **Tabs:** Graph | Tasks | Timeline | **Artifacts** | **Tests** (D175's switch). Artifacts and
-  Tests show for the subject job (plan 19 D173), with a toggle to include the whole family.
+- **Tabs:** Graph | Tasks | Timeline | **Artifacts** | **Tests** (D175's switch). What they
+  show follows the page's subject (D192):
+  - **A run:** every job's outputs, each labelled with its job.
+  - **A job:** its own outputs, with a toggle to include its whole family.
 - **Artifacts tab:**
   - Files grouped by task, with path, size, age and a download button.
   - Expired files are greyed.
@@ -250,41 +284,60 @@ metor-ci spec offer --label "Deploy" --description "Ship this build to staging" 
   - Failed and errored cases first, each expandable to its message and output, with a link to the
     task's log.
   - Then a searchable, sortable table of every case (name, suite, status, duration), loaded from
-    the blobs when the tab opens.
+    the case lists, fetched through download links when the tab opens (the fetch that needs the
+    bucket's CORS rule, §2).
 - **Annotations:** cards under the header, newest context last, collapsible when there are many.
-- **Offers:** buttons in the header beside Re-run, and in the job's row menu (D181). Each opens
+- **Actions:** buttons in the header beside Re-run, and in the job's row menu (D181). Each opens
   the Run dialog built from its inputs (D143), and goes to the new job.
 - **Pills:**
   - Task rows show `3 files` and `120 passed · 2 failed` pills.
   - Job and run rows show the test totals as a status pill when there are reports.
-- **Downloads:** the download button asks for a signed link (§4) and opens it, so the browser
-  streams the file to disk itself. The link is fetched on click, never rendered ahead, so a page
+- **Downloads:** the download button asks for a link (§4) and opens it, so the browser
+  downloads straight from S3. The link is fetched on click, never rendered ahead, so a page
   left open doesn't hold stale links.
 
 ## 10. Error codes
 
 Allocated with `just gen-errors` when built, from the next free code in each range:
 
-- **validation (1xxx):** `bad_artifact` (paths, globs, contexts, sizes) and `bad_offer`;
+- **validation (1xxx):** `bad_artifact` (paths, globs, contexts, sizes) and `bad_action`;
 - **server (3xxx):** `artifact_store_failed`, `artifact_not_ready` (409), `artifact_expired`
-  (410), `blob_already_uploaded` (409) and `download_link_invalid` (403);
+  (410), `blob_already_uploaded` (409), `artifact_upload_mismatch` (409) and
+  `artifacts_disabled` (501);
 - **runner (4xxx):** `artifact_upload_failed` and `test_report_parse_failed`.
 
 ## 11. Milestones
 
 | # | Scope |
 |---|---|
-| O1 | Types: `Artifact`, kinds, filters, codes, fixtures; D23 field removed. Storage config and `object_store` backends. |
-| O2 | Server: CRUD, blob upload and download, signed links and `server_secrets`, rights, job deletion cascade, reaper expiry and sweep. Client. |
-| O3 | Runner globs and the `artifact` CLI; JUnit parsing and test reports. |
-| O4 | Annotations: `annotate` CLI, metor-gpui `Markdown`, cards on job and run pages. |
-| O5 | Offers: `spec offer`, run endpoint, `Trigger::Offer`, the `offer` right, dialog. |
-| O6 | GUI: Artifacts and Tests tabs, pills, downloads. |
+In build order. O1 and O2 land together, since the types can't be tested without the server.
+Files and test results then work end to end, CLI to GUI, before annotations and actions.
+
+| # | Scope |
+|---|---|
+| O1 | Types: `Artifact`, kinds, filters, codes, fixtures; D23 field removed. Storage config, the S3 store and presigning. `just s3-up`, MinIO in CI's test task. |
+| O2 | Server: CRUD, presigned uploads and `complete`, download links, rights, job deletion cascade, reaper expiry, abandoned uploads and sweep. Client. MinIO in `example/k8s`. |
+| O3 | Runner globs and the `artifact` CLI; JUnit parsing and test reports. This repository's CI declares nextest's JUnit output (a `ci` profile in `.config/nextest.toml`) and the `dist/` bundle, so the GUI has real data. |
+| O4 | GUI: Artifacts and Tests tabs, pills, downloads. |
+| O5 | Annotations: `annotate` CLI, metor-gpui `Markdown`, cards. |
+| O6 | Actions: `action add`, run endpoint, `Trigger::Action`, the `action` right, dialog. |
 
 ## Implementation notes
 
-- **Choices made while planning:** `object_store` for both backends, blob keys by job, the
-  default filesystem store, `max_artifact_bytes`, uploading before the terminal PUT and logging
-  upload failures without failing the task, the `(job, context)` unique index, the 16 KiB cap
-  on case output, `ctx.offer.job`, the HMAC link format, its 5-minute default and the
-  `server_secrets` key, and the family toggle on the Artifacts and Tests tabs.
+- **Choices made while planning:** blob keys by job, `max_artifact_bytes`, uploading before the
+  terminal PUT and logging upload failures without failing the task, the `(job, context)` unique
+  index, the 16 KiB cap on case output, `ctx.action.job`, the 5-minute download links, and the
+  family toggle on the Artifacts and Tests tabs.
+- **S3 only.** The first draft also had a filesystem store, with bytes streamed through the
+  server and HMAC-signed `/dl/` links keyed by a `server_secrets` table. The user dropped the
+  filesystem store so every blob can use presigned URLs (D183, D191, D202), which removed the
+  links, the table and `download_link_invalid`.
+- **Choices made for S3:** `public_endpoint`, explicit credential keys beside the AWS
+  environment, the 1-hour upload URLs, a separate `complete` call, reaping abandoned uploads,
+  501 for `artifacts_disabled`, MinIO's port 54330, the `TEST_S3_*` variables, and reusing the
+  context's CA for S3.
+- **After plan 19's one page (D192):** the user chose how outputs follow the page's subject: a
+  run shows every job's, a job its own with the family toggle. The milestones were reordered so
+  the GUI tabs come before annotations and actions, and our own CI became O3's first user.
+- **Actions were first called offers.** The user renamed them before building (D188): offer
+  read oddly, and action fits every use (deploys, publishing docs, a rerun with debug).
