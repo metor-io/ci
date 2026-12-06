@@ -16,3 +16,14 @@ runner_stale_after_secs = 300
 session_key_path = "/etc/metor-ci/session/session.key"
 session_cert_path = "/etc/metor-ci/session/session.cert"
 public_url = "https://ci.metor.io"
+
+# Files and test reports (plan 20), as in ../base/config.toml, but signed for ci.metor.io:
+# cloudflared.yml sends /metor-ci-artifacts on that host to MinIO, so downloads stay same-origin.
+[server.artifacts]
+bucket = "metor-ci-artifacts"
+endpoint = "http://metor-ci-minio:9000"
+public_endpoint = "https://ci.metor.io"
+runner_endpoint = "http://metor-ci-minio.metor-ci.svc:9000"
+path_style = true
+access_key_id = "metor"
+secret_access_key_path = "/etc/metor-ci/s3/s3.secret"
