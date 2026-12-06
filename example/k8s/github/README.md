@@ -19,6 +19,12 @@ An overlay on [`example/k8s/base`](../README.md) that runs this repository's CI 
 - The pipeline's **`images` job** runs once `build` passes. It builds the server and runner
   images with Nix and pushes them to Docker Hub as `sphw/metor-ci:server-<short sha>` and
   `sphw/metor-ci:runner-<short sha>`, using a Docker Hub token in the runner's environment.
+  Then it publishes a **Deploy** action for the commit ([`.ci/deploy.star`](../../../.ci/deploy.star)).
+- The **deployer** ([`deployer.yaml`](deployer.yaml)) is a runner of its own, tagged `deploy`,
+  that runs those actions. Pressing Deploy on an `images` job's page points the server
+  Deployment and the runner StatefulSet at that commit's Docker Hub images and waits for both
+  rollouts. Its ServiceAccount may patch and watch those two workloads and nothing else; the
+  other runners hold no cluster rights.
 - **Artifacts** (plan 20) live in the base's MinIO. The server signs download URLs for
   `https://ci.metor.io/metor-ci-artifacts/...`, and the tunnel sends that path to MinIO
   ([`cloudflared.yml`](cloudflared.yml)), so the GUI's downloads and Tests tab stay
@@ -82,6 +88,14 @@ kubectl -n metor-ci rollout restart sts/metor-ci-runner
 It lands in `secrets/dockerhub.env`, which [`runner-dockerhub.yaml`](runner-dockerhub.yaml)
 adds to the runner's environment. Without it, `images` prints that it isn't publishing and
 passes.
+
+`setup.sh` also mints the deployer's runner token, for `metor-ci-deployer-0`, into
+`secrets/deployer.env`. To deploy a commit, open its `images` job and press **Deploy**, or:
+
+```sh
+metor-ci action list --job <images job id>
+metor-ci action run <action id>
+```
 
 Check the tunnel: `curl -i https://ci.metor.io/healthz` answers 200, and
 <https://ci.metor.io/> shows the GUI's login. Sign in with a `user` token rather than the
@@ -170,4 +184,12 @@ python3 .ci/pipeline.py      # outside a job: prints the jobs it would create
   files. Tokens can't be revoked one at a time: a leaked token works from anywhere until it
   expires or the root key is replaced. Cloudflare Access in front of everything but
   `/hooks/` would add a second gate.
+- **A deploy lasts until the next `kubectl apply`.** Deploy patches the live workloads, so
+  applying this overlay again puts back the imported `:dev` images (and `imagePullPolicy:
+  Never`). Deploy again afterwards, or import the images as in step 1.
+- **Deploying waits for the runner to drain.** A runner finishes its running job before it
+  stops (D40), so the deploy job waits for any build in progress, up to an hour.
+- **Jobs without a selector can land on the deployer.** A selector matches every runner by
+  default (D10), and the deployer holds its ServiceAccount's token. This repository's jobs all
+  select `nix`, `k8s` or `deploy`; jobs created by hand should too.
 - **Status links** come from `GUI_URL` in `reporter.yaml`.

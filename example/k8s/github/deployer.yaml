@@ -1,0 +1,90 @@
+# The deployer: a runner of its own, tagged `deploy`, that runs the Deploy actions the `images`
+# job publishes (.ci/deploy.star). Its ServiceAccount may patch the server Deployment and the
+# runner StatefulSet and watch their rollouts, nothing else, so build tasks on the other runners
+# never hold cluster rights. It isn't one of the workloads it rolls, so a deploy can wait for the
+# runners to restart. Its token is metor-ci-deployer-0's, from setup.sh.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: metor-ci-deployer
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: metor-ci-deployer
+rules:
+  # `rollout status` lists and watches one object by name, which resourceNames allows.
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    resourceNames: ["metor-ci-server"]
+    verbs: ["get", "list", "watch", "patch"]
+  - apiGroups: ["apps"]
+    resources: ["statefulsets"]
+    resourceNames: ["metor-ci-runner"]
+    verbs: ["get", "list", "watch", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: metor-ci-deployer
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: metor-ci-deployer
+subjects:
+  - kind: ServiceAccount
+    name: metor-ci-deployer
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: metor-ci-deployer
+spec:
+  # A StatefulSet for the stable pod name, which is the runner name its token is bound to (D30).
+  serviceName: metor-ci-deployer
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: metor-ci-deployer
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: metor-ci-deployer
+    spec:
+      serviceAccountName: metor-ci-deployer
+      securityContext:
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+      # Drains like the other runners (D40), so a deploy in progress finishes.
+      terminationGracePeriodSeconds: 3600
+      containers:
+        - name: runner
+          image: metor-ci-runner
+          imagePullPolicy: Never
+          command: ["tini", "--", "metor-ci", "runner", "start"]
+          envFrom:
+            - secretRef:
+                name: metor-ci-deployer-token
+          env:
+            - name: METOR_CI_CONFIG
+              value: /etc/metor-ci/config.toml
+            - name: RUST_LOG
+              value: info
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+          volumeMounts:
+            - name: config
+              mountPath: /etc/metor-ci/config.toml
+              subPath: config.toml
+            - name: work
+              mountPath: /work
+      volumes:
+        - name: config
+          configMap:
+            name: metor-ci-deployer-config
+        # Deploys keep nothing between jobs.
+        - name: work
+          emptyDir: {}
