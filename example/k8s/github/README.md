@@ -16,11 +16,13 @@ An overlay on [`example/k8s/base`](../README.md) that runs this repository's CI 
   any of them failed, so that context is the push's whole result. Require it in branch
   protection rather than the per-job contexts, which a failure upstream can leave unposted. The
   reporter is its own Deployment and holds the GitHub token; the runners never see it.
-  status, `metor-ci/<job name>`, whose Details link opens the job in the GUI. It holds the GitHub token; the runners never see it.
 - The pipeline's **`images` job** runs once `build` passes. It builds the server and runner
   images with Nix and pushes them to Docker Hub as `sphw/metor-ci:server-<short sha>` and
   `sphw/metor-ci:runner-<short sha>`, using a Docker Hub token in the runner's environment.
-
+- **Artifacts** (plan 20) live in the base's MinIO. The server signs download URLs for
+  `https://ci.metor.io/metor-ci-artifacts/...`, and the tunnel sends that path to MinIO
+  ([`cloudflared.yml`](cloudflared.yml)), so the GUI's downloads and Tests tab stay
+  same-origin. Runners upload in the cluster.
 
 Only pushes run. The GitHub hook sends push events alone, and the webhook's `when` skips
 anything else, so code from forks never runs here (plan 12 §6).

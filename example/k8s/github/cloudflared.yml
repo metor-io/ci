@@ -1,10 +1,15 @@
-# Routing for the tunnel. All of ci.metor.io goes to the server: the GUI, the API it calls, and
-# /hooks/. Every API route needs a metor-ci token; /hooks/{project}/{name} has no bearer auth and verifies
+# Routing for the tunnel. ci.metor.io goes to the server (the GUI, the API it calls, and
+# /hooks/), except the artifact bucket's path, which goes to MinIO: the server signs download
+# URLs for https://ci.metor.io/metor-ci-artifacts/... (server.toml). Those URLs carry their own
+# signature and expiry. Every API route needs a metor-ci token; /hooks/{project}/{name} has no bearer auth and verifies
 # each delivery itself (D93, D96). Other hostnames answer 404 at Cloudflare.
 credentials-file: /etc/cloudflared/credentials.json
 metrics: 0.0.0.0:2000
 no-autoupdate: true
 ingress:
+  - hostname: ci.metor.io
+    path: ^/metor-ci-artifacts/
+    service: http://metor-ci-minio.metor-ci.svc:9000
   - hostname: ci.metor.io
     service: http://metor-ci-server.metor-ci.svc:8420
   - service: http_status:404
