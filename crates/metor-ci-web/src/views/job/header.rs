@@ -10,8 +10,9 @@ use crate::actions;
 use crate::route::{JobRoute, Route};
 use crate::session::session;
 use crate::store::family::Family;
+use crate::tone::Tone;
 use crate::views::common::{
-    TimeStyle, button, format_duration, job_duration, link, muted, pill, tone_pill,
+    TimeStyle, button, format_duration, job_duration, link, muted, tone_pill,
 };
 use crate::views::job::JobPage;
 use crate::views::metadata::{self, Level};
@@ -29,50 +30,70 @@ impl JobPage {
         let family = self.family.read(cx).family().cloned();
         let state = &job.spec.state;
 
-        let title = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(10.0))
-            .child(self.breadcrumb(&job, family.as_ref(), cx))
-            .child(pill(state.kind(), cx))
-            .children(self.tests_pill(&std::collections::BTreeSet::from([job.id]), cx))
-            .when(job.spec.allow_failure, |row| {
-                row.child(tone_pill(StateTone::Skipped, "allow failure", cx))
-            })
-            .children(
-                state_note(&job, family.as_ref())
-                    .map(|note| div().text_color(muted(cx)).child(note)),
-            )
-            .child(div().flex_1())
-            .when(actions::can_cancel(state), |row| {
-                row.child(button("job-cancel", "Cancel", cx).on_click(cx.listener(
-                    |this, _, _, cx| {
+        let terminal = state.is_terminal();
+        let header =
+            crate::views::common::page_header(self.breadcrumb(&job, family.as_ref(), cx), cx)
+                .after_title(tone_pill(
+                    crate::tone::job_tone(&job.spec),
+                    state.kind().label(),
+                    cx,
+                ))
+                .after_title(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .children(self.tests_pill(&std::collections::BTreeSet::from([job.id]), cx)),
+                )
+                .after_title(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .when(job.spec.allow_failure, |row| {
+                            row.child(
+                                metor_gpui::Pill::new("allow failure")
+                                    .render("job-allow-failure", &theme),
+                            )
+                        })
+                        .children(
+                            state_note(&job, family.as_ref())
+                                .map(|note| div().text_color(muted(cx)).child(note)),
+                        ),
+                )
+                // An active job can only be cancelled; re-running is for finished ones (D221).
+                .actions(actions::can_cancel(state).then(|| {
+                    button("job-cancel", "Cancel", cx).on_click(cx.listener(|this, _, _, cx| {
                         this.confirm_cancel = true;
                         cx.notify();
-                    },
-                )))
-            })
-            .children(self.action_buttons(job.id, cx))
-            .child(
-                button("job-rerun", "Re-run", cx)
-                    .on_click(cx.listener(|this, _, _, cx| this.rerun(false, cx))),
-            )
-            .when(job.spec.spec_run.is_some(), |row| {
-                row.child(
+                    }))
+                }))
+                .actions(self.action_buttons(job.id, cx))
+                .actions(terminal.then(|| {
+                    button("job-rerun", "Re-run", cx)
+                        .on_click(cx.listener(|this, _, _, cx| this.rerun(false, cx)))
+                }))
+                .actions((terminal && job.spec.spec_run.is_some()).then(|| {
                     button("job-rerun-latest", "Re-run with latest", cx)
-                        .on_click(cx.listener(|this, _, _, cx| this.rerun(true, cx))),
-                )
-            });
+                        .on_click(cx.listener(|this, _, _, cx| this.rerun(true, cx)))
+                }))
+                .meta(Some(self.fields(&job, cx)));
+        let cards: Vec<AnyElement> = self
+            .metadata_card(&job, cx)
+            .into_iter()
+            .map(IntoElement::into_any_element)
+            .chain(
+                self.render_cards(cx)
+                    .into_iter()
+                    .map(IntoElement::into_any_element),
+            )
+            .collect();
 
         div()
             .flex()
             .flex_col()
-            .gap(px(8.0))
-            .px(px(16.0))
-            .py(px(12.0))
-            .border_b_1()
-            .border_color(theme.border_primary)
             .children(self.error.clone().map(|e| {
                 Banner::new(StateTone::Failure, e).end(
                     button("job-dismiss", "Dismiss", cx).on_click(cx.listener(|this, _, _, cx| {
@@ -81,10 +102,20 @@ impl JobPage {
                     })),
                 )
             }))
-            .child(title)
-            .child(self.fields(&job, cx))
-            .children(self.metadata_card(&job, cx))
-            .children(self.render_cards(cx))
+            .child(header)
+            .when(!cards.is_empty(), |col| {
+                col.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .px(px(16.0))
+                        .py(px(10.0))
+                        .border_b_1()
+                        .border_color(theme.border_primary)
+                        .children(cards),
+                )
+            })
     }
 
     /// The run, then each ancestor, then the job's own `#id name` in primary text.

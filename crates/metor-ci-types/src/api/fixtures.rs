@@ -44,6 +44,7 @@ fixtures! { ALL;
         ARTIFACT_ANNOTATION = "artifact_annotation",
         ARTIFACT_ACTION = "artifact_action",
         JOB_FROM_ACTION = "job_from_action",
+        SPEC = "spec",
     }
     write {
         CREATE_JOB_MIN = "create_job_min",

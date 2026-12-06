@@ -18,8 +18,8 @@ use crate::route::{JobRoute, Route};
 use crate::session::{Session, session};
 use crate::store::{Scope, Status, Store, Stores};
 use crate::views::common::{
-    TimeStyle, button, card, error_message, field, heading, link, message, muted, selector,
-    tone_pill,
+    TimeStyle, button, card, danger_button, error_message, field, heading, link, message, muted,
+    selector, tone_pill,
 };
 use crate::views::jobs::rows::Names;
 
@@ -404,28 +404,6 @@ impl Render for WebhookPage {
             .zip(crate::project::here(cx).name())
             .map(|(c, project)| c.hook_url(project, &h.name))
             .unwrap_or_default();
-        let header = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(10.0))
-            .child(
-                div()
-                    .text_size(px(16.0))
-                    .text_color(theme.text_primary)
-                    .child(SelectableText::new("webhook-name", h.name.clone())),
-            )
-            .child(div().text_color(muted(cx)).child(format!("#{}", h.id)))
-            .child(verify_pill(&h, cx))
-            .child(div().flex_1())
-            .when(admin, |row| {
-                row.child(button("webhook-delete", "Delete", cx).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.confirm_delete = true;
-                        cx.notify();
-                    },
-                )))
-            });
         let secret = match h.spec.secret_set_at {
             Some(t) => time.format(t, now),
             None => format!("none · metor-ci webhook secret set {}", h.name),
@@ -460,6 +438,31 @@ impl Render for WebhookPage {
             },
             cx,
         );
+        let crumbs = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .min_w_0()
+            .child(link("crumb-webhooks", "Webhooks", Route::Webhooks, cx))
+            .child(div().text_color(muted(cx)).child("›"))
+            .child(
+                div()
+                    .text_color(theme.text_primary)
+                    .child(SelectableText::new("webhook-name", h.name.clone())),
+            );
+        let header = crate::views::common::page_header(crumbs, cx)
+            .after_title(verify_pill(&h, cx))
+            .after_title(div().text_color(muted(cx)).child(format!("#{}", h.id)))
+            .actions(admin.then(|| {
+                danger_button("webhook-delete", "Delete", cx).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.confirm_delete = true;
+                        cx.notify();
+                    },
+                ))
+            }))
+            .tabs(Some(tabs));
         let body = match self.tab {
             Tab::Deliveries => self.deliveries_tab(cx),
             Tab::Template => {
@@ -497,18 +500,23 @@ impl Render for WebhookPage {
         };
         let content = div()
             .id("webhook-page")
-            .size_full()
+            .flex_1()
+            .min_h_0()
             .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap(px(16.0))
             .p(px(16.0))
-            .child(header)
             .children(self.error.clone().map(|e| error_message(e, cx).p(px(0.0))))
             .child(summary)
-            .child(div().child(tabs))
             .child(body);
-        let mut page = div().relative().size_full().child(content);
+        let mut page = div()
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(content);
         if self.confirm_delete {
             page = page.child(Modal::confirm(
                 format!("Delete webhook {}?", h.name),

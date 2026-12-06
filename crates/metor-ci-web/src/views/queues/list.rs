@@ -6,7 +6,7 @@ use gpui::{
 };
 use metor_ci_types::api::QueueFilter;
 use metor_ci_types::{Object, Queue};
-use metor_gpui::{Column, ColumnSort, StateTone, Table, TableDelegate, theme};
+use metor_gpui::{Column, ColumnSort, StateTone, Table, TableDelegate};
 
 use crate::route::Route;
 use crate::settings::{ListView, settings};
@@ -48,7 +48,7 @@ impl TableDelegate for QueueRows {
             Column::new("Name", 220.0).sortable(),
             Column::new("Active", 120.0).sortable(),
             Column::new("Waiting", 120.0).sortable(),
-            Column::new("State", 160.0).flex(),
+            Column::new("State", 160.0).flex().min_width(120.0),
         ]
     }
 
@@ -190,6 +190,7 @@ impl QueuesPage {
                 };
                 Item {
                     target: None,
+                    hover: None,
                     within: None,
                     key: q.name.clone().into(),
                     route: Route::Queue(q.name.clone()),
@@ -237,8 +238,9 @@ impl QueuesPage {
 
 impl Render for QueuesPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = theme(cx);
         let store = self.queues.read(cx);
+        // Nothing to switch between on an empty page.
+        let empty = store.items.is_empty();
         let body = match &store.status {
             Status::Failed(e) => {
                 message(format!("Couldn't load queues: {e}"), cx).into_any_element()
@@ -259,18 +261,8 @@ impl Render for QueuesPage {
             .flex()
             .flex_col()
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .h(px(44.0))
-                    .px(px(16.0))
-                    .border_b_1()
-                    .border_color(theme.border_primary)
-                    .text_size(px(15.0))
-                    .text_color(theme.text_primary)
-                    .gap(px(6.0))
-                    .child(div().flex_1().child("Queues"))
-                    .child(view_selector("queues", cx)),
+                crate::views::common::page_header("Queues", cx)
+                    .actions((!empty).then(|| view_selector("queues", cx))),
             )
             .child(div().flex_1().min_h_0().child(body))
     }

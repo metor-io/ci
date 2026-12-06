@@ -31,6 +31,7 @@ Base design: [`../DESIGN.md`](../DESIGN.md).
 | 19 | [Job page, rows and runs](19-gui-polish.md) | web, metor-gpui, types, server, client, CLI | 01–17 |
 | 20 | [Job outputs](20-job-outputs.md) | all crates | 01–19 |
 | 21 | [CLI contexts and private CAs](21-cli-contexts.md) | client, CLI, runner | 01–19 |
+| 22 | [Design system, responsive layout and page polish](22-ui-polish.md) | web, metor-gpui, types, server, client | 01–20 |
 
 Plans 03 and 04 run in parallel. Both code against the contract and client from plan 02.
 
@@ -522,6 +523,36 @@ D159–D168 are taken by plan 17 (projects), still on its own branch.
 | D199 | Context commands | `context list`, `use`, `show` and `remove` (`--sign-out`). |
 | D200 | Scripted trust | `--ca-cert` / `METOR_CI_CA_CERT` name a PEM for one run; `--trust-ca sha256:…` accepts a matching CA without a prompt. |
 | D201 | Runners | `[runner] ca_cert` or `ca_cert_pem`, passed to tasks as `METOR_CI_CA_CERT`. |
+
+### Design system, responsive layout and page polish (plan 22)
+
+| # | Decision | Choice |
+|---|---|---|
+| D205 | Plan shape | **Plan 22** on the branch `ui-polish`, **stacked on `job-outputs`**, from the 2026-12-06 UI audit. |
+| D206 | Primitives | The shared pieces (**`Pill`, `PageHeader`, `selector` padding, `Table` minimum widths and scrolling, the `link` theme role**) go in **metor-gpui**, pinned by rev. |
+| D207 | Colour roles | A theme **`link` role**: `text_primary`, underlined on hover. Orange means only **running, the primary action and the selected control**; the graph's focus ring becomes `text_secondary`. |
+| D208 | Rows | List rows are **neutral**: the normal card background and border, with colour only in the status tile. |
+| D209 | Pills | One `Pill` with **four variants**: `State(tone)`, `Meta`, `Count(tone)` and `Toggle`, replacing every pill helper and badge. |
+| D210 | Status glyphs | **By density:** an icon tile in list and table rows, a State pill in page headers and the Tests table, a bare dot in graph nodes and Gantt rows. Never two at once. |
+| D211 | Page header | One **`PageHeader`**: a title row (breadcrumb or title, State pill, actions, danger buttons for destructive ones), an optional meta row, an optional tabs row, fixed heights and a divider on every page. Access and Runner pages get titles. |
+| D212 | Tabs | D175's **sliding switch on every page**, Access and Spec included, with equal segment padding and sideways scrolling when narrow. |
+| D213 | Minimum width | Fully usable down to **360 px**. |
+| D214 | Sidebar | **Auto-collapses to the icon rail below 1100 px, and to an overlay drawer behind a menu button below 700 px**; a manual collapse is remembered above those widths. |
+| D215 | Narrow tables | Columns keep their **minimum widths and the table scrolls sideways**; nothing is dropped. |
+| D216 | Allowed failures | A **muted, hatched "allowed" tone** and the text `1 failed (allowed)`. Allowed tasks count as done, so every count agrees. |
+| D217 | `allowed` count | **`TaskCounts.allowed`**: tasks that failed or were cancelled with `allow_failure`, apart from `failed` and `cancelled`, `#[serde(default)]`. A deliberate wire change. |
+| D218 | Running progress | Running tasks fill **their share with a pulse** (static without motion); only finished tasks fill solid. |
+| D219 | Row text | Rows **drop the state word** and show the task summary only when it adds information; the header's test-count pill drops its second red border. |
+| D220 | Typography | **Monospace stays**, as in metor-panel; prose is quieter (secondary colour, smaller, a maximum line length), and backticked commands render as code. |
+| D221 | Re-run | **Only on finished jobs**; active jobs show Cancel. |
+| D222 | Timeline axis | **Rounded offsets from the job's start**, the domain fitted to its span, the wall-clock start shown once. |
+| D223 | Spec rows | The **last run's status tile, number and time**, the description, and a hover **Run…**; run rows get the status tile and progress bar. |
+| D224 | `last_run` | Specs gain a server-derived **`last_run: { number, state, created_at }`**, updated with their runs and kept live by events. A deliberate wire change. |
+| D225 | Theme picker | A **select with a swatch**, previewing as you move through it. |
+| D226 | Run dialog | Name and description, no type words: **a sliding switch for a single choice, `Toggle` pills for a multi choice, the switch for booleans, a number field with steppers for integers**. |
+| D227 | Filter popover | **Below its button with elevation**, states **grouped Active / Waiting / Finished** with group toggles, **Clear** and a primary Apply, and a count on the Filter button. |
+| D228 | Project switcher | On server-wide pages it shows the **last project**. |
+| D229 | Switch knob | Fixed in metor-gpui: **knob radius = track radius minus padding**. |
 
 The type sketches and the transition table near the top of this file are superseded by D25–D60 wherever they conflict. That includes If-Match (now D33), the "job role" (now D30) and the cancel forms (now D51).
 

@@ -15,7 +15,7 @@ use metor_ci_types::test_report::TestCase;
 use metor_ci_types::{
     Artifact, ArtifactId, ArtifactKindName, Job, JobId, Object, TaskKey, Trigger,
 };
-use metor_gpui::{CONTROL_RADIUS, Markdown, MetaPill, SelectableText, StateTone, Theme, theme};
+use metor_gpui::{CONTROL_RADIUS, Markdown, Pill, SelectableText, StateTone, Theme, theme};
 
 use crate::platform;
 use crate::route::{JobRoute, Route};
@@ -101,12 +101,9 @@ pub fn size_label(bytes: u64) -> String {
     }
 }
 
-/// A pill of test counts, tinted by their tone.
-pub fn counts_pill(c: &TestCounts, theme: &Theme) -> MetaPill {
-    MetaPill {
-        accent: Some(theme.state_color(counts_tone(c))),
-        ..MetaPill::new(counts_label(c))
-    }
+/// A count pill of test totals, in their tone's color.
+pub fn counts_pill(c: &TestCounts, theme: &Theme) -> Pill {
+    Pill::count(theme.state_color(counts_tone(c)), counts_label(c))
 }
 
 impl JobPage {
@@ -456,11 +453,16 @@ impl JobPage {
     pub(super) fn tests_pill(&self, jobs: &BTreeSet<JobId>, cx: &App) -> Option<Div> {
         let store = self.outputs.as_ref()?.read(cx);
         let counts = total_counts(store.items.iter().filter(|a| jobs.contains(&a.spec.job)))?;
-        Some(tone_pill(counts_tone(&counts), counts_label(&counts), cx))
+        // A count pill, so it doesn't read as a second state beside the job's (D219).
+        Some(
+            div()
+                .flex_none()
+                .child(counts_pill(&counts, &theme(cx)).render("tests-pill", &theme(cx))),
+        )
     }
 
     /// The pills of one task's row: how many files it uploaded, and its test totals.
-    pub fn task_output_pills(&self, job: JobId, task: &TaskKey, cx: &App) -> Vec<MetaPill> {
+    pub fn task_output_pills(&self, job: JobId, task: &TaskKey, cx: &App) -> Vec<Pill> {
         let theme = theme(cx);
         let Some(store) = &self.outputs else {
             return Vec::new();
@@ -477,7 +479,7 @@ impl JobPage {
             .count();
         let mut pills = Vec::new();
         if files > 0 {
-            pills.push(MetaPill::new(match files {
+            pills.push(Pill::new(match files {
                 1 => "1 file".to_string(),
                 n => format!("{n} files"),
             }));

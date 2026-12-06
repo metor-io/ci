@@ -1112,6 +1112,43 @@ async fn home_shows_a_spec_run_as_one_row_beside_loose_jobs(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn the_specs_list_follows_each_specs_last_run(pool: PgPool) {
+    Harness::run(pool, None, |h| {
+        let spec = metor_ci_types::api::CreateJobSpec {
+            name: "release".into(),
+            description: None,
+            program: "def main():\n    return [job('a', [task('go', 'true')])]".into(),
+        };
+        h.block(h.client.project("default").job_specs().create(&spec))
+            .expect("create spec");
+        let root = h.open();
+        go(&mut h.cx, "/projects/default/specs");
+        let last_runs = |root: &WindowHandle<Root>, cx: &mut TestAppContext| {
+            root.update(cx, |root, _, cx| {
+                root.specs_page()
+                    .map(|p| p.read(cx).last_runs(cx))
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default()
+        };
+        h.wait("the spec, never run", |cx| last_runs(&root, cx) == [None]);
+
+        // A run made elsewhere shows on the row without a reload (D224).
+        h.block(
+            h.client
+                .project("default")
+                .job_specs()
+                .run("release", Default::default()),
+        )
+        .expect("run spec");
+        h.wait("the run on the row", |cx| {
+            last_runs(&root, cx) == [Some((1, JobStateKind::Pending))]
+        });
+    })
+    .await;
+}
+
+#[sqlx::test]
 async fn metadata_shows_as_pills_and_filters_the_jobs_list(pool: PgPool) {
     Harness::run(pool, None, |h| {
         let spec = metor_ci_types::api::CreateJobSpec {

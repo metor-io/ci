@@ -8,7 +8,6 @@ use metor_gpui::gantt::{GanttBar, GanttLane, GanttModel};
 use metor_gpui::graph::{EdgeStyle, GraphEdge, GraphNode};
 use smallvec::SmallVec;
 
-use crate::tone::Tone;
 use crate::topo;
 use crate::views::common::format_duration;
 
@@ -41,7 +40,7 @@ pub fn task_graph(
         .iter()
         .enumerate()
         .map(|(i, task)| GraphNode {
-            state: Some(task.state.kind().tone()),
+            state: Some(crate::tone::task_tone(task)),
             detail: task_duration(task, now).map(|d| format_duration(d).into()),
             ..GraphNode::new(id(i), task.id.as_str().to_string())
         })
@@ -100,7 +99,7 @@ pub fn gantt_model(job: &Job, show_links: bool) -> GanttModel {
                 bars.push(GanttBar {
                     start: micros(started),
                     end: task.state.finished_at().map(micros),
-                    tone: task.state.kind().tone(),
+                    tone: crate::tone::task_tone(task),
                     faint: false,
                 });
             }

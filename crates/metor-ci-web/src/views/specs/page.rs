@@ -5,9 +5,9 @@ use gpui::{
     App, Context, Entity, IntoElement, Render, SharedString, Subscription, Window, div, prelude::*,
     px,
 };
-use metor_ci_types::Object;
-use metor_ci_types::api::{JobSpecFilter, RunPage};
+use metor_ci_types::api::{JobFilter, JobSpecFilter, MAX_FILTER_IDS, RunPage};
 use metor_ci_types::spec::{JobSpec, RunTrigger, SpecRevision, SpecRun};
+use metor_ci_types::{Job, JobId, Object};
 use metor_gpui::{ListRow, SelectableText, theme};
 
 use super::run_dialog::{RunDialog, RunEvent};
@@ -33,6 +33,11 @@ pub struct SpecPage {
     specs: Entity<Store<JobSpec>>,
     tab: Tab,
     runs: Option<Vec<SpecRun>>,
+    /// Whether a load of the runs is in flight.
+    loading_runs: bool,
+    /// The listed runs' top-level jobs, watched, for each row's status and progress (D223).
+    run_jobs: Option<Entity<Store<Job>>>,
+    run_jobs_sub: Option<Subscription>,
     revisions: Option<Vec<SpecRevision>>,
     /// The revision whose program the Revisions tab shows.
     shown: Option<u32>,
@@ -51,12 +56,26 @@ impl SpecPage {
             }),
             cx,
         );
-        let subscriptions = vec![cx.observe(&specs, |_, _, cx| cx.notify())];
+        // A new run moves the spec's `last_run` (D224), so the list reloads to show it.
+        let subscriptions = vec![cx.observe(&specs, |this: &mut Self, _, cx| {
+            let newest = this.runs.as_ref().and_then(|r| r.first()).map(|r| r.number);
+            let last = this
+                .spec(cx)
+                .and_then(|s| s.spec.last_run)
+                .map(|r| r.number);
+            if !this.loading_runs && this.runs.is_some() && last > newest {
+                this.load_runs(cx);
+            }
+            cx.notify();
+        })];
         let mut page = Self {
             name,
             specs,
             tab: Tab::Runs,
             runs: None,
+            loading_runs: false,
+            run_jobs: None,
+            run_jobs_sub: None,
             revisions: None,
             shown: None,
             dialog: None,
@@ -95,6 +114,7 @@ impl SpecPage {
             return;
         };
         let name = self.name.clone();
+        self.loading_runs = true;
         cx.spawn(async move |this, cx| {
             let page = RunPage {
                 limit: Some(50),
@@ -103,8 +123,12 @@ impl SpecPage {
             };
             let result = client.job_specs().runs(name.as_str(), &page).await;
             this.update(cx, |this, cx| {
+                this.loading_runs = false;
                 match result {
-                    Ok(list) => this.runs = Some(list.items),
+                    Ok(list) => {
+                        this.runs = Some(list.items);
+                        this.watch_run_jobs(cx);
+                    }
                     Err(e) => {
                         if !Session::expire(&e, cx) {
                             this.error = Some(format!("Couldn't load runs: {e}").into());
@@ -116,6 +140,32 @@ impl SpecPage {
             .ok();
         })
         .detach();
+    }
+
+    /// Watches the listed runs' top-level jobs.
+    fn watch_run_jobs(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<JobId> = self
+            .runs
+            .iter()
+            .flatten()
+            .flat_map(|r| r.jobs.iter().copied())
+            .take(MAX_FILTER_IDS)
+            .collect();
+        if ids.is_empty() {
+            self.run_jobs = None;
+            self.run_jobs_sub = None;
+            return;
+        }
+        let store = Stores::open(
+            Scope::All(JobFilter {
+                project: crate::project::here(cx).id(),
+                ids: Some(ids),
+                ..JobFilter::default()
+            }),
+            cx,
+        );
+        self.run_jobs_sub = Some(cx.observe(&store, |_, _, cx| cx.notify()));
+        self.run_jobs = Some(store);
     }
 
     fn load_revisions(&mut self, cx: &mut Context<Self>) {
@@ -192,6 +242,12 @@ impl SpecPage {
             .spec(cx)
             .map(|s| s.spec.metadata.clone())
             .unwrap_or_default();
+        let jobs: Vec<Object<Job>> = self
+            .run_jobs
+            .as_ref()
+            .map(|s| s.read(cx).items.iter().cloned().collect())
+            .unwrap_or_default();
+        let pulse = metor_gpui::motion::enabled(cx);
         runs.iter()
             .fold(div().flex().flex_col().gap(px(4.0)), |list, r| {
                 let trigger = match &r.trigger {
@@ -211,17 +267,33 @@ impl SpecPage {
                     subtitle.push_str(&format!(" · rerun of #{n}"));
                 }
                 let route = Route::SpecRun(name.clone(), r.number);
-                // A run's jobs aren't loaded here, so Cancel is always offered; the server
+                let mine: Vec<&Object<Job>> =
+                    jobs.iter().filter(|j| r.jobs.contains(&j.id)).collect();
+                // Until its jobs load, a run counts as active, so Cancel is offered; the server
                 // cancels whatever is still unfinished.
+                let active = mine.is_empty() || mine.iter().any(|j| !j.spec.state.is_terminal());
                 let target = crate::views::menus::Target::Run {
                     spec: r.spec,
                     name: Some(name.clone()),
                     number: r.number,
-                    active: true,
+                    active,
                     project: crate::project::here(cx).id(),
                 };
+                // The status tile and bar of a run, as on Home (D223).
+                let state = mine
+                    .iter()
+                    .map(|j| crate::tone::job_tone(&j.spec))
+                    .min_by_key(|&t| crate::views::home::severity(t));
+                let progress = mine.iter().any(|j| j.spec.subtree.is_some()).then(|| {
+                    crate::views::common::progress_bar(
+                        &mine.iter().filter_map(|j| j.spec.subtree).sum(),
+                        pulse,
+                    )
+                });
                 list.child(
                     ListRow {
+                        state,
+                        progress,
                         subtitle: Some(subtitle.into()),
                         tags: {
                             let repo = crate::views::metadata::nearest_repo(
@@ -297,7 +369,6 @@ impl SpecPage {
 
 impl Render for SpecPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = theme(cx);
         let status = self.specs.read(cx).status.clone();
         let Some(spec) = self.spec(cx).cloned() else {
             let note = match status {
@@ -306,14 +377,6 @@ impl Render for SpecPage {
                 _ => message(format!("No spec {}", self.name), cx),
             };
             return div().size_full().child(note);
-        };
-        let tab = |label: &'static str, t: Tab, cx: &mut Context<Self>| {
-            let b = if self.tab == t {
-                primary_button(label, label, cx)
-            } else {
-                button(label, label, cx)
-            };
-            b.on_click(cx.listener(move |this, _, _, cx| this.set_tab(t, cx)))
         };
         let inputs = spec
             .spec
@@ -328,62 +391,53 @@ impl Render for SpecPage {
             })
             .collect::<Vec<_>>()
             .join(", ");
-        let header = div()
+        let entity = cx.entity().downgrade();
+        let tabs = crate::views::common::selector(
+            "spec-tabs",
+            &[
+                ("Runs", Tab::Runs),
+                ("Program", Tab::Program),
+                ("Revisions", Tab::Revisions),
+            ],
+            self.tab,
+            move |t, cx| {
+                entity.update(cx, |this, cx| this.set_tab(t, cx)).ok();
+            },
+            cx,
+        );
+        let meta = div()
             .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .p(px(16.0))
-            .border_b_1()
-            .border_color(theme.border_primary)
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(10.0))
-                    .child(
-                        div()
-                            .text_size(px(16.0))
-                            .text_color(theme.text_primary)
-                            .child(spec.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_color(muted(cx))
-                            .child(format!("revision {}", spec.spec.revision)),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        primary_button("spec-run", "Run…", cx)
-                            .on_click(cx.listener(|this, _, _, cx| this.open_run(cx))),
-                    ),
-            )
+            .flex_row()
+            .flex_wrap()
+            .gap_x(px(12.0))
             .children(spec.spec.description.clone().map(|d| div().child(d)))
-            .children({
-                use crate::views::metadata::{Level, card};
-                let mut levels = vec![Level::own(&spec.spec.metadata)];
-                levels.extend(
-                    crate::project::here(cx)
-                        .metadata()
-                        .map(|m| Level::from("project", m)),
-                );
-                card("spec-meta", &levels, cx)
-            })
             .child(div().text_color(muted(cx)).child(if inputs.is_empty() {
                 "No inputs".into()
             } else {
                 format!("Inputs: {inputs}")
-            }))
-            .child(
+            }));
+        let header = crate::views::common::page_header(spec.name.clone(), cx)
+            .after_title(
                 div()
-                    .flex()
-                    .flex_row()
-                    .gap(px(6.0))
-                    .pt(px(6.0))
-                    .child(tab("Runs", Tab::Runs, cx))
-                    .child(tab("Program", Tab::Program, cx))
-                    .child(tab("Revisions", Tab::Revisions, cx)),
+                    .text_color(muted(cx))
+                    .child(format!("revision {}", spec.spec.revision)),
+            )
+            .action(
+                primary_button("spec-run", "Run…", cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.open_run(cx))),
+            )
+            .meta(Some(meta))
+            .tabs(Some(tabs));
+        let meta_card = {
+            use crate::views::metadata::{Level, card};
+            let mut levels = vec![Level::own(&spec.spec.metadata)];
+            levels.extend(
+                crate::project::here(cx)
+                    .metadata()
+                    .map(|m| Level::from("project", m)),
             );
+            card("spec-meta", &levels, cx)
+        };
         let body = match self.tab {
             Tab::Runs => self.runs_tab(cx),
             Tab::Program => card(cx)
@@ -408,6 +462,10 @@ impl Render for SpecPage {
                     .min_h_0()
                     .overflow_y_scroll()
                     .p(px(16.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .children(meta_card)
                     .child(body),
             )
             .children(self.dialog.clone())

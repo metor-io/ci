@@ -18,7 +18,6 @@ use crate::app::navigate;
 use crate::route::{JobRoute, Route};
 use crate::session::session;
 use crate::store::family::Group;
-use crate::tone::Tone;
 use crate::views::common::{format_duration, job_duration, muted, progress_bar};
 use crate::views::job::JobPage;
 use crate::views::job::header::job_label;
@@ -113,7 +112,7 @@ impl JobPage {
                 .items_center()
                 .text_size(px(11.0))
                 .text_color(theme.text_tertiary)
-                .child(div().flex_1().child("Jobs"))
+                .child(div().flex_1().child("Jobs in this run"))
                 .child(collapse_toggle("job-list-toggle", icon, label, cx).on_click(toggle.clone()))
         };
         let column = || {
@@ -127,7 +126,7 @@ impl JobPage {
         match (layout, compact) {
             (ListLayout::Side, false) => side_tabs(cx)
                 .size_full()
-                .child(header(Icon::ChevronLeft, "Collapse jobs", cx))
+                .child(header(Icon::Outline, "Hide jobs in this run", cx))
                 .child(
                     column()
                         .flex_1()
@@ -141,8 +140,13 @@ impl JobPage {
                 .child(column().flex_1().min_h_0().children(rows))
                 .child(
                     div().flex().justify_center().pt(px(6.0)).child(
-                        collapse_toggle("job-list-toggle", Icon::ChevronRight, "Expand jobs", cx)
-                            .on_click(toggle.clone()),
+                        collapse_toggle(
+                            "job-list-toggle",
+                            Icon::Outline,
+                            "Show jobs in this run",
+                            cx,
+                        )
+                        .on_click(toggle.clone()),
                     ),
                 )
                 .into_any_element(),
@@ -151,7 +155,7 @@ impl JobPage {
                 .flex_none()
                 .border_b_1()
                 .border_color(theme.border_primary)
-                .child(header(Icon::ChevronUp, "Collapse jobs", cx))
+                .child(header(Icon::Outline, "Hide jobs in this run", cx))
                 .child(
                     column()
                         .max_h(px(STACKED_HEIGHT))
@@ -182,8 +186,13 @@ impl JobPage {
                         .children(rows),
                 )
                 .child(
-                    collapse_toggle("job-list-toggle", Icon::ChevronDown, "Expand jobs", cx)
-                        .on_click(toggle.clone()),
+                    collapse_toggle(
+                        "job-list-toggle",
+                        Icon::Outline,
+                        "Show jobs in this run",
+                        cx,
+                    )
+                    .on_click(toggle.clone()),
                 )
                 .into_any_element(),
         }
@@ -252,7 +261,7 @@ impl JobPage {
             let counts = family.subtree_counts(job.id);
             let target = Target::job(job);
             let row = side_tab(("job-list-row", ix), job_label(job))
-                .lead(state_badge(job.spec.state.kind().tone(), BADGE, &theme))
+                .lead(state_badge(crate::tone::job_tone(&job.spec), BADGE, &theme))
                 .indent(INDENT * depth as f32)
                 .active(self.id() == Some(job.id))
                 .compact(compact)
@@ -273,7 +282,8 @@ impl JobPage {
 /// duration.
 fn trailing(counts: &TaskCounts, duration: Option<chrono::Duration>, cx: &App) -> AnyElement {
     let theme = theme(cx);
-    let bar = (counts.total() > 0).then(|| progress_bar(counts));
+    let pulse = metor_gpui::motion::enabled(cx);
+    let bar = (counts.total() > 0).then(|| progress_bar(counts, pulse));
     div()
         .flex_none()
         .flex()

@@ -131,6 +131,7 @@ pub async fn update(
         (false, _) => (old.spec.inputs.clone(), old.spec.metadata.clone()),
     };
     spec.revision = old.spec.revision + u32::from(changed);
+    spec.last_run = old.spec.last_run;
     let new = tx.update(&old, name, &spec).await?;
     if changed {
         save_revision(&mut tx, &new, &saved_by).await?;

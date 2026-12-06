@@ -59,7 +59,7 @@ fn job_object_golden() {
     let want = json!({
         "id": 42, "name": "ci", "version": 1031,
         "created_at": "2026-11-26T10:00:00Z", "updated_at": "2026-11-26T10:05:00Z",
-        "derived": {"task_counts": {"pending": 0, "running": 0, "succeeded": 0, "failed": 0, "cancelled": 0, "skipped": 0}},
+        "derived": {"task_counts": {"pending": 0, "running": 0, "succeeded": 0, "failed": 0, "cancelled": 0, "skipped": 0, "allowed": 0}},
         "tasks": [{
             "id": "build", "name": null, "env_vars": {"RUST_LOG": "info"}, "cmds": ["cargo build"],
             "depends_on": [], "timeout_secs": 600, "allow_failure": false,
@@ -231,7 +231,7 @@ fn omitted_timestamps_default() {
 #[test]
 fn derived_ignored_on_input_and_recomputed() {
     let mut v = serde_json::to_value(sample_job()).unwrap();
-    v["derived"] = json!({"task_counts": {"pending": 99, "running": 0, "succeeded": 0, "failed": 0, "cancelled": 0, "skipped": 0}});
+    v["derived"] = json!({"task_counts": {"pending": 99, "running": 0, "succeeded": 0, "failed": 0, "cancelled": 0, "skipped": 0, "allowed": 0}});
     let obj: Object<Job> = serde_json::from_value(v).unwrap();
     let ctx = DeriveCtx {
         now: t("2026-11-26T11:00:00Z"),

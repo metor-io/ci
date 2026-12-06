@@ -140,11 +140,20 @@ impl Render for ProjectPicker {
             self.watching = Some(cx.observe(&store, |_, _, cx| cx.notify()));
         }
         let theme = theme(cx);
-        let compact = settings(cx).sidebar_collapsed;
+        let compact = match crate::views::sidebar::Layout::get(cx).sidebar {
+            crate::views::sidebar::SidebarMode::Full => settings(cx).sidebar_collapsed,
+            crate::views::sidebar::SidebarMode::Rail => true,
+            crate::views::sidebar::SidebarMode::Drawer => false,
+        };
+        // Server pages belong to no project; the switcher keeps naming the last one, which
+        // the project pages open in (D228).
         let label: SharedString = match here(cx) {
             Here::Project(p) => p.name.clone().into(),
             Here::All => "All projects".into(),
-            Here::Nowhere => "…".into(),
+            Here::Nowhere => settings(cx)
+                .last_project
+                .clone()
+                .map_or_else(|| "Projects".into(), Into::into),
         };
         let initial: SharedString = match here(cx) {
             Here::All => "*".into(),
@@ -274,9 +283,9 @@ impl NewProject {
 }
 
 impl Render for NewProject {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = div()
-            .w(px(380.0))
+            .w(crate::views::common::dialog_width(380.0, window))
             .flex()
             .flex_col()
             .gap(px(10.0))
@@ -380,7 +389,6 @@ impl ProjectPage {
 
 impl Render for ProjectPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = theme(cx);
         let Here::Project(project) = here(cx).clone() else {
             return div();
         };
@@ -406,18 +414,13 @@ impl Render for ProjectPage {
                     .unwrap_or_else(|| "—".to_owned()),
             )
         };
-        div()
-            .size_full()
+        let body = div()
+            .flex_1()
+            .min_h_0()
             .flex()
             .flex_col()
             .gap(px(16.0))
             .p(px(16.0))
-            .child(
-                div()
-                    .text_size(px(15.0))
-                    .text_color(theme.text_primary)
-                    .child(project.name.clone()),
-            )
             .child(
                 card(cx)
                     .child(heading("Description", cx))
@@ -437,6 +440,12 @@ impl Render for ProjectPage {
                             "No metadata. Set it with `metor-ci project create -m KEY=VALUE`.",
                         ))
                     }),
-            )
+            );
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(crate::views::common::page_header(project.name.clone(), cx))
+            .child(body)
     }
 }

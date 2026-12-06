@@ -111,22 +111,28 @@ pub const TOP_OF_JOB: &str = "WITH RECURSIVE up(id, parent, depth) AS (\
      JOIN up ON o.id = up.parent WHERE o.type = 'job' AND up.depth < 10000) \
      SELECT id, parent FROM up ORDER BY depth DESC LIMIT 1";
 
-/// The task states in job `$1` and every job below it, as `(state, count)`. Uses
+/// The task states in job `$1` and every job below it, as `(state, count)`, with allowed
+/// failures as `allowed` (D217). Uses
 /// `objects_job_parent`.
 pub const SUBTREE_TASK_STATES: &str = "WITH RECURSIVE tree(id) AS (\
      SELECT $1::bigint \
      UNION SELECT o.id FROM objects o JOIN tree ON o.type = 'job' \
      AND (o.payload->>'parent')::bigint = tree.id) \
-     SELECT t->'state'->>'state', count(*) FROM objects o JOIN tree ON o.id = tree.id \
+     SELECT CASE WHEN t->'state'->>'state' IN ('failed', 'cancelled') \
+     AND coalesce((t->>'allow_failure')::boolean, false) THEN 'allowed' \
+     ELSE t->'state'->>'state' END, count(*) FROM objects o JOIN tree ON o.id = tree.id \
      CROSS JOIN LATERAL jsonb_array_elements(o.payload->'tasks') t GROUP BY 1";
 
-/// The task states of every job below job `$1`, as `(state, count)`, for a root's own write.
+/// The task states of every job below job `$1`, as `(state, count)` like
+/// [`SUBTREE_TASK_STATES`], for a root's own write.
 /// Uses `objects_job_parent`.
 pub const DESCENDANT_TASK_STATES: &str = "WITH RECURSIVE tree(id) AS (\
      SELECT id FROM objects WHERE type = 'job' AND (payload->>'parent')::bigint = $1 \
      UNION SELECT o.id FROM objects o JOIN tree ON o.type = 'job' \
      AND (o.payload->>'parent')::bigint = tree.id) \
-     SELECT t->'state'->>'state', count(*) FROM objects o JOIN tree ON o.id = tree.id \
+     SELECT CASE WHEN t->'state'->>'state' IN ('failed', 'cancelled') \
+     AND coalesce((t->>'allow_failure')::boolean, false) THEN 'allowed' \
+     ELSE t->'state'->>'state' END, count(*) FROM objects o JOIN tree ON o.id = tree.id \
      CROSS JOIN LATERAL jsonb_array_elements(o.payload->'tasks') t GROUP BY 1";
 
 /// The non-terminal descendants of job `$1`, for the cancel cascade.
@@ -388,3 +394,12 @@ pub const INSERT_SPEC_REVISION: &str = "INSERT INTO job_spec_revisions (spec_id,
      VALUES ($1, $2, $3, $4)";
 pub const SPEC_REVISIONS: &str = "SELECT revision, program, saved_at, saved_by FROM job_spec_revisions \
      WHERE spec_id = $1 ORDER BY revision DESC";
+
+/// The newest run of spec `$1`: its number, creation time and jobs.
+pub const LAST_SPEC_RUN: &str = "SELECT number, created_at, jobs FROM job_spec_runs \
+     WHERE spec_id = $1 ORDER BY number DESC LIMIT 1";
+
+/// The state and `allow_failure` of each job among ids `$1`.
+pub const JOB_STATES: &str = "SELECT payload->'state'->>'state', \
+     coalesce((payload->>'allow_failure')::boolean, false) FROM objects \
+     WHERE type = 'job' AND id = ANY($1)";

@@ -519,6 +519,8 @@ impl JobsPage {
                     .child(menu_separator(cx))
             })
             .child(self.filter_bar.clone())
+            // A popover over the page, so it stands out more than a menu (D227).
+            .shadow_lg()
             .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, _, cx| {
                 this.filter_menu = None;
                 this.filter_closed_at = Some(event.position);
@@ -607,26 +609,11 @@ impl JobsPage {
 
 impl Render for JobsPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = theme(cx);
         let view = settings(cx).view("jobs");
         let mut page = div().relative().size_full().flex().flex_col().child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .h(px(44.0))
-                .px(px(16.0))
-                .border_b_1()
-                .border_color(theme.border_primary)
-                .child(
-                    div()
-                        .text_size(px(15.0))
-                        .text_color(theme.text_primary)
-                        .child("Jobs"),
-                )
-                .child(self.render_filter_controls(cx))
-                .child(view_selector("jobs", cx)),
+            crate::views::common::page_header("Jobs", cx)
+                .after_title(self.render_filter_controls(cx))
+                .action(view_selector("jobs", cx)),
         );
         if self.filter_menu.as_ref().is_some_and(|m| m.at.is_some()) {
             page = page.children(self.render_filter_menu(cx));

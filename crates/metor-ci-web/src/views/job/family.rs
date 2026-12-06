@@ -19,7 +19,6 @@ use metor_gpui::theme;
 use crate::session::{Session, session};
 use crate::store::family::{Family, Link};
 use crate::store::{Scope, Store, Stores};
-use crate::tone::Tone;
 use crate::views::common::{button, error_message, format_duration, job_duration, message, muted};
 use crate::views::job::graph::task_graph;
 
@@ -90,7 +89,7 @@ pub fn family_model(
                 name => format!("#{} {name}", job.id),
             };
             GraphGroup {
-                state: Some(job.spec.state.kind().tone()),
+                state: Some(crate::tone::job_tone(&job.spec)),
                 badge: Some(format!("{done}/{}", job.spec.tasks.len()).into()),
                 detail: job_duration(&job.spec, now).map(|d| format_duration(d).into()),
                 collapsed: !expanded,

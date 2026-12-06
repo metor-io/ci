@@ -12,7 +12,8 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use metor_ci_types::api::ApiError;
 use metor_ci_types::codes::Code;
-use metor_ci_types::{Job, Object, ObjectType, ProjectId, Spec, TaskCounts};
+use metor_ci_types::spec::{JobSpec, LastRun};
+use metor_ci_types::{Job, JobStateKind, Object, ObjectType, ProjectId, Spec, TaskCounts};
 use serde_json::Value;
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 
@@ -101,6 +102,9 @@ pub struct Tx {
     /// Jobs whose tasks may have changed, or the parents of deleted ones, whose roots get
     /// their subtree counts recomputed at commit (D178).
     jobs_written: BTreeSet<i64>,
+    /// Specs with a run whose jobs were written, whose `last_run` is refreshed at commit
+    /// (D224).
+    spec_runs_written: BTreeSet<i64>,
 }
 
 impl std::fmt::Debug for Tx {
@@ -122,6 +126,7 @@ impl Tx {
             max_seq: None,
             locked_max: 0,
             jobs_written: BTreeSet::new(),
+            spec_runs_written: BTreeSet::new(),
         })
     }
 
@@ -134,6 +139,7 @@ impl Tx {
     /// of the highest sequence number written, if any, and commits.
     pub async fn commit(mut self) -> Result<()> {
         self.roll_up().await?;
+        self.refresh_last_runs().await?;
         if let Some(seq) = self.max_seq {
             sqlx::query(sql::NOTIFY_EVENTS)
                 .bind(seq.to_string())
@@ -246,6 +252,7 @@ impl Tx {
             T::TYPE
         );
         let mut payload = serde_json::to_value(spec).map_err(ConvertError::Payload)?;
+        self.note_spec_run(T::TYPE, &payload);
         let root = T::TYPE == ObjectType::Job && is_root(&payload);
         if root {
             // A new root has no descendants yet.
@@ -299,6 +306,7 @@ impl Tx {
         let id: i64 = old.id.into();
         let seq = self.next_seq().await?;
         let mut payload = serde_json::to_value(build(seq)).map_err(ConvertError::Payload)?;
+        self.note_spec_run(T::TYPE, &payload);
         let root = T::TYPE == ObjectType::Job && is_root(&payload);
         if root {
             let mut states = own_task_states(&payload);
@@ -388,6 +396,66 @@ impl Tx {
         Ok(())
     }
 
+    /// Notes the spec of a job payload that belongs to a spec run, for
+    /// [`Self::refresh_last_runs`].
+    fn note_spec_run(&mut self, ty: ObjectType, payload: &Value) {
+        if ty == ObjectType::Job
+            && let Some(spec) = payload.pointer("/spec_run/spec").and_then(Value::as_i64)
+        {
+            self.spec_runs_written.insert(spec);
+        }
+    }
+
+    /// Brings the `last_run` of the specs whose run jobs were written up to date (D224). A spec
+    /// is rewritten only if its newest run's number or state moved, so a watch sees one event
+    /// per change. Specs locked after jobs, like [`Self::roll_up`]'s roots.
+    async fn refresh_last_runs(&mut self) -> Result<()> {
+        let specs: Vec<i64> = std::mem::take(&mut self.spec_runs_written)
+            .into_iter()
+            .collect();
+        if specs.is_empty() {
+            return Ok(());
+        }
+        for old in self
+            .lock_many_unordered::<JobSpec>(&specs, LockMode::NoKeyUpdate)
+            .await?
+        {
+            let last = self.last_run(old.id.0).await?;
+            if old.spec.last_run != last {
+                let mut spec = old.spec.clone();
+                spec.last_run = last;
+                self.update(&old, old.name.clone(), &spec).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The newest run of spec `id` and how it stands, if it has run.
+    async fn last_run(&mut self, id: i64) -> Result<Option<LastRun>> {
+        let row: Option<(i64, DateTime<Utc>, Value)> = sqlx::query_as(sql::LAST_SPEC_RUN)
+            .bind(id)
+            .fetch_optional(&mut *self.txn)
+            .await?;
+        let Some((number, created_at, jobs)) = row else {
+            return Ok(None);
+        };
+        let ids: Vec<i64> = serde_json::from_value(jobs).unwrap_or_default();
+        let states: Vec<(Option<String>, bool)> = sqlx::query_as(sql::JOB_STATES)
+            .bind(&ids)
+            .fetch_all(&mut *self.txn)
+            .await?;
+        let state = LastRun::state_of(
+            states
+                .into_iter()
+                .filter_map(|(s, allowed)| Some((s?.parse::<JobStateKind>().ok()?, allowed))),
+        );
+        Ok(state.map(|state| LastRun {
+            number: u64::try_from(number).unwrap_or_default(),
+            state,
+            created_at,
+        }))
+    }
+
     /// Allocates the next version / event sequence number.
     ///
     /// The transaction's xid is assigned before its first `nextval`. The watch horizon relies on
@@ -434,7 +502,7 @@ fn is_root(payload: &Value) -> bool {
     payload.get("parent").is_none_or(Value::is_null)
 }
 
-/// A job payload's own task states, as `(state, 1)` rows.
+/// A job payload's own task states, as `(state, 1)` rows, with allowed failures as `allowed`.
 fn own_task_states(payload: &Value) -> Vec<(Option<String>, i64)> {
     payload
         .get("tasks")
@@ -444,6 +512,9 @@ fn own_task_states(payload: &Value) -> Vec<(Option<String>, i64)> {
                 .iter()
                 .map(|t| {
                     let state = t.pointer("/state/state").and_then(Value::as_str);
+                    let allowed = t.get("allow_failure").and_then(Value::as_bool) == Some(true)
+                        && matches!(state, Some("failed" | "cancelled"));
+                    let state = if allowed { Some("allowed") } else { state };
                     (state.map(str::to_owned), 1)
                 })
                 .collect()
@@ -467,6 +538,7 @@ fn task_counts(rows: &[(Option<String>, i64)]) -> TaskCounts {
     for (state, n) in rows {
         let n = u32::try_from(*n).unwrap_or(u32::MAX);
         match state.as_deref() {
+            Some("allowed") => c.allowed += n,
             Some("running") => c.running += n,
             Some("succeeded") => c.succeeded += n,
             Some("failed") => c.failed += n,

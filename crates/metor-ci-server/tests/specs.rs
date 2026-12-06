@@ -387,15 +387,9 @@ async fn db_cancelling_a_run_cancels_its_unfinished_jobs(pool: PgPool) {
     .await;
     assert_eq!(r.status, 201, "{}", r.body);
     let state = |id: i64| async move {
-        call(
-            url,
-            Method::GET,
-            &format!("/api/v1/jobs/{id}"),
-            admin,
-            None,
-        )
-        .await
-        .body["state"]["state"]
+        call(url, Method::GET, &format!("/api/v1/jobs/{id}"), admin, None)
+            .await
+            .body["state"]["state"]
             .as_str()
             .unwrap()
             .to_owned()
@@ -436,8 +430,7 @@ async fn db_cancelling_a_run_cancels_its_unfinished_jobs(pool: PgPool) {
     let other = JobId(other.body["id"].as_i64().unwrap());
     http_claim_running(&runner, other, me.id).await;
     let token = |job: i64| {
-        metor_ci_auth::attenuate_for_job(&runner_token, job, std::time::SystemTime::now())
-            .unwrap()
+        metor_ci_auth::attenuate_for_job(&runner_token, job, std::time::SystemTime::now()).unwrap()
     };
     let cancel = |who: Option<String>, n: u64| async move {
         call(
@@ -508,6 +501,93 @@ async fn db_cancelling_a_run_cancels_its_unfinished_jobs(pool: PgPool) {
     )
     .await;
     assert_eq!(r.body, json!({"jobs": 0, "entries": 1}));
-    let q = call(url, Method::GET, "/api/v1/projects/default/queues/q", admin, None).await;
+    let q = call(
+        url,
+        Method::GET,
+        "/api/v1/projects/default/queues/q",
+        admin,
+        None,
+    )
+    .await;
     assert_eq!(q.body["entries"], json!([]));
+}
+
+#[sqlx::test]
+async fn db_specs_carry_their_last_run(pool: PgPool) {
+    let server = spawn_test_server(pool).await;
+    let (url, admin) = (&server.url, Some(server.admin_token.as_str()));
+    let program = "def main():\n    \
+        return [job('a', [task('t', 'true')]), job('b', [task('t', 'true')])]";
+    let r = call(
+        url,
+        Method::POST,
+        "/api/v1/projects/default/job_specs",
+        admin,
+        Some(json!({"name": "pair", "program": program})),
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", r.body);
+    assert!(r.body.get("last_run").is_none(), "{}", r.body);
+    let spec = || async {
+        call(
+            url,
+            Method::GET,
+            "/api/v1/projects/default/job_specs/pair",
+            admin,
+            None,
+        )
+        .await
+        .body
+    };
+    let run = || async {
+        let r = call(
+            url,
+            Method::POST,
+            "/api/v1/projects/default/job_specs/pair/runs",
+            admin,
+            Some(json!({"args": {}})),
+        )
+        .await;
+        assert_eq!(r.status, 201, "{}", r.body);
+    };
+
+    // A run shows as soon as it is made, waiting on its jobs.
+    run().await;
+    let last = spec().await["last_run"].clone();
+    assert_eq!(
+        (last["number"].as_i64(), last["state"].as_str()),
+        (Some(1), Some("pending"))
+    );
+
+    // A newer run takes over, and its state follows its jobs.
+    run().await;
+    let r = call(
+        url,
+        Method::POST,
+        "/api/v1/projects/default/job_specs/pair/runs/2/cancel",
+        admin,
+        None,
+    )
+    .await;
+    assert!(r.status < 300, "{}", r.body);
+    let last = spec().await["last_run"].clone();
+    assert_eq!(
+        (last["number"].as_i64(), last["state"].as_str()),
+        (Some(2), Some("cancelled"))
+    );
+
+    // Saving the program again keeps it.
+    let mut body = spec().await;
+    body["description"] = json!("two jobs");
+    body.as_object_mut().unwrap().remove("last_run");
+    let r = call(
+        url,
+        Method::PUT,
+        "/api/v1/projects/default/job_specs/pair",
+        admin,
+        Some(body),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.body["last_run"]["number"].as_i64(), Some(2), "{}", r.body);
 }

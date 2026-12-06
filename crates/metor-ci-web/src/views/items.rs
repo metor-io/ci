@@ -62,6 +62,23 @@ pub struct Item {
     pub lines: Vec<Line>,
     /// The job or run the row stands for, which gets the row menu and hover actions (D181).
     pub target: Option<crate::views::menus::Target>,
+    /// A button the row shows on hover when it has no target, such as a spec's Run… (D223).
+    pub hover: Option<HoverAction>,
+}
+
+/// A labelled button a row shows on hover.
+#[derive(Clone)]
+pub struct HoverAction {
+    pub label: SharedString,
+    pub act: Rc<dyn Fn(&mut App)>,
+}
+
+impl std::fmt::Debug for HoverAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HoverAction")
+            .field("label", &self.label)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Item {
@@ -150,8 +167,22 @@ impl ListDelegate for Items {
         cx: &mut Context<List<Self>>,
     ) -> Option<AnyElement> {
         let item = &self.items[ix];
-        let target = item.target.clone()?;
-        Some(crate::views::menus::row_actions(&item.key, target, cx))
+        if let Some(target) = item.target.clone() {
+            return Some(crate::views::menus::row_actions(&item.key, target, cx));
+        }
+        let hover = item.hover.clone()?;
+        Some(
+            button(
+                SharedString::from(format!("{}-hover", item.key)),
+                hover.label,
+                cx,
+            )
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                (hover.act)(cx);
+            })
+            .into_any_element(),
+        )
     }
 
     fn row(&self, ix: usize, _cx: &App) -> ListRow {

@@ -7,6 +7,7 @@ use chrono::TimeDelta;
 use common::*;
 use metor_ci_server::db::{ObjectQueries, Tx};
 use metor_ci_server::model;
+use metor_ci_types::api::CreateJob;
 use metor_ci_types::*;
 use sqlx::PgPool;
 
@@ -291,7 +292,10 @@ async fn db_root_jobs_count_their_whole_subtree(pool: PgPool) {
     assert_eq!((child.spec.subtree, grandchild.spec.subtree), (None, None));
     let root_now = get(&db, root.id).await;
     assert_eq!(root_now.spec.subtree, Some(counts(4, 0, 0, 0)));
-    assert!(root_now.version > root.version, "the root's version follows its tree");
+    assert!(
+        root_now.version > root.version,
+        "the root's version follows its tree"
+    );
 
     // A task deep in the tree moves the root's counts.
     let started = start(&db, &grandchild, r).await;
@@ -302,9 +306,15 @@ async fn db_root_jobs_count_their_whole_subtree(pool: PgPool) {
     })
     .await
     .unwrap();
-    assert_eq!(get(&db, root.id).await.spec.subtree, Some(counts(3, 1, 0, 0)));
+    assert_eq!(
+        get(&db, root.id).await.spec.subtree,
+        Some(counts(3, 1, 0, 0))
+    );
     run_job(&db, &child, r, failed()).await;
-    assert_eq!(get(&db, root.id).await.spec.subtree, Some(counts(2, 1, 0, 1)));
+    assert_eq!(
+        get(&db, root.id).await.spec.subtree,
+        Some(counts(2, 1, 0, 1))
+    );
 
     // The root's own writes answer with current counts, so a runner can keep PUTting.
     let root_done = run_job(&db, &get(&db, root.id).await, r, succeeded()).await;
@@ -316,4 +326,37 @@ async fn db_root_jobs_count_their_whole_subtree(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(unchanged.spec.subtree, root_done.spec.subtree);
+}
+
+#[sqlx::test(migrations = false)]
+async fn db_allowed_failures_are_counted_apart(pool: PgPool) {
+    let db = db(pool).await;
+    let r = new_runner(&db, "box").await.id;
+    let req: CreateJob = serde_json::from_value(serde_json::json!({
+        "name": "ci",
+        "tasks": [
+            {"id": "lint", "cmds": ["true"], "allow_failure": true},
+            {"id": "test", "cmds": ["true"]},
+        ],
+    }))
+    .unwrap();
+    let job = model::job::create(Tx::begin(&db).await.unwrap(), &Actor::Admin, req)
+        .await
+        .unwrap()
+        .into_job()
+        .unwrap();
+    let done = run_job(&db, &job, r, failed()).await;
+    let counts = TaskCounts {
+        failed: 1,
+        allowed: 1,
+        ..TaskCounts::default()
+    };
+    assert_eq!(done.spec.subtree, Some(counts), "the root's subtree (D217)");
+    assert_eq!(
+        done.spec.task_counts(),
+        counts,
+        "and its own derived counts"
+    );
+    assert_eq!(counts.total(), 2);
+    assert_eq!(counts.finished(), 2);
 }

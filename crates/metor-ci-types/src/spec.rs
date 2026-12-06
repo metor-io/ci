@@ -28,6 +28,51 @@ pub struct JobSpec {
     /// Server-owned: the program's top-level `METADATA` dict, read whenever it is saved (D153).
     #[serde(default, skip_serializing_if = "crate::metadata::Metadata::is_empty")]
     pub metadata: crate::metadata::Metadata,
+    /// Server-owned: the newest run and how it stands, kept current whenever a run is created
+    /// or one of its jobs changes state (D224).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_run: Option<LastRun>,
+}
+
+/// A spec's newest run, as its row in a list shows it.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LastRun {
+    pub number: u64,
+    /// The state of the run's top-level job that matters most: one still going, else the
+    /// worst outcome, with an allowed failure counting as a success.
+    pub state: crate::job::JobStateKind,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+impl LastRun {
+    /// The state a run with top-level jobs in `states` shows, each with its `allow_failure`.
+    /// `None` when there are no jobs.
+    #[must_use]
+    pub fn state_of(
+        states: impl IntoIterator<Item = (crate::job::JobStateKind, bool)>,
+    ) -> Option<crate::job::JobStateKind> {
+        use crate::job::JobStateKind as K;
+        // Lower ranks win: work in progress, then failures, then the quiet outcomes.
+        let rank = |(k, allowed): (K, bool)| match k {
+            K::Running => 0,
+            K::Cancelling => 1,
+            K::Claimed => 2,
+            K::Waiting => 3,
+            K::Pending => 4,
+            K::Blocked => 5,
+            K::Failed if !allowed => 6,
+            K::Cancelled => 7,
+            K::Succeeded | K::Failed => 8,
+            K::Skipped => 9,
+        };
+        states
+            .into_iter()
+            .min_by_key(|s| rank(*s))
+            .map(|(k, allowed)| match k {
+                K::Failed if allowed => K::Succeeded,
+                k => k,
+            })
+    }
 }
 
 impl Spec for JobSpec {

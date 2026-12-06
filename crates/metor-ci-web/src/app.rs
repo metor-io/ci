@@ -30,7 +30,7 @@ use crate::views::project::{ProjectPage, ProjectPicker};
 use crate::views::queues::{QueuePage, QueuesPage};
 use crate::views::runners::{RunnerPage, RunnersPage};
 use crate::views::settings::SettingsPage;
-use crate::views::sidebar::{sidebar, toggle_sidebar};
+use crate::views::sidebar::{Layout, NARROW_BELOW, SidebarMode, sidebar, toggle_sidebar};
 use crate::views::specs::{SpecPage, SpecsPage};
 use crate::views::webhooks::{WebhookPage, WebhooksPage};
 
@@ -341,6 +341,7 @@ impl Root {
         if let Some(w) = within {
             self.within = w;
         }
+        Layout::set_drawer(false, cx);
         // The All view has Home and Jobs only; the rest open in the last project.
         if self.within == Within::All && route.in_project() && !route.in_all() {
             let last = settings(cx)
@@ -610,6 +611,7 @@ impl Root {
             Page::Runner(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
             Page::Queue(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
             Page::Spec(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
+            Page::Specs(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
             Page::Webhook(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
             Page::Access(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
             Page::Provider(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
@@ -619,6 +621,7 @@ impl Root {
             return;
         }
         match key {
+            "escape" if Layout::get(cx).drawer_open => Layout::set_drawer(false, cx),
             "g" if session(cx).is_signed_in() => self.chord = true,
             "[" => toggle_sidebar(cx),
             _ => {}
@@ -710,7 +713,16 @@ impl Render for Root {
         if matches!(self.page, Page::Login(_)) {
             return root.child(self.page_element(cx));
         }
-        let collapsed = settings(cx).sidebar_collapsed;
+        let viewport = f32::from(window.viewport_size().width);
+        let mode = SidebarMode::for_width(viewport);
+        let layout = Layout {
+            sidebar: mode,
+            narrow: viewport < NARROW_BELOW,
+            drawer_open: mode == SidebarMode::Drawer && Layout::get(cx).drawer_open,
+        };
+        cx.set_global(layout);
+        // Below the rail width the rail is forced, whatever the remembered choice (D214).
+        let collapsed = settings(cx).sidebar_collapsed || mode != SidebarMode::Full;
         if collapsed != self.sidebar_collapsed {
             self.sidebar_collapsed = collapsed;
             if collapsed {
@@ -725,60 +737,100 @@ impl Render for Root {
         let rail = SIDE_RAIL_WIDTH + 1.0;
         let shown = rail + (width - rail) * open;
         let compact = collapsed && open == 0.0;
-        root.on_mouse_move(cx.listener(|root, event: &MouseMoveEvent, _, cx| {
-            if root.resizing.is_some() {
-                let x = f32::from(event.position.x);
-                root.resizing = Some(x.clamp(*SIDEBAR_WIDTH.start(), *SIDEBAR_WIDTH.end()));
-                cx.notify();
-            }
-        }))
-        .on_mouse_up(
-            MouseButton::Left,
-            cx.listener(|root, _, _, cx| {
-                if let Some(width) = root.resizing.take() {
-                    Settings::update(cx, |s| s.sidebar_width = width);
+        let section = self.route.section();
+        let root = root
+            .on_mouse_move(cx.listener(|root, event: &MouseMoveEvent, _, cx| {
+                if root.resizing.is_some() {
+                    let x = f32::from(event.position.x);
+                    root.resizing = Some(x.clamp(*SIDEBAR_WIDTH.start(), *SIDEBAR_WIDTH.end()));
+                    cx.notify();
                 }
-            }),
-        )
-        .child(
-            div()
-                .relative()
-                .flex_none()
-                .w(px(shown))
-                .h_full()
-                .border_r_1()
-                .border_color(theme.border_primary)
-                .child(sidebar(self.route.section(), compact, &self.picker, cx))
-                .when(!collapsed, |column| {
-                    column.child(
-                        div()
-                            .id("sidebar-edge")
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .right(px(-3.0))
-                            .w(px(6.0))
-                            .cursor_col_resize()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |root, _, _, cx| {
-                                    root.resizing = Some(width);
-                                    cx.stop_propagation();
-                                }),
-                            ),
-                    )
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|root, _, _, cx| {
+                    if let Some(width) = root.resizing.take() {
+                        Settings::update(cx, |s| s.sidebar_width = width);
+                    }
                 }),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .flex()
-                .flex_col()
-                .children(self.banner(cx))
-                .child(div().flex_1().min_h_0().child(self.page_element(cx))),
-        )
+            )
+            .when(mode != SidebarMode::Drawer, |root| {
+                root.child(
+                    div()
+                        .relative()
+                        .flex_none()
+                        .w(px(shown))
+                        .h_full()
+                        .border_r_1()
+                        .border_color(theme.border_primary)
+                        .child(sidebar(
+                            section,
+                            compact,
+                            mode == SidebarMode::Full,
+                            &self.picker,
+                            cx,
+                        ))
+                        .when(!collapsed, |column| {
+                            column.child(
+                                div()
+                                    .id("sidebar-edge")
+                                    .absolute()
+                                    .top_0()
+                                    .bottom_0()
+                                    .right(px(-3.0))
+                                    .w(px(6.0))
+                                    .cursor_col_resize()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |root, _, _, cx| {
+                                            root.resizing = Some(width);
+                                            cx.stop_propagation();
+                                        }),
+                                    ),
+                            )
+                        }),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .children(self.banner(cx))
+                    .child(div().flex_1().min_h_0().child(self.page_element(cx))),
+            );
+        // The drawer: the full sidebar over a scrim that closes it on a click.
+        let scrim = metor_gpui::Theme::dim(theme.bg_primary, 0.7);
+        root.when(layout.drawer_open, |root| {
+            root.child(
+                div()
+                    .id("drawer-scrim")
+                    .absolute()
+                    .inset_0()
+                    .bg(scrim)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        Layout::set_drawer(false, cx);
+                        cx.stop_propagation();
+                    }),
+            )
+            .child(
+                div()
+                    .id("drawer")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .h_full()
+                    .w(px(width.min(viewport - 48.0)))
+                    .bg(theme.bg_primary)
+                    .border_r_1()
+                    .border_color(theme.border_primary)
+                    .shadow_lg()
+                    .occlude()
+                    .child(sidebar(section, false, false, &self.picker, cx)),
+            )
+        })
         .children(self.picker.read(cx).dialog())
         .children(crate::views::menus::render(window, cx))
     }

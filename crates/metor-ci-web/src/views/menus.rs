@@ -92,6 +92,15 @@ impl Target {
     }
 
     /// Whether Cancel has something to do.
+    /// Whether it is still going: a job not yet finished, or a run with such a job. Only
+    /// finished targets offer Re-run (D221).
+    fn active(&self) -> bool {
+        match self {
+            Self::Job { state, .. } => !state.is_terminal(),
+            Self::Run { active, .. } => *active,
+        }
+    }
+
     fn cancellable(&self) -> bool {
         match self {
             Self::Job { state, .. } => actions::can_cancel_kind(*state),
@@ -180,19 +189,44 @@ pub fn rerun_button(id: impl Into<gpui::ElementId>, target: Target, cx: &App) ->
     .into_any_element()
 }
 
-/// The hover actions of a row for `target`: Re-run, then `⋯`.
+/// A Cancel icon button for a row's hover actions, which asks before cancelling.
+fn cancel_button(id: impl Into<gpui::ElementId>, target: Target, cx: &App) -> AnyElement {
+    let theme = theme(cx);
+    metor_gpui::button::pressable(
+        metor_gpui::button::icon_button(
+            id,
+            Icon::Cancel,
+            theme.text_secondary,
+            gpui::transparent_black(),
+            "Cancel",
+            22.0,
+        ),
+        &theme,
+    )
+    .on_click(move |_, _, cx| {
+        cx.stop_propagation();
+        let target = target.clone();
+        RowMenu::update(cx, |m| m.confirm = Some(target));
+    })
+    .into_any_element()
+}
+
+/// The hover actions of a row for `target`: Cancel while it runs or Re-run once it has
+/// finished (D221), then `⋯`.
 pub fn row_actions(key: &str, target: Target, cx: &App) -> AnyElement {
     let key = SharedString::from(key.to_owned());
+    let id = gpui::ElementId::from((key.clone(), 0usize));
+    let first = match (target.active(), target.cancellable()) {
+        (false, _) => Some(rerun_button(id, target.clone(), cx)),
+        (true, true) => Some(cancel_button(id, target.clone(), cx)),
+        (true, false) => None,
+    };
     div()
         .flex()
         .flex_row()
         .items_center()
         .gap(px(2.0))
-        .child(rerun_button(
-            gpui::ElementId::from((key.clone(), 0usize)),
-            target.clone(),
-            cx,
-        ))
+        .children(first)
         .child(more_button(
             gpui::ElementId::from((key, 1usize)),
             target,
@@ -247,9 +281,11 @@ pub fn items(target: &Target, done: Rc<dyn Fn(&mut App)>, cx: &App) -> Vec<AnyEl
     };
     let t = target.clone();
     items.push(item("Open", Rc::new(move |cx| navigate(t.route(), cx))));
-    let t = target.clone();
-    items.push(item("Re-run", Rc::new(move |cx| rerun(&t, false, cx))));
-    if target.run().is_some() {
+    if !target.active() {
+        let t = target.clone();
+        items.push(item("Re-run", Rc::new(move |cx| rerun(&t, false, cx))));
+    }
+    if !target.active() && target.run().is_some() {
         let t = target.clone();
         items.push(item(
             "Re-run with latest",
@@ -395,5 +431,32 @@ mod tests {
         assert_eq!(run.route().to_string(), "/specs/release/runs/7");
         assert_eq!(run.id_text(), "release #7");
         assert!(!run.cancellable());
+    }
+
+    #[test]
+    fn only_finished_targets_offer_a_rerun() {
+        let job = |state| Target::Job {
+            id: JobId(1),
+            state,
+            run: None,
+            project: None,
+        };
+        for state in [
+            JobStateKind::Pending,
+            JobStateKind::Claimed,
+            JobStateKind::Running,
+            JobStateKind::Waiting,
+            JobStateKind::Cancelling,
+        ] {
+            assert!(job(state).active(), "{state:?} offers Cancel, not Re-run");
+        }
+        for state in [
+            JobStateKind::Succeeded,
+            JobStateKind::Failed,
+            JobStateKind::Cancelled,
+            JobStateKind::Skipped,
+        ] {
+            assert!(!job(state).active(), "{state:?} offers Re-run");
+        }
     }
 }

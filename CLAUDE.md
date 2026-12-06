@@ -7,7 +7,7 @@ for the idea and `plans/` for how it is built.
 ## Working with the user
 
 - **The user makes the consequential design decisions.** `plans/00-overview.md` holds the
-  binding decision log (D1–D204). Check it before proposing anything. When a choice it doesn't
+  binding decision log (D1–D229). Check it before proposing anything. When a choice it doesn't
   settle has real consequences (wire formats, schema, config keys, UX direction, durability),
   ask, offering a recommended option, rather than deciding inline. They often pick the option
   you didn't recommend, so the question is worth asking. Record small choices you make yourself
@@ -29,7 +29,7 @@ for the idea and `plans/` for how it is built.
 | `metor-ci` | The single binary: `serve`, `runner start`, and the CLI. |
 | `metor-ci-web` | The web GUI: a gpui app built for the browser with gpui_web. |
 
-`plans/01`–`21` describe each piece. Each ends with implementation notes on what was built and
+`plans/01`–`22` describe each piece. Each ends with implementation notes on what was built and
 where it deviated from the plan.
 
 ## Commands
@@ -111,9 +111,9 @@ it as a metor-ci job.
 
 ## Open threads
 
-- **Panel switch knob:** the panel's sliding switch has a knob radius larger than its track
-  radius minus padding, which breaks the nesting rule above. The user deferred this; raise it
-  again during the next styling pass.
+- **metor-gpui branch:** plan 22's primitives (`Pill`, `PageHeader`, the allowed tone, the
+  fitted switch whose knob now nests, D229) are on metor branch `sphw/gpui-ui-polish`, used
+  through a `path` dependency. Push it and pin the rev before merging.
 - **Bundle size:** the GUI is 22 MB of wasm (4.8 MB with brotli), about 14 MB of it metor-gpui's
   Nerd Font files. Loading fonts over HTTP or subsetting them is an open question.
 - **Open GUI questions:**

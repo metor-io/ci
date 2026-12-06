@@ -6,7 +6,6 @@ use std::rc::Rc;
 use chrono::{DateTime, FixedOffset, TimeDelta, Utc};
 use gpui::{App, Div, ElementId, Hsla, IntoElement, SharedString, Stateful, div, prelude::*, px};
 use metor_ci_types::{Job, JobState};
-use metor_gpui::row::accent_pill;
 use metor_gpui::{CONTROL_HEIGHT, CONTROL_RADIUS, StateTone, Switch, Theme, theme};
 
 use crate::app::navigate;
@@ -16,20 +15,48 @@ use crate::settings::settings;
 use crate::tone::Tone;
 
 /// Task counts as a progress bar: finished states first, then running, then waiting (D178).
-pub fn progress_bar(c: &metor_ci_types::TaskCounts) -> metor_gpui::ProgressBar {
-    metor_gpui::ProgressBar::new(vec![
+/// Allowed failures are hatched and count as done (D216); running tasks pulse when `pulse`
+/// is set (D218).
+pub fn progress_bar(c: &metor_ci_types::TaskCounts, pulse: bool) -> metor_gpui::ProgressBar {
+    let mut bar = metor_gpui::ProgressBar::new(vec![
         (StateTone::Success, c.succeeded),
+        (StateTone::Allowed, c.allowed),
         (StateTone::Failure, c.failed),
         (StateTone::Cancelled, c.cancelled),
         (StateTone::Skipped, c.skipped),
         (StateTone::Active, c.running),
         (StateTone::Queued, c.pending),
-    ])
+    ]);
+    bar.pulse = pulse;
+    bar
+}
+
+/// What a row says about its tasks beyond its status glyph (D219): the share that failed or
+/// is running, or allowed failures, and nothing when the glyph says it all, as for one task.
+pub fn task_summary(c: &metor_ci_types::TaskCounts) -> Option<String> {
+    let total = c.total();
+    let allowed = (c.allowed > 0).then(|| format!("{} failed (allowed)", c.allowed));
+    if total <= 1 {
+        return allowed;
+    }
+    let share = if c.failed > 0 {
+        Some(format!("{} of {total} failed", c.failed))
+    } else if c.running > 0 {
+        Some(format!("{} of {total} running", c.running))
+    } else if c.cancelled > 0 {
+        Some(format!("{} of {total} cancelled", c.cancelled))
+    } else {
+        None
+    };
+    match (share, allowed) {
+        (Some(s), Some(a)) => Some(format!("{s}, {a}")),
+        (s, a) => s.or(a),
+    }
 }
 
 /// A progress bar `width` wide with its `finished/total`, or nothing when there are no tasks.
 pub fn progress(c: &metor_ci_types::TaskCounts, width: f32, cx: &App) -> Option<Div> {
-    let bar = progress_bar(c);
+    let bar = progress_bar(c, metor_gpui::motion::enabled(cx));
     if bar.total() == 0 {
         return None;
     }
@@ -50,14 +77,14 @@ pub fn pill(state: impl Tone, cx: &App) -> Div {
     tone_pill(state.tone(), state.label(), cx)
 }
 
-/// A pill in `tone` labelled `label`.
+/// A state pill in `tone` labelled `label` (D209). It has no hover or click of its own, so
+/// pills with the same label share an element id harmlessly.
 pub fn tone_pill(tone: StateTone, label: impl Into<SharedString>, cx: &App) -> Div {
-    let color = theme(cx).state_color(tone);
-    accent_pill(color, cx)
-        .gap(px(5.0))
-        .h(px(20.0))
-        .child(div().size(px(6.0)).rounded_full().bg(color))
-        .child(label.into())
+    let label = label.into();
+    div().flex_none().child(
+        metor_gpui::Pill::state(tone, label.clone())
+            .render(ElementId::Name(format!("pill-{label}").into()), &theme(cx)),
+    )
 }
 
 /// A small dot in `tone`'s color.
@@ -172,17 +199,12 @@ pub fn args_hash(args: &serde_json::Map<String, serde_json::Value>) -> String {
     }
     let mut text = String::new();
     canonical(&serde_json::Value::Object(args.clone()), &mut text);
-    let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
-        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
-    });
-    format!("{:06x}", hash >> 40)
+    format!("{:06x}", fnv(text.as_bytes()) >> 40)
 }
 
 /// A run's arguments as one row pill, `args 3f9a1c`, listing them on hover; none when the run
 /// took none (D177).
-pub fn args_pill(
-    args: &serde_json::Map<String, serde_json::Value>,
-) -> Option<metor_gpui::MetaPill> {
+pub fn args_pill(args: &serde_json::Map<String, serde_json::Value>) -> Option<metor_gpui::Pill> {
     if args.is_empty() {
         return None;
     }
@@ -191,11 +213,11 @@ pub fn args_pill(
         .map(|(k, v)| format!("{k} = {v}"))
         .collect::<Vec<_>>()
         .join("\n");
-    Some(metor_gpui::MetaPill {
-        text: format!("args {}", args_hash(args)).into(),
-        tooltip: Some(listing.into()),
-        ..metor_gpui::MetaPill::default()
-    })
+    Some(
+        metor_gpui::Pill::new(args_hash(args))
+            .key("args")
+            .tooltip(listing),
+    )
 }
 
 /// A run's arguments as wrapping pills, or "none".
@@ -204,9 +226,15 @@ pub fn arg_pills(args: &serde_json::Map<String, serde_json::Value>, cx: &App) ->
     if args.is_empty() {
         return div().text_color(muted(cx)).child("none");
     }
-    arg_pairs(args).into_iter().fold(
+    arg_pairs(args).into_iter().enumerate().fold(
         div().flex().flex_row().flex_wrap().gap(px(4.0)),
-        |row, (k, v)| row.child(metor_gpui::arg_pill(k, v, &theme)),
+        |row, (ix, (k, v))| {
+            row.child(
+                metor_gpui::Pill::new(v)
+                    .key(k)
+                    .render(("arg-pill", ix), &theme),
+            )
+        },
     )
 }
 
@@ -238,7 +266,9 @@ pub fn selector<T: Copy + PartialEq + 'static>(
 ) -> Stateful<Div> {
     let labels = options.iter().map(|&(label, _)| label.into()).collect();
     let chosen = options.iter().position(|&(_, value)| value == chosen);
+    // Fitted, so short and long labels get the same padding (D212).
     Switch::choice(labels, chosen, CONTROL_HEIGHT - 4.0, cx)
+        .fit()
         .on_pick(Rc::new(move |ix, _, cx| pick(options[ix].1, cx)))
         .apply(div().id(id), &theme(cx))
 }
@@ -255,6 +285,19 @@ pub fn primary_button(
         .border_color(color)
 }
 
+/// A button for a destructive action, such as deleting a runner: failure-toned text and
+/// border, so it never reads as the primary action (D211).
+pub fn danger_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    cx: &App,
+) -> Stateful<Div> {
+    let color = theme(cx).state_color(StateTone::Failure);
+    button(id, label, cx)
+        .text_color(color)
+        .border_color(Theme::dim(color, 0.6))
+}
+
 /// A button that does nothing, for an action not available now.
 pub fn disabled_button(
     id: impl Into<ElementId>,
@@ -269,15 +312,15 @@ pub fn disabled_button(
         .hover(move |s| s.bg(bg))
 }
 
-/// Text that opens `route` when clicked.
+/// Text that opens `route` when clicked, in the link role: primary text, underlined on hover
+/// (D207).
 pub fn link(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     route: Route,
     cx: &App,
 ) -> Stateful<Div> {
-    let theme = theme(cx);
-    let color = theme.state_color(StateTone::Active);
+    let color = theme(cx).link();
     div()
         .id(id)
         .flex_none()
@@ -288,11 +331,36 @@ pub fn link(
         .on_click(move |_, _, cx| navigate(route.clone(), cx))
 }
 
-/// A centered note for an empty or failed page section.
+/// The header a page starts with (D211): `title`, with the drawer's menu button before it when
+/// the sidebar is hidden (D214).
+pub fn page_header(title: impl IntoElement, cx: &App) -> metor_gpui::PageHeader {
+    metor_gpui::PageHeader::new(title).leading(crate::views::sidebar::menu_button(cx))
+}
+
+/// A dialog body's width: `width`, or less on a window too narrow for it, leaving room for the
+/// dialog's padding and margin (D213).
+pub fn dialog_width(width: f32, window: &gpui::Window) -> gpui::Pixels {
+    px(width.min(f32::from(window.viewport_size().width) - 64.0))
+}
+
+/// The longest a line of prose runs, in pixels: about 70 characters.
+pub const PROSE_WIDTH: f32 = 520.0;
+
+/// A centered note for an empty or failed page section, as prose (D220): secondary text at a
+/// readable line length. Backticked commands become code spans.
 ///
-/// The text sits in a full-width block so it wraps when the pane is narrower than the line,
-/// rather than overflowing into the sidebar.
+/// The text sits in a block that shrinks with the pane, so it wraps when the pane is narrower
+/// than the line rather than overflowing into the sidebar.
 pub fn message(text: impl Into<SharedString>, cx: &App) -> Div {
+    let text = text.into();
+    let body = if text.contains('`') {
+        let id = format!("message-{:x}", fnv(text.as_bytes()));
+        metor_gpui::Markdown::parse(&text)
+            .render(id, cx)
+            .into_any_element()
+    } else {
+        div().child(text).into_any_element()
+    };
     div()
         .flex()
         .items_center()
@@ -301,8 +369,23 @@ pub fn message(text: impl Into<SharedString>, cx: &App) -> Div {
         .min_w_0()
         .overflow_hidden()
         .p(px(24.0))
-        .text_color(theme(cx).text_tertiary)
-        .child(div().w_full().min_w_0().text_center().child(text.into()))
+        .text_size(px(12.0))
+        .text_color(theme(cx).text_secondary)
+        .child(
+            div()
+                .w_full()
+                .max_w(px(PROSE_WIDTH))
+                .min_w_0()
+                .text_center()
+                .child(body),
+        )
+}
+
+/// FNV-1a over `bytes`, for stable ids and short hashes.
+fn fnv(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
 }
 
 /// An error note, tinted as a failure.
@@ -335,18 +418,24 @@ pub fn heading(text: impl Into<SharedString>, cx: &App) -> Div {
         .child(text.into())
 }
 
-/// A label and value on one line, for detail cards.
+/// The width of a detail card's label column: room for "Runners go stale after" on one
+/// line.
+const FIELD_LABEL_WIDTH: f32 = 176.0;
+
+/// A label and value on one line, for detail cards. On a narrow window the value wraps under
+/// the label.
 pub fn field(label: impl Into<SharedString>, value: impl IntoElement, cx: &App) -> Div {
     let theme = theme(cx);
     div()
         .flex()
         .flex_row()
+        .flex_wrap()
         .items_center()
-        .gap(px(8.0))
+        .gap_x(px(8.0))
         .min_h(px(22.0))
         .child(
             div()
-                .w(px(140.0))
+                .w(px(FIELD_LABEL_WIDTH))
                 .flex_none()
                 .text_color(theme.text_tertiary)
                 .child(label.into()),

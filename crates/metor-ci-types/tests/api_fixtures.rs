@@ -6,6 +6,7 @@ use std::path::Path;
 
 use chrono::TimeDelta;
 use metor_ci_types::api::*;
+use metor_ci_types::spec::JobSpec;
 use metor_ci_types::validate::validate_job_spec;
 use metor_ci_types::*;
 use serde::Serialize;
@@ -123,6 +124,7 @@ fn check_typed(rel: &str, v: &Value) {
         ("objects", "webhook") => roundtrip::<Object<Webhook>>(rel, v),
         ("objects", "identity_provider") => roundtrip::<Object<IdentityProvider>>(rel, v),
         ("objects", "role_binding") => roundtrip::<Object<RoleBinding>>(rel, v),
+        ("objects", "spec") => roundtrip::<Object<JobSpec>>(rel, v),
         ("objects", s) if s.starts_with("artifact_") => roundtrip::<Object<Artifact>>(rel, v),
         ("write", s) if s.starts_with("create_artifact_") => roundtrip::<CreateArtifact>(rel, v),
         ("write", "run_action") => roundtrip::<RunAction>(rel, v),
@@ -191,6 +193,8 @@ fn every_object_fixture_parses_as_put() {
             put_matches_object::<RoleBinding>(rel, v);
         } else if rel.contains("/artifact_") {
             put_matches_object::<Artifact>(rel, v);
+        } else if rel.ends_with("/spec.json") {
+            put_matches_object::<JobSpec>(rel, v);
         } else {
             put_matches_object::<Job>(rel, v);
         }

@@ -62,6 +62,7 @@ impl JobPage {
             .into_iter()
             .map(|job| Item {
                 target: Some(crate::views::menus::Target::job(job)),
+                hover: None,
                 within: None,
                 key: format!("job-{}", job.id).into(),
                 route: Route::Job(JobRoute::new(job.id)),
@@ -70,7 +71,7 @@ impl JobPage {
                     .map(|ix| {
                         let task = &job.spec.tasks[ix];
                         Line::new(task.display_name().to_owned())
-                            .with_tone(task.state.kind().tone())
+                            .with_tone(crate::tone::task_tone(task))
                             .with_route(Route::Job(
                                 JobRoute::new(job.id).with_task(Some(task.id.clone())),
                             ))
@@ -156,69 +157,63 @@ impl JobPage {
             .and_then(|j| j.project)
             .and_then(|p| crate::project::Projects::metadata(p, cx));
         levels.extend(project_meta.as_ref().map(|m| Level::from("project", m)));
-        let title = div()
+        let crumbs = div()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(10.0))
+            .gap(px(6.0))
+            .min_w_0()
+            .child(link(
+                "crumb-spec",
+                spec.clone(),
+                Route::Spec(spec.clone()),
+                cx,
+            ))
+            .child(div().text_color(muted(cx)).child("›"))
             .child(
+                div()
+                    .text_color(theme.text_primary)
+                    .child(SelectableText::new("run-title", format!("#{}", run.number))),
+            );
+        let jobs = self
+            .family
+            .read(cx)
+            .family()
+            .map(|f| f.jobs.keys().copied().collect())
+            .unwrap_or_default();
+        let active = self.run_active(cx);
+        let header = crate::views::common::page_header(crumbs, cx)
+            .after_title(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(6.0))
-                    .child(link(
-                        "crumb-spec",
-                        spec.clone(),
-                        Route::Spec(spec.clone()),
-                        cx,
-                    ))
-                    .child(div().text_color(muted(cx)).child("›"))
-                    .child(
-                        div()
-                            .text_size(px(16.0))
-                            .text_color(theme.text_primary)
-                            .child(SelectableText::new("run-title", format!("#{}", run.number))),
-                    ),
+                    .gap(px(8.0))
+                    .children(
+                        self.run_state(cx)
+                            .map(|(tone, label)| tone_pill(tone, label, cx)),
+                    )
+                    .children(self.tests_pill(&jobs, cx)),
             )
-            .children(
-                self.run_state(cx)
-                    .map(|(tone, label)| tone_pill(tone, label, cx)),
-            )
-            .children({
-                let jobs = self
-                    .family
-                    .read(cx)
-                    .family()
-                    .map(|f| f.jobs.keys().copied().collect())
-                    .unwrap_or_default();
-                self.tests_pill(&jobs, cx)
-            })
-            .child(div().flex_1())
-            .when(self.run_active(cx), |row| {
-                row.child(button("run-cancel", "Cancel", cx).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.confirm_cancel = true;
-                        cx.notify();
-                    },
-                )))
-            })
-            .child(
+            .actions(active.then(|| {
+                button("run-cancel", "Cancel", cx).on_click(cx.listener(|this, _, _, cx| {
+                    this.confirm_cancel = true;
+                    cx.notify();
+                }))
+            }))
+            // Re-running is for finished runs (D221).
+            .actions((!active).then(|| {
                 button("run-rerun", "Re-run", cx)
-                    .on_click(cx.listener(|this, _, _, cx| this.rerun(false, cx))),
-            )
-            .child(
+                    .on_click(cx.listener(|this, _, _, cx| this.rerun(false, cx)))
+            }))
+            .actions((!active).then(|| {
                 primary_button("run-rerun-latest", "Re-run with latest", cx)
-                    .on_click(cx.listener(|this, _, _, cx| this.rerun(true, cx))),
-            );
+                    .on_click(cx.listener(|this, _, _, cx| this.rerun(true, cx)))
+            }))
+            .meta(Some(field_row(fields, cx)));
         div()
             .flex()
             .flex_col()
-            .gap(px(8.0))
-            .px(px(16.0))
-            .py(px(12.0))
-            .border_b_1()
-            .border_color(theme.border_primary)
             .children(self.error.clone().map(|e| {
                 Banner::new(StateTone::Failure, e).end(
                     button("run-dismiss", "Dismiss", cx).on_click(cx.listener(|this, _, _, cx| {
@@ -227,18 +222,27 @@ impl JobPage {
                     })),
                 )
             }))
-            .child(title)
-            .child(field_row(fields, cx))
+            .child(header)
             .child(
                 div()
                     .flex()
-                    .flex_row()
-                    .items_start()
+                    .flex_col()
                     .gap(px(8.0))
-                    .child(div().text_color(muted(cx)).child("args"))
-                    .child(arg_pills(&run.args, cx)),
+                    .px(px(16.0))
+                    .py(px(10.0))
+                    .border_b_1()
+                    .border_color(theme.border_primary)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_start()
+                            .gap(px(8.0))
+                            .child(div().text_color(muted(cx)).child("args"))
+                            .child(arg_pills(&run.args, cx)),
+                    )
+                    .children(card("run-meta", &levels, cx))
+                    .children(self.render_cards(cx)),
             )
-            .children(card("run-meta", &levels, cx))
-            .children(self.render_cards(cx))
     }
 }

@@ -105,7 +105,10 @@ impl TableDelegate for CaseRows {
     fn columns(&self) -> Vec<Column> {
         vec![
             Column::new("Status", 90.0).sortable(),
-            Column::new("Name", 360.0).sortable().flex(),
+            Column::new("Name", 360.0)
+                .sortable()
+                .flex()
+                .min_width(220.0),
             Column::new("Suite", 220.0).sortable(),
             Column::new("Duration", 90.0).sortable(),
             Column::new("From", 180.0),
@@ -273,10 +276,10 @@ impl JobPage {
         };
         self.load_cases(&reports, cx);
 
-        // The totals.
+        // The totals, in the legend's order: passed, failed, skipped.
         let bar = ProgressBar::new(vec![
-            (StateTone::Failure, total.failed + total.errored),
             (StateTone::Success, total.passed),
+            (StateTone::Failure, total.failed + total.errored),
             (StateTone::Skipped, total.skipped),
         ]);
         page = page.child(

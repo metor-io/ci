@@ -5,7 +5,7 @@
 use gpui::{App, ClipboardItem, Div, ElementId, SharedString, div, prelude::*, px};
 use metor_ci_types::Metadata;
 use metor_ci_types::metadata::{Entry, Tone, well_known};
-use metor_gpui::{MetaPill, StateTone, Theme, TooltipText, theme};
+use metor_gpui::{Pill, PillKind, StateTone, Theme, TooltipText, theme};
 
 use crate::views::common::{heading, muted};
 
@@ -29,8 +29,9 @@ pub fn nearest_repo<'a>(levels: impl IntoIterator<Item = &'a Metadata>) -> Optio
         .find_map(|m| m.get(well_known::GIT_REPO)?.as_str().map(str::to_owned))
 }
 
-/// One entry as a pill: its glyph, its text and, for status values, its tone's color.
-pub fn pill(key: &str, entry: &Entry, repo: Option<&str>, theme: &Theme) -> MetaPill {
+/// One entry as a pill: its glyph and text, and for status values a count pill in its tone's
+/// color (D209).
+pub fn pill(key: &str, entry: &Entry, repo: Option<&str>, theme: &Theme) -> Pill {
     let glyph = match entry {
         Entry::GitRepo(url) if url.contains("github.com") => Some(glyph::GITHUB),
         Entry::GitRepo(_) => Some(glyph::REPO),
@@ -59,17 +60,18 @@ pub fn pill(key: &str, entry: &Entry, repo: Option<&str>, theme: &Theme) -> Meta
         },
         _ => None,
     };
-    MetaPill {
+    Pill {
+        kind: accent.map_or(PillKind::Meta, PillKind::Count),
         glyph: glyph.map(SharedString::from),
+        key: None,
         text: text.into(),
-        accent,
         href: entry.href(repo).map(SharedString::from),
         tooltip: Some(key.to_owned().into()),
     }
 }
 
 /// The pills a list row shows: well-known and typed entries only, so rows stay short (D158).
-pub fn row_pills(metadata: &Metadata, repo: Option<&str>, theme: &Theme) -> Vec<MetaPill> {
+pub fn row_pills(metadata: &Metadata, repo: Option<&str>, theme: &Theme) -> Vec<Pill> {
     metadata
         .entries()
         .filter(|(_, e)| e.is_rich())
@@ -302,8 +304,11 @@ mod tests {
         let cov = entries.iter().find(|(k, _)| *k == "coverage").unwrap();
         let p = pill(cov.0, &cov.1, None, &theme);
         assert_eq!(
-            (p.text.as_ref(), p.accent),
-            ("coverage 87.2%", Some(theme.line_colors[6]))
+            (p.text.as_ref(), p.kind),
+            (
+                "coverage 87.2%",
+                metor_gpui::PillKind::Count(theme.line_colors[6])
+            )
         );
         // Plain entries stay off rows.
         assert!(

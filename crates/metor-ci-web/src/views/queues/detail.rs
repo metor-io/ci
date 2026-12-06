@@ -18,7 +18,7 @@ use crate::route::{JobRoute, Route};
 use crate::session::{Session, session};
 use crate::store::{Scope, Status, Store, Stores};
 use crate::views::common::{
-    TimeStyle, button, card, error_message, field, heading, link, message, muted,
+    TimeStyle, button, card, danger_button, error_message, field, heading, link, message, muted,
 };
 use crate::views::jobs::ACTIVE;
 use crate::views::jobs::rows::Names;
@@ -223,68 +223,87 @@ impl QueuePage {
         false
     }
 
-    fn header(&self, q: &Object<Queue>, admin: bool, cx: &mut Context<Self>) -> Div {
+    /// The page header: the queue's name and state, and for admins pause, the concurrency
+    /// stepper and Delete.
+    fn header(
+        &self,
+        q: &Object<Queue>,
+        admin: bool,
+        cx: &mut Context<Self>,
+    ) -> metor_gpui::PageHeader {
         let theme = theme(cx);
         let concurrency = q.spec.concurrency;
         let paused = q.spec.paused;
-        div()
+        let crumbs = div()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(10.0))
+            .gap(px(6.0))
+            .min_w_0()
+            .child(link("crumb-queues", "Queues", Route::Queues, cx))
+            .child(div().text_color(muted(cx)).child("›"))
             .child(
                 div()
-                    .text_size(px(16.0))
                     .text_color(theme.text_primary)
                     .child(SelectableText::new("queue-name", q.name.clone())),
+            );
+        let header = crate::views::common::page_header(crumbs, cx)
+            .after_title(state_pill(q, cx))
+            .after_title(div().text_color(muted(cx)).child(format!("#{}", q.id)));
+        if !admin {
+            return header;
+        }
+        let stepper = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .child(
+                button("queue-less", "−", cx).on_click(cx.listener(|this, _, _, cx| {
+                    this.edit(
+                        |q| {
+                            if q.concurrency > 1 {
+                                q.concurrency -= 1;
+                            }
+                        },
+                        cx,
+                    );
+                })),
             )
-            .child(div().text_color(muted(cx)).child(format!("#{}", q.id)))
-            .child(state_pill(q, cx))
-            .child(div().flex_1())
-            .when(admin, |row| {
-                row.child(
-                    button("queue-pause", if paused { "Resume" } else { "Pause" }, cx).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.edit(move |q| q.paused = !paused, cx);
-                        }),
-                    ),
-                )
-                .child(
-                    button("queue-less", "−", cx).on_click(cx.listener(|this, _, _, cx| {
-                        this.edit(
-                            |q| {
-                                if q.concurrency > 1 {
-                                    q.concurrency -= 1;
-                                }
-                            },
-                            cx,
-                        );
-                    })),
-                )
-                .child(
-                    div()
-                        .text_color(muted(cx))
-                        .child(format!("{concurrency} at a time")),
-                )
-                .child(
-                    button("queue-more", "+", cx).on_click(cx.listener(|this, _, _, cx| {
-                        this.edit(
-                            |q| {
-                                if q.concurrency < MAX_CONCURRENCY {
-                                    q.concurrency += 1;
-                                }
-                            },
-                            cx,
-                        );
-                    })),
-                )
-                .child(button("queue-delete", "Delete", cx).on_click(cx.listener(
+            .child(
+                div()
+                    .text_color(muted(cx))
+                    .child(format!("{concurrency} at a time")),
+            )
+            .child(
+                button("queue-more", "+", cx).on_click(cx.listener(|this, _, _, cx| {
+                    this.edit(
+                        |q| {
+                            if q.concurrency < MAX_CONCURRENCY {
+                                q.concurrency += 1;
+                            }
+                        },
+                        cx,
+                    );
+                })),
+            );
+        header
+            .action(
+                button("queue-pause", if paused { "Resume" } else { "Pause" }, cx).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.edit(move |q| q.paused = !paused, cx);
+                    }),
+                ),
+            )
+            .action(stepper)
+            .action(
+                danger_button("queue-delete", "Delete", cx).on_click(cx.listener(
                     |this, _, _, cx| {
                         this.confirm_delete = true;
                         cx.notify();
                     },
-                )))
-            })
+                )),
+            )
     }
 
     fn waiting(&self, q: &Object<Queue>, admin: bool, cx: &mut Context<Self>) -> Div {
@@ -403,13 +422,13 @@ impl Render for QueuePage {
         let waiting = self.waiting(&q, admin, cx);
         let content = div()
             .id("queue-page")
-            .size_full()
+            .flex_1()
+            .min_h_0()
             .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap(px(16.0))
             .p(px(16.0))
-            .child(header)
             .children(self.error.clone().map(|e| error_message(e, cx).p(px(0.0))))
             .child(
                 card(cx)
@@ -431,7 +450,13 @@ impl Render for QueuePage {
             )
             .child(card(cx).child(heading("Running", cx)).child(active))
             .child(card(cx).child(heading("Recent jobs", cx)).child(recent));
-        let mut page = div().relative().size_full().child(content);
+        let mut page = div()
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(content);
         if self.confirm_delete {
             page = page.child(Modal::confirm(
                 format!("Delete queue {}?", q.name),

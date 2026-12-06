@@ -18,7 +18,8 @@
           "succeeded": 3,
           "failed": 0,
           "cancelled": 0,
-          "skipped": 0
+          "skipped": 0,
+          "allowed": 0
         }
       },
       "tasks": [
@@ -116,7 +117,8 @@
           "succeeded": 0,
           "failed": 0,
           "cancelled": 0,
-          "skipped": 0
+          "skipped": 0,
+          "allowed": 0
         }
       },
       "tasks": [

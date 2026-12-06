@@ -4,6 +4,8 @@
 //! The inputs come from the spec's or action's stored `inputs`, which the server read from its
 //! program, so the GUI never runs Starlark.
 
+use std::rc::Rc;
+
 use futures_util::FutureExt;
 use gpui::{
     App, Context, Entity, EventEmitter, IntoElement, Render, SharedString, Subscription, Window,
@@ -12,13 +14,13 @@ use gpui::{
 use metor_ci_types::api::RunAction;
 use metor_ci_types::spec::{Input, InputKind, JobSpec};
 use metor_ci_types::{ArtifactId, Object};
-use metor_gpui::{DialogButton, Modal, StateTone, theme};
+use metor_gpui::{CONTROL_HEIGHT, DialogButton, Modal, Pill, StateTone, Switch, theme};
 use serde_json::{Map, Value};
 
 use crate::app::navigate;
 use crate::route::{JobRoute, Route};
 use crate::session::{Session, session};
-use crate::views::common::{button, error_message, muted, primary_button};
+use crate::views::common::{button, error_message, muted};
 use crate::views::input::{Input as TextInput, InputEvent};
 
 /// What the dialog tells its owner.
@@ -300,37 +302,85 @@ impl RunDialog {
         .detach();
     }
 
+    /// Adds `by` to integer field `name`, within its bounds; an empty field starts at its
+    /// lower bound or zero.
+    fn step(&mut self, name: &str, by: i64, cx: &mut Context<Self>) {
+        let Some(field) = self.fields.iter_mut().find(|f| f.input.name == name) else {
+            return;
+        };
+        let (Control::Text(text), InputKind::Integer { min, max }) =
+            (&field.control, &field.input.kind)
+        else {
+            return;
+        };
+        let now = text.read(cx).text().trim().parse::<i64>().ok();
+        let next = now.map_or(min.unwrap_or(0), |n| n.saturating_add(by));
+        let next = next
+            .max(min.unwrap_or(i64::MIN))
+            .min(max.unwrap_or(i64::MAX));
+        text.update(cx, |t, cx| t.set_text(next.to_string(), cx));
+        field.check(cx);
+        cx.notify();
+    }
+
+    /// One input: its name and description, then its control (D226): a text field, number
+    /// steppers for integers, the sliding switch for one choice and for booleans, and toggle
+    /// pills for several choices.
     fn render_field(&self, ix: usize, f: &Field, cx: &mut Context<Self>) -> gpui::Div {
         let theme = theme(cx);
         let name = f.input.name.clone();
-        let option_button =
-            |id: (&'static str, usize), label: String, on: bool, cx: &mut Context<Self>| {
-                let (name, value) = (name.clone(), label.clone());
-                let b = if on {
-                    primary_button(id, label, cx)
-                } else {
-                    button(id, label, cx)
-                };
-                b.on_click(cx.listener(move |this, _, _, cx| this.pick(&name, &value, cx)))
-            };
         let control = match &f.control {
+            Control::Text(t) if matches!(f.input.kind, InputKind::Integer { .. }) => {
+                let stepper =
+                    |id: &'static str, label: &'static str, by: i64, cx: &mut Context<Self>| {
+                        let name = name.clone();
+                        button((id, ix), label, cx)
+                            .on_click(cx.listener(move |this, _, _, cx| this.step(&name, by, cx)))
+                    };
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(stepper("int-less", "−", -1, cx))
+                    .child(div().w(px(120.0)).child(t.clone()))
+                    .child(stepper("int-more", "+", 1, cx))
+            }
             Control::Text(t) => div().child(t.clone()),
-            Control::Boolean(b) => div()
-                .flex()
-                .flex_row()
-                .gap(px(6.0))
-                .child(option_button(("bool-no", ix), "false".into(), !b, cx))
-                .child(option_button(("bool-yes", ix), "true".into(), *b, cx)),
+            Control::Boolean(b) => {
+                let (on, name) = (*b, name.clone());
+                div().child(
+                    Switch::new(on, CONTROL_HEIGHT - 8.0, cx)
+                        .apply(div().id(("bool", ix)).cursor_pointer(), &theme)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.pick(&name, if on { "false" } else { "true" }, cx)
+                        })),
+                )
+            }
             Control::Choice(picked) => {
                 let InputKind::Choice { options } = &f.input.kind else {
                     return div();
                 };
-                options.iter().enumerate().fold(
-                    div().flex().flex_row().flex_wrap().gap(px(6.0)),
-                    |row, (o_ix, o)| {
-                        let on = picked.as_deref() == Some(o.as_str());
-                        row.child(option_button(("choice", ix * 64 + o_ix), o.clone(), on, cx))
-                    },
+                let labels = options
+                    .iter()
+                    .map(|o| SharedString::from(o.clone()))
+                    .collect();
+                let chosen = options
+                    .iter()
+                    .position(|o| picked.as_deref() == Some(o.as_str()));
+                let options = options.clone();
+                let this = cx.entity().downgrade();
+                // Scrolls sideways when the options don't fit.
+                div().child(
+                    div().id(("choice-scroll", ix)).overflow_x_scroll().child(
+                        Switch::choice(labels, chosen, CONTROL_HEIGHT - 4.0, cx)
+                            .fit()
+                            .on_pick(Rc::new(move |o, _, cx| {
+                                this.update(cx, |this, cx| this.pick(&name, &options[o], cx))
+                                    .ok();
+                            }))
+                            .apply(div().id(("choice", ix)), &theme),
+                    ),
                 )
             }
             Control::Choices(picked) => {
@@ -340,13 +390,14 @@ impl RunDialog {
                 options.iter().enumerate().fold(
                     div().flex().flex_row().flex_wrap().gap(px(6.0)),
                     |row, (o_ix, o)| {
-                        let on = picked.contains(o);
-                        row.child(option_button(
-                            ("choices", ix * 64 + o_ix),
-                            o.clone(),
-                            on,
-                            cx,
-                        ))
+                        let (name, value) = (name.clone(), o.clone());
+                        row.child(
+                            Pill::toggle(picked.contains(o), o.clone())
+                                .render(("choices", ix * 64 + o_ix), &theme)
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.pick(&name, &value, cx)),
+                                ),
+                        )
                     },
                 )
             }
@@ -373,7 +424,6 @@ impl RunDialog {
                             .text_color(theme.text_primary)
                             .child(f.input.name.clone()),
                     )
-                    .child(div().text_color(muted(cx)).child(f.input.kind.as_str()))
                     .child(required),
             )
             .children(
@@ -392,7 +442,7 @@ impl RunDialog {
 }
 
 impl Render for RunDialog {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let fields: Vec<_> = self
             .fields
             .iter()
@@ -401,7 +451,7 @@ impl Render for RunDialog {
             .collect();
         let body = div()
             .id("run-dialog")
-            .w(px(460.0))
+            .w(crate::views::common::dialog_width(460.0, window))
             .max_h(px(520.0))
             .overflow_y_scroll()
             .flex()

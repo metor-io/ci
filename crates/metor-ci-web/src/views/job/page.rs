@@ -623,7 +623,14 @@ impl JobPage {
         let Some(job) = self.job(cx).map(|j| j.spec.clone()) else {
             return;
         };
-        let gantt = cx.new(|cx| Gantt::new(gantt_model(&job, self.show_links), cx));
+        let utc = settings(cx).utc;
+        let gantt = cx.new(|cx| {
+            let mut gantt = Gantt::new(gantt_model(&job, self.show_links), cx);
+            // Offsets from the job's start, its wall-clock start once in the corner (D222).
+            gantt.set_elapsed(true, cx);
+            gantt.set_timezone(if utc { "UTC" } else { "local" }, cx);
+            gantt
+        });
         self.gantt_sub = Some(cx.subscribe(&gantt, |this, _, event: &GanttEvent, cx| {
             let GanttEvent::BarClicked(ix) = event;
             let key = this
@@ -957,7 +964,10 @@ impl JobPage {
     /// The subject's tab switch.
     fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme(cx);
+        // The strip scrolls sideways when the tabs don't fit (D212).
         div()
+            .id("job-tabs")
+            .overflow_x_scroll()
             .flex()
             .flex_row()
             .items_center()
@@ -1013,6 +1023,28 @@ impl JobPage {
             return content;
         };
         let resizable = self.panel.is_some();
+        // On a phone the log is a sheet over the whole page; its own close button goes back
+        // (D213).
+        if crate::views::sidebar::Layout::get(cx).sidebar
+            == crate::views::sidebar::SidebarMode::Drawer
+        {
+            return div()
+                .relative()
+                .size_full()
+                .child(content)
+                .when(open > 0.0, |page| {
+                    page.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .opacity(open)
+                            .bg(theme.bg_primary)
+                            .occlude()
+                            .child(panel),
+                    )
+                })
+                .into_any_element();
+        }
         let width = self.panel_width;
         div()
             .size_full()
@@ -1059,11 +1091,12 @@ impl JobPage {
     /// Whether the job list stacks under the header because the page is too narrow for it
     /// beside the content, and its width when it doesn't.
     fn list_layout(&self, window: &Window, cx: &App) -> (bool, f32) {
+        use crate::views::sidebar::{Layout, SidebarMode};
         let s = settings(cx);
-        let sidebar = if s.sidebar_collapsed {
-            SIDE_RAIL_WIDTH + 1.0
-        } else {
-            s.sidebar_width
+        let sidebar = match Layout::get(cx).sidebar {
+            SidebarMode::Drawer => 0.0,
+            SidebarMode::Full if !s.sidebar_collapsed => s.sidebar_width,
+            _ => SIDE_RAIL_WIDTH + 1.0,
         };
         let page = f32::from(window.viewport_size().width) - sidebar;
         (

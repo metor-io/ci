@@ -2,7 +2,7 @@
 //!
 //! Colors come from the theme's state tokens, so every palette shows states the same way.
 
-use metor_ci_types::{JobStateKind, TaskStateKind};
+use metor_ci_types::{Job, JobStateKind, Task, TaskStateKind};
 use metor_gpui::StateTone;
 
 /// A state the UI draws as a pill: a tone and a label.
@@ -47,6 +47,24 @@ impl Tone for TaskStateKind {
 
     fn label(self) -> &'static str {
         self.as_str()
+    }
+}
+
+/// A task's tone, muted when it failed or was cancelled but was allowed to (D216).
+pub fn task_tone(task: &Task) -> StateTone {
+    match task.state.kind() {
+        TaskStateKind::Failed | TaskStateKind::Cancelled if task.allow_failure => {
+            StateTone::Allowed
+        }
+        kind => kind.tone(),
+    }
+}
+
+/// A job's tone, muted when it failed but was allowed to (D216).
+pub fn job_tone(job: &Job) -> StateTone {
+    match job.state.kind() {
+        JobStateKind::Failed if job.allow_failure => StateTone::Allowed,
+        kind => kind.tone(),
     }
 }
 

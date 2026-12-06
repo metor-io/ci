@@ -18,9 +18,7 @@ use crate::app::navigate;
 use crate::route::{AccessTab, Route};
 use crate::session::{Session, session};
 use crate::store::{Scope, Status, Store, Stores};
-use crate::views::common::{
-    TimeStyle, button, card, error_message, heading, link, message, muted, primary_button,
-};
+use crate::views::common::{TimeStyle, button, card, error_message, heading, link, message, muted};
 
 /// `/access`, `/access/bindings` and `/access/sessions`.
 pub struct AccessPage {
@@ -192,32 +190,19 @@ impl AccessPage {
         false
     }
 
-    fn tabs(&self, cx: &mut Context<Self>) -> Div {
-        let tab = |id, label, t: AccessTab, cx: &mut Context<Self>| {
-            let b = if self.tab == t {
-                primary_button(id, label, cx)
-            } else {
-                button(id, label, cx)
-            };
-            b.on_click(move |_, _, cx| navigate(Route::Access(t), cx))
-        };
-        div()
-            .flex()
-            .flex_row()
-            .gap(px(6.0))
-            .child(tab(
-                "access-providers",
-                "Identity providers",
-                AccessTab::Providers,
-                cx,
-            ))
-            .child(tab(
-                "access-bindings",
-                "Role bindings",
-                AccessTab::Bindings,
-                cx,
-            ))
-            .child(tab("access-sessions", "Sessions", AccessTab::Sessions, cx))
+    /// The page's tabs, as the sliding switch every page uses (D212).
+    fn tabs(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        crate::views::common::selector(
+            "access-tabs",
+            &[
+                ("Identity providers", AccessTab::Providers),
+                ("Role bindings", AccessTab::Bindings),
+                ("Sessions", AccessTab::Sessions),
+            ],
+            self.tab,
+            |t, cx| navigate(Route::Access(t), cx),
+            cx,
+        )
     }
 
     fn providers_tab(&self, admin: bool, cx: &mut Context<Self>) -> Div {
@@ -391,16 +376,23 @@ impl Render for AccessPage {
             AccessTab::Sessions => self.sessions_tab(cx),
         };
         let content = div()
-            .id("access-page")
             .size_full()
-            .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap(px(16.0))
-            .p(px(16.0))
-            .child(self.tabs(cx))
-            .children(self.error.clone().map(|e| error_message(e, cx).p(px(0.0))))
-            .child(body);
+            .child(crate::views::common::page_header("Access", cx).tabs(Some(self.tabs(cx))))
+            .child(
+                div()
+                    .id("access-page")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap(px(16.0))
+                    .p(px(16.0))
+                    .children(self.error.clone().map(|e| error_message(e, cx).p(px(0.0))))
+                    .child(body),
+            );
         let dialog = dialog_element(
             &self.dialog,
             |this: &mut Self, cx| this.confirmed(cx),
