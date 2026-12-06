@@ -53,6 +53,11 @@ impl ProjectApi {
         self.api()
     }
 
+    /// The project's artifacts.
+    pub fn artifacts(&self) -> Api<Artifact> {
+        self.api()
+    }
+
     /// The project's queues.
     pub fn queues(&self) -> Api<Queue> {
         self.api()

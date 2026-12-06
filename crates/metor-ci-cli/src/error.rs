@@ -70,6 +70,9 @@ pub enum CliError {
     /// `webhook test`'s payload doesn't parse as the webhook's body format.
     #[error(transparent)]
     Body(#[from] metor_ci_types::template::BodyError),
+    /// `artifact upload --junit` was given a file that isn't JUnit XML.
+    #[error(transparent)]
+    Junit(#[from] metor_ci_types::test_report::JunitError),
 }
 
 pub type Result<T, E = CliError> = std::result::Result<T, E>;
@@ -105,6 +108,7 @@ impl Coded for CliError {
                 metor_ci_starlark::Error::Args(_) => Code::BadArgs,
             },
             Self::Body(_) => Code::BadRequest,
+            Self::Junit(e) => Coded::code(e),
         }
     }
 }
@@ -119,7 +123,8 @@ impl CliError {
             | Self::BadSelector(_)
             | Self::BadKv(_)
             | Self::Validation(_)
-            | Self::Body(_) => 2,
+            | Self::Body(_)
+            | Self::Junit(_) => 2,
             Self::Starlark(_) => 7,
             Self::EditAborted(_) | Self::Io(_) => 1,
             Self::WaitTimeout(_) => 24,

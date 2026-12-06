@@ -144,6 +144,8 @@ mod tests {
             depends_on: deps.iter().map(|d| TaskKey::new(*d).unwrap()).collect(),
             timeout_secs: None,
             allow_failure: false,
+            artifacts: Vec::new(),
+            junit: Vec::new(),
             state,
         }
     }

@@ -119,6 +119,8 @@ fn spec(tasks: &[&str]) -> CreateJob {
                 depends_on: vec![],
                 timeout_secs: None,
                 allow_failure: false,
+                artifacts: Vec::new(),
+                junit: Vec::new(),
                 state: None,
             })
             .collect(),

@@ -2,6 +2,7 @@
 //! server, a [`FakeLogSink`] with the server's log-append rules, and a scripted [`FakeExecutor`].
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -13,9 +14,11 @@ use metor_ci_types::api::CallerInfo;
 use metor_ci_types::api::{ApiError, AppendLogsResponse, JobFilter, LogChunkIn, Ref, ServerInfo};
 use metor_ci_types::stamp::stamp_job_update;
 use metor_ci_types::validate::{UpdateOutcome, validate_job_update};
+use metor_ci_types::artifact::{ArtifactKind, BlobState, TestCounts, TestFormat};
+use metor_ci_types::test_report::TestReport;
 use metor_ci_types::{
-    Actor, Code, Event, Job, JobId, JobState, LogStream, Object, Runner, RunnerId, Task, TaskKey,
-    TaskState,
+    Actor, Artifact, ArtifactId, Code, Event, Job, JobId, JobState, LogStream, Object, Runner,
+    RunnerId, Task, TaskKey, TaskState,
 };
 use serde_json::{Value, json};
 use tokio::sync::{Notify, broadcast, mpsc, watch};
@@ -68,6 +71,23 @@ pub(crate) struct State {
     pub runner_gets: usize,
     pub job_gets: usize,
     pub lists: usize,
+    /// Every upload, in order.
+    pub uploads: Vec<Upload>,
+    /// Errors returned by the next uploads.
+    pub upload_errors: VecDeque<ClientError>,
+}
+
+/// One upload a [`FakeCp`] took.
+#[derive(Clone, Debug)]
+pub(crate) struct Upload {
+    pub token: String,
+    pub task: TaskKey,
+    pub path: String,
+    /// The file's bytes, or the report's case count.
+    pub bytes: Option<Vec<u8>>,
+    pub report: Option<TestCounts>,
+    /// How many job PUTs had been sent when it happened.
+    pub puts_before: usize,
 }
 
 /// An in-memory control plane acting as runner `me` for job writes.
@@ -104,6 +124,8 @@ pub(crate) fn task(id: &str, deps: &[&str]) -> Task {
         depends_on: deps.iter().map(|d| TaskKey::new(*d).unwrap()).collect(),
         timeout_secs: None,
         allow_failure: false,
+        artifacts: Vec::new(),
+        junit: Vec::new(),
         state: TaskState::Pending,
     }
 }
@@ -510,6 +532,101 @@ impl ControlPlane for FakeCp {
         let me = *self.me.lock().unwrap();
         self.write(Actor::Runner(me), job)
     }
+
+    async fn upload_file(
+        &self,
+        token: &str,
+        job: JobId,
+        task: &TaskKey,
+        local: &Path,
+        path: &str,
+    ) -> Result<Object<Artifact>, ClientError> {
+        let bytes = std::fs::read(local).map_err(|e| ClientError::file(local, e))?;
+        let size = bytes.len() as u64;
+        self.record(Upload {
+            token: token.into(),
+            task: task.clone(),
+            path: path.into(),
+            bytes: Some(bytes),
+            report: None,
+            puts_before: 0,
+        })?;
+        Ok(artifact(
+            job,
+            task,
+            ArtifactKind::File {
+                path: path.into(),
+                content_type: "application/octet-stream".into(),
+                blob: BlobState::Ready {
+                    size,
+                    sha256: String::new(),
+                },
+            },
+        ))
+    }
+
+    async fn upload_report(
+        &self,
+        token: &str,
+        job: JobId,
+        task: &TaskKey,
+        path: &str,
+        report: &TestReport,
+    ) -> Result<Object<Artifact>, ClientError> {
+        self.record(Upload {
+            token: token.into(),
+            task: task.clone(),
+            path: path.into(),
+            bytes: None,
+            report: Some(report.counts),
+            puts_before: 0,
+        })?;
+        Ok(artifact(
+            job,
+            task,
+            ArtifactKind::TestReport {
+                path: path.into(),
+                format: TestFormat::Junit,
+                counts: report.counts,
+                blob: BlobState::Ready {
+                    size: 0,
+                    sha256: String::new(),
+                },
+            },
+        ))
+    }
+}
+
+impl FakeCp {
+    /// Records `u`, or fails with the next injected upload error.
+    fn record(&self, mut u: Upload) -> Result<(), ClientError> {
+        let mut st = self.lock();
+        if let Some(e) = st.upload_errors.pop_front() {
+            return Err(e);
+        }
+        u.puts_before = st.puts.len();
+        st.uploads.push(u);
+        Ok(())
+    }
+}
+
+fn artifact(job: JobId, task: &TaskKey, kind: ArtifactKind) -> Object<Artifact> {
+    let now = Utc::now();
+    Object {
+        project: None,
+        id: ArtifactId(1),
+        name: String::new(),
+        version: 1,
+        created_at: now,
+        updated_at: now,
+        derived: (),
+        spec: Artifact {
+            job,
+            task: Some(task.clone()),
+            spec_run: None,
+            kind,
+        },
+    }
 }
 
 /// What a fake task does.
@@ -535,6 +652,8 @@ pub(crate) struct ExecState {
     pub exited: Vec<(String, Instant)>,
     pub cleaned: Vec<bool>,
     pub envs: HashMap<String, BTreeMap<String, String>>,
+    /// The work directory jobs get; `/fake/work` when unset.
+    pub workdir: Option<String>,
     #[allow(clippy::type_complexity)]
     pub on_spawn: Option<Arc<dyn Fn(&str) + Send + Sync>>,
 }
@@ -570,22 +689,30 @@ impl Executor for FakeExecutor {
     }
 
     async fn prepare(&self, _job: &JobContext) -> Result<FakeEnv, ExecError> {
-        match self.lock().prepare_error.clone() {
+        let (error, workdir) = {
+            let st = self.lock();
+            (st.prepare_error.clone(), st.workdir.clone())
+        };
+        match error {
             Some(e) => Err(ExecError::Prepare(e)),
-            None => Ok(FakeEnv { exec: self.clone() }),
+            None => Ok(FakeEnv {
+                exec: self.clone(),
+                workdir: workdir.unwrap_or_else(|| "/fake/work".into()),
+            }),
         }
     }
 }
 
 pub(crate) struct FakeEnv {
     exec: FakeExecutor,
+    workdir: String,
 }
 
 impl JobEnv for FakeEnv {
     type Task = FakeTask;
 
     fn workdir(&self) -> &str {
-        "/fake/work"
+        &self.workdir
     }
 
     async fn spawn(&self, spec: TaskSpec) -> Result<FakeTask, ExecError> {

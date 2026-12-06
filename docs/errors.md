@@ -142,6 +142,8 @@
 | MCI-4007 | `work_dir_unusable` | – | check work_dir exists and is writable |
 | MCI-4008 | `recovery_failed` | – | orphaned jobs could not be abandoned at startup |
 | MCI-4009 | `job_token_mint_failed` | – | the job-scoped token could not be derived |
+| MCI-4010 | `artifact_upload_failed` | – | a declared artifact or test report could not be uploaded; the task's result is unchanged |
+| MCI-4011 | `test_report_parse_failed` | – | test reports must be JUnit XML with a <testsuites> or <testsuite> root |
 
 ## Client (5000–5099)
 
@@ -160,6 +162,7 @@
 | MCI-5011 | `client_untrusted_cert` | – | the server's certificate isn't trusted; run `metor-ci auth login` to trust its CA, or pass --ca-cert |
 | MCI-5012 | `client_bad_ca` | – | the configured CA must be a PEM certificate |
 | MCI-5013 | `client_store_failed` | – | the artifact store refused the transfer; an upload must send exactly the declared bytes before its URL expires |
+| MCI-5014 | `client_file_failed` | – | a local file to upload could not be read |
 
 ## CLI (5100–5199)
 

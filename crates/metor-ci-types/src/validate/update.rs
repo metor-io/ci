@@ -330,6 +330,8 @@ fn task_immutable_eq(a: &Task, b: &Task) -> bool {
         depends_on: a_deps,
         timeout_secs: a_timeout,
         allow_failure: a_allow,
+        artifacts: a_artifacts,
+        junit: a_junit,
         metadata: a_metadata,
         state: _,
     } = a;
@@ -341,6 +343,8 @@ fn task_immutable_eq(a: &Task, b: &Task) -> bool {
         depends_on: b_deps,
         timeout_secs: b_timeout,
         allow_failure: b_allow,
+        artifacts: b_artifacts,
+        junit: b_junit,
         metadata: b_metadata,
         state: _,
     } = b;
@@ -351,6 +355,8 @@ fn task_immutable_eq(a: &Task, b: &Task) -> bool {
         && a_deps == b_deps
         && a_timeout == b_timeout
         && a_allow == b_allow
+        && a_artifacts == b_artifacts
+        && a_junit == b_junit
         && a_metadata == b_metadata
 }
 

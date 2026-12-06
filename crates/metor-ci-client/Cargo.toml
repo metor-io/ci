@@ -25,7 +25,10 @@ url.workspace = true
 # The WebSocket transport, timers and randomness differ by target (D68). The native-only crates
 # stay out of wasm builds through these tables, not through cargo features.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-tokio = { workspace = true, features = ["time", "net"] }
+tokio = { workspace = true, features = ["time", "net", "fs", "io-util"] }
+# Uploads stream files from disk.
+reqwest = { workspace = true, features = ["stream"] }
+tokio-util = { workspace = true, features = ["io"] }
 tokio-tungstenite.workspace = true
 rustls.workspace = true
 rustls-platform-verifier.workspace = true

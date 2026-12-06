@@ -9,7 +9,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-metor-ci-types.workspace = true
+metor-ci-types = { workspace = true, features = ["junit"] }
 metor-ci-auth.workspace = true
 metor-ci-client = { path = "../metor-ci-client" }
 bytes.workspace = true
@@ -17,6 +17,7 @@ chrono = { workspace = true, features = ["clock"] }
 clap.workspace = true
 futures-util.workspace = true
 gethostname.workspace = true
+glob.workspace = true
 libc.workspace = true
 miette.workspace = true
 nix.workspace = true

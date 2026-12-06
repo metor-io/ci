@@ -393,3 +393,48 @@ Files and test results then work end to end, CLI to GUI, before annotations and 
 - **D23's field** is gone from `TaskState`; stored payloads that still carry it parse, since
   unknown fields are ignored.
 
+
+### O3 (runner globs, the `artifact` CLI, JUnit, our CI), as built
+
+- **Task fields.** `Task` and `CreateTask` gain `artifacts` and `junit`, omitted from the wire
+  when empty, so existing fixtures and snapshots don't change. They're immutable after create,
+  carried by the GUI's rerun, and checked on create: at most 32 per list (`MAX_TASK_GLOBS`),
+  each a relative path with no empty, `.` or `..` part and a valid glob (`bad_artifact`).
+  Starlark's `task()` and `.ci/metor_ci.py`'s `task()` take both.
+- **Expansion** uses the `glob` crate under the escaped work directory, with `*` stopping at
+  `/` and `**` crossing it. Only regular files count, each once. A match that resolves outside
+  the work directory through a symlink is skipped. A glob that matches nothing, and each skip,
+  is a line in the task's `system` log.
+- **When:** after the process exits, before the log's final flush and the terminal PUT, in the
+  future that used to only flush the log. Uploads are skipped while the runner aborts. A
+  task that failed to spawn has no outputs.
+- **Authentication:** the runner uploads with the job token through `Client::with_token`, since
+  runner tokens can't write artifacts. `ControlPlane` gains `upload_file` and `upload_report`.
+- **Failures** are logged as `MCI-4010: uploading dist/x failed: …` and
+  `MCI-4011: junit.xml isn't a JUnit report: …`, and never change the task's result. When the
+  server answers `artifacts_disabled`, the runner says so once and uploads nothing more.
+- **Uploads stream.** `Api<Artifact>::upload_file` (native only, `client/src/upload.rs`)
+  hashes the file, then streams it as the PUT body. The content type comes from the extension
+  (html, txt, json, svg, wasm, gz and so on), else `application/octet-stream`, so downloads
+  open well. `upload_report` uploads the JSON case list. `client_file_failed` (5014) is a local
+  file that can't be read.
+- **JUnit** lives in `metor-ci-types::test_report` rather than `tests`, which reads as a test
+  module. `TestCase`, `TestStatus` and `TestReport` are always built, for the GUI's Tests tab;
+  `TestReport::parse_junit` is behind the `junit` feature (roxmltree). It takes the root's
+  `time` as the duration, else the sum of its suites'. nextest's `<flakyFailure>` and
+  `<rerunFailure>` don't fail a case. Output keeps its last 16 KiB.
+- **CLI:** `metor-ci artifact upload [--junit] [--job] [--task] PATHS…`, `list [--job] [--task]
+  [--kind]`, `get ID` and `download ID|PATH [--job] [-d DIR | --stdout]`.
+  - `download` takes `-d`/`--dir` rather than the plan's `-o`, which is the global output
+    format.
+  - Uploads are named relative to `$METOR_CI_WORKDIR` when inside it, as the runner names
+    them; else as given when relative and below the current directory; else by file name.
+  - `list` without a job, outside a task, lists the current project's.
+  - A path given to `download` is looked up among the job's files and test reports.
+- **Our CI:** the test task runs nextest's `ci` profile, which writes JUnit, and copies the
+  report from the shared target directory into the work directory, since globs can't leave
+  it. It exits with nextest's status. The `web` task declares `src/dist/**/*`.
+- **Tests:** unit tests for parsing, globs, names and validation. The fake control plane records
+  uploads with the number of PUTs before them, to check they precede the terminal PUT.
+  `db_e2e_outputs_reach_the_store` runs a real runner, server and MinIO: declared globs and a
+  failing task, plus `artifact upload` and `download` from inside the task with its job token.

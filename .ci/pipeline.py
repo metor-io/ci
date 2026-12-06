@@ -61,7 +61,10 @@ done
 # cancelled task and held the port against every later one on the runner. As children they
 # stay in the task's process group, which the runner kills when the task ends, however it ends.
 # MinIO takes the dev shell's TEST_S3_* credentials, which the artifact tests read (D204).
+# nextest's JUnit report lands in the shared target dir, outside the work dir, so it's copied
+# in for the runner to upload as a test report, pass or fail.
 TEST = """\
+junit="$METOR_CI_WORKDIR/junit.xml"
 unset $(env | sed -n 's/^\\(METOR_CI_[A-Za-z0-9_]*\\)=.*/\\1/p')
 pg="$PWD/.dev/pg"
 rm -rf "$pg"
@@ -84,7 +87,10 @@ pg_isready -q -h 127.0.0.1 -p 54329 || { tail -n 20 "$pg.log"; exit 1; }
 createdb -h 127.0.0.1 -p 54329 -U metor metor_ci
 MC_HOST_ci="http://$TEST_S3_ACCESS_KEY:$TEST_S3_SECRET_KEY@127.0.0.1:54330" \\
     timeout 30 mc --config-dir "$s3/mc" ready ci >/dev/null || { tail -n 20 "$s3.log"; exit 1; }
-cargo nextest run --workspace --locked --no-fail-fast"""
+status=0
+cargo nextest run --workspace --locked --no-fail-fast --profile ci || status=$?
+cp "$CARGO_TARGET_DIR/nextest/ci/junit.xml" "$junit" || true
+exit "$status\""""
 
 
 build = nix_job(
@@ -98,14 +104,17 @@ build = nix_job(
         ),
         # The suite must not see this job's token or the live server's URL, and it
         # starts its own Postgres in the checkout.
-        cargo("test", TEST, depends_on=["clippy"]),
+        cargo("test", TEST, depends_on=["clippy"], junit=["junit.xml"]),
     ],
 )
 
 submit(
     [
         build,
-        nix_job("web", [cargo("web", "just web\nls -lh dist")]),
+        nix_job(
+            "web",
+            [cargo("web", "just web\nls -lh dist", artifacts=["src/dist/**/*"])],
+        ),
         # After `build`, so publishing never competes with the test suite for the disk, and
         # only commits that pass get images.
         nix_job(

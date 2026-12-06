@@ -191,6 +191,8 @@ codes! {
     WorkDirUnusable = 4007, "work_dir_unusable", -, "check work_dir exists and is writable";
     RecoveryFailed = 4008, "recovery_failed", -, "orphaned jobs could not be abandoned at startup";
     JobTokenMintFailed = 4009, "job_token_mint_failed", -, "the job-scoped token could not be derived";
+    ArtifactUploadFailed = 4010, "artifact_upload_failed", -, "a declared artifact or test report could not be uploaded; the task's result is unchanged";
+    TestReportParseFailed = 4011, "test_report_parse_failed", -, "test reports must be JUnit XML with a <testsuites> or <testsuite> root";
     // 5000–5099: client
     ClientConnect = 5001, "client_connect", -, "check api_url and that the server is running";
     ClientTimeout = 5002, "client_timeout", -, "the request timed out";
@@ -205,6 +207,7 @@ codes! {
     ClientUntrustedCert = 5011, "client_untrusted_cert", -, "the server's certificate isn't trusted; run `metor-ci auth login` to trust its CA, or pass --ca-cert";
     ClientBadCa = 5012, "client_bad_ca", -, "the configured CA must be a PEM certificate";
     ClientStoreFailed = 5013, "client_store_failed", -, "the artifact store refused the transfer; an upload must send exactly the declared bytes before its URL expires";
+    ClientFileFailed = 5014, "client_file_failed", -, "a local file to upload could not be read";
     // 5100–5199: CLI
     Usage = 5101, "usage", -, "see --help";
     JobFileParse = 5102, "job_file_parse", -, "the job file could not be parsed";

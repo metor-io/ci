@@ -110,6 +110,8 @@
 4007 work_dir_unusable
 4008 recovery_failed
 4009 job_token_mint_failed
+4010 artifact_upload_failed
+4011 test_report_parse_failed
 5001 client_connect
 5002 client_timeout
 5003 client_http
@@ -123,6 +125,7 @@
 5011 client_untrusted_cert
 5012 client_bad_ca
 5013 client_store_failed
+5014 client_file_failed
 5101 usage
 5102 job_file_parse
 5103 job_file_format

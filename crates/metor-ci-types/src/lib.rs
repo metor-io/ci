@@ -31,6 +31,7 @@ pub mod stamp;
 pub mod task;
 #[cfg(feature = "template")]
 pub mod template;
+pub mod test_report;
 pub mod trigger;
 pub mod validate;
 pub mod webhook;

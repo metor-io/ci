@@ -12,6 +12,8 @@ mod logs;
 mod time;
 #[cfg(not(target_family = "wasm"))]
 pub mod tls;
+#[cfg(not(target_family = "wasm"))]
+mod upload;
 mod watch;
 mod ws;
 
@@ -223,6 +225,23 @@ impl Client {
             http: None,
             #[cfg(not(target_family = "wasm"))]
             ca_certs: Vec::new(),
+        }
+    }
+
+    /// The same server and connection pool, authenticating with `token` instead. The runner
+    /// uploads a task's outputs with the task's job token this way.
+    #[must_use]
+    pub fn with_token(&self, token: impl Into<String>) -> Self {
+        let i = &self.inner;
+        Client {
+            inner: Arc::new(Inner {
+                http: i.http.clone(),
+                base: i.base.clone(),
+                token: Some(token.into()),
+                request_timeout: i.request_timeout,
+                #[cfg(not(target_family = "wasm"))]
+                ws_tls: i.ws_tls.clone(),
+            }),
         }
     }
 

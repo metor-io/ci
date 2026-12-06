@@ -231,6 +231,8 @@ fn task_violations(i: usize, t: &Task, v: &mut Vec<Violation>) {
             format!("task names are at most {MAX_TASK_NAME} characters"),
         ));
     }
+    super::artifact::check_globs(&at("artifacts"), &t.artifacts, v);
+    super::artifact::check_globs(&at("junit"), &t.junit, v);
     if t.timeout_secs == Some(0) {
         v.push(Violation::new(
             at("timeout_secs"),

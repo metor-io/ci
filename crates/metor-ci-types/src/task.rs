@@ -29,6 +29,13 @@ pub struct Task {
     /// A failure counts as success for dependents and the job result.
     #[serde(default)]
     pub allow_failure: bool,
+    /// Globs of files the runner uploads as artifacts once the task's process exits, relative
+    /// to the job's work directory (plan 20 §3).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artifacts: Vec<String>,
+    /// Globs of JUnit XML reports the runner parses and uploads as test reports (D186).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub junit: Vec<String>,
     #[serde(default)]
     pub state: TaskState,
     /// Labels such as a commit or a link (plan 16, D150).

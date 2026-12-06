@@ -60,6 +60,12 @@ pub struct CreateTask {
     pub timeout_secs: Option<u64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_failure: bool,
+    /// Globs of files to upload as artifacts when the task ends (plan 20 §3).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artifacts: Vec<String>,
+    /// Globs of JUnit XML reports to upload as test reports (D186).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub junit: Vec<String>,
     /// If present, must be `pending`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<TaskState>,
@@ -120,6 +126,8 @@ impl From<CreateTask> for Task {
             depends_on: t.depends_on,
             timeout_secs: t.timeout_secs,
             allow_failure: t.allow_failure,
+            artifacts: t.artifacts,
+            junit: t.junit,
             metadata: t.metadata,
             state: t.state.unwrap_or_default(),
         }

@@ -59,6 +59,13 @@ pub enum Error {
     /// The artifact store refused an upload or download through a presigned URL.
     #[error("the artifact store answered {status}: {body}")]
     Store { status: u16, body: String },
+    /// A local file to upload couldn't be read.
+    #[error("{path}: {source}")]
+    File {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
 }
 
 /// `Result` with [`Error`] as the default error.
@@ -92,6 +99,14 @@ fn is_connect(e: &reqwest::Error) -> bool {
 }
 
 impl Error {
+    /// [`Error::File`] for `path`.
+    pub fn file(path: &std::path::Path, source: std::io::Error) -> Self {
+        Self::File {
+            path: path.display().to_string(),
+            source,
+        }
+    }
+
     /// The error for a non-2xx response: the server's [`ApiError`] if the body is one, else
     /// [`Error::Unexpected`].
     pub(crate) fn from_response(status: StatusCode, body: &[u8]) -> Self {
@@ -168,6 +183,7 @@ impl Coded for Error {
             Self::UntrustedCert(_) => Code::ClientUntrustedCert,
             Self::BadCa(_) => Code::ClientBadCa,
             Self::Store { .. } => Code::ClientStoreFailed,
+            Self::File { .. } => Code::ClientFileFailed,
         }
     }
 

@@ -30,6 +30,8 @@ fn sample_job() -> Object<Job> {
                 depends_on: vec![],
                 timeout_secs: Some(600),
                 allow_failure: false,
+                artifacts: Vec::new(),
+                junit: Vec::new(),
                 state: TaskState::Running {
                     started_at: t("2026-11-26T10:01:00Z"),
                 },

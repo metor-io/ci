@@ -17,6 +17,7 @@ mod heartbeat;
 mod job;
 mod logs;
 mod metadata;
+mod outputs;
 mod own_jobs;
 mod recovery;
 mod registration;

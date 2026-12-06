@@ -14,8 +14,22 @@ import sys
 GITHUB_VARS = ("GITHUB_REPOSITORY", "GITHUB_SHA", "GITHUB_REF")
 
 
-def task(id, cmds, depends_on=(), env=None, name=None, timeout_secs=None, allow_failure=False):
-    """One task: `cmds` run as a single `bash -eo pipefail` script in the job's work dir."""
+def task(
+    id,
+    cmds,
+    depends_on=(),
+    env=None,
+    name=None,
+    timeout_secs=None,
+    allow_failure=False,
+    artifacts=(),
+    junit=(),
+):
+    """One task: `cmds` run as a single `bash -eo pipefail` script in the job's work dir.
+
+    `artifacts` and `junit` are globs relative to the work dir. When the task ends, however it
+    ends, the runner uploads their matches as files and as test reports.
+    """
     t = {"id": id, "cmds": list(cmds), "depends_on": list(depends_on), "env_vars": dict(env or {})}
     if name:
         t["name"] = name
@@ -23,6 +37,10 @@ def task(id, cmds, depends_on=(), env=None, name=None, timeout_secs=None, allow_
         t["timeout_secs"] = timeout_secs
     if allow_failure:
         t["allow_failure"] = True
+    if artifacts:
+        t["artifacts"] = list(artifacts)
+    if junit:
+        t["junit"] = list(junit)
     return t
 
 

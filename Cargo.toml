@@ -61,6 +61,9 @@ hex = "0.4"
 base64 = "0.22"
 rustls-platform-verifier = "0.7"
 # Presigned URLs and requests to the artifact store (D183, D202): sans-IO, signs extra headers.
+# Artifact globs (plan 20 §3) and JUnit test reports (§6).
+glob = "0.3"
+roxmltree = "0.21"
 rusty-s3 = { version = "0.12", default-features = false, features = ["aws-lc-rs", "full"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["tls12"] }
 rcgen = "0.14"

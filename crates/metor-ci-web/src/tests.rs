@@ -129,6 +129,8 @@ fn spec(name: &str, depends_on: &[JobId], parent: Option<JobId>) -> CreateJob {
             depends_on: vec![],
             timeout_secs: None,
             allow_failure: false,
+            artifacts: Vec::new(),
+            junit: Vec::new(),
             state: None,
         }],
         depends_on: depends_on.to_vec(),

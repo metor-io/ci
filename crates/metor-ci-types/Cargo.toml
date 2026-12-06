@@ -16,6 +16,8 @@ thiserror.workspace = true
 miette.workspace = true
 regex.workspace = true
 form_urlencoded = { workspace = true }
+glob.workspace = true
+roxmltree = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest.workspace = true
@@ -26,6 +28,8 @@ fixtures = []
 # Webhook body parsing and grant resolution (D101, D107). The expressions themselves are
 # Starlark, in metor-ci-starlark (D127).
 template = []
+# The JUnit parser behind `TestReport::parse_junit`, for the runner and the CLI (D186).
+junit = ["dep:roxmltree"]
 
 [[test]]
 name = "exchanges"

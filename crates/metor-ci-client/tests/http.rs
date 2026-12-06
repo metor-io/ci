@@ -190,6 +190,8 @@ async fn create_posts_body() {
             depends_on: vec![],
             timeout_secs: Some(60),
             allow_failure: false,
+            artifacts: Vec::new(),
+            junit: Vec::new(),
             state: None,
         }],
         depends_on: vec![],

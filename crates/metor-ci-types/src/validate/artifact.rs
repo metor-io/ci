@@ -82,13 +82,44 @@ pub fn validate_artifact_update(old: &Artifact, new: &Artifact) -> Result<(), Va
     ValidationError::check(v)
 }
 
+/// The most globs a task's `artifacts` or `junit` lists.
+pub const MAX_TASK_GLOBS: usize = 32;
+
+/// Checks a task's `artifacts` or `junit` globs, at JSON pointer `at`. Each is a relative path
+/// pattern that stays inside the job's work directory.
+pub(super) fn check_globs(at: &str, globs: &[String], v: &mut Vec<Violation>) {
+    if globs.len() > MAX_TASK_GLOBS {
+        v.push(Violation::new(
+            at,
+            Code::TooMany,
+            format!("{} globs; the limit is {MAX_TASK_GLOBS}", globs.len()),
+        ));
+    }
+    for (i, g) in globs.iter().enumerate() {
+        let at = format!("{at}/{i}");
+        if let Some(bad) = check_relative(&at, "glob", g) {
+            v.push(bad);
+        } else if let Err(e) = glob::Pattern::new(g) {
+            v.push(Violation::new(
+                at,
+                Code::BadArtifact,
+                format!("glob {g:?}: {}", e.msg),
+            ));
+        }
+    }
+}
+
 /// A relative path of `/`-separated parts, none empty, `.` or `..`.
 fn check_path(path: &str) -> Option<Violation> {
+    check_relative("/path", "path", path)
+}
+
+fn check_relative(at: &str, what: &str, path: &str) -> Option<Violation> {
     let bad = |why: &str| {
         Some(Violation::new(
-            "/path",
+            at,
             Code::BadArtifact,
-            format!("path {path:?} {why}"),
+            format!("{what} {path:?} {why}"),
         ))
     };
     if path.is_empty() || path.len() > MAX_ARTIFACT_PATH {

@@ -1,6 +1,7 @@
 //! Command implementations, one module per noun, plus `version` and `config`.
 
 mod access;
+mod artifact;
 mod auth;
 mod context;
 mod job;
@@ -32,6 +33,7 @@ pub async fn run(ctx: &Ctx, cmd: Command) -> Result<u8> {
         Command::Webhook(c) => webhook::run(ctx, c).await,
         Command::Spec(c) => spec::run(ctx, c).await,
         Command::Meta(c) => meta::run(ctx, c).await,
+        Command::Artifact(c) => artifact::run(ctx, c).await,
         Command::Auth(c) => auth::run(ctx, c).await,
         Command::IdentityProvider(c) => access::providers(ctx, c).await,
         Command::RoleBinding(c) => access::bindings(ctx, c).await,

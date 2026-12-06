@@ -381,3 +381,18 @@ def main():
         Err(Error::Failed(_))
     ));
 }
+
+#[test]
+fn tasks_declare_artifacts_and_junit() {
+    let program = "def main():\n    \
+        return job('build', [task('t', 'make', artifacts = ['dist/*.tar.gz'], junit = 'junit.xml')])";
+    let out = run(program, &Default::default(), &serde_json::json!({}))
+        .unwrap()
+        .output;
+    let t = &out.jobs[0].job.tasks[0];
+    assert_eq!(t.artifacts, ["dist/*.tar.gz"]);
+    assert_eq!(t.junit, ["junit.xml"]);
+    let bad = "def main():\n    return job('j', [task('t', 'true', artifacts = [1])])";
+    let err = run(bad, &Default::default(), &serde_json::json!({})).unwrap_err();
+    assert!(err.to_string().contains("artifacts must be strings"), "{err}");
+}

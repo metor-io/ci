@@ -4,6 +4,7 @@
 //! those impls. [`Printer`] owns the resolved format and color decisions and does the writing.
 
 mod access;
+mod artifact;
 mod auth;
 mod context;
 mod job;
@@ -29,6 +30,7 @@ pub use access::{
     AttemptListOut, BindingList, BindingView, ProviderList, ProviderView, ResolutionOut,
     SessionListOut,
 };
+pub use artifact::{ArtifactList, ArtifactView};
 pub use auth::{DelegateOut, KeygenOut, MintOut, TokenOut};
 pub use context::{ContextList, ContextOut};
 pub use job::{JobCreated, JobList, JobView};

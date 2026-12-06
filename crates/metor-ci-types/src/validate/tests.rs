@@ -34,6 +34,8 @@ fn task(key: &str, deps: &[&str]) -> Task {
         depends_on: deps.iter().map(|d| TaskKey::new(*d).unwrap()).collect(),
         timeout_secs: None,
         allow_failure: false,
+        artifacts: Vec::new(),
+        junit: Vec::new(),
         state: TaskState::Pending,
     }
 }
@@ -1765,4 +1767,29 @@ fn runner_update_validates_metadata() {
     bad.metadata.insert(String::new(), serde_json::json!("v"));
     let err = validate_runner_update(&old, &old.name, &bad, &Actor::Runner(R)).unwrap_err();
     assert_eq!(err.code(), Code::TooManyMetadata);
+}
+
+#[test]
+fn task_globs_stay_in_the_work_dir() {
+    let mut j = job(vec![task("a", &[])]);
+    j.tasks[0].artifacts = vec!["dist/**/*.wasm".into(), "/etc/passwd".into(), "../x".into()];
+    j.tasks[0].junit = vec!["target/[".into(), "junit.xml".into()];
+    let err = validate_job_create("job", &j, &Actor::Admin).unwrap_err();
+    let at: Vec<(&str, Code)> = err
+        .violations
+        .iter()
+        .map(|v| (v.path.as_str(), v.code))
+        .collect();
+    assert_eq!(
+        at,
+        [
+            ("/tasks/0/artifacts/1", Code::BadArtifact),
+            ("/tasks/0/artifacts/2", Code::BadArtifact),
+            ("/tasks/0/junit/0", Code::BadArtifact),
+        ]
+    );
+    j.tasks[0].artifacts = vec!["x".into(); crate::validate::MAX_TASK_GLOBS + 1];
+    j.tasks[0].junit.clear();
+    let err = validate_job_create("job", &j, &Actor::Admin).unwrap_err();
+    assert_eq!(err.violations[0].code, Code::TooMany);
 }

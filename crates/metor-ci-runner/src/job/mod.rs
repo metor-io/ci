@@ -10,6 +10,7 @@ pub(crate) mod sync;
 
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -674,7 +675,38 @@ impl<E: Executor, C: ControlPlane> JobActor<E, C> {
         };
         task.log.system(&line);
         let state = map_result(task.killed_for, &res);
-        self.finish_after_flush(key, task.log, state);
+        self.finish_after_outputs(key, task.log, state);
+    }
+
+    /// Uploads the task's declared outputs, then flushes its log and wakes with
+    /// [`Wake::Flushed`], so a finished task has its outputs (plan 20 §3). While aborting there
+    /// is no upload.
+    fn finish_after_outputs(&mut self, key: TaskKey, log: TaskLog, state: TaskState) {
+        let outputs = match (&self.env, &self.token, self.job().spec.task(key.as_str())) {
+            (Some(env), Some(token), Some(task))
+                if self.aborting.is_none()
+                    && (!task.artifacts.is_empty() || !task.junit.is_empty()) =>
+            {
+                Some((
+                    token.clone(),
+                    task.clone(),
+                    PathBuf::from(env.workdir()),
+                ))
+            }
+            _ => None,
+        };
+        let Some((token, task, workdir)) = outputs else {
+            return self.finish_after_flush(key, log, state);
+        };
+        let (cp, job) = (self.ctx.cp.clone(), self.id());
+        self.flushing.push(
+            async move {
+                crate::outputs::upload(&cp, &token, job, &task, &workdir, &log).await;
+                log.flush().await;
+                (key, state)
+            }
+            .boxed(),
+        );
     }
 
     /// SIGKILL tasks whose grace period ended, SIGTERM tasks that timed out.

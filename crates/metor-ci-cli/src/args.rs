@@ -8,7 +8,9 @@ use std::time::Duration;
 
 use clap::{Args, Subcommand, ValueEnum};
 use metor_ci_types::api::Order;
-use metor_ci_types::{DeliveryId, JobId, JobStateKind, LogStream, QueueEntryId, UnknownJobState};
+use metor_ci_types::{
+    ArtifactKindName, DeliveryId, JobId, JobStateKind, LogStream, QueueEntryId, UnknownJobState,
+};
 
 /// Top-level CLI commands; the binary flattens these next to `serve` and `runner`.
 #[derive(Subcommand, Debug)]
@@ -32,6 +34,9 @@ pub enum Command {
     /// default to the task's job
     #[command(subcommand)]
     Meta(MetaCmd),
+    /// Files and test reports jobs produce: upload them from a task, list and download them
+    #[command(subcommand)]
+    Artifact(ArtifactCmd),
     /// Identity providers people sign in through (admin only to change)
     #[command(subcommand, name = "identity-provider")]
     IdentityProvider(IdentityProviderCmd),
@@ -90,6 +95,55 @@ pub enum MetaCmd {
         keys: Vec<String>,
         #[command(flatten)]
         target: MetaTarget,
+    },
+}
+
+/// `artifact` commands (plan 20).
+#[derive(Subcommand, Debug)]
+pub enum ArtifactCmd {
+    /// Upload files to a job, or with --junit parse JUnit XML reports and upload their tests
+    Upload {
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+        /// The files are JUnit XML reports
+        #[arg(long)]
+        junit: bool,
+        /// The job, by id; defaults to $METOR_CI_JOB_ID or a job token's job
+        #[arg(long)]
+        job: Option<i64>,
+        /// The task that made them; defaults to $METOR_CI_TASK_KEY
+        #[arg(long)]
+        task: Option<String>,
+    },
+    /// List a job's artifacts: the current job's, or every one in the project outside a task
+    List {
+        /// The job, by id; defaults to $METOR_CI_JOB_ID or a job token's job
+        #[arg(long)]
+        job: Option<i64>,
+        /// Only those of this task
+        #[arg(long)]
+        task: Option<String>,
+        /// file, test_report or annotation (comma-separated)
+        #[arg(long, value_delimiter = ',')]
+        kind: Vec<ArtifactKindName>,
+        #[command(flatten)]
+        paging: Paging,
+    },
+    /// Show one artifact
+    Get { id: i64 },
+    /// Download a file or test report's bytes, by id or by its path in a job
+    Download {
+        /// An artifact id, or a path such as dist/app.tar.gz in the job
+        artifact: String,
+        /// The job a path is looked up in; defaults to $METOR_CI_JOB_ID or a job token's job
+        #[arg(long)]
+        job: Option<i64>,
+        /// The directory to save into, under the file's own name
+        #[arg(short, long, default_value = ".", conflicts_with = "stdout")]
+        dir: PathBuf,
+        /// Write the bytes to stdout instead
+        #[arg(long)]
+        stdout: bool,
     },
 }
 
