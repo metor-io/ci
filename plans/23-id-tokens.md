@@ -303,3 +303,25 @@ Allocated with `just gen-errors`, from the next free code in each range:
   validation; the claims of a webhook-run job, its child and a plain manual job, each checked by
   verifying the JWT against the served JWKS; project templates; the audit list; the server
   without a key.
+
+### I3 (CLI, runner e2e, example and docs), as built
+
+- **`metor-ci oidc`** (a new top-level noun):
+  - `oidc token [--audience] [--lifetime 10m]` prints the JWT in pretty and raw output, so
+    `$(metor-ci oidc token)` works, and `-o json` adds `jti`, `expires_at` and the decoded
+    claims. It needs a job: `$METOR_CI_JOB_ID` or a job token's scope. It sends
+    `$METOR_CI_TASK_KEY` as the audit's `task`.
+  - `oidc list [--job]` shows the audit list.
+  - `oidc jwks [--key PATH…]` prints the key set from key files, or else from the server.
+- **Projects:** `project update [P] [--description] [--id-token-sub K,…|--default-sub]`, the
+  first project update command; `project create --id-token-sub`. `project get` shows the
+  subject as "token sub".
+- **`job get`** appends an "ID tokens" table in pretty output when the job has any. It is best
+  effort, so an older server only loses the section.
+- **Tests:** a snapshot of the token list; the runner e2e `db_e2e_tasks_get_id_tokens`, which runs
+  `metor-ci oidc token` in a task and verifies the JWT against the served JWKS; and subject
+  templates in the CLI's project e2e.
+- **Docs:** `docs/id-tokens.md` covers setup, rotation, the claims and subjects, what to trust,
+  and AWS, GCP, Azure and Vault examples. `example/README.md` §9 and a commented
+  `[server.oidc]` in `example/config.toml` point to it. The cloud examples follow each
+  provider's documentation but haven't been run against the real services.

@@ -49,8 +49,8 @@ pub use identity::{
     MatchOutcome, ProviderKind, RoleBinding, Subject,
 };
 pub use ids::{
-    ArtifactId, DeliveryId, IdentityProviderId, JobId, JobSpecId, LoginAttemptId, ProjectId, QueueEntryId,
-    QueueId, RoleBindingId, RunnerId, SessionId, TaskKey, WebhookId,
+    ArtifactId, DeliveryId, IdentityProviderId, JobId, JobSpecId, LoginAttemptId, ProjectId,
+    QueueEntryId, QueueId, RoleBindingId, RunnerId, SessionId, TaskKey, WebhookId,
 };
 pub use job::{Job, JobDerived, JobFailure, JobState, JobStateKind, TaskCounts, UnknownJobState};
 pub use log::{LogStream, UnknownLogStream};

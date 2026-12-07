@@ -1300,3 +1300,60 @@ async fn db_e2e_outputs_reach_the_store(pool: PgPool) {
         other => panic!("{other:?}"),
     }
 }
+
+/// A task asks for an ID token with `metor-ci oidc token`; it verifies against the server's JWKS
+/// and names the task's job, and the job's audit list records the task (plan 23).
+#[sqlx::test(migrations = false)]
+async fn db_e2e_tasks_get_id_tokens(pool: PgPool) {
+    let bin = tokio::task::spawn_blocking(metor_ci_bin).await.unwrap();
+    let keys = TempDir::new().unwrap();
+    let key = metor_ci_auth::OidcKey::generate().unwrap();
+    let key_path = metor_ci_auth::write_oidc(&key, keys.path(), false).unwrap();
+    let env = Env::with(pool, |c| {
+        c.oidc = Some(metor_ci_server::config::IdTokenConfig {
+            key_path,
+            previous_key_paths: vec![],
+            max_lifetime_secs: 3600,
+        });
+    })
+    .await;
+    let home = TempDir::new().unwrap();
+    let mut cfg = env.cfg("oidc-1");
+    cfg.env
+        .insert("MCI".into(), bin.to_string_lossy().into_owned());
+    cfg.env.insert(
+        "XDG_CONFIG_HOME".into(),
+        home.path().to_string_lossy().into_owned(),
+    );
+    cfg.env.insert("NO_COLOR".into(), "1".into());
+    let r = env.runner(cfg, true);
+    let j = env
+        .create(job(vec![t(
+            "deploy",
+            &["\"$MCI\" oidc token --audience sts.amazonaws.com --lifetime 10m -o raw"],
+            &[],
+        )]))
+        .await;
+    let done = env.terminal(j.id).await;
+    let out = env.log_text(j.id, "deploy", LogStream::Stdout).await;
+    let err = env.log_text(j.id, "deploy", LogStream::Stderr).await;
+    assert!(
+        matches!(done.spec.state, JobState::Succeeded { .. }),
+        "{done:#?}\n{out}\n{err}"
+    );
+    let jwks = env.admin.jwks().await.unwrap();
+    let claims =
+        metor_ci_auth::verify_id_token(&jwks, out.trim(), std::time::SystemTime::now()).unwrap();
+    assert_eq!(claims.job_id, j.id);
+    assert_eq!(claims.aud, "sts.amazonaws.com");
+    assert_eq!(claims.exp - claims.iat, 600);
+    assert_eq!(claims.runner_name, "oidc-1");
+    assert_eq!(claims.sub, "project:default:spec:none:trigger:manual");
+    let list = env.admin.jobs().id_tokens(j.id).await.unwrap();
+    assert_eq!(list.items.len(), 1);
+    assert_eq!(
+        list.items[0].task.as_ref().map(|t| t.as_str()),
+        Some("deploy")
+    );
+    r.drain().await.unwrap();
+}

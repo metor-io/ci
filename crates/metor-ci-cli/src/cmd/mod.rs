@@ -8,6 +8,7 @@ mod auth;
 mod context;
 mod job;
 mod meta;
+mod oidc;
 mod project;
 mod queue;
 pub mod runner;
@@ -39,6 +40,7 @@ pub async fn run(ctx: &Ctx, cmd: Command) -> Result<u8> {
         Command::Annotate(a) => annotate::run(ctx, a).await,
         Command::Action(c) => action::run(ctx, c).await,
         Command::Auth(c) => auth::run(ctx, c).await,
+        Command::Oidc(c) => oidc::run(ctx, c).await,
         Command::IdentityProvider(c) => access::providers(ctx, c).await,
         Command::RoleBinding(c) => access::bindings(ctx, c).await,
         Command::Session(c) => access::sessions(ctx, c).await,

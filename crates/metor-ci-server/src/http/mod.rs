@@ -20,7 +20,9 @@ use axum::http::Uri;
 use axum::http::header::{AUTHORIZATION, SEC_WEBSOCKET_PROTOCOL};
 use axum::routing::{delete, get, patch, post, put};
 use metor_ci_types::api::Ref;
-use metor_ci_types::api::routes::{ID_TOKENS, JWKS, LOGS, LOGS_WATCH, OPENID_CONFIGURATION, PREFIX};
+use metor_ci_types::api::routes::{
+    ID_TOKENS, JWKS, LOGS, LOGS_WATCH, OPENID_CONFIGURATION, PREFIX,
+};
 use metor_ci_types::spec::JobSpec;
 use metor_ci_types::{
     Artifact, IdentityProvider, Job, JobId, Project, Queue, RoleBinding, Runner, Webhook,

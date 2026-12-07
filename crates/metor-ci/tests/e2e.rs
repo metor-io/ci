@@ -733,6 +733,32 @@ async fn db_project_commands_and_the_project_chain(pool: PgPool) {
     c.env("METOR_CI_PROJECT", "fsw");
     assert_eq!(env.run_with(c).await.code(), 0);
 
+    // The ID token subject template: set, checked, and reset (plan 23).
+    let u = env
+        .admin(&[
+            "-o",
+            "json",
+            "project",
+            "update",
+            "fsw",
+            "--id-token-sub",
+            "project_id,run_args.branch",
+        ])
+        .await;
+    assert_eq!(u.code(), 0, "{}", u.stderr());
+    assert_eq!(
+        u.json()["id_token_sub"],
+        serde_json::json!(["project_id", "run_args.branch"])
+    );
+    let bad = env
+        .admin(&["project", "update", "fsw", "--id-token-sub", "aud"])
+        .await;
+    assert!(bad.stderr().contains("MCI-1041"), "{}", bad.stderr());
+    let u = env
+        .admin(&["-o", "json", "project", "update", "fsw", "--default-sub"])
+        .await;
+    assert!(u.json().get("id_token_sub").is_none(), "{}", u.json());
+
     // A project holding objects can't be deleted.
     let d = env.admin(&["project", "delete", "fsw", "-y"]).await;
     assert_ne!(d.code(), 0);

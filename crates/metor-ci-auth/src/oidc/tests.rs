@@ -53,7 +53,10 @@ fn thumbprint_matches_rfc_7638() {
 fn sign_and_verify() {
     let key = OidcKey::generate().unwrap();
     let jwk = key.jwk();
-    assert_eq!((jwk.kty.as_str(), jwk.alg.as_str(), jwk.use_.as_str()), ("RSA", "RS256", "sig"));
+    assert_eq!(
+        (jwk.kty.as_str(), jwk.alg.as_str(), jwk.use_.as_str()),
+        ("RSA", "RS256", "sig")
+    );
     assert_eq!(jwk.e, "AQAB");
     let keys = OidcKeys {
         current: key,
@@ -141,7 +144,10 @@ fn rejects_non_rsa_keys() {
 
 #[test]
 fn decode_rejects_garbage() {
-    assert_eq!(decode_id_token("a.b").unwrap_err().code(), Code::TokenMalformed);
+    assert_eq!(
+        decode_id_token("a.b").unwrap_err().code(),
+        Code::TokenMalformed
+    );
     assert_eq!(
         decode_id_token("!!.!!.!!").unwrap_err().code(),
         Code::TokenMalformed

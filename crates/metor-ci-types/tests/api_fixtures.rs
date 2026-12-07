@@ -131,7 +131,9 @@ fn check_typed(rel: &str, v: &Value) {
         ("list", "id_tokens") => roundtrip::<IdTokenList>(rel, v),
         ("info", "openid_configuration") => {
             roundtrip::<metor_ci_types::id_token::OidcDiscovery>(rel, v);
-            let want = serde_json::to_value(metor_ci_types::id_token::OidcDiscovery::new("https://ci.example.com"));
+            let want = serde_json::to_value(metor_ci_types::id_token::OidcDiscovery::new(
+                "https://ci.example.com",
+            ));
             assert_eq!(&want.unwrap(), v, "{rel}: OidcDiscovery::new drifted");
         }
         ("info", "jwks") => roundtrip::<metor_ci_types::id_token::Jwks>(rel, v),

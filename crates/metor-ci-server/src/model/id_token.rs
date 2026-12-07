@@ -11,9 +11,7 @@ use metor_ci_types::id_token::{
 };
 use metor_ci_types::spec::JobSpec;
 use metor_ci_types::validate::validate_id_token_request;
-use metor_ci_types::{
-    Artifact, Job, JobId, Object, Project, Runner, TaskKey, Trigger, Webhook,
-};
+use metor_ci_types::{Artifact, Job, JobId, Object, Project, Runner, TaskKey, Trigger, Webhook};
 use sqlx::PgPool;
 
 use crate::db::{ObjectQueries, sql};
@@ -50,9 +48,11 @@ pub async fn issue(
         ));
     };
     let project = pool
-        .get::<Project>(job.project.ok_or_else(|| {
-            ServerError::api(Code::Internal, format!("job {id} has no project"))
-        })?)
+        .get::<Project>(
+            job.project.ok_or_else(|| {
+                ServerError::api(Code::Internal, format!("job {id} has no project"))
+            })?,
+        )
         .await?;
     let root = root_of(pool, &job).await?;
     let (trigger, trigger_name, trigger_id) = root_trigger(pool, &root).await?;

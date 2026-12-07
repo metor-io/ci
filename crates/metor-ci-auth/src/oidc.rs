@@ -37,7 +37,9 @@ pub struct OidcKey {
 
 impl std::fmt::Debug for OidcKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("OidcKey").field("kid", &self.jwk.kid).finish()
+        f.debug_struct("OidcKey")
+            .field("kid", &self.jwk.kid)
+            .finish()
     }
 }
 
@@ -139,7 +141,12 @@ impl OidcKey {
         let mut token = format!("{}.{}", b64_json(&header)?, b64_json(claims)?);
         let mut sig = vec![0; self.pair.public_modulus_len()];
         self.pair
-            .sign(&RSA_PKCS1_SHA256, &SystemRandom::new(), token.as_bytes(), &mut sig)
+            .sign(
+                &RSA_PKCS1_SHA256,
+                &SystemRandom::new(),
+                token.as_bytes(),
+                &mut sig,
+            )
             .map_err(|_| AuthError::OidcKeyInvalid("signing failed".into()))?;
         token.push('.');
         token.push_str(&URL_SAFE_NO_PAD.encode(sig));
@@ -207,7 +214,8 @@ pub struct Header {
 pub fn decode_id_token(token: &str) -> Result<(Header, IdTokenClaims), AuthError> {
     let malformed = |why: &str| AuthError::TokenMalformed(format!("ID token: {why}"));
     let mut parts = token.trim().split('.');
-    let (Some(h), Some(c), Some(_), None) = (parts.next(), parts.next(), parts.next(), parts.next())
+    let (Some(h), Some(c), Some(_), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
     else {
         return Err(malformed("expected three dot-separated parts"));
     };
@@ -224,7 +232,11 @@ pub fn decode_id_token(token: &str) -> Result<(Header, IdTokenClaims), AuthError
 /// Checks a token's signature against a JWKS, then its `exp` and `nbf` against `now` (with a
 /// minute of leeway), and returns its claims. The audience and subject are the relying party's
 /// business; tests and `oidc` commands check them separately.
-pub fn verify_id_token(jwks: &Jwks, token: &str, now: SystemTime) -> Result<IdTokenClaims, AuthError> {
+pub fn verify_id_token(
+    jwks: &Jwks,
+    token: &str,
+    now: SystemTime,
+) -> Result<IdTokenClaims, AuthError> {
     let (header, claims) = decode_id_token(token)?;
     let reject = |why: String| AuthError::Unauthenticated(format!("ID token: {why}"));
     if header.alg != SIGNING_ALG {
@@ -234,7 +246,11 @@ pub fn verify_id_token(jwks: &Jwks, token: &str, now: SystemTime) -> Result<IdTo
         .find(&header.kid)
         .ok_or_else(|| reject(format!("no key {} in the JWKS", header.kid)))?;
     let (signed, sig) = token.trim().rsplit_once('.').unwrap_or_default();
-    let b64 = |s: &str| URL_SAFE_NO_PAD.decode(s).map_err(|_| reject("bad base64url".into()));
+    let b64 = |s: &str| {
+        URL_SAFE_NO_PAD
+            .decode(s)
+            .map_err(|_| reject("bad base64url".into()))
+    };
     let key = RsaPublicKeyComponents {
         n: b64(&jwk.n)?,
         e: b64(&jwk.e)?,

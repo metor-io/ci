@@ -10,6 +10,7 @@ mod context;
 mod job;
 mod logs;
 mod meta;
+mod oidc;
 mod project;
 mod queue;
 mod runner;
@@ -36,6 +37,7 @@ pub use context::{ContextList, ContextOut};
 pub use job::{JobCreated, JobList, JobView};
 pub use logs::LogPrinter;
 pub use meta::MetaOut;
+pub use oidc::{IdTokenOut, IdTokenRecords, JwksOut};
 pub use project::{ProjectList, ProjectView};
 pub use queue::{JobEnqueued, QueueList, QueueView};
 pub use runner::{RunnerList, RunnerView};
@@ -479,5 +481,36 @@ mod snapshots {
             .unwrap();
         lp.eof(&b, &mut out).unwrap();
         assert_eq!(String::from_utf8(out).unwrap(), "a\nb");
+    }
+
+    #[test]
+    fn id_token_records() {
+        use metor_ci_types::JobId;
+        use metor_ci_types::api::IdTokenRecord;
+        let at = |s: i64| now() + chrono::TimeDelta::seconds(s);
+        let records = IdTokenRecords {
+            items: vec![
+                IdTokenRecord {
+                    jti: "019aeb2c-6f1e-7a3b-9c4d-5e6f7a8b9c0d".into(),
+                    job_id: JobId(4411),
+                    task: Some(TaskKey::new("deploy").unwrap()),
+                    audience: "sts.amazonaws.com".into(),
+                    sub: "project:ci:spec:deploy:trigger:webhook:github-push".into(),
+                    issued_at: at(-120),
+                    expires_at: at(780),
+                },
+                IdTokenRecord {
+                    jti: "019aeb2d-0a1b-7c2d-8e3f-4a5b6c7d8e9f".into(),
+                    job_id: JobId(4411),
+                    task: None,
+                    audience: "https://ci.example.com/projects/ci".into(),
+                    sub: "project:ci:spec:deploy:trigger:webhook:github-push".into(),
+                    issued_at: at(-900),
+                    expires_at: at(-600),
+                },
+            ],
+            section: true,
+        };
+        insta::assert_snapshot!("id_token_records", all_formats(&records, 120));
     }
 }

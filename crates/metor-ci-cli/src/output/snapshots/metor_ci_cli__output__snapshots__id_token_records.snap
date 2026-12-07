@@ -1,0 +1,21 @@
+---
+source: crates/metor-ci-cli/src/output/mod.rs
+expression: "all_formats(&records, 120)"
+---
+--- pretty ---
+
+ID tokens
+ ISSUED   TASK    AUDIENCE                            SUBJECT                                             EXPIRES
+ 2m ago   deploy  sts.amazonaws.com                   project:ci:spec:deploy:trigger:webhook:github-push  in 13m
+ 15m ago  -       https://ci.example.com/projects/ci  project:ci:spec:deploy:trigger:webhook:github-push  expired
+--- pretty+ansi ---
+
+[2mID tokens[0m
+ [38;2;255;95;175mISSUED[0m   [38;2;255;95;175mTASK[0m    [38;2;255;95;175mAUDIENCE[0m                            [38;2;255;95;175mSUBJECT[0m                                             [38;2;255;95;175mEXPIRES[0m
+ 2m ago   deploy  sts.amazonaws.com                   project:ci:spec:deploy:trigger:webhook:github-push  in 13m
+ 15m ago  -       https://ci.example.com/projects/ci  project:ci:spec:deploy:trigger:webhook:github-push  expired
+--- raw ---
+019aeb2c-6f1e-7a3b-9c4d-5e6f7a8b9c0d	deploy	sts.amazonaws.com	project:ci:spec:deploy:trigger:webhook:github-push	2026-11-18T11:04:40+00:00	2026-11-18T11:19:40+00:00
+019aeb2d-0a1b-7c2d-8e3f-4a5b6c7d8e9f	-	https://ci.example.com/projects/ci	project:ci:spec:deploy:trigger:webhook:github-push	2026-11-18T10:51:40+00:00	2026-11-18T10:56:40+00:00
+--- json ---
+[{"jti":"019aeb2c-6f1e-7a3b-9c4d-5e6f7a8b9c0d","job_id":4411,"task":"deploy","audience":"sts.amazonaws.com","sub":"project:ci:spec:deploy:trigger:webhook:github-push","issued_at":"2026-11-18T11:04:40Z","expires_at":"2026-11-18T11:19:40Z"},{"jti":"019aeb2d-0a1b-7c2d-8e3f-4a5b6c7d8e9f","job_id":4411,"audience":"https://ci.example.com/projects/ci","sub":"project:ci:spec:deploy:trigger:webhook:github-push","issued_at":"2026-11-18T10:51:40Z","expires_at":"2026-11-18T10:56:40Z"}]

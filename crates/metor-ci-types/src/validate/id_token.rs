@@ -3,7 +3,9 @@
 use super::{ValidationError, Violation};
 use crate::api::CreateIdToken;
 use crate::codes::Code;
-use crate::id_token::{MAX_AUDIENCE, MAX_SUB_KEYS, MIN_LIFETIME_SECS, RUN_ARGS_PREFIX, SUB_CLAIM_KEYS};
+use crate::id_token::{
+    MAX_AUDIENCE, MAX_SUB_KEYS, MIN_LIFETIME_SECS, RUN_ARGS_PREFIX, SUB_CLAIM_KEYS,
+};
 
 /// Checks a token request against the server's `max_lifetime_secs`. The server checks the
 /// caller and the job's state itself.

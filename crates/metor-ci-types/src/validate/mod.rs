@@ -21,7 +21,9 @@ pub use access::{
     validate_identity_provider_create, validate_identity_provider_update,
     validate_role_binding_create, validate_role_binding_update, validate_subject,
 };
-pub use artifact::{MAX_ARTIFACT_PATH, MAX_TASK_GLOBS, validate_artifact_create, validate_artifact_update};
+pub use artifact::{
+    MAX_ARTIFACT_PATH, MAX_TASK_GLOBS, validate_artifact_create, validate_artifact_update,
+};
 pub use create::{
     DEFAULT_JOB_NAME, validate_job_create, validate_job_spec, validate_queue_create,
     validate_runner_create,

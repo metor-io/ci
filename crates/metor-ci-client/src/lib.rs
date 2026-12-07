@@ -148,9 +148,15 @@ impl ClientBuilder {
         let (http, request_timeout) = match self.http {
             Some(h) => (h, None),
             #[cfg(not(target_family = "wasm"))]
-            None => (default_http(self.timeout, self.user_agent, &self.ca_certs)?, None),
+            None => (
+                default_http(self.timeout, self.user_agent, &self.ca_certs)?,
+                None,
+            ),
             #[cfg(target_family = "wasm")]
-            None => (default_http(self.timeout, self.user_agent)?, Some(self.timeout)),
+            None => (
+                default_http(self.timeout, self.user_agent)?,
+                Some(self.timeout),
+            ),
         };
         #[cfg(not(target_family = "wasm"))]
         let ws_tls = tls::ws_config(&self.ca_certs)?;

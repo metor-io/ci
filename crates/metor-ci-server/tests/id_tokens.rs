@@ -77,7 +77,14 @@ async fn db_jobs_get_verifiable_id_tokens_with_server_set_claims(pool: PgPool) {
     let admin = server.admin_token.clone();
 
     // Discovery: unauthenticated, cacheable, and the JWKS holds the key.
-    let r = call(&url, Method::GET, "/.well-known/openid-configuration", None, None).await;
+    let r = call(
+        &url,
+        Method::GET,
+        "/.well-known/openid-configuration",
+        None,
+        None,
+    )
+    .await;
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(r.body["issuer"], url.as_str());
     assert_eq!(r.body["jwks_uri"], format!("{url}/.well-known/jwks"));
@@ -125,10 +132,22 @@ async fn db_jobs_get_verifiable_id_tokens_with_server_set_claims(pool: PgPool) {
         let r = post(&server, &mint_path(job), token, json!({})).await;
         assert_eq!((r.status, r.code()), (403, "MCI-2016"), "{}", r.body);
     }
-    let r = post(&server, &mint_path(job), &job_token, json!({"lifetime_secs": 901})).await;
+    let r = post(
+        &server,
+        &mint_path(job),
+        &job_token,
+        json!({"lifetime_secs": 901}),
+    )
+    .await;
     assert_eq!(r.status, 422, "{}", r.body);
     assert_eq!(r.body["details"]["violations"][0]["code"], "MCI-1040");
-    let r = post(&server, &mint_path(job), &job_token, json!({"audience": ""})).await;
+    let r = post(
+        &server,
+        &mint_path(job),
+        &job_token,
+        json!({"audience": ""}),
+    )
+    .await;
     assert_eq!(r.body["details"]["violations"][0]["code"], "MCI-1039");
 
     // The default token.
@@ -192,21 +211,44 @@ async fn db_jobs_get_verifiable_id_tokens_with_server_set_claims(pool: PgPool) {
         SystemTime::now(),
     )
     .unwrap();
-    assert_eq!((c.job_id, c.parent_job_id, c.root_job_id), (child, Some(job), job));
+    assert_eq!(
+        (c.job_id, c.parent_job_id, c.root_job_id),
+        (child, Some(job), job)
+    );
     assert_eq!(c.sub, "project:default:spec:deploy:trigger:webhook:push");
     assert_eq!(c.created_by, Some(format!("webhook:{webhook_id}")));
 
     // A project template changes the subject; a bad one is refused.
-    let project = call(&url, Method::GET, "/api/v1/projects/default", Some(&admin), None).await;
+    let project = call(
+        &url,
+        Method::GET,
+        "/api/v1/projects/default",
+        Some(&admin),
+        None,
+    )
+    .await;
     let project_id = project.body["id"].as_i64().unwrap();
     let mut body = project.body.clone();
     body["id_token_sub"] = json!(["project_id", "nope"]);
-    let r = call(&url, Method::PUT, "/api/v1/projects/default", Some(&admin), Some(body.clone()))
-        .await;
+    let r = call(
+        &url,
+        Method::PUT,
+        "/api/v1/projects/default",
+        Some(&admin),
+        Some(body.clone()),
+    )
+    .await;
     assert_eq!(r.status, 422, "{}", r.body);
     assert_eq!(r.body["details"]["violations"][0]["code"], "MCI-1041");
     body["id_token_sub"] = json!(["project_id", "run_args.branch"]);
-    let r = call(&url, Method::PUT, "/api/v1/projects/default", Some(&admin), Some(body)).await;
+    let r = call(
+        &url,
+        Method::PUT,
+        "/api/v1/projects/default",
+        Some(&admin),
+        Some(body),
+    )
+    .await;
     assert_eq!(r.status, 200, "{}", r.body);
     let c = verify_id_token(
         &jwks,
@@ -214,7 +256,10 @@ async fn db_jobs_get_verifiable_id_tokens_with_server_set_claims(pool: PgPool) {
         SystemTime::now(),
     )
     .unwrap();
-    assert_eq!(c.sub, format!("project_id:{project_id}:run_args.branch:release"));
+    assert_eq!(
+        c.sub,
+        format!("project_id:{project_id}:run_args.branch:release")
+    );
 
     // The audit list: anyone who can read the job, oldest first, never the token.
     let r = call(&url, Method::GET, &mint_path(job), Some(&user), None).await;
@@ -222,11 +267,21 @@ async fn db_jobs_get_verifiable_id_tokens_with_server_set_claims(pool: PgPool) {
     let items = r.body["items"].as_array().unwrap();
     assert_eq!(items.len(), 3, "{}", r.body);
     assert_eq!(items[0]["task"], "a");
-    assert_eq!(items[0]["sub"], "project:default:spec:deploy:trigger:webhook:push");
+    assert_eq!(
+        items[0]["sub"],
+        "project:default:spec:deploy:trigger:webhook:push"
+    );
     assert_eq!(items[1]["audience"], "sts.amazonaws.com");
-    assert_eq!(items[2]["sub"], format!("project_id:{project_id}:run_args.branch:release"));
+    assert_eq!(
+        items[2]["sub"],
+        format!("project_id:{project_id}:run_args.branch:release")
+    );
     assert!(items.iter().all(|i| i.get("token").is_none()));
-    let list = client(&server, &admin).jobs().id_tokens(child).await.unwrap();
+    let list = client(&server, &admin)
+        .jobs()
+        .id_tokens(child)
+        .await
+        .unwrap();
     assert_eq!(list.items.len(), 1);
 }
 
@@ -264,7 +319,6 @@ async fn db_plain_jobs_have_manual_roots(pool: PgPool) {
     assert_eq!(c.trigger, RootTrigger::Manual);
     assert_eq!(c.created_by.as_deref(), Some("token:admin"));
     assert!(c.run.is_none());
-
 }
 
 #[sqlx::test]

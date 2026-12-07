@@ -220,6 +220,38 @@ The config file holds tokens, so the CLI writes it with mode 0600. Settings from
 contexts (`api_url`, `token_path` and `project` in `[cli]`, and a token saved by `auth login`)
 move into a context named `default` the first time the CLI runs.
 
+## 9. ID tokens for clouds and secret stores
+
+A running job can ask the server for a short-lived OIDC **ID token** and trade it with AWS,
+GCP, Azure or Vault for credentials, so no cloud secret lives in metor-ci (plan 23). The server
+signs the tokens with its own RSA key and publishes the public half at
+`{public_url}/.well-known/jwks`.
+
+```sh
+metor-ci auth keygen --oidc --out-dir example/keys
+```
+
+Uncomment `public_url` and `[server.oidc]` in `example/config.toml` and restart the server. Then,
+inside any task:
+
+```sh
+metor-ci oidc token --audience sts.amazonaws.com            # prints the JWT
+metor-ci oidc token -o json | jq .claims                     # what it says about the job
+```
+
+Its `sub` is `project:<project>:spec:<spec or none>:trigger:<manual|webhook|action>[:<name>]`,
+and its claims name the project, the spec run and its args, the root job's trigger and creator,
+and the runner, each with an id. A project can build `sub` from other claims:
+
+```sh
+metor-ci project update ci --id-token-sub project_id,spec_id,run_trigger,run_args.branch
+```
+
+`metor-ci oidc list --job 42` (or `job get 42`) shows which tokens a job was issued, and
+`metor-ci oidc jwks` prints the key set for providers that take an upload.
+[`docs/id-tokens.md`](../docs/id-tokens.md) has trust policies for AWS, GCP, Azure and Vault, and
+what to match on.
+
 ## Notes
 
 - **A parent waits for its children.** When a job's tasks finish while child jobs it created are

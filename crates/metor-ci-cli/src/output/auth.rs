@@ -81,7 +81,12 @@ impl Render for OidcKeygenOut {
     }
     fn pretty(&self, p: &Printer, w: &mut dyn Write) -> io::Result<()> {
         let ok = p.paint_out(OK, "✓");
-        writeln!(w, " {ok} wrote {} (kid {})", self.private_key_path.display(), self.kid)
+        writeln!(
+            w,
+            " {ok} wrote {} (kid {})",
+            self.private_key_path.display(),
+            self.kid
+        )
     }
     fn raw(&self, w: &mut dyn Write) -> io::Result<()> {
         writeln!(w, "{}", self.kid)

@@ -55,6 +55,10 @@ pub enum Command {
     /// Keys, tokens and signing in
     #[command(subcommand)]
     Auth(AuthCmd),
+    /// OIDC ID tokens for cloud and secret-store logins: request one inside a task, list a
+    /// job's, or print the issuer's keys
+    #[command(subcommand)]
+    Oidc(OidcCmd),
     /// Show the CLI configuration
     #[command(subcommand)]
     Config(ConfigCmd),
@@ -280,6 +284,28 @@ pub enum ProjectCmd {
         /// Metadata KEY=VALUE (repeatable); values are JSON when they parse, else strings
         #[arg(short = 'm', long = "meta", value_name = "KEY=VALUE")]
         metadata: Vec<String>,
+        /// The claim keys that make up its ID tokens' subject, such as
+        /// project_id,spec_id,run_trigger,run_args.branch [default: the default subject]
+        #[arg(long, value_delimiter = ',', value_name = "KEYS")]
+        id_token_sub: Option<Vec<String>>,
+    },
+    /// Change a project's description or ID token subject (admin only)
+    Update {
+        /// [default: the one commands use now]
+        project: Option<String>,
+        #[arg(long)]
+        description: Option<String>,
+        /// The claim keys that make up its ID tokens' subject, comma-separated
+        #[arg(
+            long,
+            value_delimiter = ',',
+            value_name = "KEYS",
+            conflicts_with = "default_sub"
+        )]
+        id_token_sub: Option<Vec<String>>,
+        /// Go back to the default ID token subject
+        #[arg(long)]
+        default_sub: bool,
     },
     /// Delete empty projects (admin only)
     Delete {
@@ -288,6 +314,35 @@ pub enum ProjectCmd {
         /// Don't ask for confirmation
         #[arg(short, long)]
         yes: bool,
+    },
+}
+
+/// `oidc` commands (plan 23).
+#[derive(Subcommand, Debug)]
+pub enum OidcCmd {
+    /// Print an ID token for the current job, to trade with AWS, GCP, Azure or Vault. Inside a
+    /// task only
+    Token {
+        /// Who the token is for, such as sts.amazonaws.com [default: the project's URL on the
+        /// server]
+        #[arg(long)]
+        audience: Option<String>,
+        /// How long it is valid, such as 15m [default: 5m; at most the server's cap]
+        #[arg(long, value_parser = humantime::parse_duration)]
+        lifetime: Option<Duration>,
+    },
+    /// List the ID tokens issued to a job (never the tokens themselves)
+    List {
+        /// The job, by id; defaults to $METOR_CI_JOB_ID or a job token's job
+        #[arg(long)]
+        job: Option<i64>,
+    },
+    /// Print the issuer's JWKS, from the server or from key files, for providers that take an
+    /// uploaded key set
+    Jwks {
+        /// Key files to read instead of asking the server: the current key, then previous ones
+        #[arg(long = "key", value_name = "PATH")]
+        keys: Vec<PathBuf>,
     },
 }
 
