@@ -351,3 +351,25 @@ Allocated with `just gen-errors`, from the next free code in each range:
 - **Test:** `id_tokens_show_on_the_job_and_project_pages` mints tokens with a job token. It sees
   the first token, and then a second one minted mid-run once the list refreshes. It then edits
   and saves a template on the settings page and checks the preview.
+
+### I5 (a private server's public issuer, D248), as built
+
+- **Config:** `[server.oidc] issuer`, optional. It overrides `public_url` as the issuer, so a
+  server the internet can't reach can still issue tokens that AWS and Azure verify. With it set,
+  `public_url` isn't required for ID tokens. It's validated like `public_url` (`http(s)://`,
+  trailing slashes trimmed). `IdTokenConfig::new(key_path)` gives the defaults, and the tests
+  now use it.
+- **What follows the issuer:** the tokens' `iss`, the server's own discovery document (whose
+  `jwks_uri` is `{issuer}/.well-known/jwks`), the GUI card, and the default audience,
+  `{issuer}/projects/{p}`, which amends D240's `{public_url}/…` only when the override is set.
+- **`metor-ci oidc export --out DIR [--issuer URL] [--key PATH…]`** writes
+  `DIR/.well-known/openid-configuration` and `DIR/.well-known/jwks`. With no flags it copies the
+  running server's documents. With `--key` it reads key files, and clap requires `--issuer` with
+  it. Raw output lists the files; pretty output adds the kids and a reminder to upload before
+  signing with a new key.
+- **Docs:** `docs/id-tokens.md` gains "A private server": S3 hosting, the public-read scope,
+  `aws s3 sync --content-type application/json`, the STS VPC endpoint, and rotation with a
+  separate issuer. The AWS section notes how the provider and condition keys change, and the
+  Vault section notes `jwks_url` in place of discovery.
+- **Tests:** `db_an_issuer_override_names_the_tokens` (discovery, `iss`, default audience), and an
+  offline export in the CLI's `auth_keygen_mint_inspect_roundtrip`.

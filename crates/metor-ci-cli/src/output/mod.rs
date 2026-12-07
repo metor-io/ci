@@ -37,7 +37,7 @@ pub use context::{ContextList, ContextOut};
 pub use job::{JobCreated, JobList, JobView};
 pub use logs::LogPrinter;
 pub use meta::MetaOut;
-pub use oidc::{IdTokenOut, IdTokenRecords, JwksOut};
+pub use oidc::{IdTokenOut, IdTokenRecords, JwksOut, OidcExportOut};
 pub use project::{ProjectList, ProjectView};
 pub use queue::{JobEnqueued, QueueList, QueueView};
 pub use runner::{RunnerList, RunnerView};

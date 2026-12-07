@@ -74,7 +74,7 @@ pub struct ServerConfig {
 }
 
 /// The `[server.oidc]` block: the key that signs jobs' ID tokens (D237). The issuer is
-/// `public_url`, which it requires.
+/// `issuer` when set, else `public_url`, so one of them is required (D248).
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IdTokenConfig {
@@ -87,6 +87,24 @@ pub struct IdTokenConfig {
     /// The longest lifetime a request may ask for (D239).
     #[serde(default = "defaults::max_lifetime_secs")]
     pub max_lifetime_secs: u32,
+    /// The tokens' issuer, when it isn't `public_url` (D248): a public HTTPS location, such as an
+    /// S3 bucket, serving the files `metor-ci oidc export` writes. That lets cloud providers
+    /// verify tokens from a server they can't reach.
+    #[serde(default)]
+    pub issuer: Option<String>,
+}
+
+impl IdTokenConfig {
+    /// A config signing with the key at `key_path`, with the default cap and no rotation or
+    /// issuer override.
+    pub fn new(key_path: impl Into<PathBuf>) -> Self {
+        Self {
+            key_path: key_path.into(),
+            previous_key_paths: Vec::new(),
+            max_lifetime_secs: defaults::max_lifetime_secs(),
+            issuer: None,
+        }
+    }
 }
 
 mod defaults {
@@ -208,10 +226,20 @@ impl ServerConfig {
                 "sign-in needs public_url, which providers redirect back to".into(),
             ));
         }
-        if let Some(oidc) = &self.oidc {
-            if self.public_url.is_none() {
+        if let Some(oidc) = &mut self.oidc {
+            if let Some(url) = &mut oidc.issuer {
+                if !(url.starts_with("https://") || url.starts_with("http://")) {
+                    return Err(ServerError::Config(
+                        "[server.oidc] issuer must start with https:// or http://".into(),
+                    ));
+                }
+                while url.ends_with('/') {
+                    url.pop();
+                }
+            }
+            if oidc.issuer.is_none() && self.public_url.is_none() {
                 return Err(ServerError::Config(
-                    "[server.oidc] needs public_url, which is the ID tokens' issuer".into(),
+                    "[server.oidc] needs an issuer: set its issuer, or [server] public_url".into(),
                 ));
             }
             let min = metor_ci_types::id_token::MIN_LIFETIME_SECS;
@@ -258,7 +286,10 @@ impl ServerConfig {
     pub fn load_id_token_issuer(
         &self,
     ) -> Result<Option<crate::model::id_token::Issuer>, ServerError> {
-        let (Some(oidc), Some(issuer)) = (&self.oidc, &self.public_url) else {
+        let Some(oidc) = &self.oidc else {
+            return Ok(None);
+        };
+        let Some(issuer) = oidc.issuer.as_ref().or(self.public_url.as_ref()) else {
             return Ok(None);
         };
         let keys = metor_ci_auth::OidcKeys {

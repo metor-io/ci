@@ -1,6 +1,7 @@
 //! Result types for `oidc` commands (plan 23).
 
 use std::io::{self, Write};
+use std::path::PathBuf;
 
 use chrono::{DateTime, Utc};
 use metor_ci_types::api::IdTokenRecord;
@@ -104,5 +105,46 @@ impl Render for JwksOut {
     fn raw(&self, w: &mut dyn Write) -> io::Result<()> {
         let json = serde_json::to_string(&self.0).map_err(io::Error::other)?;
         writeln!(w, "{json}")
+    }
+}
+
+/// The result of `oidc export` (D248): the files written, for uploading to the issuer URL.
+#[derive(Serialize)]
+pub struct OidcExportOut {
+    pub issuer: String,
+    /// The key ids in the exported JWKS, the current key first.
+    pub kids: Vec<String>,
+    pub files: Vec<PathBuf>,
+}
+
+impl Render for OidcExportOut {
+    type Json = Self;
+    fn json(&self) -> &Self {
+        self
+    }
+    fn pretty(&self, p: &Printer, w: &mut dyn Write) -> io::Result<()> {
+        let ok = p.paint_out(style::OK, "✓");
+        for file in &self.files {
+            writeln!(w, " {ok} wrote {}", file.display())?;
+        }
+        writeln!(w, "   keys {}", self.kids.join(", "))?;
+        writeln!(
+            w,
+            "{}",
+            p.paint_out(
+                DIM,
+                format!(
+                    "Serve the directory's contents at {} as application/json, before signing \
+                     with a new key.",
+                    self.issuer
+                )
+            )
+        )
+    }
+    fn raw(&self, w: &mut dyn Write) -> io::Result<()> {
+        for file in &self.files {
+            writeln!(w, "{}", file.display())?;
+        }
+        Ok(())
     }
 }

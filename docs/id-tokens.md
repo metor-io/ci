@@ -26,16 +26,51 @@ The server then serves, without authentication:
 - `https://ci.example.com/.well-known/openid-configuration`
 - `https://ci.example.com/.well-known/jwks`
 
-AWS and Azure fetch these themselves, so the server has to be reachable from the internet at
-`public_url`. GCP accepts an uploaded key set instead: `metor-ci oidc jwks > jwks.json`, or
-`metor-ci oidc jwks --key oidc.key` without a server.
+AWS and Azure fetch these themselves from the issuer URL. If the server isn't reachable from
+the internet, publish them elsewhere and name that place as the issuer: see
+[A private server](#a-private-server). GCP accepts an uploaded key set instead:
+`metor-ci oidc jwks > jwks.json`, or `metor-ci oidc jwks --key oidc.key` without a server.
 
 **Rotating the key:**
 1. Generate a new key.
-2. Move the old one to `previous_key_paths`, and restart.
-3. After an hour or so, drop the old key.
+2. Move the old one to `previous_key_paths`, and restart. With a separate issuer, export and
+   upload the files first, so providers know the new key before tokens carry it.
+3. After an hour or so, drop the old key, and export again.
 
 Tokens it signed keep verifying while it is listed.
+
+### A private server
+
+A cloud provider never calls metor-ci: a job hands its token to the provider, which checks the
+signature against the issuer's key set. Only two small files have to be public, and they hold
+nothing but public keys and URLs. So a server on a private network can keep its tokens
+verifiable by naming a public static location as the issuer (D248), such as an S3 bucket or a
+CloudFront distribution in front of one:
+
+```toml
+[server.oidc]
+key_path = "/etc/metor-ci/oidc.key"
+issuer = "https://my-bucket.s3.us-east-1.amazonaws.com/metor-ci"
+```
+
+`public_url` isn't needed for ID tokens then. Every token's `iss` is that URL, and its default
+audience is `{issuer}/projects/{project}`. Write the files and upload them under the issuer:
+
+```sh
+metor-ci oidc export --out issuer/                 # from the running server
+metor-ci oidc export --out issuer/ \
+    --issuer https://my-bucket.s3.us-east-1.amazonaws.com/metor-ci \
+    --key /etc/metor-ci/oidc.key                   # or from key files, without a server
+aws s3 sync issuer/ s3://my-bucket/metor-ci/ --content-type application/json
+```
+
+This writes `.well-known/openid-configuration` and `.well-known/jwks`. The bucket needs public
+read on `metor-ci/.well-known/*` and nothing else. The server still serves both documents
+itself, naming the same issuer; verifiers inside the network can read its key set directly.
+
+Jobs still have to reach the provider's token service. On AWS without internet access, an STS
+interface VPC endpoint (`com.amazonaws.<region>.sts`) does that, with the SDKs' regional STS
+endpoints.
 
 ## Getting a token
 
@@ -127,7 +162,9 @@ token. Trust follows from that:
 ## AWS
 
 AWS conditions see only `aud` and `sub` from a custom issuer. Put everything you want to match
-into the project's subject template, then match it exactly.
+into the project's subject template, then match it exactly. Below, the issuer is
+`https://ci.example.com`; with [a separate issuer](#a-private-server), use that URL, and its host
+and path (`my-bucket.s3.us-east-1.amazonaws.com/metor-ci`) in place of `ci.example.com`.
 
 ```sh
 aws iam create-open-id-connect-provider --url https://ci.example.com \
@@ -204,3 +241,7 @@ vault write auth/jwt/role/deploy role_type=jwt user_claim=sub bound_audiences=va
     token_policies=deploy token_ttl=10m
 vault write auth/jwt/login role=deploy jwt="$(metor-ci oidc token --audience vault)"
 ```
+
+With [a separate issuer](#a-private-server), a Vault inside the network can skip discovery, which
+checks that the document is served at the issuer, and read the key set from the server:
+`jwks_url=https://ci.internal/.well-known/jwks bound_issuer=<issuer>`.

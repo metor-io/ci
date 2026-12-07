@@ -1556,11 +1556,7 @@ async fn id_tokens_show_on_the_job_and_project_pages(pool: PgPool) {
         pool,
         None,
         move |c| {
-            c.oidc = Some(metor_ci_server::config::IdTokenConfig {
-                key_path,
-                previous_key_paths: vec![],
-                max_lifetime_secs: 3600,
-            });
+            c.oidc = Some(metor_ci_server::config::IdTokenConfig::new(key_path));
         },
         |h| {
             let id = h.create_job("deploy");

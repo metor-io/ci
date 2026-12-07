@@ -36,7 +36,7 @@ pub async fn run(ctx: &Ctx, cmd: AuthCmd) -> Result<u8> {
             let key = metor_ci_auth::OidcKey::generate()?;
             let private_key_path = metor_ci_auth::write_oidc(&key, &dir, force)?;
             let hint = format!(
-                "set [server.oidc] key_path = {:?}; [server] public_url is the issuer",
+                "set [server.oidc] key_path = {:?}; the issuer is [server] public_url unless [server.oidc] issuer is set",
                 private_key_path.display().to_string()
             );
             p.print(&OidcKeygenOut {

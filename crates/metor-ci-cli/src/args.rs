@@ -344,6 +344,20 @@ pub enum OidcCmd {
         #[arg(long = "key", value_name = "PATH")]
         keys: Vec<PathBuf>,
     },
+    /// Write the issuer's discovery document and JWKS as static files, to host where cloud
+    /// providers can reach them when the server is private
+    Export {
+        /// The directory to write .well-known/openid-configuration and .well-known/jwks into;
+        /// upload its contents to the issuer URL
+        #[arg(long)]
+        out: PathBuf,
+        /// The issuer URL [default: the server's]; required with --key
+        #[arg(long)]
+        issuer: Option<String>,
+        /// Key files to read instead of asking the server: the current key, then previous ones
+        #[arg(long = "key", value_name = "PATH", requires = "issuer")]
+        keys: Vec<PathBuf>,
+    },
 }
 
 /// `queue` commands.

@@ -577,6 +577,7 @@ D159–D168 are taken by plan 17 (projects), still on its own branch.
 | D245 | Audit | An **`id_tokens` table** (jti, job, self-reported task, audience, sub, times; never the token), deleted with the job, listed by `GET /jobs/{id}/id_tokens`, `job get` and the job page. |
 | D246 | Runners | Tokens carry **`runner_name`, `runner_id` and `runner_scope`**; plan 18 stays separate and makes `project` scope real. |
 | D247 | Deferred | **Log redaction, AWS session tags, a GCP credential file and an AWS `credential_process` helper.** |
+| D248 | Private issuer | **`[server.oidc] issuer` overrides `public_url` as the issuer**, for servers the internet can't reach. `metor-ci oidc export` writes the discovery document and JWKS as static files to host there, such as S3. The default audience follows the issuer. Amends D238. |
 
 The type sketches and the transition table near the top of this file are superseded by D25–D60 wherever they conflict. That includes If-Match (now D33), the "job role" (now D30) and the cancel forms (now D51).
 

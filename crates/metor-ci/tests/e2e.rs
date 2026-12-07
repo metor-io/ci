@@ -1030,6 +1030,42 @@ async fn auth_keygen_mint_inspect_roundtrip() {
     assert_eq!(info["delegation"][1], "user");
     assert_eq!(info["verified"], true);
     assert!(info["role"].is_null());
+
+    // An ID token key exported as static files for a private server's public issuer (D248).
+    let kid = run(&["auth", "keygen", "--oidc"]).ok();
+    let oidc_key = home.path().join("metor-ci/oidc.key");
+    let out = home.path().join("issuer");
+    run(&[
+        "oidc",
+        "export",
+        "--out",
+        out.to_str().unwrap(),
+        "--key",
+        oidc_key.to_str().unwrap(),
+    ])
+    .fails(2, "");
+    let files = run(&[
+        "oidc",
+        "export",
+        "--out",
+        out.to_str().unwrap(),
+        "--issuer",
+        "https://oidc.example.com/metor-ci/",
+        "--key",
+        oidc_key.to_str().unwrap(),
+    ])
+    .ok();
+    assert_eq!(files.lines().count(), 2, "{files}");
+    let read = |path: &str| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(out.join(path)).unwrap()).unwrap()
+    };
+    let doc = read(".well-known/openid-configuration");
+    assert_eq!(doc["issuer"], "https://oidc.example.com/metor-ci");
+    assert_eq!(
+        doc["jwks_uri"],
+        "https://oidc.example.com/metor-ci/.well-known/jwks"
+    );
+    assert_eq!(read(".well-known/jwks")["keys"][0]["kid"], kid.trim());
 }
 
 #[tokio::test]

@@ -1310,11 +1310,7 @@ async fn db_e2e_tasks_get_id_tokens(pool: PgPool) {
     let key = metor_ci_auth::OidcKey::generate().unwrap();
     let key_path = metor_ci_auth::write_oidc(&key, keys.path(), false).unwrap();
     let env = Env::with(pool, |c| {
-        c.oidc = Some(metor_ci_server::config::IdTokenConfig {
-            key_path,
-            previous_key_paths: vec![],
-            max_lifetime_secs: 3600,
-        });
+        c.oidc = Some(metor_ci_server::config::IdTokenConfig::new(key_path));
     })
     .await;
     let home = TempDir::new().unwrap();

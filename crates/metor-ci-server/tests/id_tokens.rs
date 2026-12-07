@@ -67,9 +67,8 @@ async fn db_jobs_get_verifiable_id_tokens_with_server_set_claims(pool: PgPool) {
     let (key, key_path) = key_file();
     let server = spawn_test_server_with(pool, |c| {
         c.oidc = Some(IdTokenConfig {
-            key_path,
-            previous_key_paths: vec![],
             max_lifetime_secs: 900,
+            ..IdTokenConfig::new(key_path)
         });
     })
     .await;
@@ -289,11 +288,7 @@ async fn db_jobs_get_verifiable_id_tokens_with_server_set_claims(pool: PgPool) {
 async fn db_plain_jobs_have_manual_roots(pool: PgPool) {
     let (_, key_path) = key_file();
     let server = spawn_test_server_with(pool, |c| {
-        c.oidc = Some(IdTokenConfig {
-            key_path,
-            previous_key_paths: vec![],
-            max_lifetime_secs: 3600,
-        });
+        c.oidc = Some(IdTokenConfig::new(key_path));
     })
     .await;
     let admin = server.admin_token.clone();
@@ -339,4 +334,46 @@ async fn db_id_tokens_are_off_without_a_key(pool: PgPool) {
     let job = JobId(r.body["id"].as_i64().unwrap());
     let r = post(&server, &mint_path(job), &admin, json!({})).await;
     assert_eq!((r.status, r.code()), (501, "MCI-3035"), "{}", r.body);
+}
+
+/// An issuer override (D248) names the tokens and the discovery document, which points at the
+/// JWKS beside the issuer rather than the server, and sets the default audience.
+#[sqlx::test]
+async fn db_an_issuer_override_names_the_tokens(pool: PgPool) {
+    let (_, key_path) = key_file();
+    let issuer = "https://oidc.example.com/metor-ci";
+    let server = spawn_test_server_with(pool, |c| {
+        c.oidc = Some(IdTokenConfig {
+            issuer: Some(issuer.into()),
+            ..IdTokenConfig::new(key_path)
+        });
+    })
+    .await;
+    let admin = server.admin_token.clone();
+    let doc = client(&server, &admin)
+        .openid_configuration()
+        .await
+        .unwrap();
+    assert_eq!(doc.issuer, issuer);
+    assert_eq!(doc.jwks_uri, format!("{issuer}/.well-known/jwks"));
+
+    let r = post(
+        &server,
+        "/api/v1/projects/default/jobs",
+        &admin,
+        json!({"tasks": [{"id": "a", "cmds": ["true"]}]}),
+    )
+    .await;
+    let job = JobId(r.body["id"].as_i64().unwrap());
+    let runner_token = server.mint(Role::Runner, Some("r"));
+    let job_token = claim(&server, &runner_token, job).await;
+    let jwks = client(&server, &admin).jwks().await.unwrap();
+    let c = verify_id_token(
+        &jwks,
+        &mint(&server, &job_token, job, &CreateIdToken::default()).await,
+        SystemTime::now(),
+    )
+    .unwrap();
+    assert_eq!(c.iss, issuer);
+    assert_eq!(c.aud, format!("{issuer}/projects/default"));
 }

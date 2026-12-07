@@ -32,11 +32,13 @@ root_public_key_path = "example/keys/root.pub"
 # session_ttl_hours = 12
 
 # ID tokens jobs trade for cloud credentials (plan 23). Make the key with
-# `metor-ci auth keygen --oidc`; it needs public_url above, which is the tokens' issuer.
+# `metor-ci auth keygen --oidc`. The tokens' issuer is public_url above, unless `issuer` names a
+# public place the files from `metor-ci oidc export` are served (D248), for a private server.
 # [server.oidc]
 # key_path = "example/keys/oidc.key"
 # previous_key_paths = []         # older keys, still published after a rotation
 # max_lifetime_secs = 3600
+# issuer = "https://my-bucket.s3.us-east-1.amazonaws.com/metor-ci"
 
 # Files and test reports (plan 20) in the dev shell's MinIO, which `just s3-up` starts. Without
 # this block the server still takes annotations, but no files or test reports.
