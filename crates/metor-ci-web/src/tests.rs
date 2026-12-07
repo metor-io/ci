@@ -1236,6 +1236,7 @@ async fn projects_scope_pages_and_the_all_view_mixes_them(pool: PgPool) {
             name: "fsw".into(),
             description: None,
             metadata: Default::default(),
+            id_token_sub: None,
         }))
         .expect("create project");
         let program = "def main():\n    return job('build', [task('make', 'true')])\n";

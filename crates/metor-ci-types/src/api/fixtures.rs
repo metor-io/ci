@@ -45,6 +45,7 @@ fixtures! { ALL;
         ARTIFACT_ACTION = "artifact_action",
         JOB_FROM_ACTION = "job_from_action",
         SPEC = "spec",
+        PROJECT = "project",
     }
     write {
         CREATE_JOB_MIN = "create_job_min",
@@ -68,6 +69,8 @@ fixtures! { ALL;
         ACTION_RUN = "action_run",
         UPLOAD_URL = "upload_url",
         DOWNLOAD_LINK = "download_link",
+        CREATE_ID_TOKEN = "create_id_token",
+        ISSUED_ID_TOKEN = "issued_id_token",
     }
     errors {
         UNAUTHENTICATED = "unauthenticated",
@@ -101,6 +104,7 @@ fixtures! { ALL;
         LOGIN_ATTEMPTS_PAGE = "login_attempts_page",
         JOB_FAMILY = "job_family",
         ARTIFACTS_PAGE = "artifacts_page",
+        ID_TOKENS = "id_tokens",
     }
     watch {
         CAUGHT_UP = "caught_up",
@@ -115,6 +119,9 @@ fixtures! { ALL;
         SERVER_INFO = "server_info",
         AUTH_PROVIDERS = "auth_providers",
         CALLER_SESSION = "caller_session",
+        OPENID_CONFIGURATION = "openid_configuration",
+        JWKS = "jwks",
+        ID_TOKEN_CLAIMS = "id_token_claims",
     }
     logs {
         APPEND_REQUEST = "append_request",

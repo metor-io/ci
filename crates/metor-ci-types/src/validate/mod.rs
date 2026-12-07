@@ -11,6 +11,7 @@ mod dag;
 mod delete;
 mod error;
 mod grant;
+mod id_token;
 mod names;
 mod spec;
 mod update;
@@ -29,6 +30,7 @@ pub use dag::{topo_order, validate_task_graph};
 pub use delete::validate_job_delete;
 pub use error::{ValidationError, Violation};
 pub use grant::validate_grant;
+pub use id_token::{validate_id_token_request, validate_sub_template};
 pub use names::{RESERVED_NAMES, validate_addressable_name, validate_job_name};
 pub use spec::{MAX_PROGRAM, validate_job_spec_create, validate_job_spec_update};
 pub use update::{

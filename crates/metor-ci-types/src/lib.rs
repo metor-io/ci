@@ -15,6 +15,7 @@ pub mod codes;
 pub mod derive;
 pub mod event;
 pub mod grant;
+pub mod id_token;
 pub mod identity;
 pub mod ids;
 pub mod job;

@@ -14,6 +14,8 @@ pub struct CreateProject {
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Metadata::is_empty")]
     pub metadata: Metadata,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id_token_sub: Option<Vec<String>>,
 }
 
 impl CreateProject {
@@ -24,6 +26,7 @@ impl CreateProject {
             Project {
                 description: self.description,
                 metadata: self.metadata,
+                id_token_sub: self.id_token_sub,
             },
         )
     }

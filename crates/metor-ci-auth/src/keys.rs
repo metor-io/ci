@@ -1,4 +1,4 @@
-//! Root and session key files.
+//! Root, session and ID token key files.
 //!
 //! `root.key` / `session.key` are PKCS#8 PEM private keys (mode 0600) and `root.pub` /
 //! `session.pub` are SPKI PEM public keys. The loaders also accept hex: biscuit's prefixed form
@@ -35,6 +35,24 @@ pub fn write_session(
     force: bool,
 ) -> Result<(PathBuf, PathBuf), AuthError> {
     write_pair(kp, dir.as_ref(), "session", force)
+}
+
+/// Writes the server's ID token signing key to `dir/oidc.key` (mode 0600), creating `dir` if
+/// needed, and returns its path. Relying parties get the public half from the JWKS, so there is
+/// no `.pub` file. Fails with `key_exists` if the file exists, unless `force` is `true`.
+pub fn write_oidc(
+    key: &crate::OidcKey,
+    dir: impl AsRef<Path>,
+    force: bool,
+) -> Result<PathBuf, AuthError> {
+    let dir = dir.as_ref();
+    let path = dir.join("oidc.key");
+    if !force && path.exists() {
+        return Err(AuthError::KeyExists(path));
+    }
+    fs::create_dir_all(dir).map_err(|e| key_err(dir, e))?;
+    write_file(&path, key.to_pem()?.as_bytes(), true, force)?;
+    Ok(path)
 }
 
 fn write_pair(

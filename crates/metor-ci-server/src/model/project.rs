@@ -3,7 +3,7 @@
 
 use metor_ci_types::api::{ApiError, CreateProject, Put, Ref};
 use metor_ci_types::codes::Code;
-use metor_ci_types::validate::validate_addressable_name;
+use metor_ci_types::validate::{validate_addressable_name, validate_sub_template};
 use metor_ci_types::{DEFAULT_PROJECT, Object, Project, ProjectId, ValidationError, Violation};
 use serde_json::json;
 
@@ -37,6 +37,9 @@ fn check(name: &str, project: &Project) -> Result<()> {
     v.extend(validate_addressable_name(name));
     if let Some(problem) = project.metadata.problem() {
         v.push(Violation::new("/metadata", Code::BadMetadata, problem));
+    }
+    if let Some(keys) = &project.id_token_sub {
+        v.extend(validate_sub_template(keys));
     }
     ValidationError::check(v).map_err(Into::into)
 }

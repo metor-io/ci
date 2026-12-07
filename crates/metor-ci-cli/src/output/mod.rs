@@ -31,7 +31,7 @@ pub use access::{
     SessionListOut,
 };
 pub use artifact::{ArtifactList, ArtifactView};
-pub use auth::{DelegateOut, KeygenOut, MintOut, TokenOut};
+pub use auth::{DelegateOut, KeygenOut, MintOut, OidcKeygenOut, TokenOut};
 pub use context::{ContextList, ContextOut};
 pub use job::{JobCreated, JobList, JobView};
 pub use logs::LogPrinter;

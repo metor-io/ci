@@ -258,6 +258,7 @@ impl NewProject {
             name: name.clone(),
             description: (!description.is_empty()).then_some(description),
             metadata: Default::default(),
+            id_token_sub: None,
         };
         self.creating = true;
         self.error = None;

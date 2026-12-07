@@ -10,6 +10,12 @@ pub const PREFIX: &str = "/api/v1";
 pub const INFO: &str = "/info";
 pub const LOGS: &str = "/jobs/{id}/tasks/{key}/logs";
 pub const LOGS_WATCH: &str = "/jobs/{id}/tasks/{key}/logs/watch";
+/// A job's ID tokens (plan 23): `POST` mints one, `GET` lists what was issued.
+pub const ID_TOKENS: &str = "/jobs/{id}/id_tokens";
+/// The issuer's discovery document, outside [`PREFIX`] and unauthenticated (D238).
+pub const OPENID_CONFIGURATION: &str = "/.well-known/openid-configuration";
+/// The issuer's signing keys, outside [`PREFIX`] and unauthenticated (D238).
+pub const JWKS: &str = "/.well-known/jwks";
 
 /// `/{collection}`: list and create.
 pub fn collection<R: Resource>() -> String {
@@ -51,6 +57,10 @@ pub fn hook_path(project: &str, name: &str) -> String {
 
 pub fn logs_path(job: JobId, key: &TaskKey) -> String {
     format!("/jobs/{job}/tasks/{key}/logs")
+}
+
+pub fn id_tokens_path(job: JobId) -> String {
+    format!("/jobs/{job}/id_tokens")
 }
 
 pub fn logs_watch_path(job: JobId, key: &TaskKey) -> String {

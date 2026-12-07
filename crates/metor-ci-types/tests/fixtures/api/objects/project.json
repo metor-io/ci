@@ -1,0 +1,11 @@
+{
+  "id": 12,
+  "name": "ci",
+  "version": 2210,
+  "created_at": "2026-12-01T09:00:00Z",
+  "updated_at": "2026-12-06T12:00:00Z",
+  "derived": null,
+  "description": "metor-ci's own pipeline",
+  "metadata": { "git.repo": "https://github.com/metor-io/ci" },
+  "id_token_sub": ["project_id", "spec_id", "run_trigger", "run_args.branch"]
+}

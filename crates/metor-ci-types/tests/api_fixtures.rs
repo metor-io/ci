@@ -125,6 +125,17 @@ fn check_typed(rel: &str, v: &Value) {
         ("objects", "identity_provider") => roundtrip::<Object<IdentityProvider>>(rel, v),
         ("objects", "role_binding") => roundtrip::<Object<RoleBinding>>(rel, v),
         ("objects", "spec") => roundtrip::<Object<JobSpec>>(rel, v),
+        ("objects", "project") => roundtrip::<Object<Project>>(rel, v),
+        ("write", "create_id_token") => roundtrip::<CreateIdToken>(rel, v),
+        ("write", "issued_id_token") => roundtrip::<IssuedIdToken>(rel, v),
+        ("list", "id_tokens") => roundtrip::<IdTokenList>(rel, v),
+        ("info", "openid_configuration") => {
+            roundtrip::<metor_ci_types::id_token::OidcDiscovery>(rel, v);
+            let want = serde_json::to_value(metor_ci_types::id_token::OidcDiscovery::new("https://ci.example.com"));
+            assert_eq!(&want.unwrap(), v, "{rel}: OidcDiscovery::new drifted");
+        }
+        ("info", "jwks") => roundtrip::<metor_ci_types::id_token::Jwks>(rel, v),
+        ("info", "id_token_claims") => roundtrip::<metor_ci_types::id_token::IdTokenClaims>(rel, v),
         ("objects", s) if s.starts_with("artifact_") => roundtrip::<Object<Artifact>>(rel, v),
         ("write", s) if s.starts_with("create_artifact_") => roundtrip::<CreateArtifact>(rel, v),
         ("write", "run_action") => roundtrip::<RunAction>(rel, v),
@@ -195,6 +206,8 @@ fn every_object_fixture_parses_as_put() {
             put_matches_object::<Artifact>(rel, v);
         } else if rel.ends_with("/spec.json") {
             put_matches_object::<JobSpec>(rel, v);
+        } else if rel.ends_with("/project.json") {
+            put_matches_object::<Project>(rel, v);
         } else {
             put_matches_object::<Job>(rel, v);
         }

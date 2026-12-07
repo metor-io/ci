@@ -959,7 +959,8 @@ pub enum MaxRoleArg {
 
 #[derive(Subcommand, Debug)]
 pub enum AuthCmd {
-    /// Generate the root key pair, or with --session the server's session key pair
+    /// Generate the root key pair, the server's session key pair (--session) or its ID token
+    /// signing key (--oidc)
     Keygen {
         /// [default: $XDG_CONFIG_HOME/metor-ci]
         #[arg(long)]
@@ -967,8 +968,11 @@ pub enum AuthCmd {
         #[arg(long)]
         force: bool,
         /// Write session.key and session.pub, for `auth delegate`
-        #[arg(long)]
+        #[arg(long, conflicts_with = "oidc")]
         session: bool,
+        /// Write oidc.key, the RSA key that signs jobs' ID tokens
+        #[arg(long)]
+        oidc: bool,
     },
     /// Sign a certificate letting the server's session key mint session tokens
     Delegate {

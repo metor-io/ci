@@ -60,6 +60,8 @@ sha2 = "0.10"
 subtle = "2.6"
 hex = "0.4"
 base64 = "0.22"
+# Job identity tokens (D237): RS256 keys and signatures. Already in the tree through rustls.
+aws-lc-rs = "1.19"
 rustls-platform-verifier = "0.7"
 # Presigned URLs and requests to the artifact store (D183, D202): sans-IO, signs extra headers.
 # Artifact globs (plan 20 §3) and JUnit test reports (§6).

@@ -112,6 +112,9 @@ codes! {
     CrossProject = 1036, "cross_project", 422, "references stay within one project: children, dependencies, queues and specs must be in the job's, run's or webhook's project";
     BadArtifact = 1037, "bad_artifact", 422, "artifact paths are relative with no `.` or `..` parts, digests are lowercase hex SHA-256, contexts are [a-z0-9_.-], and annotation bodies are at most 64 KiB";
     BadAction = 1038, "bad_action", 422, "actions need a label of 1-64 characters, a description of at most 1000, and a spec program that defines main";
+    BadAudience = 1039, "bad_audience", 422, "audiences are 1-256 printable characters with no spaces; omit it for the project's default";
+    BadLifetime = 1040, "bad_lifetime", 422, "ID token lifetimes are from 60 seconds up to the server's max_lifetime_secs (3600 by default)";
+    BadSubTemplate = 1041, "bad_sub_template", 422, "id_token_sub lists 1-16 distinct claim keys, such as project_id, spec_id, run_trigger or run_args.branch";
     // 1100–1199: update / transition validation
     ImmutableField = 1100, "immutable_field", 422, "only state and task states may change after creation";
     IllegalTransition = 1101, "illegal_transition", 422, "this state change is not allowed; see the transition table";
@@ -140,6 +143,8 @@ codes! {
     SessionRevoked = 2013, "session_revoked", 401, "your session was signed out or revoked; sign in again";
     LoginFailed = 2014, "login_failed", 401, "sign-in didn't complete; start again from the sign-in page";
     LoginNoAccess = 2015, "login_no_access", 403, "you signed in, but no role binding grants you anything; ask an admin to add one";
+    IdTokenForbidden = 2016, "id_token_forbidden", 403, "only a task of the job, with its own METOR_CI_TOKEN, can request the job's ID tokens";
+    OidcKeyInvalid = 2017, "oidc_key_invalid", -, "the ID token signing key must be an RSA private key (PKCS#8 PEM) of at least 2048 bits; make one with `metor-ci auth keygen --oidc`";
     // 3000–3094: API transport
     BadRequest = 3001, "bad_request", 400, "the request was malformed";
     IfMatchMismatch = 3002, "if_match_mismatch", 400, "If-Match must equal the body version";
@@ -176,6 +181,8 @@ codes! {
     BlobAlreadyUploaded = 3032, "blob_already_uploaded", 409, "the artifact is already complete; create a new one to upload again";
     ArtifactUploadMismatch = 3033, "artifact_upload_mismatch", 409, "the store doesn't hold the declared bytes; upload them to the URL from /upload, then complete again";
     ArtifactsDisabled = 3034, "artifacts_disabled", 501, "files and test reports need an S3 store: configure [server.artifacts]";
+    IdTokensDisabled = 3035, "id_tokens_disabled", 501, "ID tokens need a signing key and public_url: configure [server.oidc]";
+    IdTokenJobInactive = 3036, "id_token_job_inactive", 409, "ID tokens are issued only while the job is claimed, running or cancelling";
     Internal = 3090, "internal", 500, "an internal server error occurred; see the server logs";
     Unavailable = 3091, "unavailable", 503, "the server is temporarily unavailable; retry";
     // 3095–3099: database

@@ -37,6 +37,9 @@
 1036 cross_project
 1037 bad_artifact
 1038 bad_action
+1039 bad_audience
+1040 bad_lifetime
+1041 bad_sub_template
 1100 immutable_field
 1101 illegal_transition
 1102 server_only_transition
@@ -63,6 +66,8 @@
 2013 session_revoked
 2014 login_failed
 2015 login_no_access
+2016 id_token_forbidden
+2017 oidc_key_invalid
 3001 bad_request
 3002 if_match_mismatch
 3003 filter_not_watchable
@@ -97,6 +102,8 @@
 3032 blob_already_uploaded
 3033 artifact_upload_mismatch
 3034 artifacts_disabled
+3035 id_tokens_disabled
+3036 id_token_job_inactive
 3090 internal
 3091 unavailable
 3095 db_wrong_object_type

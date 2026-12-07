@@ -1,0 +1,1 @@
+{ "audience": "sts.amazonaws.com", "lifetime_secs": 900, "task": "deploy" }

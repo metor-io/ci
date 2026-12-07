@@ -249,3 +249,30 @@ Allocated with `just gen-errors`, from the next free code in each range:
   job; `task` is audit-only because it is self-reported; claims that don't apply are omitted, not
   null; `kid` is the JWK thumbprint; the minting endpoint is a `POST` creating an `id_tokens`
   record, which keeps D2's CRUD shape.
+
+### I1 (types, auth, `auth keygen --oidc`), as built
+
+- **Types** (`metor_ci_types::id_token`): `IdTokenClaims`, with the spec-run claims as a flattened
+  `Option<RunClaims>` so they come and go together; `RootTrigger`, `RunTriggerKind` (from
+  `RunTrigger`), `RunnerScope`; `subject(template)` and `default_subject()`;
+  `default_audience(issuer, project)`; `OidcDiscovery::new(issuer)`, `Jwks`, `Jwk`; the constants
+  `SUB_CLAIM_KEYS`, `CLAIMS_SUPPORTED` and the lifetime and audience limits. API bodies are
+  `CreateIdToken`, `IssuedIdToken`, `IdTokenRecord` and `IdTokenList`; routes `ID_TOKENS`,
+  `OPENID_CONFIGURATION`, `JWKS` and `id_tokens_path`.
+- **Subject templates:** a templated value is the claim's JSON scalar (strings bare, numbers and
+  booleans as JSON); a `run_args.<name>` key needs a Starlark identifier. Validation is
+  `validate_sub_template` (checked on project create and update) and `validate_id_token_request`.
+- **`created_by`** renders ids, not names: `webhook:7`, `runner:3`, `job:42`, `token:<role>`,
+  `session:<provider>:<subject>` (`Principal::claim`). The webhook's name is in `trigger_name`.
+- **`Project.id_token_sub`** is also accepted on `CreateProject`. The project fixture pins
+  `"derived": null`, which is how unit-derived objects already serialize.
+- **Auth** (`metor_ci_auth::{OidcKey, OidcKeys, write_oidc, decode_id_token,
+  verify_id_token}`): RSA through **aws-lc-rs**, already in the tree through rustls, which has
+  key generation, PKCS#8 and constant-time signing (the `rsa` crate has the Marvin advisory).
+  PEM is encoded by hand (base64). Keys under 2048 bits are refused; PKCS#1 PEM is read as well.
+  `verify_id_token` checks alg, kid, signature, `exp` and `nbf` with 60 s of leeway; it is for
+  tests and the CLI, since relying parties do their own.
+- **Codes:** 1039 `bad_audience`, 1040 `bad_lifetime`, 1041 `bad_sub_template`, 2016
+  `id_token_forbidden`, 2017 `oidc_key_invalid`, 3035 `id_tokens_disabled`, 3036
+  `id_token_job_inactive`.
+- **CLI:** `auth keygen --oidc` writes `oidc.key` (0600, no `.pub`) and prints its kid.

@@ -44,6 +44,9 @@
 | MCI-1036 | `cross_project` | 422 | references stay within one project: children, dependencies, queues and specs must be in the job's, run's or webhook's project |
 | MCI-1037 | `bad_artifact` | 422 | artifact paths are relative with no `.` or `..` parts, digests are lowercase hex SHA-256, contexts are [a-z0-9_.-], and annotation bodies are at most 64 KiB |
 | MCI-1038 | `bad_action` | 422 | actions need a label of 1-64 characters, a description of at most 1000, and a spec program that defines main |
+| MCI-1039 | `bad_audience` | 422 | audiences are 1-256 printable characters with no spaces; omit it for the project's default |
+| MCI-1040 | `bad_lifetime` | 422 | ID token lifetimes are from 60 seconds up to the server's max_lifetime_secs (3600 by default) |
+| MCI-1041 | `bad_sub_template` | 422 | id_token_sub lists 1-16 distinct claim keys, such as project_id, spec_id, run_trigger or run_args.branch |
 
 ## Update and transition validation (1100–1999)
 
@@ -80,6 +83,8 @@
 | MCI-2013 | `session_revoked` | 401 | your session was signed out or revoked; sign in again |
 | MCI-2014 | `login_failed` | 401 | sign-in didn't complete; start again from the sign-in page |
 | MCI-2015 | `login_no_access` | 403 | you signed in, but no role binding grants you anything; ask an admin to add one |
+| MCI-2016 | `id_token_forbidden` | 403 | only a task of the job, with its own METOR_CI_TOKEN, can request the job's ID tokens |
+| MCI-2017 | `oidc_key_invalid` | – | the ID token signing key must be an RSA private key (PKCS#8 PEM) of at least 2048 bits; make one with `metor-ci auth keygen --oidc` |
 
 ## API and server (3000–3089)
 
@@ -119,6 +124,8 @@
 | MCI-3032 | `blob_already_uploaded` | 409 | the artifact is already complete; create a new one to upload again |
 | MCI-3033 | `artifact_upload_mismatch` | 409 | the store doesn't hold the declared bytes; upload them to the URL from /upload, then complete again |
 | MCI-3034 | `artifacts_disabled` | 501 | files and test reports need an S3 store: configure [server.artifacts] |
+| MCI-3035 | `id_tokens_disabled` | 501 | ID tokens need a signing key and public_url: configure [server.oidc] |
+| MCI-3036 | `id_token_job_inactive` | 409 | ID tokens are issued only while the job is claimed, running or cancelling |
 
 ## Internal and database (3090–3099)
 

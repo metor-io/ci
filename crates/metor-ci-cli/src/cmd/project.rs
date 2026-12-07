@@ -35,6 +35,7 @@ pub async fn run(ctx: &Ctx, cmd: ProjectCmd) -> Result<u8> {
                 name,
                 description,
                 metadata: super::meta::parse_entries(&metadata)?,
+                id_token_sub: None,
             };
             let p = client.projects().create(&body).await?;
             ctx.p.print(&ProjectView(p))?;

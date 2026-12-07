@@ -20,6 +20,10 @@ pub struct Project {
     /// project that has none closer (D151).
     #[serde(default, skip_serializing_if = "Metadata::is_empty")]
     pub metadata: Metadata,
+    /// The claim keys that make up its ID tokens' `sub`, joined as `key:value` (D243). `None`
+    /// means the default subject. Admins set it; it applies to tokens minted afterwards.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id_token_sub: Option<Vec<String>>,
 }
 
 impl Spec for Project {

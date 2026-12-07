@@ -7,6 +7,7 @@ pub mod error;
 #[cfg(feature = "fixtures")]
 pub mod fixtures;
 pub mod headers;
+pub mod id_token;
 pub mod info;
 pub mod list;
 pub mod logs;
@@ -27,6 +28,7 @@ pub use artifact::{
     ActionRun, ArtifactFilter, CreateArtifact, DownloadLink, NewArtifact, RunAction, UploadUrl,
 };
 pub use error::ApiError;
+pub use id_token::{CreateIdToken, IdTokenList, IdTokenRecord, IssuedIdToken};
 pub use info::{CallerInfo, ServerInfo};
 pub use list::{
     CursorPage, JobFamily, JobFilter, JobSpecFilter, ListResponse, MAX_FAMILY, MAX_FILTER_IDS,

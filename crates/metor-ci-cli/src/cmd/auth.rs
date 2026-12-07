@@ -11,7 +11,7 @@ use crate::config::config_dir;
 use crate::ctx::Ctx;
 use crate::error::{CliError, Result};
 use crate::input::read_source;
-use crate::output::{DelegateOut, KeygenOut, MintOut, TokenOut};
+use crate::output::{DelegateOut, KeygenOut, MintOut, OidcKeygenOut, TokenOut};
 use crate::style::{DIM, OK};
 
 mod login;
@@ -29,7 +29,27 @@ pub async fn run(ctx: &Ctx, cmd: AuthCmd) -> Result<u8> {
         AuthCmd::Keygen {
             out_dir,
             force,
+            oidc: true,
+            ..
+        } => {
+            let dir = out_dir.unwrap_or_else(config_dir);
+            let key = metor_ci_auth::OidcKey::generate()?;
+            let private_key_path = metor_ci_auth::write_oidc(&key, &dir, force)?;
+            let hint = format!(
+                "set [server.oidc] key_path = {:?}; [server] public_url is the issuer",
+                private_key_path.display().to_string()
+            );
+            p.print(&OidcKeygenOut {
+                private_key_path,
+                kid: key.kid().to_owned(),
+            })?;
+            p.status(p.paint_err(DIM, hint));
+        }
+        AuthCmd::Keygen {
+            out_dir,
+            force,
             session,
+            oidc: false,
         } => {
             let dir = out_dir.unwrap_or_else(config_dir);
             let kp = KeyPair::new();
