@@ -1,0 +1,251 @@
+# Plan 23: Job identity tokens
+
+A running job can ask the server for a short-lived **OIDC ID token**, a JWT signed by the
+server, and trade it with a cloud or secret store (AWS STS, GCP workload identity federation,
+Entra federated credentials, Vault's `jwt` auth) for credentials. No long-lived cloud secret has
+to live in metor-ci. The design follows GitHub Actions and Buildkite: tokens are minted on
+demand, with a caller-chosen audience and a short lifetime, from an issuer whose discovery
+documents and JWKS are public.
+
+Decisions: D234 (plan shape), D235 (availability), D236 (delivery), D237 (signing), D238
+(issuer), D239 (lifetime), D240 (claims), D241 (metadata), D242 (run args), D243 (subject), D244
+(audience), D245 (audit), D246 (runners), D247 (deferred extras). Branch `id-tokens` off
+`ui-polish`.
+
+## 0. Background
+
+How the systems we compared deliver tokens (researched 2026-12-06):
+
+| | GitHub Actions | Buildkite | GitLab | CircleCI |
+| --- | --- | --- | --- | --- |
+| Delivery | On demand: request URL + job bearer token, `audience=` | On demand: `buildkite-agent oidc request-token` with the job's agent token | Pre-minted, declared per job under `id_tokens:` | Pre-minted env vars, plus `circleci run oidc get` |
+| Gate | `permissions: id-token: write` | None; the trust policy decides | Declaration | None |
+| Issuer | `token.actions.githubusercontent.com` (optionally `/<enterprise>`) | `agent.buildkite.com` | instance URL | `oidc.circleci.com/org/<uuid>` |
+| Alg | RS256, several `kid`s for rotation | RS256 | RS256 | RS256 |
+| `sub` | `repo:O/R:ref:…`, a per-repo/org list of claim keys; IDs by default since 2026-07 | `organization:…:pipeline:…:ref:…:commit:…:step:…`, or a single ID | `project_path:…:ref_type:…:ref:…`, customizable | `org/…/project/…/user/…` (V1–V3) |
+| Default `aud` | owner URL | org URL | instance URL | org id |
+| Lifetime | about 5 min | 5 min, `--lifetime` | job timeout | 1 h |
+
+The known pitfalls, which this plan answers:
+
+- **Over-broad trust policies** (`sub` like `repo:org/*`, or no condition at all). The default
+  `sub` names the project and spec, and the docs show narrow policies.
+- **Name reuse** (a deleted or renamed project whose name is taken again). Every named claim
+  has an `_id` twin, and a sub template can use ids.
+- **Audience confusion with a shared issuer.** The default audience is per project (D244).
+- **Self-hosted runners can mint for any job they run.** Tokens name the runner and its scope
+  (D246).
+
+**What is different here.** GitHub can vouch for `ref:refs/heads/main` because GitHub decides
+what code runs. In metor-ci, anyone who may create a job in a project runs arbitrary commands,
+and metadata such as `git.branch` is written by the job's creator and its own token (D155). So
+**claims come only from server-set provenance** (D240, D241): project, spec and run, the run's
+args with the trigger that chose them, the root's trigger and creator, and the runner.
+
+## 1. Availability and delivery (D235, D236)
+
+- **Every job may request tokens**, as on Buildkite. There is no project or job switch;
+  relying parties decide what to trust from the claims.
+- **Only job N's own token** (a runner token attenuated with `job_scope(N)`, D30) may request
+  a token for job N, and only while the job is claimed, running or cancelling. That is the
+  window in which `job_scope(N)` is granted at all, so a token can't be minted for a finished
+  or waiting job, or by a user, admin or runner token.
+- **Endpoint:** `POST /api/v1/jobs/{id}/id_tokens`
+  ```json
+  { "audience": "sts.amazonaws.com", "lifetime_secs": 300, "task": "deploy" }
+  ```
+  All fields are optional. It answers 201:
+  ```json
+  { "token": "eyJ…", "jti": "…", "expires_at": "…" }
+  ```
+  `task` is the caller's own `METOR_CI_TASK_KEY`. It is self-reported (the job token is per
+  job), so it goes into the audit record only, never into claims.
+- **CLI:** `metor-ci oidc token [--audience A] [--lifetime 10m]` prints the JWT on stdout;
+  `-o json` prints the whole response plus the decoded claims. It uses the task's
+  `METOR_CI_API_URL`, `METOR_CI_JOB_ID`, `METOR_CI_TOKEN` and `METOR_CI_TASK_KEY`. **No new env
+  vars**; outside a task it fails with `client_missing_env`.
+- Usage, for the docs:
+  ```sh
+  aws sts assume-role-with-web-identity --role-arn "$ROLE" --role-session-name "job-$METOR_CI_JOB_ID" \
+      --web-identity-token "$(metor-ci oidc token --audience sts.amazonaws.com)"
+  ```
+
+## 2. Signing key and issuer (D237, D238)
+
+- **Key:** RSA-2048, PKCS#8 PEM, held by the server. It is **not** root-delegated: relying
+  parties trust the issuer's JWKS over HTTPS, so the root key has no role.
+  `metor-ci auth keygen --oidc --out /etc/metor-ci` writes `oidc.key` (0600).
+- **`kid`** is the key's RFC 7638 JWK thumbprint, so it is stable and needs no config.
+- **Config:**
+  ```toml
+  [server]
+  public_url = "https://ci.example.com"       # the issuer; required for ID tokens
+
+  [server.oidc]
+  key_path = "/etc/metor-ci/oidc.key"
+  previous_key_paths = ["/etc/metor-ci/oidc-2026.key"]   # still published, never used to sign
+  max_lifetime_secs = 3600
+  ```
+  Without `[server.oidc]`, the discovery routes return 404 and requests get `id_tokens_disabled`.
+  A key without `public_url` is a config error at startup.
+- **Rotation:** generate a new key, move the old path to `previous_key_paths`, restart. Tokens
+  already issued keep verifying, because the JWKS still lists the old key. Drop it after
+  `max_lifetime_secs` plus the relying parties' JWKS cache time (an hour is plenty).
+- **Discovery,** unauthenticated, outside `/api/v1` like `/hooks` and `/auth`:
+  - `GET /.well-known/openid-configuration`: `issuer` (= `public_url`, no trailing slash),
+    `jwks_uri`, `response_types_supported: ["id_token"]`, `subject_types_supported:
+    ["public"]`, `id_token_signing_alg_values_supported: ["RS256"]`, `scopes_supported:
+    ["openid"]`, and `claims_supported` (§3).
+  - `GET /.well-known/jwks`: the current key, then the previous ones, each with `kid`, `alg`,
+    `use: "sig"`.
+  - Both are cacheable (`Cache-Control: max-age=300`).
+- **Private servers:** `metor-ci oidc jwks [--key oidc.key …]` prints the JWKS from key files,
+  or from the server when no key is given, for providers that take an uploaded JWKS (GCP,
+  Vault). AWS and Entra fetch the issuer's documents themselves, so they need the server
+  reachable from the internet.
+
+## 3. Claims (D240–D242, D246)
+
+Flat, snake_case, top-level. Every named thing has an `_id` twin, because names can be
+reused. Claims that don't apply are **omitted** rather than null.
+
+| Claim | Value |
+| --- | --- |
+| `iss` | `public_url` |
+| `sub` | §4 |
+| `aud` | §5 |
+| `iat`, `nbf`, `exp` | `nbf = iat`; `exp = iat + lifetime` |
+| `jti` | a UUIDv7, also the audit row's key |
+| `project`, `project_id` | the job's project |
+| `job_id`, `job_name` | the job (`job_name` is a display label, D19) |
+| `parent_job_id`, `root_job_id` | the job's parent and the root of its tree |
+| `trigger` | how the **root** started: `manual`, `webhook` or `action` |
+| `trigger_name`, `trigger_id` | the webhook's name and id, or the action artifact's label and id |
+| `created_by` | the root's `created_by` principal, as `session:<provider>:<subject>`, `token:<role>`, `webhook:<name>` |
+| `spec`, `spec_id`, `spec_revision`, `run_number` | for jobs in a spec run (D169 membership) |
+| `run_trigger` | the run's trigger: `manual`, `webhook`, or `job` (started by a job token) |
+| `run_args` | the run's checked args, an object (D242) |
+| `runner_name`, `runner_id` | the runner that owns the job |
+| `runner_scope` | `global`, or `project` once plan 18 exists (D246) |
+
+- **Trigger means the root's.** A child created by a job token has whatever trust its root
+  had, since its content came from the root's code. A run started by a job token
+  (`run_trigger: job`) inherits that job's root trigger too.
+- **Run args are only as trusted as `run_trigger`.** A webhook's `args` program computes them
+  from a verified delivery, but a manual run's args are whatever the user typed. The docs say
+  to pair every `run_args` condition with `run_trigger` (or `trigger_name`).
+- **Metadata is never a claim (D241).** A job can write its own, so it could widen its own trust.
+- **Runners (D246):** a runner can mint for any job it claims, and plan 18 isn't built yet, so
+  any global runner can claim any project's job. The docs say to require `runner_name` (or,
+  after plan 18, `runner_scope: project`) for sensitive roles.
+
+Example:
+
+```json
+{
+  "iss": "https://ci.example.com",
+  "sub": "project:ci:spec:deploy:trigger:webhook:github-push",
+  "aud": "https://ci.example.com/projects/ci",
+  "iat": 1765000000, "nbf": 1765000000, "exp": 1765000300,
+  "jti": "019aeb2c-…",
+  "project": "ci", "project_id": 12,
+  "job_id": 4411, "job_name": "deploy prod", "parent_job_id": 4402, "root_job_id": 4400,
+  "trigger": "webhook", "trigger_name": "github-push", "trigger_id": 7,
+  "created_by": "webhook:github-push",
+  "spec": "deploy", "spec_id": 340, "spec_revision": 9, "run_number": 182,
+  "run_trigger": "webhook", "run_args": { "branch": "main", "sha": "9f31820…" },
+  "runner_name": "k8s-a", "runner_id": 3, "runner_scope": "global"
+}
+```
+
+## 4. Subject (D243)
+
+- **Default:** `project:<project>:spec:<spec>:trigger:<trigger>[:<trigger_name>]`. Jobs outside
+  a run use `spec:none`.
+  - `project:ci:spec:deploy:trigger:webhook:github-push`
+  - `project:ci:spec:none:trigger:manual`
+- **Per-project template:** `Project.id_token_sub: Option<Vec<String>>`, a list of claim keys
+  from §3, joined as `key:value` pairs in the order given (as GitHub's `include_claim_keys`).
+  - Allowed keys: the scalar claims of §3 except `iss`, `aud`, the times and `jti`, plus
+    `run_args.<name>`.
+  - A key whose claim is absent renders as `<key>:none`.
+  - `:` inside a value is escaped as `%3A`, and `%` as `%25`.
+  - Example: `["project_id", "spec_id", "run_trigger", "run_args.branch"]` gives
+    `project_id:12:spec_id:340:run_trigger:webhook:run_args.branch:main`, which an AWS trust
+    policy can match exactly. This matters because AWS conditions only see `aud` and `sub`.
+  - Validated on save (`bad_sub_template`). Admins set it, as other project edits. It is a
+    **wire change to `Project`**, and it applies to tokens minted afterwards.
+- The sub renderer lives in `metor-ci-types` (pure), so the CLI and GUI can preview a template
+  against an example job.
+
+## 5. Audience and lifetime (D239, D244)
+
+- **One audience per token.** The default is `{public_url}/projects/{project}`; a request may name
+  any other non-empty string of up to 256 printable characters (`bad_audience`).
+- **Lifetime:** 300 s by default; a request may ask for 60 s up to `max_lifetime_secs` (default
+  3600). Anything else is `bad_lifetime`. The token may outlive its job; relying parties check
+  `exp`, not the job.
+
+## 6. Audit (D245)
+
+- An **`id_tokens` table** outside `objects`: `jti uuid PK, job_id bigint REFERENCES objects ON
+  DELETE CASCADE, task text NULL, audience text, sub text, issued_at, expires_at`. It holds
+  **never the token**, is deleted with the job, and isn't evented.
+- `GET /api/v1/jobs/{id}/id_tokens` lists them for anyone who can read the job. `job get` prints
+  a short "ID tokens" section when there are any.
+
+## 7. GUI
+
+- **Job page:** an "ID tokens" block in the job's property list (D233 style): audience, task,
+  issued, expiry, and the `sub`, with click to copy. Hidden when empty.
+- **Project settings:** an "ID tokens" card showing the issuer URL, the default audience and the
+  current `sub` format, with an admin editor for the template (claim keys as `Toggle` pills in
+  order, D209) and a live preview rendered against the project's latest job.
+
+## 8. Error codes
+
+Allocated with `just gen-errors`, from the next free code in each range:
+
+- **validation (1xxx, 422):** `bad_audience`, `bad_lifetime`, `bad_sub_template`;
+- **auth (2xxx):** `id_token_forbidden` (403: not job N's token), `oidc_key_invalid` (startup);
+- **server (3xxx):** `id_tokens_disabled` (501), `id_token_job_inactive` (409: the job isn't
+  claimed, running or cancelling).
+
+## 9. Tests
+
+- Types: sub rendering and escaping, template validation, claim building from fixture jobs (plain,
+  child, spec run, webhook run, action); golden fixtures for the request, the response,
+  `Project.id_token_sub` and the discovery documents.
+- Auth: kid thumbprints against RFC 7638's example; sign, then verify against the JWKS with
+  `jsonwebtoken`; previous keys in the JWKS.
+- Server (`#[sqlx::test]`): only the owning job's token can mint; finished, waiting and pending
+  jobs are refused; a user, admin, runner, or another job's token is refused; defaults and
+  limits; audit rows and cascade delete; discovery routes; disabled without config.
+- Runner e2e: a task runs `metor-ci oidc token` and the test verifies the JWT's claims.
+
+## 10. Milestones
+
+| # | Scope |
+|---|---|
+| I1 | Types and auth: claim struct and builder, sub renderer, `Project.id_token_sub`, request/response types, codes, fixtures. Key loading, `kid`, JWKS, signing; `auth keygen --oidc`. |
+| I2 | Server: `[server.oidc]` config, discovery routes, mint endpoint, `id_tokens` table and list, tests. Client methods. |
+| I3 | CLI: `oidc token`, `oidc jwks`, project template edit, `job get` section; runner e2e. `example/` gains a key, config and a README section with AWS, GCP and Vault trust examples. |
+| I4 | GUI: job page block, project settings card and template editor. |
+
+## 11. Open questions (deferred, D247)
+
+- **Log redaction** of minted tokens, as Buildkite does. It needs a redaction mechanism the runner
+  doesn't have yet.
+- **AWS session tags** (`https://aws.amazon.com/tags`) for ABAC and CloudTrail.
+- **Cloud helpers:** a GCP `external_account` credential file whose source runs `metor-ci oidc
+  token`, and an AWS `credential_process` command around `AssumeRoleWithWebIdentity`.
+- **Gating:** if "every job may request" proves too open, a per-project switch or audience
+  allowlist can be added without breaking tokens.
+- **Plan 18** makes `runner_scope: project` meaningful.
+
+## Implementation notes
+
+- **Choices made while planning:** the trigger and `created_by` claims describe the **root**
+  job; `task` is audit-only because it is self-reported; claims that don't apply are omitted, not
+  null; `kid` is the JWK thumbprint; the minting endpoint is a `POST` creating an `id_tokens`
+  record, which keeps D2's CRUD shape.

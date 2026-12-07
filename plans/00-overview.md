@@ -32,6 +32,7 @@ Base design: [`../DESIGN.md`](../DESIGN.md).
 | 20 | [Job outputs](20-job-outputs.md) | all crates | 01–19 |
 | 21 | [CLI contexts and private CAs](21-cli-contexts.md) | client, CLI, runner | 01–19 |
 | 22 | [Design system, responsive layout and page polish](22-ui-polish.md) | web, metor-gpui, types, server, client | 01–20 |
+| 23 | [Job identity tokens](23-id-tokens.md) | all crates | 01–22 |
 
 Plans 03 and 04 run in parallel. Both code against the contract and client from plan 02.
 
@@ -557,6 +558,25 @@ D159–D168 are taken by plan 17 (projects), still on its own branch.
 | D231 | Progress bar | A **bordered track**: 8 px, radius 3, `border_primary` border on the control fill, solid segments inside. |
 | D232 | Tests pill | A **state-style pill in the worst tone**, worded failure first: "tests: 1 failed · 1 passed · 1 skipped". |
 | D233 | Metadata section | **Git chips on one header line, everything else in one property list**: muted sentence-case labels, plain values, provenance in a muted trailing column. Args become rows. |
+
+### Job identity tokens (plan 23)
+
+| # | Decision | Choice |
+|---|---|---|
+| D234 | Plan shape | **Plan 23**, GUI included, on the branch `id-tokens` **stacked on `ui-polish`**. |
+| D235 | Availability | **Every job may request OIDC ID tokens**, as on Buildkite; no project or job switch. Only job N's own token may mint for job N, and only while N is claimed, running or cancelling. |
+| D236 | Delivery | **On demand:** `POST /api/v1/jobs/{id}/id_tokens {audience?, lifetime_secs?, task?}` with the job token; CLI `metor-ci oidc token`. No new env vars. |
+| D237 | Signing | **RS256 with RSA-2048 key files** held by the server (`[server.oidc] key_path`), not root-delegated. `kid` is the JWK thumbprint; `previous_key_paths` stay in the JWKS for rotation. `auth keygen --oidc`. |
+| D238 | Issuer | **`public_url`**, with `/.well-known/openid-configuration` and `/.well-known/jwks` served unauthenticated by the server. `metor-ci oidc jwks` exports the JWKS for providers that take an upload. |
+| D239 | Lifetime | **300 s by default**; a request may ask for 60 s up to `max_lifetime_secs` (default 3600). |
+| D240 | Claims | **Server-set provenance only, flat snake_case, each name with an `_id` twin:** project, job, parent and root, the root's trigger and `created_by`, spec, revision, run number, run trigger and args, and the runner with its scope. Absent claims are omitted. |
+| D241 | Metadata | **Never a claim**, because a job can write its own. |
+| D242 | Run args | A **`run_args`** object claim, beside **`run_trigger`**, which says whether a verified webhook or a user chose them. |
+| D243 | Subject | Default **`project:<p>:spec:<s or none>:trigger:<kind>[:<name>]`**. A project may replace it with **`Project.id_token_sub`**, a list of claim keys joined as `key:value` (GitHub's `include_claim_keys`), set by admins. A wire change. |
+| D244 | Audience | **One per token; default `{public_url}/projects/{p}`**, otherwise whatever the request names. |
+| D245 | Audit | An **`id_tokens` table** (jti, job, self-reported task, audience, sub, times; never the token), deleted with the job, listed by `GET /jobs/{id}/id_tokens`, `job get` and the job page. |
+| D246 | Runners | Tokens carry **`runner_name`, `runner_id` and `runner_scope`**; plan 18 stays separate and makes `project` scope real. |
+| D247 | Deferred | **Log redaction, AWS session tags, a GCP credential file and an AWS `credential_process` helper.** |
 
 The type sketches and the transition table near the top of this file are superseded by D25–D60 wherever they conflict. That includes If-Match (now D33), the "job role" (now D30) and the cancel forms (now D51).
 
