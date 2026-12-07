@@ -110,6 +110,19 @@ struct Drag {
 }
 
 /// The job and run page.
+/// A job's issued ID tokens, and when they were fetched. The list isn't evented, so an
+/// active job's is fetched again on its changes and every [`ID_TOKEN_REFRESH_SECS`].
+#[derive(Debug)]
+pub(super) struct IdTokens {
+    pub job: JobId,
+    pub version: i64,
+    pub fetched_at: chrono::DateTime<chrono::Utc>,
+    pub items: Vec<metor_ci_types::api::IdTokenRecord>,
+}
+
+/// How often an active job's ID tokens are fetched again.
+const ID_TOKEN_REFRESH_SECS: i64 = 10;
+
 pub struct JobPage {
     pub(super) subject: Subject,
     /// The job subject, kept live.
@@ -185,6 +198,9 @@ pub struct JobPage {
     /// Whether the reader just arrived on the Tasks tab, so the running task opens as soon as
     /// there is one.
     open_running: bool,
+    /// The subject's issued ID tokens (plan 23).
+    pub(super) id_tokens: Option<IdTokens>,
+    _fetch_id_tokens: Task<()>,
     store_sub: Option<Subscription>,
     log_sub: Option<Subscription>,
     panel_sub: Option<Subscription>,
@@ -245,7 +261,9 @@ impl JobPage {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let alive = this.update(cx, |this, cx| {
-                    if this.job(cx).is_some_and(|j| !j.spec.state.is_terminal()) {
+                    if let Some(job) = this.job(cx).filter(|j| !j.spec.state.is_terminal()) {
+                        let job = job.clone();
+                        this.fetch_id_tokens(&job, cx);
                         cx.notify();
                     }
                 });
@@ -296,6 +314,8 @@ impl JobPage {
             confirm_cancel: false,
             auto_opened: false,
             open_running: false,
+            id_tokens: None,
+            _fetch_id_tokens: Task::ready(()),
             store_sub: None,
             log_sub: None,
             panel_sub: None,
@@ -648,6 +668,7 @@ impl JobPage {
             return;
         };
         follow_project(job.project, cx);
+        self.fetch_id_tokens(&job, cx);
         self.hold(&job, cx);
         self.follow_made_by(&job, cx);
         self.ensure_tab(cx);
@@ -768,6 +789,59 @@ impl JobPage {
 
     /// Fetches the page's run, for its header and the metadata it passes down (D180), then
     /// holds its jobs if nothing else is held yet.
+    /// Fetches the subject's ID tokens when the subject changed, or, while it is active, when its
+    /// version changed or the last fetch is [`ID_TOKEN_REFRESH_SECS`] old. Tokens are only issued
+    /// to active jobs, so one fetch after a job finishes is the last.
+    fn fetch_id_tokens(&mut self, job: &Object<Job>, cx: &mut Context<Self>) {
+        let now = chrono::Utc::now();
+        let stale = match &self.id_tokens {
+            Some(t) if t.job != job.id => {
+                self.id_tokens = None;
+                true
+            }
+            Some(t) if job.spec.state.is_terminal() => t.version != job.version,
+            Some(t) => {
+                t.version != job.version
+                    || now - t.fetched_at >= chrono::TimeDelta::seconds(ID_TOKEN_REFRESH_SECS)
+            }
+            None => true,
+        };
+        let Some(api) = self.api(cx).filter(|_| stale) else {
+            return;
+        };
+        let (id, version) = (job.id, job.version);
+        // Marks the fetch as started, so the tick and job changes don't pile up requests.
+        let items = self.id_tokens.take().map(|t| t.items).unwrap_or_default();
+        self.id_tokens = Some(IdTokens {
+            job: id,
+            version,
+            fetched_at: now,
+            items,
+        });
+        self._fetch_id_tokens = cx.spawn(async move |this, cx| {
+            // An older server has no list; the block just stays hidden.
+            let Ok(list) = api.jobs().id_tokens(id).await else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                if let Some(t) = this.id_tokens.as_mut().filter(|t| t.job == id) {
+                    t.items = list.items;
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+    }
+
+    /// The audiences of the subject's issued ID tokens, oldest first (the header shows them newest
+    /// first).
+    pub fn id_token_audiences(&self) -> Vec<String> {
+        self.id_tokens
+            .iter()
+            .flat_map(|t| t.items.iter().map(|i| i.audience.clone()))
+            .collect()
+    }
+
     fn fetch_run(&mut self, cx: &mut Context<Self>) {
         let (Some(key), Some(api)) = (self.run_key.clone(), self.api(cx)) else {
             return;

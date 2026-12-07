@@ -121,8 +121,16 @@ pub fn glyph_button(
 }
 
 fn button_frame(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
+    let hover = theme(cx).selection_bg;
+    still_frame(id, cx)
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+}
+
+/// A button's frame without the pointer and hover, for a disabled button: gpui allows one hover
+/// style per element, so this can't be layered over [`button_frame`].
+fn still_frame(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
     let theme = theme(cx);
-    let hover = theme.selection_bg;
     div()
         .id(id)
         .flex()
@@ -137,8 +145,6 @@ fn button_frame(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
         .bg(theme.bg_elevated)
         .text_size(px(12.0))
         .text_color(theme.text_primary)
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover))
 }
 
 /// Formats a run's arguments as name/value pairs: bare strings, comma-joined string lists, and
@@ -286,12 +292,9 @@ pub fn disabled_button(
     label: impl Into<SharedString>,
     cx: &App,
 ) -> Stateful<Div> {
-    let theme = theme(cx);
-    let bg = theme.bg_elevated;
-    button(id, label, cx)
-        .cursor_default()
-        .text_color(theme.text_tertiary)
-        .hover(move |s| s.bg(bg))
+    still_frame(id, cx)
+        .text_color(theme(cx).text_tertiary)
+        .child(label.into())
 }
 
 /// Text that opens `route` when clicked, in the link role: primary text, underlined on hover

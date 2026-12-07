@@ -325,3 +325,29 @@ Allocated with `just gen-errors`, from the next free code in each range:
   and AWS, GCP, Azure and Vault examples. `example/README.md` §9 and a commented
   `[server.oidc]` in `example/config.toml` point to it. The cloud examples follow each
   provider's documentation but haven't been run against the real services.
+
+### I4 (GUI), as built
+
+- **Job page:** the header's metadata section gains "ID tokens" rows in the property list's
+  style (`metadata::LABEL_WIDTH` is now public). Each row shows the audience, then a muted
+  "task · issued · expires" line. Hovering shows the `sub`, and clicking copies it. Rows are
+  newest first, up to 5, with "and N older" pointing to `metor-ci oidc list`. Hidden when
+  empty, and when the server has no list.
+- **Refresh:** the audit list isn't evented, so `JobPage` fetches it again when the job's
+  version changes and, while the job is active, every 10 s from the page's existing 1 s tick.
+  After a job finishes, one fetch at its final version is the last.
+- **Project settings:** an "ID tokens" card. Its state comes from `GET
+  /.well-known/openid-configuration`: when the server has no key it reads "This server doesn't
+  issue ID tokens". Otherwise it shows the issuer and the default audience. Admins get the
+  template as a comma-separated field, `Toggle` pills for `SUB_CLAIM_KEYS` that add or remove
+  keys in click order, and Save, enabled when the template changed and is valid. An empty field
+  saves `null`, the default subject. Non-admins see the saved template.
+  - **Preview deviation:** the preview renders against fixed example values (a job of run #12 of
+    spec `deploy`, started by webhook `push` with `branch = main`), not the project's latest
+    job. Rebuilding real claims in the browser would duplicate the server's root walk, and a
+    project with no jobs would show nothing. Validation errors show in place of the preview.
+- **Fix:** `common::disabled_button`, previously unused, layered a second hover over
+  `button`'s, which gpui rejects with a panic. It now builds on a frame without hover.
+- **Test:** `id_tokens_show_on_the_job_and_project_pages` mints tokens with a job token. It sees
+  the first token, and then a second one minted mid-run once the list refreshes. It then edits
+  and saves a template on the settings page and checks the preview.

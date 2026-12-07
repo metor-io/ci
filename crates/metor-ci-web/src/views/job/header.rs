@@ -83,6 +83,7 @@ impl JobPage {
         let cards: Vec<AnyElement> = self
             .metadata_card(&job, cx)
             .into_iter()
+            .chain(self.id_token_rows(&job, cx))
             .map(IntoElement::into_any_element)
             .chain(
                 self.render_cards(cx)
@@ -302,7 +303,98 @@ impl JobPage {
     }
 }
 
+/// The most ID tokens listed in the header; the rest are counted.
+const MAX_ID_TOKENS: usize = 5;
+
 impl JobPage {
+    /// The ID tokens the job was issued (plan 23 §7), newest first, as property rows in the
+    /// metadata section's style: the audience, then the task and times. Hovering shows the
+    /// subject, and clicking copies it. Hidden when there are none.
+    fn id_token_rows(&self, job: &Object<Job>, cx: &App) -> Option<Div> {
+        let tokens = self.id_tokens.as_ref()?;
+        let items = &tokens.items;
+        if tokens.job != job.id || items.is_empty() {
+            return None;
+        }
+        let theme = theme(cx);
+        let time = TimeStyle::from_settings(cx);
+        let now = Utc::now();
+        let mut list = div().flex().flex_col();
+        for (ix, t) in items.iter().rev().take(MAX_ID_TOKENS).enumerate() {
+            let expiry = if t.expires_at > now {
+                format!("expires {}", time.format(t.expires_at, now))
+            } else {
+                "expired".to_owned()
+            };
+            let detail = [
+                t.task.as_ref().map(|k| format!("task {k}")),
+                Some(format!("issued {}", time.format(t.issued_at, now))),
+                Some(expiry),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+            let sub: SharedString = t.sub.clone().into();
+            let copy = t.sub.clone();
+            list = list.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .min_h(px(22.0))
+                    .child(
+                        div()
+                            .w(px(metadata::LABEL_WIDTH))
+                            .flex_none()
+                            .text_color(theme.text_tertiary)
+                            .child(if ix == 0 { "ID tokens" } else { "" }),
+                    )
+                    .child(
+                        div()
+                            .id(("id-token", ix))
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .cursor_pointer()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(theme.text_primary)
+                                    .child(t.audience.clone()),
+                            )
+                            .child(div().flex_none().text_color(muted(cx)).child(detail))
+                            .tooltip(move |_, cx| {
+                                TooltipText::build(
+                                    format!("{sub}\nClick to copy the subject").into(),
+                                    cx,
+                                )
+                            })
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone()))
+                            }),
+                    ),
+            );
+        }
+        let more = items.len().saturating_sub(MAX_ID_TOKENS);
+        Some(list.when(more > 0, |l| {
+            l.child(
+                div()
+                    .pl(px(metadata::LABEL_WIDTH + 8.0))
+                    .text_color(muted(cx))
+                    .child(format!(
+                        "and {more} older; `metor-ci oidc list --job {}` lists all",
+                        job.id
+                    )),
+            )
+        }))
+    }
+
     /// The page's run, when `job` came from it.
     pub(super) fn job_run(&self, job: &Object<Job>) -> Option<&metor_ci_types::spec::SpecRun> {
         let of = job.spec.spec_run?;

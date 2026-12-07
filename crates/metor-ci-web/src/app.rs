@@ -244,6 +244,14 @@ impl Root {
         }
     }
 
+    /// The project settings page, if it is showing.
+    pub fn project_page(&self) -> Option<&Entity<ProjectPage>> {
+        match &self.page {
+            Page::Project(page) => Some(page),
+            _ => None,
+        }
+    }
+
     /// The runners page, if it is showing.
     pub fn runners_page(&self) -> Option<&Entity<RunnersPage>> {
         match &self.page {

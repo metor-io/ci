@@ -1543,3 +1543,103 @@ async fn actions_run_from_the_job_page(pool: PgPool) {
     })
     .await;
 }
+
+/// ID tokens in the GUI (plan 23 §7): the job page lists the subject's tokens as a task mints
+/// them, and the project settings page edits the subject template with a live preview.
+#[sqlx::test]
+async fn id_tokens_show_on_the_job_and_project_pages(pool: PgPool) {
+    let keys = std::env::temp_dir().join(format!("metor-ci-web-oidc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&keys);
+    let key = metor_ci_auth::OidcKey::generate().unwrap();
+    let key_path = metor_ci_auth::write_oidc(&key, &keys, false).unwrap();
+    Harness::run_with(
+        pool,
+        None,
+        move |c| {
+            c.oidc = Some(metor_ci_server::config::IdTokenConfig {
+                key_path,
+                previous_key_paths: vec![],
+                max_lifetime_secs: 3600,
+            });
+        },
+        |h| {
+            let id = h.create_job("deploy");
+            h.start(id);
+            let runner_token = h.server.mint(Role::Runner, Some("fake-1"));
+            let job_token =
+                metor_ci_auth::attenuate_for_job(&runner_token, id.0, std::time::SystemTime::now())
+                    .unwrap();
+            let job_client = Client::new(&h.server.url, job_token).unwrap();
+            let mint = |h: &Harness, audience: &str| {
+                h.block(job_client.jobs().id_token(
+                    id,
+                    &metor_ci_types::api::CreateIdToken {
+                        audience: Some(audience.into()),
+                        ..Default::default()
+                    },
+                ))
+                .expect("mint");
+            };
+            mint(h, "sts.amazonaws.com");
+
+            let root = h.open();
+            go(&mut h.cx, &format!("/projects/default/jobs/{id}"));
+            let audiences = |root: &WindowHandle<Root>, cx: &mut TestAppContext| {
+                root.update(cx, |root, _, cx| {
+                    root.job_page()
+                        .map(|p| p.read(cx).id_token_audiences())
+                        .unwrap_or_default()
+                })
+                .unwrap_or_default()
+            };
+            h.wait("the first token", |cx| {
+                audiences(&root, cx) == ["sts.amazonaws.com"]
+            });
+            // A token minted without a job change shows once the running job's list refreshes.
+            mint(h, "vault");
+            h.succeed(id);
+            h.wait("both tokens", |cx| {
+                audiences(&root, cx) == ["sts.amazonaws.com", "vault"]
+            });
+
+            go(&mut h.cx, "/projects/default/settings");
+            let preview = |root: &WindowHandle<Root>, cx: &mut TestAppContext| {
+                root.update(cx, |root, _, cx| {
+                    root.project_page()
+                        .and_then(|p| p.read(cx).subject_preview(cx))
+                })
+                .ok()
+                .flatten()
+            };
+            h.wait("the default subject", |cx| {
+                preview(&root, cx).as_deref()
+                    == Some("project:default:spec:deploy:trigger:webhook:push")
+            });
+            root.update(&mut h.cx, |root, _, cx| {
+                let page = root.project_page().unwrap().clone();
+                page.update(cx, |p, cx| {
+                    p.toggle_key("project_id", cx);
+                    p.toggle_key("trigger", cx);
+                    p.save_sub(cx);
+                });
+            })
+            .unwrap();
+            h.wait("the saved template", |cx| {
+                cx.update(|cx| match crate::project::here(cx) {
+                    crate::project::Here::Project(p) => {
+                        p.spec.id_token_sub
+                            == Some(vec!["project_id".to_owned(), "trigger".to_owned()])
+                    }
+                    _ => false,
+                })
+            });
+            let preview = preview(&root, &mut h.cx).unwrap();
+            assert!(
+                preview.starts_with("project_id:") && preview.ends_with(":trigger:webhook"),
+                "{preview}"
+            );
+        },
+    )
+    .await;
+    std::fs::remove_dir_all(&keys).ok();
+}

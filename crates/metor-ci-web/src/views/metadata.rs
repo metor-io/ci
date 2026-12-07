@@ -142,7 +142,7 @@ pub fn card_entries(levels: &[Level]) -> Vec<CardEntry> {
 }
 
 /// The width of the property list's label column.
-const LABEL_WIDTH: f32 = 120.0;
+pub const LABEL_WIDTH: f32 = 120.0;
 
 /// `key` as a property label: its first letter capitalized, as every label in the list is
 /// (D233).
