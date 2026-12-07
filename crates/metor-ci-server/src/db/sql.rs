@@ -403,3 +403,11 @@ pub const LAST_SPEC_RUN: &str = "SELECT number, created_at, jobs FROM job_spec_r
 pub const JOB_STATES: &str = "SELECT payload->'state'->>'state', \
      coalesce((payload->>'allow_failure')::boolean, false) FROM objects \
      WHERE type = 'job' AND id = ANY($1)";
+
+/// Records an issued ID token: `$1` jti, `$2` job, `$3` task or NULL, `$4` audience, `$5` sub,
+/// `$6` issued at, `$7` expires at.
+pub const ID_TOKEN_INSERT: &str = "INSERT INTO id_tokens \
+     (jti, job_id, task, audience, sub, issued_at, expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7)";
+/// A job's issued ID tokens, oldest first: `$1` job.
+pub const ID_TOKEN_LIST: &str = "SELECT jti, job_id, task, audience, sub, issued_at, expires_at \
+     FROM id_tokens WHERE job_id = $1 ORDER BY issued_at, jti";

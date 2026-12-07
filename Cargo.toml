@@ -62,6 +62,8 @@ hex = "0.4"
 base64 = "0.22"
 # Job identity tokens (D237): RS256 keys and signatures. Already in the tree through rustls.
 aws-lc-rs = "1.19"
+# ID token `jti`s (plan 23): time-ordered, so audit rows sort by issue.
+uuid = { version = "1.29", default-features = false, features = ["std", "v7"] }
 rustls-platform-verifier = "0.7"
 # Presigned URLs and requests to the artifact store (D183, D202): sans-IO, signs extra headers.
 # Artifact globs (plan 20 §3) and JUnit test reports (§6).

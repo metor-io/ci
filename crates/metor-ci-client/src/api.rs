@@ -7,7 +7,8 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use futures_util::{Stream, StreamExt, TryStreamExt, pin_mut};
 use metor_ci_types::api::{
-    ActionRun, CreateArtifact, CreateJob, CreateRunner, Delivery, DeliveryList, DownloadLink,
+    ActionRun, CreateArtifact, CreateIdToken, CreateJob, CreateRunner, Delivery, DeliveryList,
+    DownloadLink, IdTokenList, IssuedIdToken,
     Enqueued, HookResponse, JobFamily, JobFilter, ListResponse, LoginAttemptList, Order,
     PageParams, Put, Ref, Resource, RunAction, SetSecret, UploadUrl, headers, list, routes,
 };
@@ -307,6 +308,20 @@ impl Api<Job> {
         self.client
             .send(self.req(Method::PATCH, &path).json(patch))
             .await
+    }
+
+    /// `POST /jobs/{id}/id_tokens`: an ID token for the job, with the job's own token (plan 23).
+    pub async fn id_token(&self, id: JobId, req: &CreateIdToken) -> Result<IssuedIdToken> {
+        let path = routes::id_tokens_path(id);
+        self.client
+            .send(self.req(Method::POST, &path).json(req))
+            .await
+    }
+
+    /// `GET /jobs/{id}/id_tokens`: the ID tokens issued to the job, oldest first.
+    pub async fn id_tokens(&self, id: JobId) -> Result<IdTokenList> {
+        let path = routes::id_tokens_path(id);
+        self.client.send(self.req(Method::GET, &path)).await
     }
 
     /// `GET /jobs/{id}/family`: the job's whole family, with the `as_of` to watch it

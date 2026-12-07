@@ -276,3 +276,30 @@ Allocated with `just gen-errors`, from the next free code in each range:
   `id_token_forbidden`, 2017 `oidc_key_invalid`, 3035 `id_tokens_disabled`, 3036
   `id_token_job_inactive`.
 - **CLI:** `auth keygen --oidc` writes `oidc.key` (0600, no `.pub`) and prints its kid.
+
+### I2 (server and client), as built
+
+- **Config:** `[server.oidc]` is `IdTokenConfig {key_path, previous_key_paths,
+  max_lifetime_secs}`; `finalize` refuses it without `public_url` or with a cap under 60 s.
+  `ServerConfig::load_id_token_issuer` loads the keys in `serve_on` (like the artifact store), so
+  tests configure it through `spawn_test_server_with`. `AppState.id_tokens` holds the
+  `model::id_token::Issuer`.
+- **Minting** (`model::id_token::issue`): the caller must be job N's token (`Authed.job_scope ==
+  N`, which `Authed` only grants while N's runner owns it), else 403 `id_token_forbidden`.
+  `id_token_job_inactive` covers the race where the job finishes between the two reads. The
+  issuer check comes first, so a server without a key answers 501 to everyone.
+- **Claims from the server's records:** the root is found by walking `parent`; a deleted
+  ancestor stops the walk and the oldest remaining one counts as the root. A root's trigger
+  comes from its `trigger` field: a webhook run's jobs already carry the delivery (plan 14), so
+  no spec-run lookup is needed for it. `runner_scope` is always `global` until plan 18.
+- **jti** is a UUIDv7 string (`uuid` crate), stored as `text`: no sqlx `uuid` feature needed.
+  The `id_tokens` table is migration 16, with an index on `(job_id, issued_at)`.
+- **Routes:** `/.well-known/openid-configuration` and `/.well-known/jwks` sit at the root beside
+  `/hooks`, with `Cache-Control: public, max-age=300`, and are 404 without a key.
+  `/jobs/{id}/id_tokens` is mounted flat and under projects, like the other job routes.
+- **Client:** `jobs().id_token(id, &req)`, `jobs().id_tokens(id)`, and `Client::{jwks,
+  openid_configuration}` (unauthenticated, at the server root).
+- **Tests** (`metor-ci-server/tests/id_tokens.rs`): discovery and JWKS; who may mint; request
+  validation; the claims of a webhook-run job, its child and a plain manual job, each checked by
+  verifying the JWT against the served JWKS; project templates; the audit list; the server
+  without a key.

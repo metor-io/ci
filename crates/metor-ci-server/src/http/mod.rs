@@ -4,6 +4,7 @@ mod access;
 mod artifacts;
 mod extract;
 mod hooks;
+mod id_tokens;
 mod info;
 mod logs;
 mod metadata;
@@ -19,7 +20,7 @@ use axum::http::Uri;
 use axum::http::header::{AUTHORIZATION, SEC_WEBSOCKET_PROTOCOL};
 use axum::routing::{delete, get, patch, post, put};
 use metor_ci_types::api::Ref;
-use metor_ci_types::api::routes::{LOGS, LOGS_WATCH, PREFIX};
+use metor_ci_types::api::routes::{ID_TOKENS, JWKS, LOGS, LOGS_WATCH, OPENID_CONFIGURATION, PREFIX};
 use metor_ci_types::spec::JobSpec;
 use metor_ci_types::{
     Artifact, IdentityProvider, Job, JobId, Project, Queue, RoleBinding, Runner, Webhook,
@@ -49,6 +50,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/jobs/{id}/watch", get(watch::watch_job))
         .route("/jobs/{id}/family", get(objects::job_family))
+        .route(ID_TOKENS, get(id_tokens::list).post(id_tokens::create))
         .route("/jobs/{id}/metadata", patch(metadata::merge_job))
         .route(
             "/jobs/{id}/tasks/{key}/metadata",
@@ -210,6 +212,8 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(info::healthz))
         .route("/hooks/{project}/{name}", post(hooks::deliver))
+        .route(OPENID_CONFIGURATION, get(id_tokens::discovery))
+        .route(JWKS, get(id_tokens::jwks))
         .route("/auth/{provider}/login", get(signin::login))
         .route("/auth/{provider}/callback", get(signin::callback))
         .nest(PREFIX, api)

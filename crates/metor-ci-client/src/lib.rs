@@ -333,6 +333,20 @@ impl Client {
         url
     }
 
+    /// `GET /.well-known/openid-configuration` at the server root, without a token: the ID token
+    /// issuer's discovery document (plan 23).
+    pub async fn openid_configuration(&self) -> Result<metor_ci_types::id_token::OidcDiscovery> {
+        let url = format!("{}{}", self.root_url(), routes::OPENID_CONFIGURATION);
+        self.send(self.unauthenticated(Method::GET, &url)).await
+    }
+
+    /// `GET /.well-known/jwks` at the server root, without a token: the keys ID tokens are
+    /// signed with.
+    pub async fn jwks(&self) -> Result<metor_ci_types::id_token::Jwks> {
+        let url = format!("{}{}", self.root_url(), routes::JWKS);
+        self.send(self.unauthenticated(Method::GET, &url)).await
+    }
+
     /// `GET /auth/providers`, without a token: what the sign-in page offers.
     pub async fn auth_providers(&self) -> Result<AuthProviders> {
         let req = self.unauthenticated(Method::GET, &self.url("/auth/providers"));
