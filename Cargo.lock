@@ -1565,7 +1565,7 @@ dependencies = [
 [[package]]
 name = "collections"
 version = "0.1.0"
-source = "git+https://github.com/metor-io/zed?rev=a8c8a4b4a0086747a9d792792ccf607f53af90c7#a8c8a4b4a0086747a9d792792ccf607f53af90c7"
+source = "git+https://github.com/metor-io/zed?rev=cc6ba3ed64d418fd2f83289a516b39c1812ed0d3#cc6ba3ed64d418fd2f83289a516b39c1812ed0d3"
 dependencies = [
  "gpui_util",
  "indexmap 2.14.2",
@@ -2332,7 +2332,7 @@ dependencies = [
 [[package]]
 name = "derive_refineable"
 version = "0.1.0"
-source = "git+https://github.com/metor-io/zed?rev=a8c8a4b4a0086747a9d792792ccf607f53af90c7#a8c8a4b4a0086747a9d792792ccf607f53af90c7"
+source = "git+https://github.com/metor-io/zed?rev=cc6ba3ed64d418fd2f83289a516b39c1812ed0d3#cc6ba3ed64d418fd2f83289a516b39c1812ed0d3"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3388,7 +3388,7 @@ dependencies = [
 [[package]]
 name = "gpui"
 version = "0.2.2"
-source = "git+https://github.com/metor-io/zed?rev=a8c8a4b4a0086747a9d792792ccf607f53af90c7#a8c8a4b4a0086747a9d792792ccf607f53af90c7"
+source = "git+https://github.com/metor-io/zed?rev=cc6ba3ed64d418fd2f83289a516b39c1812ed0d3#cc6ba3ed64d418fd2f83289a516b39c1812ed0d3"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -3457,7 +3457,7 @@ dependencies = [
 [[package]]
 name = "gpui_apple"
 version = "0.1.0"
-source = "git+https://github.com/metor-io/zed?rev=a8c8a4b4a0086747a9d792792ccf607f53af90c7#a8c8a4b4a0086747a9d792792ccf607f53af90c7"
+source = "git+https://github.com/metor-io/zed?rev=cc6ba3ed64d418fd2f83289a516b39c1812ed0d3#cc6ba3ed64d418fd2f83289a516b39c1812ed0d3"
 dependencies = [
  "anyhow",
  "async-task",
@@ -3499,7 +3499,7 @@ dependencies = [
 [[package]]
 name = "gpui_ios"
 version = "0.1.0"
-source = "git+https://github.com/metor-io/zed?rev=a8c8a4b4a0086747a9d792792ccf607f53af90c7#a8c8a4b4a0086747a9d792792ccf607f53af90c7"
+source = "git+https://github.com/metor-io/zed?rev=cc6ba3ed64d418fd2f83289a516b39c1812ed0d3#cc6ba3ed64d418fd2f83289a516b39c1812ed0d3"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -3520,7 +3520,7 @@ dependencies = [
 [[package]]
 name = "gpui_linux"
 version = "0.1.0"
-source = "git+https://github.com/metor-io/zed?rev=a8c8a4b4a0086747a9d792792ccf607f53af90c7#a8c8a4b4a0086747a9d792792ccf607f53af90c7"
+source = "git+https://github.com/metor-io/zed?rev=cc6ba3ed64d418fd2f83289a516b39c1812ed0d3#cc6ba3ed64d418fd2f83289a516b39c1812ed0d3"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -3547,7 +3547,7 @@ dependencies = [
 [[package]]
 name = "gpui_macos"
 version = "0.1.0"
-source = "git+https://github.com/metor-io/zed?rev=a8c8a4b4a0086747a9d792792ccf607f53af90c7#a8c8a4b4a0086747a9d792792ccf607f53af90c7"
+source = "git+https://github.com/metor-io/zed?rev=cc6ba3ed64d418fd2f83289a516b39c1812ed0d3#cc6ba3ed64d418fd2f83289a516b39c1812ed0d3"
 dependencies = [
  "accesskit",
  "accesskit_macos",
@@ -3586,7 +3586,7 @@ dependencies = [
 [[package]]
 name = "gpui_macros"
 version = "0.1.0"
-source = "git+https://github.com/metor-io/zed?rev=a8c8a4b4a0086747a9d792792ccf607f53af90c7#a8c8a4b4a0086747a9d792792ccf607f53af90c7"
+source = "git+https://github.com/metor-io/zed?rev=cc6ba3ed64d418fd2f83289a516b39c1812ed0d3#cc6ba3ed64d418fd2f83289a516b39c1812ed0d3"
 dependencies = [
  "heck 0.5.0",
  "proc-macro2",
@@ -3597,7 +3597,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform"
 version = "0.1.0"
-source = "git+https://github.com/metor-io/zed?rev=a8c8a4b4a0086747a9d792792ccf607f53af90c7#a8c8a4b4a0086747a9d792792ccf607f53af90c7"
+source = "git+https://github.com/metor-io/zed?rev=cc6ba3ed64d418fd2f83289a516b39c1812ed0d3#cc6ba3ed64d418fd2f83289a516b39c1812ed0d3"
 dependencies = [
  "anyhow",
  "console_error_panic_hook",
@@ -3612,7 +3612,7 @@ dependencies = [
 [[package]]
 name = "gpui_shared_string"
 version = "0.1.0"
-source = "git+https://github.com/metor-io/zed?rev=a8c8a4b4a0086747a9d792792ccf607f53af90c7#a8c8a4b4a0086747a9d792792ccf607f53af90c7"
+source = "git+https://github.com/metor-io/zed?rev=cc6ba3ed64d418fd2f83289a516b39c1812ed0d3#cc6ba3ed64d418fd2f83289a516b39c1812ed0d3"
 dependencies = [
  "schemars 1.2.3",
  "serde",
@@ -3622,7 +3622,7 @@ dependencies = [
 [[package]]
 name = "gpui_util"
 version = "0.1.0"
-source = "git+https://github.com/metor-io/zed?rev=a8c8a4b4a0086747a9d792792ccf607f53af90c7#a8c8a4b4a0086747a9d792792ccf607f53af90c7"
+source = "git+https://github.com/metor-io/zed?rev=cc6ba3ed64d418fd2f83289a516b39c1812ed0d3#cc6ba3ed64d418fd2f83289a516b39c1812ed0d3"
 dependencies = [
  "anyhow",
  "log",
@@ -3632,7 +3632,7 @@ dependencies = [
 [[package]]
 name = "gpui_web"
 version = "0.1.0"
-source = "git+https://github.com/metor-io/zed?rev=a8c8a4b4a0086747a9d792792ccf607f53af90c7#a8c8a4b4a0086747a9d792792ccf607f53af90c7"
+source = "git+https://github.com/metor-io/zed?rev=cc6ba3ed64d418fd2f83289a516b39c1812ed0d3#cc6ba3ed64d418fd2f83289a516b39c1812ed0d3"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -3660,7 +3660,7 @@ dependencies = [
 [[package]]
 name = "gpui_wgpu"
 version = "0.1.0"
-source = "git+https://github.com/metor-io/zed?rev=a8c8a4b4a0086747a9d792792ccf607f53af90c7#a8c8a4b4a0086747a9d792792ccf607f53af90c7"
+source = "git+https://github.com/metor-io/zed?rev=cc6ba3ed64d418fd2f83289a516b39c1812ed0d3#cc6ba3ed64d418fd2f83289a516b39c1812ed0d3"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -3685,7 +3685,7 @@ dependencies = [
 [[package]]
 name = "gpui_windows"
 version = "0.1.0"
-source = "git+https://github.com/metor-io/zed?rev=a8c8a4b4a0086747a9d792792ccf607f53af90c7#a8c8a4b4a0086747a9d792792ccf607f53af90c7"
+source = "git+https://github.com/metor-io/zed?rev=cc6ba3ed64d418fd2f83289a516b39c1812ed0d3#cc6ba3ed64d418fd2f83289a516b39c1812ed0d3"
 dependencies = [
  "accesskit",
  "accesskit_windows",
@@ -3965,7 +3965,7 @@ dependencies = [
 [[package]]
 name = "http_client"
 version = "0.1.0"
-source = "git+https://github.com/metor-io/zed?rev=a8c8a4b4a0086747a9d792792ccf607f53af90c7#a8c8a4b4a0086747a9d792792ccf607f53af90c7"
+source = "git+https://github.com/metor-io/zed?rev=cc6ba3ed64d418fd2f83289a516b39c1812ed0d3#cc6ba3ed64d418fd2f83289a516b39c1812ed0d3"
 dependencies = [
  "anyhow",
  "bytes",
@@ -5358,7 +5358,7 @@ dependencies = [
 [[package]]
 name = "metor-gpui"
 version = "0.14.2"
-source = "git+https://github.com/metor-io/metor?rev=a5142a4af95c3b8baf37b4ae607d261675b78ee3#a5142a4af95c3b8baf37b4ae607d261675b78ee3"
+source = "git+https://github.com/metor-io/metor?rev=fc7504498c57742a132ae07825b2d33ef21fd0f6#fc7504498c57742a132ae07825b2d33ef21fd0f6"
 dependencies = [
  "gpui",
  "jiff 0.2.46",
@@ -7400,7 +7400,7 @@ dependencies = [
 [[package]]
 name = "refineable"
 version = "0.1.0"
-source = "git+https://github.com/metor-io/zed?rev=a8c8a4b4a0086747a9d792792ccf607f53af90c7#a8c8a4b4a0086747a9d792792ccf607f53af90c7"
+source = "git+https://github.com/metor-io/zed?rev=cc6ba3ed64d418fd2f83289a516b39c1812ed0d3#cc6ba3ed64d418fd2f83289a516b39c1812ed0d3"
 dependencies = [
  "derive_refineable",
 ]
@@ -7859,7 +7859,7 @@ dependencies = [
 [[package]]
 name = "scheduler"
 version = "0.1.0"
-source = "git+https://github.com/metor-io/zed?rev=a8c8a4b4a0086747a9d792792ccf607f53af90c7#a8c8a4b4a0086747a9d792792ccf607f53af90c7"
+source = "git+https://github.com/metor-io/zed?rev=cc6ba3ed64d418fd2f83289a516b39c1812ed0d3#cc6ba3ed64d418fd2f83289a516b39c1812ed0d3"
 dependencies = [
  "async-task",
  "backtrace",
@@ -9167,7 +9167,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 [[package]]
 name = "sum_tree"
 version = "0.1.0"
-source = "git+https://github.com/metor-io/zed?rev=a8c8a4b4a0086747a9d792792ccf607f53af90c7#a8c8a4b4a0086747a9d792792ccf607f53af90c7"
+source = "git+https://github.com/metor-io/zed?rev=cc6ba3ed64d418fd2f83289a516b39c1812ed0d3#cc6ba3ed64d418fd2f83289a516b39c1812ed0d3"
 dependencies = [
  "heapless 0.9.4",
  "rayon",
@@ -11533,7 +11533,7 @@ dependencies = [
 [[package]]
 name = "ztracing"
 version = "0.1.0"
-source = "git+https://github.com/metor-io/zed?rev=a8c8a4b4a0086747a9d792792ccf607f53af90c7#a8c8a4b4a0086747a9d792792ccf607f53af90c7"
+source = "git+https://github.com/metor-io/zed?rev=cc6ba3ed64d418fd2f83289a516b39c1812ed0d3#cc6ba3ed64d418fd2f83289a516b39c1812ed0d3"
 dependencies = [
  "tracing",
  "ztracing_macro",
@@ -11542,7 +11542,7 @@ dependencies = [
 [[package]]
 name = "ztracing_macro"
 version = "0.1.0"
-source = "git+https://github.com/metor-io/zed?rev=a8c8a4b4a0086747a9d792792ccf607f53af90c7#a8c8a4b4a0086747a9d792792ccf607f53af90c7"
+source = "git+https://github.com/metor-io/zed?rev=cc6ba3ed64d418fd2f83289a516b39c1812ed0d3#cc6ba3ed64d418fd2f83289a516b39c1812ed0d3"
 
 [[package]]
 name = "zune-core"
