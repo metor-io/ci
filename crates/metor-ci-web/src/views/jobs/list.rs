@@ -457,6 +457,10 @@ impl JobsPage {
     pub fn table(&self) -> &Entity<Table<JobRows>> {
         &self.table
     }
+
+    pub fn list(&self) -> &Entity<List<JobListRows>> {
+        &self.list
+    }
 }
 
 impl JobsPage {

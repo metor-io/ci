@@ -675,6 +675,53 @@ async fn filters_come_from_the_url_and_children_expand(pool: PgPool) {
     .await;
 }
 
+/// The list view's chevron expands and collapses a row, as the table's does.
+#[sqlx::test]
+async fn list_rows_expand_and_collapse_from_their_chevron(pool: PgPool) {
+    use metor_gpui::ListDelegate;
+
+    Harness::run(pool, None, |h| {
+        let parent = h.create_job("parent");
+        let child = h.create(spec("child", &[], Some(parent)));
+        crate::platform::replace("/projects/default/jobs");
+        let root = h.open();
+        h.cx.update(|cx| {
+            crate::settings::Settings::update(cx, |s| {
+                s.views
+                    .insert("jobs".into(), crate::settings::ListView::List);
+            })
+        });
+        h.wait("the parent", |cx| job_ids(&root, cx) == [parent]);
+
+        // The chevron's own path: the list's delegate, inside an update of the list.
+        let chevron = |root: &WindowHandle<Root>, cx: &mut TestAppContext| {
+            root.update(cx, |root, _, cx| {
+                let list = root.jobs_page().unwrap().read(cx).list().clone();
+                list.update(cx, |list, cx| list.delegate_mut().toggle(0, cx));
+            })
+            .unwrap();
+        };
+        let expanded = |root: &WindowHandle<Root>, cx: &mut TestAppContext| {
+            root.update(cx, |root, _, cx| {
+                let list = root.jobs_page()?.read(cx).list().clone();
+                let list = list.read(cx);
+                Some(list.delegate().row(0, cx).expanded)
+            })
+            .ok()
+            .flatten()
+            .flatten()
+        };
+        chevron(&root, &mut h.cx);
+        h.wait("the parent expanded", |cx| expanded(&root, cx) == Some(true));
+        h.wait("the child under its parent", |cx| {
+            tree(&root, cx) == [(parent, 0), (child, 1)]
+        });
+        chevron(&root, &mut h.cx);
+        h.wait("the parent collapsed", |cx| expanded(&root, cx) == Some(false));
+    })
+    .await;
+}
+
 #[sqlx::test]
 async fn the_graph_tab_shows_the_whole_family_live(pool: PgPool) {
     use crate::views::job::family::task_id;

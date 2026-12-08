@@ -260,6 +260,7 @@ pub fn task_strip(job: &Object<Job>, now: DateTime<Utc>, cx: &App) -> Div {
                     .id(SharedString::from(format!("task-{id}-{}", task.id)))
                     .flex()
                     .flex_row()
+                    .items_center()
                     .gap(px(6.0))
                     .px(px(8.0))
                     .py(px(2.0))
@@ -414,9 +415,12 @@ impl ListDelegate for JobListRows {
 
     fn toggle(&mut self, ix: usize, cx: &mut Context<List<Self>>) {
         let id = self.node(ix).job.id;
-        if let Some(page) = self.page.upgrade() {
-            page.update(cx, |page, cx| page.toggle_children(id, cx));
-        }
+        let page = self.page.clone();
+        // The page hands this list its new rows in turn, which it can't while the list is
+        // already being updated here, so the toggle waits until this update ends.
+        cx.defer(move |cx| {
+            page.update(cx, |page, cx| page.toggle_children(id, cx)).ok();
+        });
     }
 
     fn empty(&self) -> Option<SharedString> {
