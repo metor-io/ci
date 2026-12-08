@@ -128,6 +128,7 @@ pub fn router(state: AppState) -> Router {
                 .delete(artifacts::delete_artifact),
         )
         .route("/artifacts/{id}/upload", post(artifacts::upload_url))
+        .route("/artifacts/{id}/watch", get(artifacts::watch_artifact))
         .route("/artifacts/{id}/complete", post(artifacts::complete))
         .route("/artifacts/{id}/link", post(artifacts::link))
         .route("/artifacts/{id}/run", post(artifacts::run_action));

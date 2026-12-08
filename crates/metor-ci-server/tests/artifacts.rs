@@ -404,6 +404,52 @@ async fn db_watches_filter_by_job_and_kind(pool: PgPool) {
     }
 }
 
+/// One artifact's watch, which the job page uses to follow the action that made its job. A
+/// browser can't see a failed upgrade's status, so a missing route kept it reconnecting, and
+/// queued every other socket behind it.
+#[sqlx::test(migrations = false)]
+async fn db_one_artifact_can_be_watched(pool: PgPool) {
+    use futures_util::StreamExt;
+    use metor_ci_types::api::Ref;
+
+    let server = spawn_test_server(pool).await;
+    let c = client(&server, &server.admin_token);
+    let job = new_job_http(&c).await;
+    let card = c
+        .artifacts()
+        .create(&note(job, "n", "first"))
+        .await
+        .unwrap();
+    let mut w = c
+        .artifacts()
+        .watch_one(Ref::Id(card.id), Some(card.version));
+    c.artifacts()
+        .create(&note(job, "other", "elsewhere"))
+        .await
+        .unwrap();
+    c.artifacts()
+        .create(&note(job, "n", "second"))
+        .await
+        .unwrap();
+    let ev = tokio::time::timeout(std::time::Duration::from_secs(30), w.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    match ev {
+        Event::Update { object, .. } => assert_eq!(object.id, card.id),
+        other => panic!("expected the card's update, got {other:?}"),
+    }
+
+    let mut missing = c.artifacts().watch_one(Ref::Id(ArtifactId(i64::MAX)), None);
+    let e = tokio::time::timeout(std::time::Duration::from_secs(30), missing.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert!(e.is(Code::NotFound), "{e}");
+}
+
 /// Actions (plan 20 §8, D188, D189): a task publishes a checked program, the same label
 /// replaces it, and running it creates plain root jobs that see the publishing job. Users
 /// run actions; job tokens and runners don't, and bindings can grant `run` by label.

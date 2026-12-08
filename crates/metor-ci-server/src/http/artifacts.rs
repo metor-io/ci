@@ -116,6 +116,32 @@ pub async fn get_artifact(
     Ok(object_response(&s, StatusCode::OK, obj))
 }
 
+/// `GET /artifacts/{id}/watch`: one artifact's events. The job page follows the action that
+/// made its job this way.
+pub async fn watch_artifact(
+    State(s): State<AppState>,
+    authed: Authed,
+    scope: Scope,
+    Path(Item { id }): Path<Item>,
+    ApiQuery(q): ApiQuery<metor_ci_types::api::WatchParams>,
+    ws: axum::extract::ws::WebSocketUpgrade,
+) -> Result<Response> {
+    let obj = load(&s, &scope, &id).await?;
+    authed.authorize(
+        Operation::Watch,
+        ResourceKind::Artifact,
+        Target::object(obj.id.0),
+    )?;
+    let sub = s
+        .hub
+        .subscribe(
+            crate::hub::WatchFilter::all::<Artifact>(Some(obj.id.0)),
+            q.since,
+        )
+        .await?;
+    Ok(super::watch::upgrade(ws, &s, sub.into_inner()))
+}
+
 /// Replaces an annotation's style and body.
 pub async fn put_artifact(
     State(s): State<AppState>,

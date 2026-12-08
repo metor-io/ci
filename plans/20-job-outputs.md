@@ -146,6 +146,7 @@ download_url_secs = 300
 | `POST /artifacts/{id}/link` | A presigned download URL (§4), for the CLI and the browser. |
 | `PUT /artifacts/{id}` | Annotations only: replace body and style. |
 | `DELETE /artifacts/{id}` | Admins, or `delete` on jobs. |
+| `GET /artifacts/{id}/watch` | One artifact's events, as the other `{id}/watch` routes give. The job page follows the action that made its job with it. Added after the fact: the GUI called it before the server served it, and in a browser the missing route meant endless reconnects that queued every other socket. |
 
 **Rights:** a job token may create artifacts of every kind on its own job and update its own
 annotations. Everyone with `read` reads them. `complete` is rejected once a blob is `ready`.
