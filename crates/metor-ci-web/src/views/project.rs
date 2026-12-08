@@ -171,7 +171,7 @@ impl Render for ProjectPicker {
                 .unwrap_or_default()
                 .into(),
         };
-        let hover = theme.bg_elevated;
+        let hover = theme.bg_primary;
         let trigger = div()
             .id("project-picker")
             .h(px(CONTROL_HEIGHT - 2.0))

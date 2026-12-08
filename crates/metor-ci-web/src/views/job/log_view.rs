@@ -350,7 +350,7 @@ impl LogView {
                 .rounded_full()
                 .border_1()
                 .border_color(theme.border_primary)
-                .bg(theme.bg_secondary)
+                .bg(theme.bg_elevated)
                 .shadow_md()
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover))
@@ -601,7 +601,7 @@ impl LogView {
             .rounded_t(px(radius))
             .border_b_1()
             .border_color(theme.border_primary)
-            .bg(theme.bg_secondary)
+            .bg(theme.bg_primary)
             .child(Icon::Log.svg(13.0, theme.text_tertiary))
             .child(
                 div()

@@ -721,7 +721,9 @@ impl Render for Root {
             .flex()
             .flex_row()
             .font_family(font_family(cx))
-            .bg(theme.bg_primary)
+            // The base every surface sits on: headers, selections and list rows are raised to
+            // `bg_primary` above it.
+            .bg(theme.bg_secondary)
             .text_color(theme.text_secondary)
             .text_size(px(12.0));
         if matches!(self.page, Page::Login(_)) {
@@ -848,7 +850,7 @@ impl Render for Root {
                     .left(px(-drawer_width * (1.0 - slid)))
                     .h_full()
                     .w(px(drawer_width))
-                    .bg(theme.bg_primary)
+                    .bg(theme.bg_secondary)
                     .border_r_1()
                     .border_color(theme.border_primary)
                     .shadow_lg()

@@ -81,7 +81,7 @@ impl JobPage {
                 .bg(if open {
                     theme.selection_bg
                 } else {
-                    theme.bg_secondary
+                    theme.bg_primary
                 })
                 .cursor_pointer()
                 .hover(|s| s.bg(theme.selection_bg))

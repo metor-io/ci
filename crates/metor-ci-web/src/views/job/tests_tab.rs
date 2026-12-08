@@ -370,7 +370,7 @@ impl JobPage {
                     .bg(if open {
                         theme.selection_bg
                     } else {
-                        theme.bg_secondary
+                        theme.bg_primary
                     })
                     .cursor_pointer()
                     .hover(|s| s.bg(theme.selection_bg))
@@ -417,7 +417,7 @@ impl JobPage {
                         .rounded(px(CONTROL_RADIUS))
                         .border_1()
                         .border_color(theme.border_primary)
-                        .bg(theme.bg_primary)
+                        .bg(theme.bg_secondary)
                         .font_family(metor_gpui::BUNDLED_FAMILY)
                         .text_size(px(12.0))
                         .text_color(theme.text_secondary)

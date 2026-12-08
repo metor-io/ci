@@ -393,7 +393,7 @@ impl SettingsPage {
                         .px(px(8.0))
                         .py(px(6.0))
                         .rounded(px(CONTROL_RADIUS))
-                        .bg(theme.bg_primary)
+                        .bg(theme.bg_secondary)
                         .text_color(theme.text_primary)
                         .child(SelectableText::new("mint-command", command)),
                     "Copy command",

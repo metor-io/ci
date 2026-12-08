@@ -255,8 +255,11 @@ pub fn selector<T: Copy + PartialEq + 'static>(
     let labels = options.iter().map(|&(label, _)| label.into()).collect();
     let chosen = options.iter().position(|&(_, value)| value == chosen);
     // Fitted, so short and long labels get the same padding (D212).
+    // Sunk into the header, with the chosen option raised the way a selected sidebar item is.
     Switch::choice(labels, chosen, CONTROL_HEIGHT - 4.0, cx)
         .fit()
+        .track(theme(cx).bg_secondary)
+        .knob(theme(cx).bg_primary, theme(cx).text_primary)
         .on_pick(Rc::new(move |ix, _, cx| pick(options[ix].1, cx)))
         .apply(div().id(id), &theme(cx))
 }
@@ -392,7 +395,7 @@ pub fn card(cx: &App) -> Div {
         .rounded(px(CARD_RADIUS))
         .border_1()
         .border_color(theme.border_primary)
-        .bg(theme.bg_secondary)
+        .bg(theme.bg_primary)
 }
 
 /// A small uppercase heading over a block of content.

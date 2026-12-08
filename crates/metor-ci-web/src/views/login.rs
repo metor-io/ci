@@ -243,7 +243,7 @@ impl Render for LoginPage {
             .flex()
             .items_center()
             .justify_center()
-            .bg(theme.bg_primary)
+            .bg(theme.bg_secondary)
             .child(
                 card(cx)
                     .w(crate::views::common::dialog_width(440.0, window))

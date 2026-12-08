@@ -1049,6 +1049,7 @@ impl JobPage {
             .py(px(6.0))
             .border_b_1()
             .border_color(theme.border_primary)
+            .bg(theme.bg_primary)
             .child(match self.route().cloned() {
                 Some(route) => selector(
                     "job-tab",
@@ -1111,7 +1112,7 @@ impl JobPage {
                             .absolute()
                             .inset_0()
                             .opacity(open)
-                            .bg(theme.bg_primary)
+                            .bg(theme.bg_secondary)
                             .occlude()
                             .child(panel),
                     )

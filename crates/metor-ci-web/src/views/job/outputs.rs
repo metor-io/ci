@@ -588,7 +588,7 @@ impl JobPage {
             .rounded(px(CONTROL_RADIUS))
             .border_1()
             .border_color(theme.border_primary)
-            .bg(theme.bg_secondary)
+            .bg(theme.bg_primary)
             .child(
                 div()
                     .flex()
@@ -752,7 +752,7 @@ impl JobPage {
                     .rounded(px(CONTROL_RADIUS))
                     .border_1()
                     .border_color(theme.border_primary)
-                    .bg(theme.bg_secondary)
+                    .bg(theme.bg_primary)
                     .when(expired, |row| row.opacity(0.55))
                     .child(div().min_w_0().text_color(theme.text_primary).child(
                         SelectableText::new(

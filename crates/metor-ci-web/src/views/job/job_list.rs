@@ -171,7 +171,7 @@ impl JobPage {
                 .items_center()
                 .gap(px(SIDE_TABS_GAP))
                 .p(px(SIDE_TABS_PADDING))
-                .bg(theme.tab_sidebar_bg())
+                .bg(theme.bg_secondary)
                 .border_b_1()
                 .border_color(theme.border_primary)
                 .child(
