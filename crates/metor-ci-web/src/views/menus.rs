@@ -5,6 +5,9 @@
 //! One menu is open at a time, held in the [`RowMenu`] global and drawn by the root view, which
 //! also draws the cancel confirmation, so pages only say which row was clicked and where.
 //! A failed action shows as a toast.
+//!
+//! The same global holds copy menus: text that can't be selected by touch, such as a log line,
+//! offers its copies on a secondary click, which a long press makes on touch screens.
 
 use std::rc::Rc;
 
@@ -116,10 +119,20 @@ impl Target {
     }
 }
 
+/// A copy menu's entries: each label, and the text it copies.
+pub type CopyEntries = Vec<(&'static str, String)>;
+
+/// What an open menu is for.
+#[derive(Clone)]
+enum Menu {
+    Row(Target),
+    Copy(CopyEntries),
+}
+
 /// The open menu and the cancel waiting for confirmation.
 #[derive(Default)]
 pub struct RowMenu {
-    open: Option<(Target, Point<Pixels>)>,
+    open: Option<(Menu, Point<Pixels>)>,
     /// How many menus have opened, keying each one's entrance.
     opened: usize,
     confirm: Option<Target>,
@@ -138,8 +151,47 @@ impl RowMenu {
 pub fn open(target: Target, position: Point<Pixels>, cx: &mut App) {
     RowMenu::update(cx, |m| {
         m.opened += 1;
-        m.open = Some((target, position));
+        m.open = Some((Menu::Row(target), position));
     });
+}
+
+/// Opens a copy menu at `position`: "Copy selection" while text is selected, then `entries`.
+pub fn open_copy(mut entries: CopyEntries, position: Point<Pixels>, cx: &mut App) {
+    if let Some(selected) = metor_gpui::selection::selected_text(cx) {
+        entries.insert(0, ("Copy selection", selected));
+    }
+    if entries.is_empty() {
+        return;
+    }
+    RowMenu::update(cx, |m| {
+        m.opened += 1;
+        m.open = Some((Menu::Copy(entries), position));
+    });
+}
+
+/// Makes `element` open a copy menu for `text` under `label` on a secondary click.
+pub fn copyable<E: InteractiveElement>(element: E, label: &'static str, text: String) -> E {
+    element.on_mouse_down(MouseButton::Right, move |event, _, cx| {
+        cx.stop_propagation();
+        open_copy(vec![(label, text.clone())], event.position, cx);
+    })
+}
+
+/// A copy menu's entries as menu items.
+fn copy_items(entries: &CopyEntries, done: Rc<dyn Fn(&mut App)>, cx: &App) -> Vec<AnyElement> {
+    entries
+        .iter()
+        .enumerate()
+        .map(|(ix, (label, text))| {
+            let (done, text) = (done.clone(), text.clone());
+            menu_item(ix, *label, false, cx)
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                    done(cx);
+                })
+                .into_any_element()
+        })
+        .collect()
 }
 
 /// A `⋯` button that opens `target`'s menu where it was clicked.
@@ -320,10 +372,14 @@ pub fn render(_window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
         return layers;
     };
     let (open, opened, confirm) = (menu.open.clone(), menu.opened, menu.confirm.clone());
-    if let Some((target, at)) = open {
+    if let Some((menu, at)) = open {
         let close: Rc<dyn Fn(&mut App)> = Rc::new(|cx| RowMenu::update(cx, |m| m.open = None));
+        let entries = match &menu {
+            Menu::Row(target) => items(target, close, cx),
+            Menu::Copy(entries) => copy_items(entries, close, cx),
+        };
         let card = menu_card(cx)
-            .children(items(&target, close, cx))
+            .children(entries)
             .on_mouse_down_out(|_, _, cx| RowMenu::update(cx, |m| m.open = None));
         layers.push(floating(
             ("row-menu", opened),
@@ -407,6 +463,31 @@ mod tests {
         assert_eq!(run.route().to_string(), "/specs/release/runs/7");
         assert_eq!(run.id_text(), "release #7");
         assert!(!run.cancellable());
+    }
+
+    #[gpui::test]
+    fn copy_menus_open_with_their_entries_and_never_empty(cx: &mut gpui::TestAppContext) {
+        let open = |cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| match cx.try_global::<RowMenu>().and_then(|m| m.open.clone()) {
+                Some((Menu::Copy(entries), _)) => Some(entries),
+                _ => None,
+            })
+        };
+        cx.update(|cx| open_copy(Vec::new(), Point::default(), cx));
+        assert_eq!(open(cx), None, "nothing to copy opens nothing");
+
+        cx.update(|cx| {
+            open_copy(
+                vec![("Copy line", "cargo test".into())],
+                Point::default(),
+                cx,
+            )
+        });
+        assert_eq!(
+            open(cx),
+            Some(vec![("Copy line", "cargo test".to_owned())]),
+            "without a selection, only the entries"
+        );
     }
 
     #[test]

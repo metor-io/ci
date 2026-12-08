@@ -11,6 +11,8 @@ use metor_ci_types::api::{
 use metor_ci_types::{Code, IdentityProvider, Object, ProviderKind, RoleBinding, Subject};
 use metor_gpui::{SelectableText, StateTone, theme};
 
+use crate::views::menus::copyable;
+
 use super::{
     BindingActions, BindingForm, Dialog, DialogForm, FormEvent, SecretForm, binding_rows,
     dialog_element, grant_summary, kind_label, provider_names, status_pill,
@@ -234,9 +236,13 @@ impl ProviderPage {
             ))
             .child(div().text_color(muted(cx)).child("›"))
             .child(
-                div()
-                    .text_color(theme.text_primary)
-                    .child(SelectableText::new("provider-name", p.name.clone())),
+                copyable(
+                    div()
+                        .text_color(theme.text_primary)
+                        .child(SelectableText::new("provider-name", p.name.clone())),
+                    "Copy name",
+                    p.name.clone(),
+                ),
             );
         let header = crate::views::common::page_header(crumbs, cx)
             .after_title(status_pill(p, cx))
@@ -283,11 +289,15 @@ impl ProviderPage {
         let time = TimeStyle::from_settings(cx);
         let public_url = session(cx).info.as_ref().and_then(|i| i.public_url.clone());
         let callback = match public_url {
-            Some(u) => SelectableText::new(
-                "provider-callback",
-                format!("{u}{}", IdentityProvider::callback_path(&p.name)),
-            )
-            .into_any_element(),
+            Some(u) => {
+                let url = format!("{u}{}", IdentityProvider::callback_path(&p.name));
+                copyable(
+                    div().child(SelectableText::new("provider-callback", url.clone())),
+                    "Copy URL",
+                    url,
+                )
+                .into_any_element()
+            }
             None => div()
                 .text_color(muted(cx))
                 .child("set [server] public_url to sign in")
@@ -305,12 +315,23 @@ impl ProviderPage {
             .child(field("Sign-in button", p.spec.display_name.clone(), cx))
             .child(field(
                 place.0,
-                SelectableText::new("provider-place", place.1),
+                copyable(
+                    div().child(SelectableText::new("provider-place", place.1.clone())),
+                    "Copy",
+                    place.1,
+                ),
                 cx,
             ))
             .child(field(
                 "Client id",
-                SelectableText::new("provider-client", p.spec.client_id.clone()),
+                copyable(
+                    div().child(SelectableText::new(
+                        "provider-client",
+                        p.spec.client_id.clone(),
+                    )),
+                    "Copy client id",
+                    p.spec.client_id.clone(),
+                ),
                 cx,
             ))
             .child(field("Callback URL", callback, cx))

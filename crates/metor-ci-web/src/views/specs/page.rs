@@ -361,9 +361,11 @@ impl SpecPage {
             .find(|r| Some(r.revision) == self.shown)
             .map(|r| r.program.clone())
             .unwrap_or_default();
-        card(cx)
-            .child(list)
-            .child(SelectableText::new("spec-revision", program))
+        card(cx).child(list).child(crate::views::menus::copyable(
+            div().child(SelectableText::new("spec-revision", program.clone())),
+            "Copy program",
+            program,
+        ))
     }
 }
 
@@ -442,8 +444,12 @@ impl Render for SpecPage {
             Tab::Runs => self.runs_tab(cx),
             Tab::Program => card(cx)
                 .child(heading("Program", cx))
-                .child(SelectableText::new(
-                    "spec-program",
+                .child(crate::views::menus::copyable(
+                    div().child(SelectableText::new(
+                        "spec-program",
+                        spec.spec.program.clone(),
+                    )),
+                    "Copy program",
                     spec.spec.program.clone(),
                 )),
             Tab::Revisions => self.revisions_tab(cx),

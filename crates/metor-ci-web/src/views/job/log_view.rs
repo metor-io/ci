@@ -492,10 +492,21 @@ impl LogView {
         self.widest = self.widest.max(chars);
         let shift = if wrap { 0.0 } else { self.h_offset };
         let group = ("log-text", cx.entity_id().as_u64() as usize);
+        let plain = styled.text.to_string();
         let text =
             SelectableText::line(group, number as usize, styled.text).with_highlights(highlights);
         div()
             .id(("log-line", number as usize))
+            // Touch can't drag a selection, so a long press, or a secondary click, offers the
+            // line itself.
+            .on_mouse_down(MouseButton::Right, move |event, _, cx| {
+                cx.stop_propagation();
+                crate::views::menus::open_copy(
+                    vec![("Copy line", plain.clone())],
+                    event.position,
+                    cx,
+                );
+            })
             .flex()
             .flex_row()
             .w_full()

@@ -387,13 +387,18 @@ impl SettingsPage {
                     .child("Tokens are minted with the CLI on a machine that holds the root key:"),
             )
             .child(
-                div()
-                    .px(px(8.0))
-                    .py(px(6.0))
-                    .rounded(px(CONTROL_RADIUS))
-                    .bg(theme.bg_primary)
-                    .text_color(theme.text_primary)
-                    .child(SelectableText::new("mint-command", command)),
+                crate::views::menus::copyable(
+                    div()
+                        .id("mint-command-box")
+                        .px(px(8.0))
+                        .py(px(6.0))
+                        .rounded(px(CONTROL_RADIUS))
+                        .bg(theme.bg_primary)
+                        .text_color(theme.text_primary)
+                        .child(SelectableText::new("mint-command", command)),
+                    "Copy command",
+                    command.to_string(),
+                ),
             )
     }
 
