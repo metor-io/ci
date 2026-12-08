@@ -578,6 +578,8 @@ D159–D168 are taken by plan 17 (projects), still on its own branch.
 | D246 | Runners | Tokens carry **`runner_name`, `runner_id` and `runner_scope`**; plan 18 stays separate and makes `project` scope real. |
 | D247 | Deferred | **Log redaction, AWS session tags, a GCP credential file and an AWS `credential_process` helper.** |
 | D248 | Private issuer | **`[server.oidc] issuer` overrides `public_url` as the issuer**, for servers the internet can't reach. `metor-ci oidc export` writes the discovery document and JWKS as static files to host there, such as S3. The default audience follows the issuer. Amends D238. |
+| D249 | Surfaces | **One hierarchy, metor-panel's**: the page, sidebars and panes sit on `bg_secondary`; headers, the selected sidebar item and tab, and list rows and cards are raised to `bg_primary`; `selection_bg` for hover and open rows; controls and floating layers on `bg_elevated`; inputs and code inside cards sink back to `bg_secondary`. |
+| D250 | Progress bar | **Borderless with rounded ends**: solid segments clipped to the pill radius, no track border. Amends D231. |
 
 The type sketches and the transition table near the top of this file are superseded by D25–D60 wherever they conflict. That includes If-Match (now D33), the "job role" (now D30) and the cancel forms (now D51).
 

@@ -273,7 +273,7 @@ user pushes metor-gpui and the rev is bumped.
     no-break space each side, which a copy keeps. Code inside a paragraph with links can't be
     boxed, because linked text isn't a `SelectableText`, so it keeps a flat control-colour
     fill. `pill_bg` stays in the theme for metor-panel.
-  - The progress bar is a bordered 8 px track (D231).
+  - The progress bar is an 8 px track with rounded ends (D231, made borderless by D250).
   - The tests pill is a state pill, worded failures first: "tests: 1 failed · 1 passed" (D232).
     `counts_label` puts failures first everywhere, the Tests tab included.
   - The metadata section (D233) drops its "Metadata" heading and the separate "args" row. Git
