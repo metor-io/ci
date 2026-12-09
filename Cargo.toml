@@ -28,7 +28,7 @@ gpui_platform = { git = "https://github.com/metor-io/zed", rev = "cc6ba3ed64d418
 # `sphw/gpui-ui-polish` (metor's main plus the Markdown element and plan 22's primitives) plus
 # plan 24's orthogonal edge routing. To work on both at once, point this
 # at a local checkout with a `path` dependency instead.
-metor-gpui = { git = "https://github.com/metor-io/metor", rev = "dda6e6c7a8a712a24204f38c492db8407316336a" }
+metor-gpui = { git = "https://github.com/metor-io/metor", rev = "768310a156e674506648bca93013b9d748d9665b" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 chrono = { version = "0.4.45", default-features = false, features = ["std", "serde"] }
