@@ -67,15 +67,21 @@ impl From<JobFamily> for Family {
 impl Family {
     /// The links between members, as `(from, to, link)`: from a dependency to its dependent and
     /// from a parent to its child.
+    ///
+    /// A child that depends on another member gets no parent link: its dependencies already tie
+    /// it into the family, and a parent's link to every child would cross most of the graph
+    /// (D274).
     pub fn links(&self) -> Vec<(JobId, JobId, Link)> {
         let mut links = Vec::new();
         for job in self.jobs.values() {
+            let before = links.len();
             for dep in &job.spec.depends_on {
                 if self.jobs.contains_key(dep) {
                     links.push((*dep, job.id, Link::DependsOn));
                 }
             }
             if let Some(parent) = job.spec.parent
+                && links.len() == before
                 && self.jobs.contains_key(&parent)
             {
                 links.push((parent, job.id, Link::Parent));

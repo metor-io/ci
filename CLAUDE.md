@@ -96,8 +96,8 @@ it as a metor-ci job.
 - The GUI's shared building blocks (theme, `TextField`, tables, the graph and Gantt views,
   motion, selectable text, menus, Markdown) live in **`metor-gpui`**, a crate in the metor repo
   (`libs/metor-gpui` of github.com/metor-io/metor, on main since #82). This workspace pins it by
-  git `rev` in the root `Cargo.toml`, now on branch `sphw/gpui-ui-polish`: main plus the
-  Markdown element and plan 22's primitives. To change both at once, branch off metor's main, switch this to a `path`
+  git `rev` in the root `Cargo.toml`, now on branch `sphw/graph-routing`: main plus the
+  Markdown element, plan 22's primitives and plan 24's edge routing. To change both at once, branch off metor's main, switch this to a `path`
   dependency on that checkout, then push the metor branch and bump the rev before committing
   here.
 - **gpui** comes from metor's Zed fork (github.com/metor-io/zed) at the rev metor pins. The

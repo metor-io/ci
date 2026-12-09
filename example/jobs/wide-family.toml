@@ -1,0 +1,43 @@
+# A wide family to try the graph's edge routing on (plan 24). Its one task spawns child jobs
+# that cover each case the router handles:
+#   - a fan-out: the root is the parent of every child, so dashed edges leave it to all of them;
+#   - a complete group: three tests each depend on both builds, so they share one bus;
+#   - a near-complete group: deploy-a needs two tests and deploy-b only one, so they must not
+#     share a bus that would imply deploy-b needs both;
+#   - a fan-in: report depends on four lint jobs;
+#   - long edges: package depends on checkout and on a test, skipping columns.
+#   metor-ci job create -f example/jobs/wide-family.toml
+#   then open the root job in the GUI: its Graph tab shows the whole family.
+name = "wide-family"
+
+[[tasks]]
+id = "spawn"
+cmds = ['''
+set -e
+# Creates a child job of this one and prints its id: child NAME SECONDS [DEPENDENCY_ID...]
+child() {
+  name=$1; secs=$2; shift 2
+  deps=$(printf '%s,' "$@"); deps="[${deps%,}]"
+  metor-ci job create -o raw -f - <<JSON | cut -f1
+{"name": "$name", "depends_on": $deps, "tasks": [
+  {"id": "run", "cmds": ["sleep $secs", "echo $name done"]}
+]}
+JSON
+}
+checkout=$(child checkout 1)
+build_a=$(child build-a 3 "$checkout")
+build_b=$(child build-b 4 "$checkout")
+test_x=$(child test-x 2 "$build_a" "$build_b")
+test_y=$(child test-y 3 "$build_a" "$build_b")
+test_z=$(child test-z 2 "$build_a" "$build_b")
+child deploy-a 1 "$test_x" "$test_y" >/dev/null
+child deploy-b 1 "$test_x" >/dev/null
+lints=""
+for l in fmt clippy docs licenses; do
+  lints="$lints $(child "lint-$l" 2 "$checkout")"
+done
+# Word splitting passes each lint's id as its own argument.
+child report 1 $lints >/dev/null
+child package 2 "$checkout" "$test_z" >/dev/null
+echo "spawned the wide family"
+''']

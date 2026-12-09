@@ -24,10 +24,11 @@ gpui = { version = "0.2.2", git = "https://github.com/metor-io/zed", rev = "cc6b
 # No default features: gpui_web stays single-threaded, so wasm builds need neither nightly nor
 # cross-origin isolation (D65).
 gpui_platform = { git = "https://github.com/metor-io/zed", rev = "cc6ba3ed64d418fd2f83289a516b39c1812ed0d3", default-features = false }
-# metor-gpui from metor-io/metor (D64), pinned by rev: branch `sphw/gpui-ui-polish`, metor's
-# main plus the Markdown element and plan 22's primitives. To work on both at once, point this
+# metor-gpui from metor-io/metor (D64), pinned by rev: branch `sphw/graph-routing`, which is
+# `sphw/gpui-ui-polish` (metor's main plus the Markdown element and plan 22's primitives) plus
+# plan 24's orthogonal edge routing. To work on both at once, point this
 # at a local checkout with a `path` dependency instead.
-metor-gpui = { git = "https://github.com/metor-io/metor", rev = "aad413c36366f7eb66895523d44d738f4bf34e4e" }
+metor-gpui = { git = "https://github.com/metor-io/metor", rev = "dda6e6c7a8a712a24204f38c492db8407316336a" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 chrono = { version = "0.4.45", default-features = false, features = ["std", "serde"] }

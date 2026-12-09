@@ -33,6 +33,7 @@ Base design: [`../DESIGN.md`](../DESIGN.md).
 | 21 | [CLI contexts and private CAs](21-cli-contexts.md) | client, CLI, runner | 01–19 |
 | 22 | [Design system, responsive layout and page polish](22-ui-polish.md) | web, metor-gpui, types, server, client | 01–20 |
 | 23 | [Job identity tokens](23-id-tokens.md) | all crates | 01–22 |
+| 24 | [Orthogonal edge routing](24-edge-routing.md) | metor-gpui (graph), example | 13, 22 |
 
 Plans 03 and 04 run in parallel. Both code against the contract and client from plan 02.
 
@@ -580,6 +581,35 @@ D159–D168 are taken by plan 17 (projects), still on its own branch.
 | D248 | Private issuer | **`[server.oidc] issuer` overrides `public_url` as the issuer**, for servers the internet can't reach. `metor-ci oidc export` writes the discovery document and JWKS as static files to host there, such as S3. The default audience follows the issuer. Amends D238. |
 | D249 | Surfaces | **One hierarchy, metor-panel's**: the page, sidebars and panes sit on `bg_secondary`; headers, the selected sidebar item and tab, and list rows and cards are raised to `bg_primary`; `selection_bg` for hover and open rows; controls and floating layers on `bg_elevated`; inputs and code inside cards sink back to `bg_secondary`. |
 | D250 | Progress bar | **Borderless**: solid segments with the pill radius (3) at the ends, no track border. Amends D231. |
+
+### Orthogonal edge routing (plan 24)
+
+| # | Decision | Choice |
+|---|---|---|
+| D251 | Plan shape | **Plan 24, one milestone**, on metor branch **`sphw/graph-routing` stacked on `sphw/gpui-ui-polish`**, through a path dependency, with the rev bumped once pushed. |
+| D252 | Style | **Orthogonal routing replaces the curves everywhere**, between boxes and inside them. |
+| D253 | Algorithm | **Sander's layered orthogonal hyperedge routing**, as in ELK Layered: per-gap buses, tracks ordered by cycle breaking, gaps sized to fit. |
+| D254 | Merge rule | **Complete groups only:** a bus joins sources S to targets T only when every S × T edge exists, so it never implies a false edge. Built by a greedy biclique cover. |
+| D255 | Mixed styles | Edges merge **only with the same bundle key** (style); dashed and solid never share a bus. |
+| D256 | Gap width | **Grows with tracks:** `max(48, 2 × margin + (slots − 1) × track_gap)`. |
+| D257 | Track spacing | **8 px**. |
+| D258 | Corners | **Adaptive, at most 6 px**: shrunk to half the shorter adjacent segment. |
+| D259 | Ports | **Group boxes attach in their header row, nodes at their centre**, as `NodeSpec.port`, an offset from the top. |
+| D260 | Small jogs | **Placement aligns ports**, then a **snap pass** straightens jogs under `2 × corner` where the move is free. |
+| D261 | Long edges | Long edges from **one source with one bundle key share a lane** through skipped columns, and split in the gap before their target. |
+| D262 | Track order | **Sander greedy:** pairwise crossing costs (a critical conflict costs 1000), Eades–Lin–Smyth cycle breaking, longest-path slots. |
+| D263 | Track position | The block of tracks is **centred in its gap**. |
+| D264 | Painting | Layout emits **deduplicated `Segment`s**, each painted once, so dashes stay in step. Rounding happens at paint time. |
+| D265 | Focus | The focused node's edges' **full routes are painted on top** in `text_secondary`; the rest of a bus stays dim. |
+| D266 | Junctions | **Rounded tees, no dots.** |
+| D267 | Back edges | **Loop around** through a channel above or below, the side with **fewer crossings, below on ties**. |
+| D268 | API | **`EdgeSpec { from, to, bundle }`**, **`NodeSpec.port`**, `Route` kept as an orthogonal corner polyline, plus **`segments`** and **`arrows`** on `Layout`. |
+| D269 | Tests | **Random-graph invariants**: orthogonality, bends only in gaps, no box intrusions, track spacing, no false edges, no overlapping stubs, determinism. |
+| D270 | Demo | **`example/jobs/wide-family.toml`**, a real family with fan-outs, fan-ins, a complete group, a near-complete group and column-skipping edges. |
+| D271 | Merging (amends D254) | After a look in the browser: **fan-outs and fan-ins only**. A bus is one source's edges or one target's, never a complete group, so a trunk never has branches on both sides. |
+| D272 | Crossings | **Gaps at crossings:** where two lines cross without joining, the vertical one breaks for a few pixels. Lines join only where an edge turns. |
+| D273 | Tees (amends D266) | **Square T's**, no shoulders; only a line that turns gets a rounded corner. |
+| D274 | Parent edges | The family graph draws parent→child **only for a child with no `depends_on` link in the family**; its dependencies already connect the others. |
 
 The type sketches and the transition table near the top of this file are superseded by D25–D60 wherever they conflict. That includes If-Match (now D33), the "job role" (now D30) and the cancel forms (now D51).
 
