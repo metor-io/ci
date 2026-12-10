@@ -1,4 +1,4 @@
-//! The metor-ci web GUI: a gpui app that runs in the browser through gpui_web.
+//! The metor-ci web GUI: a gpui app that runs in the browser through gpui_platform_web.
 //!
 //! It is plain gpui, built single-threaded for `wasm32-unknown-unknown`. Native builds
 //! exist for tests: the browser seams in [`platform`] keep their state in memory there.
@@ -37,7 +37,7 @@ pub fn init(cx: &mut App) {
 /// Starts the app in the browser: one window over the page's canvas.
 #[cfg(target_family = "wasm")]
 pub fn run() {
-    use gpui::{AppContext, Bounds, WindowBounds, WindowOptions, px, size};
+    use gpui::{AppContext, Bounds, TaskExt as _, WindowBounds, WindowOptions, px, size};
 
     gpui_platform::web_init();
     gpui_platform::application()
@@ -52,7 +52,7 @@ pub fn run() {
                 },
                 |window, cx| cx.new(|cx| Root::new(window, cx)),
             )
-            .expect("open the app window");
+            .detach_and_log_err(cx);
             cx.activate(true);
         });
 }

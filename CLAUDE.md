@@ -27,14 +27,14 @@ for the idea and `plans/` for how it is built.
 | `metor-ci-cli` | CLI commands and config. |
 | `metor-ci-runner` | Claims jobs, runs tasks with the local executor, streams logs. |
 | `metor-ci` | The single binary: `serve`, `runner start`, and the CLI. |
-| `metor-ci-web` | The web GUI: a gpui app built for the browser with gpui_web. |
+| `metor-ci-web` | The web GUI: a gpui app built for the browser with gpui_platform_web. |
 
 `plans/01`–`23` describe each piece. Each ends with implementation notes on what was built and
 where it deviated from the plan.
 
 ## Commands
 
-Everything runs inside `nix develop`. It provides the toolchain (stable 1.98, with the wasm32
+Everything runs inside `nix develop`. It provides the toolchain (stable 1.100, with the wasm32
 target), Postgres 17, MinIO, just, cargo-nextest, wasm-bindgen-cli, binaryen and brotli.
 
 ```sh
@@ -68,7 +68,7 @@ it as a metor-ci job.
   test its own key prefix in the `metor-ci-test` bucket.
 - Tests must not depend on `METOR_CI_*` variables: they're set inside every metor-ci task, so
   the suite has to pass when it runs as a CI job.
-- Headless browsers can't render gpui_web without a GPU. GUI changes are checked by the user in
+- Headless browsers can't render gpui_platform_web without a GPU. GUI changes are checked by the user in
   a real browser, and by `TestAppContext` tests against `spawn_test_server`.
 
 ## Code style
@@ -96,11 +96,12 @@ it as a metor-ci job.
 - The GUI's shared building blocks (theme, `TextField`, tables, the graph and Gantt views,
   motion, selectable text, menus, Markdown) live in **`metor-gpui`**, a crate in the metor repo
   (`libs/metor-gpui` of github.com/metor-io/metor, on main since #82). This workspace pins it by
-  git `rev` in the root `Cargo.toml`, now on branch `sphw/graph-routing`: main plus the
-  Markdown element, plan 22's primitives and plan 24's edge routing. To change both at once, branch off metor's main, switch this to a `path`
+  git `rev` in the root `Cargo.toml`, now on branch `sphw/official-gpui`: main plus the
+  Markdown element, plan 22's primitives, plan 24's edge routing and the official gpui. To change both at once, branch off metor's main, switch this to a `path`
   dependency on that checkout, then push the metor branch and bump the rev before committing
   here.
-- **gpui** comes from metor's Zed fork (github.com/metor-io/zed) at the rev metor pins. The
+- **gpui** comes from our fork of zed-industries/gpui (github.com/metor-io/gpui, branch `metor/main`)
+  at the rev metor pins. The
   `[patch.crates-io]` chain in the root `Cargo.toml` is copied from metor's. Bump them together.
 - **The look follows metor-panel** (`libs/metor-panel` in metor, and its `STYLE.md`): theme
   colors only, `CONTROL_RADIUS` 4, cards and dialogs 6, pills 3 with an accent border and dimmed
@@ -114,7 +115,7 @@ it as a metor-ci job.
 - **metor-gpui branch:** plan 22's primitives (`Pill`, `PageHeader`, `Toasts`, the allowed
   tone, the fitted switch whose knob now nests, D229) are on metor branch
   `sphw/gpui-ui-polish`, which isn't on metor's main yet.
-- **Bundle size:** the GUI is 22 MB of wasm (4.8 MB with brotli), about 14 MB of it metor-gpui's
+- **Bundle size:** the GUI is 24 MB of wasm (5.3 MB with brotli), about 14 MB of it metor-gpui's
   Nerd Font files. Loading fonts over HTTP or subsetting them is an open question.
 - **Open GUI questions:**
   - a child count on `JobDerived`, so rows without children don't show an expand arrow

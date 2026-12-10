@@ -1,6 +1,6 @@
 [package]
 name = "metor-ci-web"
-description = "The metor-ci web GUI: a gpui app built for the browser with gpui_web."
+description = "The metor-ci web GUI: a gpui app built for the browser with gpui_platform_web."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -19,7 +19,8 @@ metor-ci-types.workspace = true
 metor-ci-client.workspace = true
 metor-gpui.workspace = true
 gpui.workspace = true
-chrono.workspace = true
+# `now` and `wasmbind` read the browser's clock.
+chrono = { workspace = true, features = ["now", "wasmbind"] }
 futures-util.workspace = true
 futures-channel = "0.3.34"
 reqwest.workspace = true

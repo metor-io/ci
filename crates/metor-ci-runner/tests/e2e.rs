@@ -1,7 +1,7 @@
 //! Runner end-to-end tests (plan 05 §10): a real server, the real `LocalExecutor`, tempdir work
 //! dirs. `db_e2e_child_job_via_cli` runs the built `metor-ci` binary; it builds it first with
 //! `$CARGO build -p metor-ci` (the runner can't dev-depend on the binary crate, which depends on
-//! it) and finds it next to this test's `deps/` dir.
+//! it), and cargo reports where it put it.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -965,17 +965,24 @@ async fn db_e2e_abort_abandons_running_jobs(pool: PgPool) {
 
 /// The built `metor-ci` binary (see the module docs).
 fn metor_ci_bin() -> PathBuf {
-    let exe = std::env::current_exe().unwrap();
-    let dir = exe.parent().and_then(|d| d.parent()).unwrap().to_path_buf();
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-    let status = std::process::Command::new(cargo)
+    let output = std::process::Command::new(cargo)
         .args(["build", "-q", "-p", "metor-ci", "--bin", "metor-ci"])
-        .status()
+        .args(["--message-format", "json"])
+        .output()
         .unwrap();
-    assert!(status.success(), "building metor-ci failed");
-    let bin = dir.join("metor-ci");
-    assert!(bin.exists(), "{} missing", bin.display());
-    bin
+    assert!(
+        output.status.success(),
+        "building metor-ci failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // Cargo's layout under `target` isn't stable, so it says where the binary is.
+    serde_json::Deserializer::from_slice(&output.stdout)
+        .into_iter::<serde_json::Value>()
+        .map(Result::unwrap)
+        .filter(|message| message["target"]["name"] == "metor-ci")
+        .find_map(|message| message["executable"].as_str().map(PathBuf::from))
+        .expect("cargo reports the metor-ci executable")
 }
 
 #[sqlx::test(migrations = false)]

@@ -4,8 +4,8 @@
 use gpui::{
     Anchor, AnyElement, App, Axis, Context, Entity, EventEmitter, FocusHandle, Focusable,
     FontStyle, FontWeight, HighlightStyle, Hsla, IntoElement, ListAlignment, ListState,
-    MouseButton, MouseDownEvent, Pixels, Point, Render, ScrollWheelEvent, Subscription,
-    UnderlineStyle, Window, div, list, point, prelude::*, px,
+    MouseButton, MouseDownEvent, Pixels, Point, Render, ScrollEvent, Subscription, UnderlineStyle,
+    Window, div, list, point, prelude::*, px,
 };
 use metor_ci_types::{JobId, LogStream, TaskKey};
 use metor_gpui::button::{icon_button, pressable};
@@ -287,7 +287,7 @@ impl LogView {
 
     /// Scrolls the text sideways by a wheel's horizontal motion, or by its vertical motion with
     /// shift held, as browsers do.
-    fn scroll_sideways(&mut self, event: &ScrollWheelEvent, cx: &mut Context<Self>) {
+    fn scroll_sideways(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         let delta = event.delta.pixel_delta(px(LINE_HEIGHT));
         let dx = if event.modifiers.shift && delta.x == px(0.0) {
             delta.y
@@ -852,7 +852,7 @@ impl Render for LogView {
                     .flex_1()
                     .min_h_0()
                     .py(px(4.0))
-                    .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
+                    .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                         this.scroll_sideways(event, cx)
                     }))
                     .child(lines)
