@@ -1,7 +1,5 @@
 # The `github` spec (plan 14): one job that fetches the pushed commit and creates the jobs in
-# its .ci/main.toml. The `github` webhook runs it for each push (webhook.toml). Apply it, from
-# the repository root with the cluster's CLI config:
-#   metor-ci spec apply -f example/k8s/github/github.star --name github
+# its .ci/main.toml. Managed together with the `github` webhook by example/k8s/github/terraform/.
 
 def main(
         repository = string(None, description = "owner/name of the repository"),

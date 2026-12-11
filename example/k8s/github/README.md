@@ -6,10 +6,13 @@ An overlay on [`example/k8s/base`](../README.md) that runs this repository's CI 
 - A **Cloudflare Tunnel** (`cloudflared`) serves the server at `https://ci.metor.io`: the GUI,
   the API it calls, and `/hooks/`. Every API call needs a metor-ci token: people sign in
   through an identity provider (plan 10) or paste a token.
-- The **`github` webhook** ([`webhook.toml`](webhook.toml)) runs the **`github` spec**
-  ([`github.star`](github.star)) for each push to a branch of `metor-io/ci` (plan 14). The
-  spec's job creates [`.ci/main.toml`](../../../.ci/main.toml) from the pushed commit, which
-  runs `.ci/pipeline.py`, which creates the build jobs.
+- The **`github` webhook** and **`github` spec** ([`github.star`](github.star),
+  [`webhook_when.star`](webhook_when.star), [`webhook_args.star`](webhook_args.star)), along with
+  optional GitHub OAuth sign-in, are managed declaratively with Terraform in
+  [`terraform/`](terraform/main.tf) using the `mci` provider
+  ([`terraform-provider-mci/`](../../../terraform-provider-mci/README.md)). Each push to a branch
+  of `metor-io/ci` runs the spec's job, which creates [`.ci/main.toml`](../../../.ci/main.toml)
+  from the pushed commit, running `.ci/pipeline.py` to create the build jobs.
 - The **reporter** ([`reporter.sh`](reporter.sh)) posts every job's state to the commit as a
   status, `metor-ci/<job name>`, whose Details link opens the job in the GUI. It also posts the
   root `github` job as **`metor-ci`**: a parent finishes only after its children, and fails if
@@ -102,42 +105,67 @@ Check the tunnel: `curl -i https://ci.metor.io/healthz` answers 200, and
 admin token in browsers, and give it an expiry:
 `metor-ci auth mint --role user --ttl 30days --private-key example/k8s/base/secrets/root.key`.
 
-## Sign-in
+## 4. Configure the spec, webhook, and sign-in with Terraform
 
-Add identity providers and role bindings as admin, in the GUI's Access section or with
-`metor-ci identity-provider` and `metor-ci role-binding`. For a GitHub OAuth app, the callback
-URL is `https://ci.metor.io/auth/github/callback` (`{public_url}/auth/{provider}/callback`).
-The login page shows a provider's button once the server has sign-in configured and the
-provider is enabled.
+The server-side `mci` objects (`mci_job_spec.github`, `mci_webhook.github`, and optionally
+`mci_identity_provider.github` + admin `mci_role_binding`s) live in
+[`terraform/`](terraform/main.tf).
 
-## 4. The spec and the webhook
+Build the local `mci` provider binary once and point Terraform/OpenTofu at it via
+`~/.terraformrc`:
 
 ```sh
-export METOR_CI_CONFIG="$PWD/example/k8s/cli.toml"
-metor-ci spec apply -f example/k8s/github/github.star --name github
-metor-ci webhook create -f example/k8s/github/webhook.toml
-metor-ci webhook secret set github --generate    # prints the secret once
+go -C terraform-provider-mci build -o terraform-provider-mci .
 ```
+
+```hcl
+# ~/.terraformrc
+provider_installation {
+  dev_overrides {
+    "metor-io/mci" = "/absolute/path/to/metor/ci/terraform-provider-mci"
+  }
+  direct {}
+}
+```
+
+Copy [`terraform/terraform.tfvars.example`](terraform/terraform.tfvars.example) to
+`example/k8s/github/terraform/terraform.tfvars` (git-ignored), fill in a random
+`github_webhook_secret` (and optionally `github_oauth_client_id`, `github_oauth_client_secret`,
+and `github_admin_group` / `github_admin_logins` to enable GitHub sign-in), then apply:
+
+```sh
+export METOR_CI_API_URL="http://127.0.0.1"
+export METOR_CI_TOKEN="$(cat example/k8s/base/secrets/admin.token)"
+terraform -chdir=example/k8s/github/terraform apply
+```
+
+Webhook and OAuth secrets use Terraform write-only attributes (`secret_wo`), so they are sent to
+`PUT .../secret` without being written to `terraform.tfstate`. To rotate a secret, update its
+value and increment `github_webhook_secret_version` or `github_oauth_client_secret_version`.
 
 On GitHub, in the repository's Settings → Webhooks → Add webhook:
 
 | Field | Value |
 | --- | --- |
-| Payload URL | `https://ci.metor.io/hooks/default/github` |
+| Payload URL | `terraform -chdir=example/k8s/github/terraform output -raw webhook_url` (`https://ci.metor.io/hooks/default/github`) |
 | Content type | `application/json` |
-| Secret | the secret from `secret set` |
+| Secret | `github_webhook_secret` from `terraform.tfvars` |
 | Events | **Just the push event** |
 
+If you enabled GitHub sign-in, register `output -raw github_oauth_callback_url`
+(`https://ci.metor.io/auth/github/callback`) as the callback URL on your GitHub OAuth app. The
+login page shows the GitHub button once the server has sign-in configured and the provider is
+enabled.
+
 GitHub sends a `ping` first; `metor-ci webhook deliveries github` shows it as skipped. After
-editing `webhook.toml`, apply it with `metor-ci webhook update -f`; after editing `github.star`,
-run `spec apply` again. To see what a payload would run without sending it:
+editing `github.star`, `webhook_when.star`, `webhook_args.star`, or `terraform/main.tf`, run
+`terraform -chdir=example/k8s/github/terraform apply` again. To see what a payload would run
+without sending it:
 
 ```sh
+export METOR_CI_CONFIG="$PWD/example/k8s/cli.toml"
 metor-ci webhook test github -f push.json --header X-GitHub-Event=push
 ```
-
-Servers from before plan 14 had a jinja-templated `github` webhook. The migration to plan 14
-deletes it, logging its JSON, so recreate it with the two commands above.
 
 ## 5. Push
 
@@ -163,8 +191,8 @@ python3 .ci/pipeline.py      # outside a job: prints the jobs it would create
 ## Notes
 
 - **Pipeline changes ride with the commit.** `.ci/` is read from the pushed commit, so a
-  branch can change its own pipeline. `github.star` and `webhook.toml` are server config:
-  changes need `spec apply` and `webhook update`.
+  branch can change its own pipeline. `github.star`, `webhook_*.star`, and `terraform/` are server
+  config: changes need `terraform -chdir=example/k8s/github/terraform apply`.
 - **Caches are per runner.** Each runner's `/work/cache/target` is shared by the jobs it runs,
   so a job is fast on a runner that has built recently and slow on one that hasn't.
 - **Cold builds load the disk.** The first build on a fresh runner fetches the Nix closure and

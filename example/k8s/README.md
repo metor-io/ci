@@ -88,7 +88,9 @@ from elsewhere, set `public_endpoint` in `base/config.toml` to the address you u
 ## CI for this repository
 
 [`github/`](github/README.md) is an overlay that adds a Cloudflare Tunnel for the webhook
-endpoint and a reporter for GitHub commit statuses, so pushes to metor-io/ci build here.
+endpoint and a reporter for GitHub commit statuses, with its spec, webhook, and optional GitHub
+sign-in configured declaratively in [`github/terraform/`](github/terraform/main.tf) via the `mci`
+Terraform provider.
 
 ## Scaling and changes
 

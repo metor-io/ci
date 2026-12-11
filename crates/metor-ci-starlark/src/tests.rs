@@ -258,12 +258,8 @@ fn identity_when_and_args_helpers() {
 #[test]
 fn the_github_example_runs_for_a_push_only() {
     let program = include_str!("../../../example/k8s/github/github.star");
-    let hook: toml::Table =
-        toml::from_str(include_str!("../../../example/k8s/github/webhook.toml")).unwrap();
-    let (when, args) = (
-        hook["when"].as_str().unwrap(),
-        hook["args"].as_str().unwrap(),
-    );
+    let when = include_str!("../../../example/k8s/github/webhook_when.star").trim();
+    let args = include_str!("../../../example/k8s/github/webhook_args.star").trim();
     let sha = "0123456789abcdef0123456789abcdef01234567";
     let push = |event: &str, repo: &str, r#ref: &str| {
         obj(json!({
