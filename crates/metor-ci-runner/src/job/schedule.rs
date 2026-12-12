@@ -53,7 +53,6 @@ pub(crate) fn map_result(
         reason,
         started_at: None,
         finished_at: Default::default(),
-        artifacts: vec![],
     };
     match (killed_for, res) {
         (Some(KillReason::Timeout), _) => failed(TaskFailure::Timeout),
@@ -65,7 +64,6 @@ pub(crate) fn map_result(
         (None, Ok(ExitOutcome::Exited(0))) => TaskState::Succeeded {
             started_at: None,
             finished_at: Default::default(),
-            artifacts: vec![],
         },
         (None, Ok(ExitOutcome::Exited(code))) => failed(TaskFailure::ExitCode { code: *code }),
         (None, Ok(ExitOutcome::Signaled(signal))) => {
@@ -97,7 +95,6 @@ mod tests {
         TaskState::Succeeded {
             started_at: None,
             finished_at: Default::default(),
-            artifacts: vec![],
         }
     }
 
@@ -106,7 +103,6 @@ mod tests {
             reason: TaskFailure::ExitCode { code: 1 },
             started_at: None,
             finished_at: Default::default(),
-            artifacts: vec![],
         }
     }
 

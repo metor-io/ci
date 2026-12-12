@@ -107,7 +107,9 @@ pub fn builtins(builder: &mut GlobalsBuilder) {
     }
 
     /// A task: `cmds` (a string or a list of strings) run as one bash script in the job's work
-    /// directory. `depends_on` names other tasks of the same job by id.
+    /// directory. `depends_on` names other tasks of the same job by id. `artifacts` and `junit`
+    /// are globs, relative to the work directory, of files and JUnit reports the runner uploads
+    /// when the task ends.
     fn task<'v>(
         id: &str,
         cmds: Value<'v>,
@@ -117,6 +119,8 @@ pub fn builtins(builder: &mut GlobalsBuilder) {
         #[starlark(require = named)] timeout: Option<i32>,
         #[starlark(require = named, default = false)] allow_failure: bool,
         #[starlark(require = named)] metadata: Option<Value<'v>>,
+        #[starlark(require = named)] artifacts: Option<Value<'v>>,
+        #[starlark(require = named)] junit: Option<Value<'v>>,
     ) -> anyhow::Result<TaskValue> {
         let depends_on = match depends_on {
             Some(d) => strings(d, "task depends_on")?
@@ -158,6 +162,8 @@ pub fn builtins(builder: &mut GlobalsBuilder) {
             depends_on,
             timeout_secs,
             allow_failure,
+            artifacts: artifacts.map_or(Ok(Vec::new()), |a| strings(a, "artifacts"))?,
+            junit: junit.map_or(Ok(Vec::new()), |j| strings(j, "junit"))?,
             state: None,
         }))
     }

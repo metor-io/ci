@@ -10,14 +10,13 @@ use gpui::{
 };
 use metor_ci_types::api::{JobSpecFilter, RunnerFilter};
 use metor_ci_types::spec::{JobSpec, SpecRunRef};
-use metor_ci_types::{Job, JobSpecId, Object, ProjectId, RunnerId, TaskCounts};
-use metor_gpui::{CONTROL_RADIUS, List, ListDelegate, ListRow, MetaPill, state_badge, theme};
+use metor_ci_types::{Job, JobSpecId, Object, ProjectId, RunnerId};
+use metor_gpui::{CONTROL_RADIUS, List, ListDelegate, ListRow, Pill, state_badge, theme};
 
 use crate::app::navigate;
 use crate::project::{Here, Projects, here};
 use crate::route::{JobRoute, Route, Within};
 use crate::store::{Scope, Store, Stores};
-use crate::tone::Tone;
 use crate::views::common::{TimeStyle, button, format_duration, job_duration, muted};
 use crate::views::job::graph::{task_duration, task_order};
 use crate::views::jobs::JobsPage;
@@ -42,6 +41,10 @@ pub struct JobLabels {
     pub project_repos: HashMap<ProjectId, String>,
     /// Whether rows carry their project's badge: in the All view, where projects mix.
     pub show_projects: bool,
+    /// Whether running progress pulses: off when motion is turned down (D218).
+    pub pulse: bool,
+    /// Whether rows name the runner, which a runner's own page leaves out.
+    pub show_runner: bool,
     pub now: DateTime<Utc>,
     pub time: TimeStyle,
     pub theme: std::sync::Arc<metor_gpui::Theme>,
@@ -129,6 +132,8 @@ impl JobLabels {
                 .filter_map(|p| Some((p.id, nearest_repo([&p.spec.metadata])?)))
                 .collect(),
             show_projects: *here(cx) == Here::All,
+            pulse: metor_gpui::motion::enabled(cx),
+            show_runner: true,
             now: crate::session::session(cx).now(),
             time: TimeStyle::from_settings(cx),
             theme: theme(cx),
@@ -150,23 +155,17 @@ impl JobLabels {
     }
 
     /// The project badge rows carry in the All view (D166), first among their pills.
-    pub fn project_pill(&self, project: Option<ProjectId>) -> Option<MetaPill> {
+    pub fn project_pill(&self, project: Option<ProjectId>) -> Option<Pill> {
         if !self.show_projects {
             return None;
         }
         let id = project?;
-        Some(MetaPill {
-            glyph: Some(PROJECT_GLYPH.into()),
-            text: self
-                .projects
-                .get(&id)
-                .cloned()
-                .unwrap_or_else(|| format!("project {id}"))
-                .into(),
-            accent: None,
-            href: None,
-            tooltip: Some("project".into()),
-        })
+        let name = self
+            .projects
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(|| format!("project {id}"));
+        Some(Pill::new(name).glyph(PROJECT_GLYPH).tooltip("project"))
     }
 
     /// Where the All view opens an object of `project`: in that project (D166). `None` keeps
@@ -199,9 +198,8 @@ impl JobLabels {
 
     /// Like [`row`](Self::row), computed against `now` instead of the snapshot clock.
     pub fn row_at(&self, job: &Object<Job>, now: DateTime<Utc>) -> ListRow {
-        let kind = job.spec.state.kind();
         let mut meta = Vec::new();
-        if let Some(r) = job.spec.state.ran_by() {
+        if let Some(r) = job.spec.state.ran_by().filter(|_| self.show_runner) {
             meta.push(
                 self.runners
                     .get(&r)
@@ -216,7 +214,7 @@ impl JobLabels {
         let at = job.spec.state.finished_at().unwrap_or(job.created_at);
         meta.push(self.time.format(at, now).into());
         ListRow {
-            state: Some(kind.tone()),
+            state: Some(crate::tone::job_tone(&job.spec)),
             tags: self
                 .project_pill(job.project)
                 .into_iter()
@@ -228,39 +226,22 @@ impl JobLabels {
                 ))
                 .collect(),
             badge: job.spec.spec_run.as_ref().map(|r| self.run_label(r).into()),
+            // The glyph carries the state, so the line only adds what it can't (D219).
             subtitle: Some(
-                format!(
-                    "#{} · {} · {}",
-                    job.id,
-                    kind.label(),
-                    progress(&job.spec.task_counts())
-                )
+                match crate::views::common::task_summary(&job.spec.task_counts()) {
+                    Some(summary) => format!("#{} · {summary}", job.id),
+                    None => format!("#{}", job.id),
+                }
                 .into(),
             ),
+            progress: job
+                .spec
+                .subtree
+                .as_ref()
+                .map(|c| crate::views::common::progress_bar(c, self.pulse)),
             meta,
             ..ListRow::new(job.name.clone())
         }
-    }
-}
-
-/// Task counts as "2 running, 3 succeeded".
-pub fn progress(counts: &TaskCounts) -> String {
-    let parts: Vec<String> = [
-        (counts.running, "running"),
-        (counts.failed, "failed"),
-        (counts.succeeded, "succeeded"),
-        (counts.cancelled, "cancelled"),
-        (counts.skipped, "skipped"),
-        (counts.pending, "pending"),
-    ]
-    .into_iter()
-    .filter(|&(n, _)| n > 0)
-    .map(|(n, label)| format!("{n} {label}"))
-    .collect();
-    if parts.is_empty() {
-        "no tasks".into()
-    } else {
-        parts.join(", ")
     }
 }
 
@@ -272,13 +253,14 @@ pub fn task_strip(job: &Object<Job>, now: DateTime<Utc>, cx: &App) -> Div {
         div().flex().flex_row().flex_wrap().gap(px(6.0)),
         |strip, ix| {
             let task = &job.spec.tasks[ix];
-            let tone = task.state.kind().tone();
+            let tone = crate::tone::task_tone(task);
             let route = Route::Job(JobRoute::new(id).with_task(Some(task.id.clone())));
             strip.child(
                 div()
                     .id(SharedString::from(format!("task-{id}-{}", task.id)))
                     .flex()
                     .flex_row()
+                    .items_center()
                     .gap(px(6.0))
                     .px(px(8.0))
                     .py(px(2.0))
@@ -374,6 +356,32 @@ impl ListDelegate for JobListRows {
         self.list.jobs.len()
     }
 
+    fn menu(
+        &mut self,
+        ix: usize,
+        position: gpui::Point<gpui::Pixels>,
+        _window: &mut Window,
+        cx: &mut Context<List<Self>>,
+    ) {
+        let target = crate::views::menus::Target::job(&self.node(ix).job);
+        crate::views::menus::open(target, position, cx);
+    }
+
+    fn actions(
+        &mut self,
+        ix: usize,
+        _window: &mut Window,
+        cx: &mut Context<List<Self>>,
+    ) -> Option<AnyElement> {
+        let job = &self.node(ix).job;
+        let key = format!("job-actions-{}", job.id);
+        Some(crate::views::menus::row_actions(
+            &key,
+            crate::views::menus::Target::job(job),
+            cx,
+        ))
+    }
+
     fn row(&self, ix: usize, cx: &App) -> ListRow {
         let node = self.node(ix);
         let Some(labels) = &self.labels else {
@@ -407,9 +415,12 @@ impl ListDelegate for JobListRows {
 
     fn toggle(&mut self, ix: usize, cx: &mut Context<List<Self>>) {
         let id = self.node(ix).job.id;
-        if let Some(page) = self.page.upgrade() {
-            page.update(cx, |page, cx| page.toggle_children(id, cx));
-        }
+        let page = self.page.clone();
+        // The page hands this list its new rows in turn, which it can't while the list is
+        // already being updated here, so the toggle waits until this update ends.
+        cx.defer(move |cx| {
+            page.update(cx, |page, cx| page.toggle_children(id, cx)).ok();
+        });
     }
 
     fn empty(&self) -> Option<SharedString> {

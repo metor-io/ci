@@ -142,7 +142,10 @@ pub(crate) async fn connect(client: &Client, url: Result<Url>) -> Result<Socket>
     let mut url = url?;
     let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
     let _ = url.set_scheme(scheme);
-    backend::connect(url, client.token()).await
+    #[cfg(target_family = "wasm")]
+    return backend::connect(url, client.token()).await;
+    #[cfg(not(target_family = "wasm"))]
+    backend::connect(url, client.token(), client.inner.ws_tls.clone()).await
 }
 
 /// What the next read from a socket produced.
@@ -210,7 +213,11 @@ pub(crate) fn is_terminal(e: &Error) -> bool {
             matches!(status, 400 | 401 | 403 | 404 | 410) || error.code == Code::ResyncRequired
         }
         Error::Unexpected { status, .. } => matches!(status, 400 | 401 | 403 | 404),
-        Error::ResyncRequired { .. } | Error::Decode(_) | Error::Url(_) => true,
+        Error::ResyncRequired { .. }
+        | Error::Decode(_)
+        | Error::Url(_)
+        | Error::UntrustedCert(_)
+        | Error::BadCa(_) => true,
         _ => false,
     }
 }

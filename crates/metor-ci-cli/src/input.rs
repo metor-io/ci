@@ -173,6 +173,8 @@ impl TryFrom<&JobRunArgs> for CreateJob {
             depends_on: Vec::new(),
             timeout_secs,
             allow_failure: false,
+            artifacts: Vec::new(),
+            junit: Vec::new(),
             state: None,
         };
         let mut tasks = Vec::new();

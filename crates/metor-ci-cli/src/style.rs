@@ -165,3 +165,19 @@ pub fn job_times(s: &JobState) -> (Option<DateTime<Utc>>, Option<DateTime<Utc>>)
         _ => (s.started_at(), s.finished_at()),
     }
 }
+
+/// A byte count in binary units: `812 B`, `1.5 KiB`, `22.0 MiB`.
+pub fn size(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut v = bytes as f64;
+    let mut unit = 0;
+    while v >= 1024.0 && unit < UNITS.len() - 1 {
+        v /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{v:.1} {}", UNITS[unit])
+    }
+}

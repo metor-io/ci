@@ -9,7 +9,7 @@ use gpui::{
 };
 use metor_ci_types::api::RunnerFilter;
 use metor_ci_types::{Job, JobId, Object, Runner, RunnerId};
-use metor_gpui::{Column, ColumnSort, StateTone, Table, TableDelegate, row::tag_pill, theme};
+use metor_gpui::{Column, ColumnSort, Pill, StateTone, Table, TableDelegate, theme};
 
 use crate::route::{JobRoute, Route};
 use crate::session::session;
@@ -61,7 +61,7 @@ impl TableDelegate for RunnerRows {
             Column::new("Online", 80.0).sortable(),
             Column::new("Name", 180.0).sortable(),
             Column::new("Last seen", 160.0).sortable(),
-            Column::new("Metadata", 320.0).flex(),
+            Column::new("Metadata", 320.0).flex().min_width(200.0),
             Column::new("Active jobs", 200.0).sortable(),
         ]
     }
@@ -121,7 +121,10 @@ impl TableDelegate for RunnerRows {
                 .into_any_element(),
             3 => metadata_summary(&runner.spec.metadata)
                 .into_iter()
-                .fold(cell, |cell, chip| cell.child(tag_pill(chip.into(), cx)))
+                .enumerate()
+                .fold(cell, |cell, (ix, chip)| {
+                    cell.child(Pill::new(chip).render(("runner-tag", row_ix * 64 + ix), &theme))
+                })
                 .into_any_element(),
             _ if row.jobs.is_empty() => cell.text_color(muted(cx)).child("none").into_any_element(),
             _ => row
@@ -257,6 +260,8 @@ impl RunnersPage {
                 };
                 let tags = metadata_summary(&r.spec.metadata);
                 Item {
+                    target: None,
+                    hover: None,
                     within: None,
                     key: r.name.clone().into(),
                     route: Route::Runner(r.name.clone()),
@@ -276,7 +281,6 @@ impl RunnersPage {
                         .collect(),
                     row: metor_gpui::ListRow {
                         state: Some(tone),
-                        badge: Some(if r.derived.online { "online" } else { "stale" }.into()),
                         subtitle: (!tags.is_empty()).then(|| tags.join(" · ").into()),
                         meta: vec![
                             match row.jobs.len() {
@@ -305,8 +309,9 @@ impl RunnersPage {
 
 impl Render for RunnersPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = theme(cx);
         let store = self.runners.read(cx);
+        // Nothing to switch between on an empty page.
+        let empty = store.items.is_empty();
         let body = match &store.status {
             Status::Failed(e) => {
                 message(format!("Couldn't load runners: {e}"), cx).into_any_element()
@@ -325,18 +330,8 @@ impl Render for RunnersPage {
             .flex()
             .flex_col()
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .h(px(44.0))
-                    .px(px(16.0))
-                    .border_b_1()
-                    .border_color(theme.border_primary)
-                    .text_size(px(15.0))
-                    .text_color(theme.text_primary)
-                    .gap(px(6.0))
-                    .child(div().flex_1().child("Runners"))
-                    .child(view_selector("runners", cx)),
+                crate::views::common::page_header("Runners", cx)
+                    .actions((!empty).then(|| view_selector("runners", cx))),
             )
             .child(div().flex_1().min_h_0().child(body))
     }

@@ -44,6 +44,8 @@ impl Env {
             .env_remove("METOR_CI_JOB_ID")
             .env_remove("METOR_CI_PROJECT")
             .env_remove("METOR_CI_TOKEN")
+            .env_remove("METOR_CI_CONTEXT")
+            .env_remove("METOR_CI_CA_CERT")
             .stdin(Stdio::null());
         if let Some(t) = token {
             c.env("METOR_CI_TOKEN", t);
@@ -117,6 +119,8 @@ fn spec(tasks: &[&str]) -> CreateJob {
                 depends_on: vec![],
                 timeout_secs: None,
                 allow_failure: false,
+                artifacts: Vec::new(),
+                junit: Vec::new(),
                 state: None,
             })
             .collect(),
@@ -221,14 +225,12 @@ impl FakeRunner {
                     TaskState::Succeeded {
                         started_at: None,
                         finished_at: t0,
-                        artifacts: vec![],
                     }
                 } else {
                     TaskState::Failed {
                         started_at: None,
                         reason: TaskFailure::ExitCode { code: exit },
                         finished_at: t0,
-                        artifacts: vec![],
                     }
                 };
             }
@@ -731,6 +733,32 @@ async fn db_project_commands_and_the_project_chain(pool: PgPool) {
     c.env("METOR_CI_PROJECT", "fsw");
     assert_eq!(env.run_with(c).await.code(), 0);
 
+    // The ID token subject template: set, checked, and reset (plan 23).
+    let u = env
+        .admin(&[
+            "-o",
+            "json",
+            "project",
+            "update",
+            "fsw",
+            "--id-token-sub",
+            "project_id,run_args.branch",
+        ])
+        .await;
+    assert_eq!(u.code(), 0, "{}", u.stderr());
+    assert_eq!(
+        u.json()["id_token_sub"],
+        serde_json::json!(["project_id", "run_args.branch"])
+    );
+    let bad = env
+        .admin(&["project", "update", "fsw", "--id-token-sub", "aud"])
+        .await;
+    assert!(bad.stderr().contains("MCI-1041"), "{}", bad.stderr());
+    let u = env
+        .admin(&["-o", "json", "project", "update", "fsw", "--default-sub"])
+        .await;
+    assert!(u.json().get("id_token_sub").is_none(), "{}", u.json());
+
     // A project holding objects can't be deleted.
     let d = env.admin(&["project", "delete", "fsw", "-y"]).await;
     assert_ne!(d.code(), 0);
@@ -894,6 +922,11 @@ async fn auth_keygen_mint_inspect_roundtrip() {
             .env("XDG_STATE_HOME", home.path())
             .env_remove("METOR_CI_TOKEN")
             .env_remove("METOR_CI_OUTPUT")
+            .env_remove("METOR_CI_API_URL")
+            .env_remove("METOR_CI_CONFIG")
+            .env_remove("METOR_CI_CONTEXT")
+            .env_remove("METOR_CI_CA_CERT")
+            .env_remove("METOR_CI_PROJECT")
             .stdin(Stdio::null())
             .output()
             .unwrap();
@@ -942,15 +975,29 @@ async fn auth_keygen_mint_inspect_roundtrip() {
     assert!(info["expires_at"].is_string());
     run(&["auth", "inspect", "garbage"]).fails(2, "MCI-2005");
 
-    // save-token, then inspect reads the configured token.
+    // save-token puts the token in a context named after the server (D197), and inspect reads
+    // it from there.
     let mut c = Command::new(cargo_bin!("metor-ci"));
     c.args(["auth", "save-token", token])
         .env("XDG_CONFIG_HOME", home.path())
         .env("XDG_STATE_HOME", home.path())
-        .env_remove("METOR_CI_TOKEN");
-    assert!(c.output().unwrap().status.success());
-    let saved = home.path().join("metor-ci/token");
-    assert_eq!(std::fs::read_to_string(&saved).unwrap().trim(), token);
+        .env_remove("METOR_CI_TOKEN")
+        .env_remove("METOR_CI_API_URL")
+        .env_remove("METOR_CI_CONFIG")
+        .env_remove("METOR_CI_CONTEXT")
+        .env_remove("METOR_CI_CA_CERT");
+    let out = Out(c.output().unwrap());
+    out.ok();
+    let saved = home.path().join("metor-ci/config.toml");
+    let text = std::fs::read_to_string(&saved).unwrap();
+    assert!(text.contains("[cli.contexts.\"127.0.0.1:8420\"]"), "{text}");
+    assert!(text.contains(token), "{text}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&saved).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
     let raw = run(&["auth", "inspect"]).ok();
     assert!(raw.starts_with("runner\tgpu\t-\t"), "{raw}");
 
@@ -983,6 +1030,42 @@ async fn auth_keygen_mint_inspect_roundtrip() {
     assert_eq!(info["delegation"][1], "user");
     assert_eq!(info["verified"], true);
     assert!(info["role"].is_null());
+
+    // An ID token key exported as static files for a private server's public issuer (D248).
+    let kid = run(&["auth", "keygen", "--oidc"]).ok();
+    let oidc_key = home.path().join("metor-ci/oidc.key");
+    let out = home.path().join("issuer");
+    run(&[
+        "oidc",
+        "export",
+        "--out",
+        out.to_str().unwrap(),
+        "--key",
+        oidc_key.to_str().unwrap(),
+    ])
+    .fails(2, "");
+    let files = run(&[
+        "oidc",
+        "export",
+        "--out",
+        out.to_str().unwrap(),
+        "--issuer",
+        "https://oidc.example.com/metor-ci/",
+        "--key",
+        oidc_key.to_str().unwrap(),
+    ])
+    .ok();
+    assert_eq!(files.lines().count(), 2, "{files}");
+    let read = |path: &str| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(out.join(path)).unwrap()).unwrap()
+    };
+    let doc = read(".well-known/openid-configuration");
+    assert_eq!(doc["issuer"], "https://oidc.example.com/metor-ci");
+    assert_eq!(
+        doc["jwks_uri"],
+        "https://oidc.example.com/metor-ci/.well-known/jwks"
+    );
+    assert_eq!(read(".well-known/jwks")["keys"][0]["kid"], kid.trim());
 }
 
 #[tokio::test]
@@ -1002,17 +1085,30 @@ async fn config_lookup_and_precedence() {
             .env_remove("METOR_CI_API_URL")
             .env_remove("METOR_CI_TOKEN")
             .env_remove("METOR_CI_OUTPUT")
-            .env_remove("METOR_CI_CONFIG");
+            .env_remove("METOR_CI_CONFIG")
+            .env_remove("METOR_CI_CONTEXT")
+            .env_remove("METOR_CI_CA_CERT")
+            .env_remove("METOR_CI_PROJECT");
         for (k, v) in env {
             c.env(k, v);
         }
         Out(c.output().unwrap())
     };
     let path = cfg.to_str().unwrap();
-    let show = run(&["--config", path, "config", "show"], &[]).ok();
+    // The old [cli] keys move into the `default` context (D198), keeping the other blocks.
+    let out = run(&["--config", path, "config", "show"], &[]);
+    let show = out.ok();
     assert!(
-        show.contains("api_url\thttp://file:1/\tconfig file"),
-        "{show}"
+        out.stderr().contains("context `default`"),
+        "{}",
+        out.stderr()
+    );
+    assert!(show.contains("context\tdefault\tconfig file"), "{show}");
+    assert!(show.contains("api_url\thttp://file:1/\tcontext"), "{show}");
+    let text = std::fs::read_to_string(&cfg).unwrap();
+    assert!(
+        text.contains("[server]") && text.contains("[cli.contexts.default]"),
+        "{text}"
     );
     assert!(show.contains("output\tjson"), "{show}");
     let show = run(
@@ -1184,8 +1280,24 @@ async fn sign_in_end_to_end(pool: PgPool) {
     .await
     .unwrap();
     assert!(status.success());
-    let session = state.path().join("metor-ci/session.token");
-    assert!(session.exists());
+    // The session lands in a context for the server, made current (D197).
+    let context = |env: &Env| {
+        let mut c = env.cmd(None, &["-o", "json", "context", "show"]);
+        c.env_remove("METOR_CI_API_URL");
+        c
+    };
+    let shown = env.run_with(context(&env)).await.json();
+    assert_eq!(
+        shown["api_url"],
+        format!("{}/", env.server.url.trim_end_matches('/'))
+    );
+    assert!(
+        shown["token"]
+            .as_str()
+            .unwrap()
+            .starts_with("session (corp)"),
+        "{shown}"
+    );
 
     // The CLI now uses the session.
     let mut c = env.cmd(None, &["-o", "json", "session", "list"]);
@@ -1201,7 +1313,7 @@ async fn sign_in_end_to_end(pool: PgPool) {
     let mut c = env.cmd(None, &["auth", "logout"]);
     c.env("XDG_STATE_HOME", state.path());
     env.run_with(c).await.ok();
-    assert!(!session.exists());
+    assert!(env.run_with(context(&env)).await.json()["token"].is_null());
     let sessions = env
         .admin(&["-o", "json", "session", "list", "--all"])
         .await

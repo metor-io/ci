@@ -2,5 +2,8 @@
 # port 80. Run from the repository root:
 #   export METOR_CI_CONFIG="$PWD/example/k8s/cli.toml"
 [cli]
+context = "k8s"
+
+[cli.contexts.k8s]
 api_url = "http://127.0.0.1"
 token_path = "example/k8s/base/secrets/admin.token"

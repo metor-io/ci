@@ -123,6 +123,17 @@ async fn get(ctx: &Ctx, id: JobId) -> Result<u8> {
         HashMap::new()
     };
     ctx.p.print(&JobView { job, runners })?;
+    if ctx.p.is_pretty() {
+        // Best effort: an older server has no ID token list.
+        if let Ok(list) = client.jobs().id_tokens(id).await
+            && !list.items.is_empty()
+        {
+            ctx.p.print(&crate::output::IdTokenRecords {
+                items: list.items,
+                section: true,
+            })?;
+        }
+    }
     Ok(0)
 }
 

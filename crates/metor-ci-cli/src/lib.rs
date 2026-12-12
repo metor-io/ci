@@ -71,7 +71,7 @@ impl ColorChoice {
 }
 
 /// Options shared by every CLI command. There is deliberately no `--token`: it would show up
-/// in `ps`. Use `--token-file`, `$METOR_CI_TOKEN` or `token_path`.
+/// in `ps`. Use `--token-file`, `$METOR_CI_TOKEN` or a context.
 #[derive(Args, Clone, Debug, Default)]
 pub struct GlobalOpts {
     /// Output format [default: pretty on a TTY, raw when piped]
@@ -80,9 +80,15 @@ pub struct GlobalOpts {
     /// When to use color
     #[arg(long, global = true, value_enum)]
     pub color: Option<ColorChoice>,
-    /// Server URL [default: http://127.0.0.1:8420]
+    /// The context to use [default: the current one, `[cli] context`]
+    #[arg(long, global = true, env = "METOR_CI_CONTEXT")]
+    pub context: Option<String>,
+    /// Server URL [default: the context's, else http://127.0.0.1:8420]
     #[arg(long, global = true, env = "METOR_CI_API_URL")]
     pub api_url: Option<Url>,
+    /// Trust the CAs in this PEM file besides the system's [default: the context's]
+    #[arg(long, global = true, env = "METOR_CI_CA_CERT")]
+    pub ca_cert: Option<PathBuf>,
     /// Read the bearer token from this file
     #[arg(long, global = true)]
     pub token_file: Option<PathBuf>,
@@ -99,6 +105,12 @@ pub struct GlobalOpts {
     /// Whether `project` came from `$METOR_CI_PROJECT`, filled in like `api_url_from_env`.
     #[arg(skip)]
     pub project_from_env: bool,
+    /// Whether `context` came from `$METOR_CI_CONTEXT`.
+    #[arg(skip)]
+    pub context_from_env: bool,
+    /// Whether `ca_cert` came from `$METOR_CI_CA_CERT`.
+    #[arg(skip)]
+    pub ca_cert_from_env: bool,
 }
 
 impl GlobalOpts {
@@ -107,6 +119,8 @@ impl GlobalOpts {
     pub fn record_sources(&mut self, matches: &ArgMatches) {
         self.api_url_from_env = matches.value_source("api_url") == Some(ValueSource::EnvVariable);
         self.project_from_env = matches.value_source("project") == Some(ValueSource::EnvVariable);
+        self.context_from_env = matches.value_source("context") == Some(ValueSource::EnvVariable);
+        self.ca_cert_from_env = matches.value_source("ca_cert") == Some(ValueSource::EnvVariable);
     }
 
     /// The format asked for explicitly: flag or env, then the config file.

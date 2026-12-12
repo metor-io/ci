@@ -7,6 +7,9 @@
 #   session.key        the server's session key, for sign-in through identity providers
 #   session.cert       its certificate from the root key, capped at the admin role
 #   dockerhub.env      DOCKERHUB_USERNAME and DOCKERHUB_TOKEN, for the runner to push images
+#   deployer.env       METOR_CI_TOKEN for the deployer, a runner token for metor-ci-deployer-0
+#   terraform.env      TF_VAR_token, an admin token the deployer applies terraform/ with,
+#                      and any TF_VAR_* lines you add there, which are kept
 #
 # Run ../setup.sh first: minting needs its root key. Existing files are kept, so re-running it
 # only fills in what's missing. Set GITHUB_TOKEN to store or replace the reporter's token, and
@@ -51,6 +54,21 @@ if [ ! -f "$dir/session.key" ]; then
     "${mci[@]}" auth keygen --session --out-dir "$dir"
     "${mci[@]}" auth delegate --session-pub "$dir/session.pub" --max-role admin \
         --private-key "$root_key" > "$dir/session.cert"
+fi
+
+if [ ! -f "$dir/deployer.env" ]; then
+    token=$("${mci[@]}" auth mint --role runner --runner-name metor-ci-deployer-0 \
+        --private-key "$root_key")
+    echo "METOR_CI_TOKEN=$token" > "$dir/deployer.env"
+fi
+
+# Terraform's variables for the live server (TF_VAR_github_oauth_client_id and so on) stay here
+# rather than in the repository; the token is minted once and kept. Its name mustn't start with
+# METOR_CI_: the runner strips those from what tasks inherit (D38).
+touch "$dir/terraform.env"
+if ! grep -q '^TF_VAR_token=.' "$dir/terraform.env"; then
+    token=$("${mci[@]}" auth mint --role admin --private-key "$root_key")
+    printf 'TF_VAR_token=%s\n' "$token" >> "$dir/terraform.env"
 fi
 
 touch "$dir/dockerhub.env"

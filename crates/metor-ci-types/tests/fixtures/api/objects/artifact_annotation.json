@@ -1,0 +1,15 @@
+{
+  "id": 312,
+  "name": "clippy",
+  "project": 1,
+  "version": 1402,
+  "created_at": "2026-11-26T20:00:00Z",
+  "updated_at": "2026-11-26T20:00:00Z",
+  "derived": null,
+  "job": 42,
+  "task": "clippy",
+  "kind": "annotation",
+  "context": "clippy",
+  "style": "warning",
+  "body": "**3 warnings** in `metor-ci-server`"
+}

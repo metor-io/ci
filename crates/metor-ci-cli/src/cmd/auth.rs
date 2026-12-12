@@ -1,7 +1,5 @@
 //! `auth` commands: local root/session key and token management, plus browser sign-in/sign-out.
 
-use std::io::Write;
-use std::path::Path;
 use std::time::SystemTime;
 
 use chrono::{DateTime, Utc};
@@ -13,10 +11,11 @@ use crate::config::config_dir;
 use crate::ctx::Ctx;
 use crate::error::{CliError, Result};
 use crate::input::read_source;
-use crate::output::{DelegateOut, KeygenOut, MintOut, TokenOut};
+use crate::output::{DelegateOut, KeygenOut, MintOut, OidcKeygenOut, TokenOut};
 use crate::style::{DIM, OK};
 
 mod login;
+mod trust;
 
 pub async fn run(ctx: &Ctx, cmd: AuthCmd) -> Result<u8> {
     let p = &ctx.p;
@@ -24,12 +23,33 @@ pub async fn run(ctx: &Ctx, cmd: AuthCmd) -> Result<u8> {
         AuthCmd::Login {
             provider,
             no_browser,
-        } => return login::login(ctx, provider, no_browser).await,
+            trust_ca,
+        } => return login::login(ctx, provider, no_browser, trust_ca).await,
         AuthCmd::Logout => return login::logout(ctx).await,
         AuthCmd::Keygen {
             out_dir,
             force,
+            oidc: true,
+            ..
+        } => {
+            let dir = out_dir.unwrap_or_else(config_dir);
+            let key = metor_ci_auth::OidcKey::generate()?;
+            let private_key_path = metor_ci_auth::write_oidc(&key, &dir, force)?;
+            let hint = format!(
+                "set [server.oidc] key_path = {:?}; the issuer is [server] public_url unless [server.oidc] issuer is set",
+                private_key_path.display().to_string()
+            );
+            p.print(&OidcKeygenOut {
+                private_key_path,
+                kid: key.kid().to_owned(),
+            })?;
+            p.status(p.paint_err(DIM, hint));
+        }
+        AuthCmd::Keygen {
+            out_dir,
+            force,
             session,
+            oidc: false,
         } => {
             let dir = out_dir.unwrap_or_else(config_dir);
             let kp = KeyPair::new();
@@ -140,13 +160,17 @@ pub async fn run(ctx: &Ctx, cmd: AuthCmd) -> Result<u8> {
                 verified,
             })?;
         }
-        AuthCmd::SaveToken { token } => {
+        AuthCmd::SaveToken { token, trust_ca } => {
             let token = read_token_arg(token.as_deref().unwrap_or("-"))?;
             TokenInfo::inspect(&token)?;
-            let (path, _) = ctx.token_path();
-            write_secret(&path, &token)?;
+            let (name, mut context) = ctx.login_target()?;
+            trust::ensure(ctx, &mut context, trust_ca.as_deref()).await?;
+            context.token = Some(token);
+            context.token_path = None;
+            let path = ctx.save_context(&name, &context)?;
+            login::warn_overridden(ctx);
             p.status(format!(
-                " {} saved token to {}",
+                " {} saved the token to context {name} in {}",
                 p.paint_err(OK, "✓"),
                 path.display()
             ));
@@ -163,26 +187,4 @@ fn read_token_arg(t: &str) -> Result<String> {
         t.into()
     };
     Ok(t.trim().to_string())
-}
-
-/// Atomically writes `data` with mode 0600, creating parent directories if needed.
-pub(super) fn write_secret(path: &Path, data: &str) -> Result<()> {
-    let dir = match path.parent() {
-        Some(d) if !d.as_os_str().is_empty() => {
-            std::fs::create_dir_all(d)?;
-            d
-        }
-        _ => Path::new("."),
-    };
-    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        tmp.as_file()
-            .set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    }
-    writeln!(tmp, "{data}")?;
-    tmp.as_file().sync_all()?;
-    tmp.persist(path).map_err(|e| e.error)?;
-    Ok(())
 }

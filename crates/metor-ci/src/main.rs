@@ -90,9 +90,23 @@ async fn cli_main(
     global: metor_ci_cli::GlobalOpts,
     path: Option<std::path::PathBuf>,
 ) -> ExitCode {
-    let cfg = match config::load::<CliOnly>(path.as_deref()) {
+    let early_json = global.output == Some(OutputFormat::Json);
+    let mut cfg = match config::load::<CliOnly>(path.as_deref()) {
         Ok(c) => c.cli,
-        Err(e) => return fail(e.into(), global.output == Some(OutputFormat::Json)),
+        Err(e) => return fail(e.into(), early_json),
+    };
+    // Settings from before contexts move into one (D198), once.
+    let path = match config::migrate(path.as_deref(), &mut cfg) {
+        Ok(Some(written)) => {
+            eprintln!(
+                "moved the CLI settings into the context `{}` in {}",
+                config::MIGRATED_CONTEXT,
+                written.display()
+            );
+            Some(written)
+        }
+        Ok(None) => path,
+        Err(e) => return fail(e.into(), early_json),
     };
     install_hook(global.color_choice(&cfg));
     let json = global.explicit_format(&cfg) == Some(OutputFormat::Json);
@@ -111,8 +125,11 @@ fn init_tracing(verbose: u8, daemon: bool) {
     const LEVELS: [&str; 5] = ["error", "warn", "info", "debug", "trace"];
     let base = if daemon { 2 } else { 1 };
     let level = LEVELS[(base + verbose as usize).min(LEVELS.len() - 1)];
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(level));
+    // The platform verifier logs every certificate it rejects; the error that follows says it
+    // better, and trust on first use rejects one on purpose.
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+        tracing_subscriber::EnvFilter::new(format!("{level},rustls_platform_verifier=off"))
+    });
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(std::io::stderr)

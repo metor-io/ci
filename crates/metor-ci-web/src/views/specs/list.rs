@@ -7,14 +7,16 @@ use gpui::{
 use metor_ci_types::Object;
 use metor_ci_types::api::JobSpecFilter;
 use metor_ci_types::spec::JobSpec;
-use metor_gpui::{Column, ColumnSort, Table, TableDelegate, theme};
+use metor_gpui::{Column, ColumnSort, StateTone, Table, TableDelegate};
 
 use crate::route::Route;
 use crate::settings::{ListView, settings};
 use crate::store::{Scope, Status, Store, Stores};
+use crate::tone::Tone;
 use crate::views::common::view_selector;
 use crate::views::common::{link, message, muted};
-use crate::views::items::{Item, Items};
+use crate::views::items::{HoverAction, Item, Items};
+use crate::views::specs::run_dialog::{RunDialog, RunEvent};
 
 /// The [`TableDelegate`] of the specs table.
 pub struct SpecRows {
@@ -47,7 +49,7 @@ impl TableDelegate for SpecRows {
             Column::new("Name", 200.0).sortable(),
             Column::new("Revision", 90.0).sortable(),
             Column::new("Inputs", 260.0),
-            Column::new("Description", 240.0).flex(),
+            Column::new("Description", 240.0).flex().min_width(180.0),
         ]
     }
 
@@ -118,6 +120,9 @@ pub struct SpecsPage {
     specs: Entity<Store<JobSpec>>,
     table: Entity<Table<SpecRows>>,
     list: Entity<metor_gpui::List<Items>>,
+    /// The Run dialog a row's hover Run… opened.
+    dialog: Option<Entity<RunDialog>>,
+    dialog_sub: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -143,6 +148,8 @@ impl SpecsPage {
             list,
             specs,
             table,
+            dialog: None,
+            dialog_sub: None,
             _subscriptions: subscriptions,
         };
         page.sync(cx);
@@ -160,7 +167,44 @@ impl SpecsPage {
             .collect()
     }
 
+    /// Each row's last run number and state, in order.
+    #[cfg(test)]
+    pub fn last_runs(&self, cx: &gpui::App) -> Vec<Option<(u64, metor_ci_types::JobStateKind)>> {
+        self.table
+            .read(cx)
+            .delegate()
+            .rows
+            .iter()
+            .map(|s| s.spec.last_run.as_ref().map(|r| (r.number, r.state)))
+            .collect()
+    }
+
+    /// Opens the Run dialog for `spec` over the list.
+    fn open_run(&mut self, spec: Object<JobSpec>, cx: &mut Context<Self>) {
+        let dialog = cx.new(|cx| RunDialog::new(spec, cx));
+        self.dialog_sub = Some(cx.subscribe(&dialog, |this, _, _: &RunEvent, cx| {
+            this.dialog = None;
+            this.dialog_sub = None;
+            cx.notify();
+        }));
+        self.dialog = Some(dialog);
+        cx.notify();
+    }
+
+    /// `escape` closes the dialog.
+    pub fn key(&mut self, key: &str, _window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if key == "escape" && self.dialog.take().is_some() {
+            self.dialog_sub = None;
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
     fn sync(&mut self, cx: &mut Context<Self>) {
+        let now = crate::session::session(cx).now();
+        let time = crate::views::common::TimeStyle::from_settings(cx);
+        let page = cx.entity().downgrade();
         let rows: Vec<Object<JobSpec>> = self.specs.read(cx).items.iter().cloned().collect();
         self.table.update(cx, |table, cx| {
             table.delegate_mut().set_rows(rows);
@@ -171,23 +215,39 @@ impl SpecsPage {
             .read(cx)
             .items
             .iter()
-            .map(|s| Item {
-                within: None,
-                key: s.name.clone().into(),
-                route: Route::Spec(s.name.clone()),
-                lines: Vec::new(),
-                row: metor_gpui::ListRow {
-                    subtitle: s.spec.description.clone().map(Into::into),
-                    meta: (!s.spec.inputs.is_empty())
-                        .then(|| {
-                            let names: Vec<&str> =
-                                s.spec.inputs.iter().map(|i| i.name.as_str()).collect();
-                            format!("inputs: {}", names.join(", ")).into()
-                        })
-                        .into_iter()
-                        .collect(),
-                    ..metor_gpui::ListRow::new(s.name.clone())
-                },
+            .map(|s| {
+                // The last run's tile, number and time, and the description (D223).
+                let last = s.spec.last_run;
+                let open = {
+                    let (page, spec) = (page.clone(), s.clone());
+                    std::rc::Rc::new(move |cx: &mut gpui::App| {
+                        page.update(cx, |page, cx| page.open_run(spec.clone(), cx))
+                            .ok();
+                    })
+                };
+                Item {
+                    target: None,
+                    hover: Some(HoverAction {
+                        label: "Run…".into(),
+                        act: open,
+                    }),
+                    within: None,
+                    key: s.name.clone().into(),
+                    route: Route::Spec(s.name.clone()),
+                    lines: Vec::new(),
+                    row: metor_gpui::ListRow {
+                        state: Some(last.map_or(StateTone::Idle, |r| r.state.tone())),
+                        subtitle: s.spec.description.clone().map(Into::into),
+                        meta: match last {
+                            Some(r) => vec![
+                                format!("#{}", r.number).into(),
+                                time.format(r.created_at, now).into(),
+                            ],
+                            None => vec!["never run".into()],
+                        },
+                        ..metor_gpui::ListRow::new(s.name.clone())
+                    },
+                }
             })
             .collect();
         self.list.update(cx, |list, cx| {
@@ -200,8 +260,9 @@ impl SpecsPage {
 
 impl Render for SpecsPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = theme(cx);
         let store = self.specs.read(cx);
+        // Nothing to switch between on an empty page.
+        let empty = store.items.is_empty();
         let body = match &store.status {
             Status::Failed(e) => {
                 message(format!("Couldn't load specs: {e}"), cx).into_any_element()
@@ -218,23 +279,15 @@ impl Render for SpecsPage {
             _ => self.list.clone().into_any_element(),
         };
         div()
+            .relative()
             .size_full()
             .flex()
             .flex_col()
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .h(px(44.0))
-                    .px(px(16.0))
-                    .border_b_1()
-                    .border_color(theme.border_primary)
-                    .text_size(px(15.0))
-                    .text_color(theme.text_primary)
-                    .gap(px(6.0))
-                    .child(div().flex_1().child("Specs"))
-                    .child(view_selector("specs", cx)),
+                crate::views::common::page_header("Specs", cx)
+                    .actions((!empty).then(|| view_selector("specs", cx))),
             )
             .child(div().flex_1().min_h_0().child(body))
+            .children(self.dialog.clone())
     }
 }

@@ -1,7 +1,13 @@
-# CI for metor-io/ci on top of example/k8s/base: a Cloudflare Tunnel that serves the server at
-# ci.metor.io with sign-in through identity providers, a reporter that posts job results to
-# GitHub as commit statuses, and Docker Hub credentials for publishing the images. See
-# README.md; run ../setup.sh and ./setup.sh first, because the secrets below come from files they write.
+# CI for metor-io/ci on top of example/k8s/base. Each directory is one piece (README.md):
+#
+#   server/       the server's own config, with sign-in, patched onto the base Deployment
+#   runner/       Docker Hub credentials, patched onto the base runners, for the `images` job
+#   deployer/     a runner tagged `deploy` that rolls the cluster to a commit's published images
+#   cloudflared/  the tunnel that serves the server at ci.metor.io
+#   reporter/     posts job results to GitHub as commit statuses
+#   terraform/    the server's spec, webhook and sign-in; CI applies it, not this kustomization
+#
+# Run ../setup.sh and ./setup.sh first: the secrets below come from files they write.
 #
 #   kubectl apply -k example/k8s/github
 apiVersion: kustomize.config.k8s.io/v1beta1
@@ -14,47 +20,58 @@ labels:
 
 resources:
   - ../base
-  - cloudflared.yaml
-  - reporter.yaml
+  - deployer/deployer.yaml
+  - cloudflared/cloudflared.yaml
+  - reporter/reporter.yaml
 
 patches:
-  - path: server-session.yaml
-  - path: runner-dockerhub.yaml
+  - path: server/patch.yaml
+  - path: runner/patch.yaml
 
 configMapGenerator:
-  # The server's [server] block with sign-in (server-session.yaml mounts it).
   - name: metor-ci-server-config
     files:
-      - config.toml=server.toml
+      - config.toml=server/config.toml
+  - name: metor-ci-deployer-config
+    files:
+      - config.toml=deployer/config.toml
   - name: cloudflared-config
     files:
-      - config.yaml=cloudflared.yml
+      - config.yaml=cloudflared/config.yaml
   - name: github-reporter
     files:
-      - reporter.sh
+      - reporter/reporter.sh
 
+# Every file here is git-ignored and written by setup.sh.
 secretGenerator:
-  # From `cloudflared tunnel create`. TUNNEL_ID is read out of it by setup.sh.
+  # server: the session key and its certificate from the root key, for sign-in.
+  - name: metor-ci-session
+    files:
+      - secrets/session.key
+      - secrets/session.cert
+  # runner: DOCKERHUB_USERNAME and DOCKERHUB_TOKEN. Empty until setup.sh is given DOCKERHUB_TOKEN.
+  - name: dockerhub
+    envs:
+      - secrets/dockerhub.env
+  # deployer: METOR_CI_TOKEN, a runner token for metor-ci-deployer-0.
+  - name: metor-ci-deployer-token
+    envs:
+      - secrets/deployer.env
+  # deployer: TF_VAR_token (an admin token) and other TF_VAR_*, for the `terraform` job.
+  - name: metor-ci-terraform
+    envs:
+      - secrets/terraform.env
+  # cloudflared: the credentials from `cloudflared tunnel create`, and TUNNEL_ID read out of them.
   - name: cloudflared-credentials
     files:
       - credentials.json=secrets/cloudflared.json
   - name: cloudflared-tunnel
     envs:
       - secrets/tunnel.env
-  # METOR_CI_TOKEN (a `user` token, to watch jobs) and GITHUB_TOKEN (commit statuses).
+  # reporter: METOR_CI_TOKEN (a `user` token, to watch jobs) and GITHUB_TOKEN (commit statuses).
   - name: github-reporter
     envs:
       - secrets/reporter.env
-  # DOCKERHUB_USERNAME and DOCKERHUB_TOKEN for the runner, which pushes the images
-  # (runner-dockerhub.yaml). Empty until setup.sh is given DOCKERHUB_TOKEN.
-  - name: dockerhub
-    envs:
-      - secrets/dockerhub.env
-  # The server's session key and its certificate from the root key, for sign-in.
-  - name: metor-ci-session
-    files:
-      - secrets/session.key
-      - secrets/session.cert
 
 images:
   - name: cloudflared

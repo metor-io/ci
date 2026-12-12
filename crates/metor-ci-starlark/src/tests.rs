@@ -257,13 +257,9 @@ fn identity_when_and_args_helpers() {
 /// The k8s GitHub example's spec and webhook (example/k8s/github), run against a push.
 #[test]
 fn the_github_example_runs_for_a_push_only() {
-    let program = include_str!("../../../example/k8s/github/github.star");
-    let hook: toml::Table =
-        toml::from_str(include_str!("../../../example/k8s/github/webhook.toml")).unwrap();
-    let (when, args) = (
-        hook["when"].as_str().unwrap(),
-        hook["args"].as_str().unwrap(),
-    );
+    let program = include_str!("../../../example/k8s/github/terraform/github.star");
+    let when = include_str!("../../../example/k8s/github/terraform/webhook_when.star").trim();
+    let args = include_str!("../../../example/k8s/github/terraform/webhook_args.star").trim();
     let sha = "0123456789abcdef0123456789abcdef01234567";
     let push = |event: &str, repo: &str, r#ref: &str| {
         obj(json!({
@@ -380,4 +376,19 @@ def main():
         run(deep_bomb, &Map::new(), &Json::Null),
         Err(Error::Failed(_))
     ));
+}
+
+#[test]
+fn tasks_declare_artifacts_and_junit() {
+    let program = "def main():\n    \
+        return job('build', [task('t', 'make', artifacts = ['dist/*.tar.gz'], junit = 'junit.xml')])";
+    let out = run(program, &Default::default(), &serde_json::json!({}))
+        .unwrap()
+        .output;
+    let t = &out.jobs[0].job.tasks[0];
+    assert_eq!(t.artifacts, ["dist/*.tar.gz"]);
+    assert_eq!(t.junit, ["junit.xml"]);
+    let bad = "def main():\n    return job('j', [task('t', 'true', artifacts = [1])])";
+    let err = run(bad, &Default::default(), &serde_json::json!({})).unwrap_err();
+    assert!(err.to_string().contains("artifacts must be strings"), "{err}");
 }

@@ -39,6 +39,13 @@ fixtures! { ALL;
         WEBHOOK = "webhook",
         IDENTITY_PROVIDER = "identity_provider",
         ROLE_BINDING = "role_binding",
+        ARTIFACT_FILE = "artifact_file",
+        ARTIFACT_TEST_REPORT = "artifact_test_report",
+        ARTIFACT_ANNOTATION = "artifact_annotation",
+        ARTIFACT_ACTION = "artifact_action",
+        JOB_FROM_ACTION = "job_from_action",
+        SPEC = "spec",
+        PROJECT = "project",
     }
     write {
         CREATE_JOB_MIN = "create_job_min",
@@ -56,6 +63,14 @@ fixtures! { ALL;
         HOOK_RESPONSE_SKIPPED = "hook_response_skipped",
         CREATE_IDENTITY_PROVIDER = "create_identity_provider",
         CREATE_ROLE_BINDING = "create_role_binding",
+        CREATE_ARTIFACT_FILE = "create_artifact_file",
+        CREATE_ARTIFACT_ACTION = "create_artifact_action",
+        RUN_ACTION = "run_action",
+        ACTION_RUN = "action_run",
+        UPLOAD_URL = "upload_url",
+        DOWNLOAD_LINK = "download_link",
+        CREATE_ID_TOKEN = "create_id_token",
+        ISSUED_ID_TOKEN = "issued_id_token",
     }
     errors {
         UNAUTHENTICATED = "unauthenticated",
@@ -88,6 +103,8 @@ fixtures! { ALL;
         SESSIONS_PAGE = "sessions_page",
         LOGIN_ATTEMPTS_PAGE = "login_attempts_page",
         JOB_FAMILY = "job_family",
+        ARTIFACTS_PAGE = "artifacts_page",
+        ID_TOKENS = "id_tokens",
     }
     watch {
         CAUGHT_UP = "caught_up",
@@ -102,6 +119,9 @@ fixtures! { ALL;
         SERVER_INFO = "server_info",
         AUTH_PROVIDERS = "auth_providers",
         CALLER_SESSION = "caller_session",
+        OPENID_CONFIGURATION = "openid_configuration",
+        JWKS = "jwks",
+        ID_TOKEN_CLAIMS = "id_token_claims",
     }
     logs {
         APPEND_REQUEST = "append_request",

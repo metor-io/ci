@@ -26,6 +26,9 @@ pub(crate) struct Injected {
     pub metadata: Metadata,
     /// The job's project, as `METOR_CI_PROJECT`, so the CLI in a task stays in it (D167).
     pub project: Option<String>,
+    /// The runner's CA file, as `METOR_CI_CA_CERT`, so the CLI in a task trusts the server
+    /// too (D201).
+    pub ca_cert: Option<String>,
 }
 
 /// The variable a metadata key is exported as: `git.commit` is `METOR_CI_META_GIT_COMMIT`.
@@ -86,13 +89,21 @@ pub(crate) fn task_env(
     if let Some(p) = &i.project {
         env.insert("METOR_CI_PROJECT".into(), p.clone());
     }
-    if let Some(Trigger::Webhook {
-        webhook_id,
-        delivery_id,
-    }) = i.trigger
-    {
-        env.insert("METOR_CI_WEBHOOK_ID".into(), webhook_id.to_string());
-        env.insert("METOR_CI_WEBHOOK_DELIVERY".into(), delivery_id.to_string());
+    if let Some(ca) = &i.ca_cert {
+        env.insert("METOR_CI_CA_CERT".into(), ca.clone());
+    }
+    match i.trigger {
+        Some(Trigger::Webhook {
+            webhook_id,
+            delivery_id,
+        }) => {
+            env.insert("METOR_CI_WEBHOOK_ID".into(), webhook_id.to_string());
+            env.insert("METOR_CI_WEBHOOK_DELIVERY".into(), delivery_id.to_string());
+        }
+        Some(Trigger::Action { artifact_id }) => {
+            env.insert("METOR_CI_ACTION_ID".into(), artifact_id.to_string());
+        }
+        None => {}
     }
     env
 }
@@ -123,6 +134,7 @@ mod tests {
             trigger: None,
             metadata: Metadata::default(),
             project: Some("ci".into()),
+            ca_cert: Some("/etc/ci/ca.pem".into()),
         }
     }
 
@@ -238,6 +250,7 @@ mod tests {
             ("METOR_CI_WORKDIR", "/w/jobs/7"),
             ("METOR_CI_TOKEN", "tok"),
             ("METOR_CI_PROJECT", "ci"),
+            ("METOR_CI_CA_CERT", "/etc/ci/ca.pem"),
         ]);
         assert_eq!(env, want);
     }

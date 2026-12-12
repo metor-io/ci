@@ -168,7 +168,7 @@ impl ProviderForm {
 }
 
 impl Render for ProviderForm {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity().downgrade();
         let location = match self.kind {
             Kind::Oidc => "Issuer URL",
@@ -177,7 +177,7 @@ impl Render for ProviderForm {
         };
         let body =
             div()
-                .w(px(480.0))
+                .w(crate::views::common::dialog_width(480.0, window))
                 .flex()
                 .flex_col()
                 .gap(px(8.0))

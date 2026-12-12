@@ -1,17 +1,15 @@
-//! `auth login` and `auth logout`: sign in through the browser with a
-//! loopback redirect, and keep the session token in the state directory.
+//! `auth login` and `auth logout`: sign in through the browser with a loopback redirect, and
+//! keep the session token in a context (D197).
 
 use std::collections::HashMap;
 use std::time::Duration;
 
-use metor_ci_client::Client;
 use metor_ci_types::api::{ApiError, CallerInfo};
 use metor_ci_types::codes::Code;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-use super::write_secret;
-use crate::config::session_token_path;
+use super::trust;
 use crate::ctx::{Ctx, Source};
 use crate::error::{CliError, Result};
 use crate::style::{ACCENT, DIM, OK};
@@ -41,9 +39,16 @@ fetch("/result", {{method: "POST", headers: {{"x-metor-nonce": "{nonce}"}}, body
     )
 }
 
-pub async fn login(ctx: &Ctx, provider: Option<String>, no_browser: bool) -> Result<u8> {
+pub async fn login(
+    ctx: &Ctx,
+    provider: Option<String>,
+    no_browser: bool,
+    trust_ca: Option<String>,
+) -> Result<u8> {
     let p = &ctx.p;
-    let client = ctx.anonymous_client()?;
+    let (context_name, mut context) = ctx.login_target()?;
+    let ca = trust::ensure(ctx, &mut context, trust_ca.as_deref()).await?;
+    let client = Ctx::client_for(&context.api_url, ca.clone(), None)?;
     let offer = client.auth_providers().await?;
     if !offer.sign_in {
         return Err(CliError::Usage(
@@ -96,14 +101,13 @@ pub async fn login(ctx: &Ctx, provider: Option<String>, no_browser: bool) -> Res
         return Err(refused(&pairs));
     };
 
-    // Verify the token before overwriting the saved session file on disk.
-    let me = Client::builder(ctx.api_url().0.as_str())
-        .token(token.clone())
-        .build()?
+    // Verify the token before saving it over the context's.
+    let me = Ctx::client_for(&context.api_url, ca, Some(token.clone()))?
         .info()
         .await?;
-    let path = session_token_path();
-    write_secret(&path, token)?;
+    context.token = Some(token.clone());
+    context.token_path = None;
+    let path = ctx.save_context(&context_name, &context)?;
     let who = match &me.caller {
         CallerInfo::Session { name, provider, .. } => format!("{name} with {provider}"),
         _ => "a non-session token".into(),
@@ -114,36 +118,44 @@ pub async fn login(ctx: &Ctx, provider: Option<String>, no_browser: bool) -> Res
         .unwrap_or_default();
     let pretty = format!(" {} signed in as {who}{expires}", p.paint_out(OK, "✓"));
     p.object_line(&me.caller, pretty, &who)?;
-    if let Ok(Some((_, src))) = ctx.token()
-        && src != Source::Session
-    {
-        p.warn(format!(
-            "a token from {} takes precedence over this session; unset it to use the session",
+    warn_overridden(ctx);
+    p.status(p.paint_err(
+        DIM,
+        format!("saved to context {context_name} in {}", path.display()),
+    ));
+    Ok(0)
+}
+
+/// Warns when a token from a flag or the environment will win over the one just saved.
+pub(super) fn warn_overridden(ctx: &Ctx) {
+    if let Ok(Some((_, src @ (Source::Flag | Source::Env)))) = ctx.token() {
+        ctx.p.warn(format!(
+            "a token from {} takes precedence over the context's; unset it to use the context",
             src.as_str()
         ));
     }
-    p.status(p.paint_err(DIM, format!("saved to {}", path.display())));
-    Ok(0)
 }
 
 pub async fn logout(ctx: &Ctx) -> Result<u8> {
     let p = &ctx.p;
-    let path = session_token_path();
-    let token = match std::fs::read_to_string(&path) {
-        Ok(t) if !t.trim().is_empty() => t.trim().to_string(),
-        _ => return Err(CliError::Usage("not signed in (no session token)".into())),
+    let (name, mut context) = match ctx.context() {
+        Some((name, context, _)) if context.token.is_some() => (name.to_owned(), context.clone()),
+        _ => {
+            return Err(CliError::Usage(
+                "not signed in (the context has no token)".into(),
+            ));
+        }
     };
-    let client = Client::builder(ctx.api_url().0.as_str())
-        .token(token)
-        .build()?;
+    let client = Ctx::client_for(&context.api_url, context.ca_certs()?, context.token.clone())?;
     // An ended session is already signed out.
     match client.sign_out().await {
         Ok(()) => {}
         Err(metor_ci_client::Error::Api { status: 401, .. }) => {}
         Err(e) => return Err(e.into()),
     }
-    std::fs::remove_file(&path)?;
-    p.status(format!(" {} signed out", p.paint_err(OK, "✓")));
+    context.token = None;
+    ctx.save_context(&name, &context)?;
+    p.status(format!(" {} signed out of {name}", p.paint_err(OK, "✓")));
     Ok(0)
 }
 

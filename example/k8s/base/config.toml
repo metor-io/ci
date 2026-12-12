@@ -12,6 +12,18 @@ root_public_key_path = "/etc/metor-ci/keys/root.pub"
 # delayed heartbeats past it while the runners were fine.
 runner_stale_after_secs = 300
 
+# Files and test reports (plan 20), in minio.yaml's MinIO. The server and runners reach it in
+# the cluster; browsers and the CLI on this node reach it through the Ingress, so their URLs are
+# signed for http://127.0.0.1.
+[server.artifacts]
+bucket = "metor-ci-artifacts"
+endpoint = "http://metor-ci-minio:9000"
+public_endpoint = "http://127.0.0.1"
+runner_endpoint = "http://metor-ci-minio.metor-ci.svc:9000"
+path_style = true
+access_key_id = "metor"
+secret_access_key_path = "/etc/metor-ci/s3/s3.secret"
+
 [runner]
 api_url = "http://metor-ci-server.metor-ci.svc:8420"
 executor = "local"

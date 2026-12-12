@@ -272,7 +272,7 @@ async fn feed<R: Resource>(
     let api = client.api::<R>();
     let mut backoff = Backoff::default();
     loop {
-        let (items, next, as_of) = match first_list(&client, &scope).await {
+        let (items, next, mut as_of) = match first_list(&client, &scope).await {
             Ok(list) => list,
             Err(e) if e.is_transient() => {
                 let alive = this.update(cx, |store, cx| store.set_status(Status::Reconnecting, cx));
@@ -295,48 +295,66 @@ async fn feed<R: Resource>(
         if alive.is_err() {
             return;
         }
-        let watch = match &scope {
-            Scope::All(filter) | Scope::Paged(filter) => api.watch(filter.clone(), Some(as_of)),
-            Scope::One(id) => api.watch_one(Ref::Id(*id), Some(as_of)),
-        };
-        let mut watch = Box::pin(watch.with_status());
         let mut resync = false;
         let mut saw_event = false;
-        while let Some(update) = watch.next().await {
-            if matches!(update, Err(Error::ResyncRequired { .. })) {
-                resync = true;
-                break;
+        // Whether the watch dropped since the list, so a resync may hide a missed event.
+        let mut dropped = false;
+        'watch: loop {
+            let watch = match &scope {
+                Scope::All(filter) | Scope::Paged(filter) => api.watch(filter.clone(), Some(as_of)),
+                Scope::One(id) => api.watch_one(Ref::Id(*id), Some(as_of)),
+            };
+            let mut watch = Box::pin(watch.with_status());
+            while let Some(update) = watch.next().await {
+                if let Err(Error::ResyncRequired { oldest_seq, .. }) = update {
+                    // An object's version is the seq of its last event, which falls below the
+                    // watermark once that event is pruned. Its events after the fetch all come
+                    // after the watermark, so watching from there misses nothing.
+                    let pruned_through = oldest_seq - 1;
+                    if matches!(scope, Scope::One(_))
+                        && !saw_event
+                        && !dropped
+                        && pruned_through > as_of
+                    {
+                        as_of = pruned_through;
+                        continue 'watch;
+                    }
+                    resync = true;
+                    break 'watch;
+                }
+                match update {
+                    Ok(WatchUpdate::Event(event)) => {
+                        saw_event = true;
+                        backoff.reset();
+                        let alive = this.update(cx, |store, cx| apply(store, event, cx));
+                        if alive.is_err() {
+                            return;
+                        }
+                    }
+                    Ok(WatchUpdate::Lost(_)) => {
+                        dropped = true;
+                        let alive = this.update(cx, |store, cx| {
+                            store.set_status(Status::Reconnecting, cx);
+                            Health::check(cx);
+                        });
+                        if alive.is_err() {
+                            return;
+                        }
+                    }
+                    Ok(WatchUpdate::Restored) => {
+                        backoff.reset();
+                        let alive = this.update(cx, |store, cx| store.set_status(Status::Live, cx));
+                        if alive.is_err() {
+                            return;
+                        }
+                    }
+                    Err(e) => {
+                        this.update(cx, |store, cx| fail(store, &e, cx)).ok();
+                        return;
+                    }
+                }
             }
-            match update {
-                Ok(WatchUpdate::Event(event)) => {
-                    saw_event = true;
-                    backoff.reset();
-                    let alive = this.update(cx, |store, cx| apply(store, event, cx));
-                    if alive.is_err() {
-                        return;
-                    }
-                }
-                Ok(WatchUpdate::Lost(_)) => {
-                    let alive = this.update(cx, |store, cx| {
-                        store.set_status(Status::Reconnecting, cx);
-                        Health::check(cx);
-                    });
-                    if alive.is_err() {
-                        return;
-                    }
-                }
-                Ok(WatchUpdate::Restored) => {
-                    backoff.reset();
-                    let alive = this.update(cx, |store, cx| store.set_status(Status::Live, cx));
-                    if alive.is_err() {
-                        return;
-                    }
-                }
-                Err(e) => {
-                    this.update(cx, |store, cx| fail(store, &e, cx)).ok();
-                    return;
-                }
-            }
+            break;
         }
         if !resync || !saw_event {
             let alive = this.update(cx, |store, cx| store.set_status(Status::Reconnecting, cx));

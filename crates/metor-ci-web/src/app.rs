@@ -30,8 +30,8 @@ use crate::views::project::{ProjectPage, ProjectPicker};
 use crate::views::queues::{QueuePage, QueuesPage};
 use crate::views::runners::{RunnerPage, RunnersPage};
 use crate::views::settings::SettingsPage;
-use crate::views::sidebar::{sidebar, toggle_sidebar};
-use crate::views::specs::{RunPage, SpecPage, SpecsPage};
+use crate::views::sidebar::{Layout, NARROW_BELOW, SidebarMode, sidebar, toggle_sidebar};
+use crate::views::specs::{SpecPage, SpecsPage};
 use crate::views::webhooks::{WebhookPage, WebhooksPage};
 
 /// How a navigation changes the history.
@@ -106,7 +106,6 @@ impl Global for RootHandle {}
 enum Page {
     Login(Entity<LoginPage>),
     Home(Entity<HomePage>),
-    Run(Entity<RunPage>),
     Jobs(Entity<JobsPage>),
     Job(Entity<JobPage>),
     Runners(Entity<RunnersPage>),
@@ -148,6 +147,10 @@ pub struct Root {
     sidebar_open: Fade,
     /// The collapse setting `sidebar_open` last slid toward.
     sidebar_collapsed: bool,
+    /// How far the drawer has slid in over the page, in [`SidebarMode::Drawer`].
+    drawer: Fade,
+    /// Whether `drawer` last slid toward open.
+    drawer_shown: bool,
     _subscriptions: Vec<Subscription>,
     _pops: Task<()>,
     refresh_task: Option<Task<()>>,
@@ -195,6 +198,8 @@ impl Root {
             resizing: None,
             sidebar_open: Fade::settled(if collapsed { 0.0 } else { 1.0 }),
             sidebar_collapsed: collapsed,
+            drawer: Fade::settled(0.0),
+            drawer_shown: false,
             _subscriptions: subscriptions,
             _pops: pops,
             refresh_task: None,
@@ -239,6 +244,14 @@ impl Root {
         }
     }
 
+    /// The project settings page, if it is showing.
+    pub fn project_page(&self) -> Option<&Entity<ProjectPage>> {
+        match &self.page {
+            Page::Project(page) => Some(page),
+            _ => None,
+        }
+    }
+
     /// The runners page, if it is showing.
     pub fn runners_page(&self) -> Option<&Entity<RunnersPage>> {
         match &self.page {
@@ -259,14 +272,6 @@ impl Root {
     pub fn home_page(&self) -> Option<&Entity<HomePage>> {
         match &self.page {
             Page::Home(page) => Some(page),
-            _ => None,
-        }
-    }
-
-    /// The run page, if it is showing.
-    pub fn run_page(&self) -> Option<&Entity<RunPage>> {
-        match &self.page {
-            Page::Run(page) => Some(page),
             _ => None,
         }
     }
@@ -350,6 +355,7 @@ impl Root {
         if let Some(w) = within {
             self.within = w;
         }
+        Layout::set_drawer(false, cx);
         // The All view has Home and Jobs only; the rest open in the last project.
         if self.within == Within::All && route.in_project() && !route.in_all() {
             let last = settings(cx)
@@ -441,16 +447,17 @@ impl Root {
         self.page = match (route, &self.page) {
             (Route::Home, Page::Home(page)) => Page::Home(page.clone()),
             (Route::Home, _) => Page::Home(cx.new(HomePage::new)),
-            (Route::SpecRun(name, n), Page::Run(page)) if page.read(cx).is(&name, n) => {
-                Page::Run(page.clone())
+            (Route::SpecRun(name, n), Page::Job(page)) if page.read(cx).holds_run(&name, n, cx) => {
+                page.update(cx, |page, cx| page.show_run(cx));
+                Page::Job(page.clone())
             }
-            (Route::SpecRun(name, n), _) => Page::Run(cx.new(|cx| RunPage::new(name, n, cx))),
+            (Route::SpecRun(name, n), _) => Page::Job(cx.new(|cx| JobPage::for_run(name, n, cx))),
             (Route::Jobs(filter), Page::Jobs(page)) => {
                 page.update(cx, |page, cx| page.set_filter(filter, cx));
                 Page::Jobs(page.clone())
             }
             (Route::Jobs(filter), _) => Page::Jobs(cx.new(|cx| JobsPage::new(filter, cx))),
-            (Route::Job(job), Page::Job(page)) if page.read(cx).id() == job.id => {
+            (Route::Job(job), Page::Job(page)) if page.read(cx).holds(job.id, cx) => {
                 page.update(cx, |page, cx| page.show(job, cx));
                 Page::Job(page.clone())
             }
@@ -618,6 +625,7 @@ impl Root {
             Page::Runner(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
             Page::Queue(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
             Page::Spec(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
+            Page::Specs(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
             Page::Webhook(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
             Page::Access(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
             Page::Provider(page) => page.update(cx, |page, cx| page.key(key, window, cx)),
@@ -627,6 +635,7 @@ impl Root {
             return;
         }
         match key {
+            "escape" if Layout::get(cx).drawer_open => Layout::set_drawer(false, cx),
             "g" if session(cx).is_signed_in() => self.chord = true,
             "[" => toggle_sidebar(cx),
             _ => {}
@@ -638,7 +647,6 @@ impl Root {
             Page::Login(page) => page.clone().into_any_element(),
             Page::Jobs(page) => page.clone().into_any_element(),
             Page::Home(page) => page.clone().into_any_element(),
-            Page::Run(page) => page.clone().into_any_element(),
             Page::Job(page) => page.clone().into_any_element(),
             Page::Runners(page) => page.clone().into_any_element(),
             Page::Runner(page) => page.clone().into_any_element(),
@@ -713,13 +721,24 @@ impl Render for Root {
             .flex()
             .flex_row()
             .font_family(font_family(cx))
-            .bg(theme.bg_primary)
+            // The base every surface sits on: headers, selections and list rows are raised to
+            // `bg_primary` above it.
+            .bg(theme.bg_secondary)
             .text_color(theme.text_secondary)
             .text_size(px(12.0));
         if matches!(self.page, Page::Login(_)) {
             return root.child(self.page_element(cx));
         }
-        let collapsed = settings(cx).sidebar_collapsed;
+        let viewport = f32::from(window.viewport_size().width);
+        let mode = SidebarMode::for_width(viewport);
+        let layout = Layout {
+            sidebar: mode,
+            narrow: viewport < NARROW_BELOW,
+            drawer_open: mode == SidebarMode::Drawer && Layout::get(cx).drawer_open,
+        };
+        cx.set_global(layout);
+        // Below the rail width the rail is forced, whatever the remembered choice (D214).
+        let collapsed = settings(cx).sidebar_collapsed || mode != SidebarMode::Full;
         if collapsed != self.sidebar_collapsed {
             self.sidebar_collapsed = collapsed;
             if collapsed {
@@ -729,65 +748,118 @@ impl Render for Root {
             }
         }
         let open = self.sidebar_open.opacity(window, cx);
+        if layout.drawer_open != self.drawer_shown {
+            self.drawer_shown = layout.drawer_open;
+            if layout.drawer_open {
+                self.drawer.enter(SECTION_SLIDE);
+            } else {
+                self.drawer.exit(SECTION_SLIDE);
+            }
+        }
+        // The drawer slides in from the left as the scrim darkens, and back out on close.
+        let slid = self.drawer.opacity(window, cx);
         let width = self.resizing.unwrap_or(settings(cx).sidebar_width);
         // The rail and its right border.
         let rail = SIDE_RAIL_WIDTH + 1.0;
         let shown = rail + (width - rail) * open;
         let compact = collapsed && open == 0.0;
-        root.on_mouse_move(cx.listener(|root, event: &MouseMoveEvent, _, cx| {
-            if root.resizing.is_some() {
-                let x = f32::from(event.position.x);
-                root.resizing = Some(x.clamp(*SIDEBAR_WIDTH.start(), *SIDEBAR_WIDTH.end()));
-                cx.notify();
-            }
-        }))
-        .on_mouse_up(
-            MouseButton::Left,
-            cx.listener(|root, _, _, cx| {
-                if let Some(width) = root.resizing.take() {
-                    Settings::update(cx, |s| s.sidebar_width = width);
+        let section = self.route.section();
+        let root = root
+            .on_mouse_move(cx.listener(|root, event: &MouseMoveEvent, _, cx| {
+                if root.resizing.is_some() {
+                    let x = f32::from(event.position.x);
+                    root.resizing = Some(x.clamp(*SIDEBAR_WIDTH.start(), *SIDEBAR_WIDTH.end()));
+                    cx.notify();
                 }
-            }),
-        )
-        .child(
-            div()
-                .relative()
-                .flex_none()
-                .w(px(shown))
-                .h_full()
-                .border_r_1()
-                .border_color(theme.border_primary)
-                .child(sidebar(self.route.section(), compact, &self.picker, cx))
-                .when(!collapsed, |column| {
-                    column.child(
-                        div()
-                            .id("sidebar-edge")
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .right(px(-3.0))
-                            .w(px(6.0))
-                            .cursor_col_resize()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |root, _, _, cx| {
-                                    root.resizing = Some(width);
-                                    cx.stop_propagation();
-                                }),
-                            ),
-                    )
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|root, _, _, cx| {
+                    if let Some(width) = root.resizing.take() {
+                        Settings::update(cx, |s| s.sidebar_width = width);
+                    }
                 }),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .flex()
-                .flex_col()
-                .children(self.banner(cx))
-                .child(div().flex_1().min_h_0().child(self.page_element(cx))),
-        )
+            )
+            .when(mode != SidebarMode::Drawer, |root| {
+                root.child(
+                    div()
+                        .relative()
+                        .flex_none()
+                        .w(px(shown))
+                        .h_full()
+                        .border_r_1()
+                        .border_color(theme.border_primary)
+                        .child(sidebar(
+                            section,
+                            compact,
+                            mode == SidebarMode::Full,
+                            &self.picker,
+                            cx,
+                        ))
+                        .when(!collapsed, |column| {
+                            column.child(
+                                div()
+                                    .id("sidebar-edge")
+                                    .absolute()
+                                    .top_0()
+                                    .bottom_0()
+                                    .right(px(-3.0))
+                                    .w(px(6.0))
+                                    .cursor_col_resize()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |root, _, _, cx| {
+                                            root.resizing = Some(width);
+                                            cx.stop_propagation();
+                                        }),
+                                    ),
+                            )
+                        }),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .children(self.banner(cx))
+                    .child(div().flex_1().min_h_0().child(self.page_element(cx))),
+            );
+        // The drawer: the full sidebar over a scrim that closes it on a click.
+        let scrim = metor_gpui::Theme::dim(theme.bg_primary, 0.7 * slid);
+        let drawer_width = width.min(viewport - 48.0);
+        root.when(slid > 0.0, |root| {
+            root.child(
+                div()
+                    .id("drawer-scrim")
+                    .absolute()
+                    .inset_0()
+                    .bg(scrim)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        Layout::set_drawer(false, cx);
+                        cx.stop_propagation();
+                    }),
+            )
+            .child(
+                div()
+                    .id("drawer")
+                    .absolute()
+                    .top_0()
+                    .left(px(-drawer_width * (1.0 - slid)))
+                    .h_full()
+                    .w(px(drawer_width))
+                    .bg(theme.bg_secondary)
+                    .border_r_1()
+                    .border_color(theme.border_primary)
+                    .shadow_lg()
+                    .occlude()
+                    .child(sidebar(section, false, false, &self.picker, cx)),
+            )
+        })
         .children(self.picker.read(cx).dialog())
+        .children(crate::views::menus::render(window, cx))
+        .children(metor_gpui::Toasts::render(window, cx))
     }
 }

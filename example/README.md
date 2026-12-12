@@ -6,14 +6,15 @@ A single-machine setup: one API server, one local runner, and the CLI, all confi
 [`config.toml`](config.toml). Run every command from the **repository root**, because the
 config's paths (`example/keys/…`, `example/work`) are relative.
 
-## 1. Build and start Postgres
+## 1. Build and start Postgres and MinIO
 
 ```sh
-nix develop                      # toolchain, Postgres 17, just
+nix develop                      # toolchain, Postgres 17, MinIO, just
 cargo build -p metor-ci
 export PATH="$PWD/target/debug:$PATH"
 export METOR_CI_CONFIG="$PWD/example/config.toml"
 just db-up                       # Postgres on 127.0.0.1:54329, database metor_ci
+just s3-up                       # MinIO on 127.0.0.1:54330, bucket metor-ci, for job artifacts
 ```
 
 ## 2. Keys and tokens
@@ -56,6 +57,8 @@ metor-ci job run --wait -- 'echo a shell line; exit 3'  # a lone argument after 
 metor-ci job create -f example/jobs/hello.toml --follow
 metor-ci job create -f example/jobs/diamond.json --follow   # a DAG; lint may fail without failing the job
 metor-ci job create -f example/jobs/fan-out.toml --follow   # a task that spawns child jobs
+metor-ci job create -f example/jobs/wide-family.toml       # a wide family, for the graph's edge routing
+metor-ci job create -f example/jobs/outputs.toml --follow   # a file and a JUnit report, for the Artifacts and Tests tabs
 ```
 
 Inspect and control them:
@@ -171,12 +174,13 @@ metor-ci spec get release                        # its inputs
 metor-ci spec run release -a ref=main --wait      # asks for missing inputs in a terminal
 metor-ci spec runs release
 metor-ci spec rerun release 1                     # the same jobs again, as a new run
+metor-ci spec cancel release 1                    # cancel its unfinished jobs
 metor-ci spec check -f example/specs/release.star -a dry_run=true   # evaluate locally
 ```
 
 Specs, jobs, webhooks and queues live in a **project** (plan 17). Everything above went into
 `default`, which the server creates. Commands use `--project`, else `$METOR_CI_PROJECT` (which
-every task has), else `project` in the `[cli]` config, else `default`:
+every task has), else the context's `project`, else `default`:
 
 ```sh
 metor-ci project create fsw --description "Flight software"
@@ -192,6 +196,62 @@ In the GUI, the **Specs** page lists them, and a spec's **Run** button opens a d
 from its inputs. Webhooks run specs too: a webhook names a spec, and a Starlark `args` turns
 the delivery into its arguments. [`docs/starlark.md`](../docs/starlark.md) lists the
 builtins.
+
+## 8. Contexts and private CAs
+
+The CLI keeps the servers it talks to as **contexts** in its config file (plan 21): each has a
+URL, a token, a default project and a CA to trust. This example's `[cli]` block has one,
+`local`. `auth login` and `auth save-token` create or update one and make it current:
+
+```sh
+metor-ci auth login --api-url https://ci.internal:8443          # a context named ci.internal:8443
+metor-ci auth save-token --context prod --api-url https://ci.example.com < prod.token
+metor-ci context list                    # * marks the current one
+metor-ci context use local
+metor-ci --context prod job list         # one command against another server
+```
+
+When the server's certificate comes from a CA this machine doesn't trust, `auth login` and
+`auth save-token` show the CA and its SHA-256 fingerprint and ask whether to trust it. A
+trusted CA is saved into the context and trusted next to the system's. Scripts pass the
+fingerprint instead: `--trust-ca sha256:…`. `--ca-cert ca.pem` or `METOR_CI_CA_CERT` trusts a
+PEM file for one command, and a runner's `ca_cert` trusts one for the runner and its tasks.
+
+The config file holds tokens, so the CLI writes it with mode 0600. Settings from before
+contexts (`api_url`, `token_path` and `project` in `[cli]`, and a token saved by `auth login`)
+move into a context named `default` the first time the CLI runs.
+
+## 9. ID tokens for clouds and secret stores
+
+A running job can ask the server for a short-lived OIDC **ID token** and trade it with AWS,
+GCP, Azure or Vault for credentials, so no cloud secret lives in metor-ci (plan 23). The server
+signs the tokens with its own RSA key and publishes the public half at
+`{public_url}/.well-known/jwks`.
+
+```sh
+metor-ci auth keygen --oidc --out-dir example/keys
+```
+
+Uncomment `public_url` and `[server.oidc]` in `example/config.toml` and restart the server. Then,
+inside any task:
+
+```sh
+metor-ci oidc token --audience sts.amazonaws.com            # prints the JWT
+metor-ci oidc token -o json | jq .claims                     # what it says about the job
+```
+
+Its `sub` is `project:<project>:spec:<spec or none>:trigger:<manual|webhook|action>[:<name>]`,
+and its claims name the project, the spec run and its args, the root job's trigger and creator,
+and the runner, each with an id. A project can build `sub` from other claims:
+
+```sh
+metor-ci project update ci --id-token-sub project_id,spec_id,run_trigger,run_args.branch
+```
+
+`metor-ci oidc list --job 42` (or `job get 42`) shows which tokens a job was issued, and
+`metor-ci oidc jwks` prints the key set for providers that take an upload.
+[`docs/id-tokens.md`](../docs/id-tokens.md) has trust policies for AWS, GCP, Azure and Vault, and
+what to match on.
 
 ## Notes
 

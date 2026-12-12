@@ -1,5 +1,5 @@
 # The server's config on ci.metor.io: the base example's [server] block plus sign-in. Only the
-# server mounts it (server-session.yaml), so runners keep ../base/config.toml. The server reads
+# server mounts it (patch.yaml), so runners keep example/k8s/base/config.toml. The server reads
 # only [server]; keep the shared settings in step with the base. Secrets don't live here: the
 # database URL comes from METOR_CI_DATABASE_URL and keys from mounted secrets.
 
@@ -8,7 +8,7 @@ listen = "0.0.0.0:8420"
 # Overridden by METOR_CI_DATABASE_URL, which the Deployment builds from the Postgres secret.
 database_url = "postgres://metor@metor-ci-postgres:5432/metor_ci"
 root_public_key_path = "/etc/metor-ci/keys/root.pub"
-# See ../base/config.toml.
+# See example/k8s/base/config.toml.
 runner_stale_after_secs = 300
 # Sign-in through identity providers (plan 10). The session key and its certificate, delegated
 # with --max-role admin, are the metor-ci-session secret that setup.sh writes. Providers redirect
@@ -16,3 +16,15 @@ runner_stale_after_secs = 300
 session_key_path = "/etc/metor-ci/session/session.key"
 session_cert_path = "/etc/metor-ci/session/session.cert"
 public_url = "https://ci.metor.io"
+
+# Files and test reports (plan 20), as in example/k8s/base/config.toml, but signed for
+# ci.metor.io: ../cloudflared/config.yaml sends /metor-ci-artifacts on that host to MinIO, so
+# downloads stay same-origin.
+[server.artifacts]
+bucket = "metor-ci-artifacts"
+endpoint = "http://metor-ci-minio:9000"
+public_endpoint = "https://ci.metor.io"
+runner_endpoint = "http://metor-ci-minio.metor-ci.svc:9000"
+path_style = true
+access_key_id = "metor"
+secret_access_key_path = "/etc/metor-ci/s3/s3.secret"

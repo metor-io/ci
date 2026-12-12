@@ -1,0 +1,14 @@
+{
+  "id": 7,
+  "name": "release",
+  "version": 1204,
+  "project": 1,
+  "created_at": "2026-11-26T09:00:00Z",
+  "updated_at": "2026-11-26T22:05:00Z",
+  "derived": null,
+  "description": "Builds and publishes a release",
+  "program": "def main(ref = \"main\"):\n    return job(\"build\", tasks = [task(\"b\", [\"make\"])])\n",
+  "inputs": [{ "name": "ref", "kind": "string", "default": "main" }],
+  "revision": 3,
+  "last_run": { "number": 41, "state": "running", "created_at": "2026-11-26T22:04:00Z" }
+}

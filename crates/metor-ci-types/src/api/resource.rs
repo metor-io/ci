@@ -121,6 +121,19 @@ impl Resource for crate::project::Project {
 
 impl NameAddressable for crate::project::Project {}
 
+impl Resource for crate::artifact::Artifact {
+    type Create = super::CreateArtifact;
+    type Filter = super::ArtifactFilter;
+
+    fn check_watch_filter(f: &super::ArtifactFilter) -> Result<(), ApiError> {
+        f.check()
+    }
+
+    fn set_project(f: &mut super::ArtifactFilter, p: crate::ids::ProjectId) {
+        f.project = Some(p);
+    }
+}
+
 impl Resource for IdentityProvider {
     type Create = CreateIdentityProvider;
     type Filter = IdentityProviderFilter;
@@ -269,6 +282,12 @@ impl<R: NameAddressable> From<String> for Ref<R> {
 
 impl From<JobId> for Ref<Job> {
     fn from(id: JobId) -> Self {
+        Self::Id(id)
+    }
+}
+
+impl From<crate::ids::ArtifactId> for Ref<crate::artifact::Artifact> {
+    fn from(id: crate::ids::ArtifactId) -> Self {
         Self::Id(id)
     }
 }

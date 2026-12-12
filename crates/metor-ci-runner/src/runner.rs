@@ -245,13 +245,18 @@ async fn supervise<E: Executor, C: ControlPlane>(
 /// `metor-ci runner start`: runs until SIGINT/SIGTERM (drain), a second signal (abort, exit 130)
 /// or a fatal error.
 pub async fn start(args: StartArgs, cfg: RunnerConfig) -> miette::Result<()> {
-    let cfg = cfg.finalize(&args)?;
+    let mut cfg = cfg.finalize(&args)?;
     let token = runner_token(cfg.token_path.as_deref())?;
-    let client = Client::new(&cfg.api_url, token.clone()).map_err(RunnerError::from)?;
     let work_dir = cfg.work_dir();
     std::fs::create_dir_all(&work_dir).map_err(|e| {
         RunnerError::Exec(ExecError::WorkDir(format!("{}: {e}", work_dir.display())))
     })?;
+    let ca = cfg.load_ca()?;
+    let client = Client::builder(&cfg.api_url)
+        .token(token.clone())
+        .ca_certs(ca)
+        .build()
+        .map_err(RunnerError::from)?;
     let shutdown = Shutdown::new();
     tokio::spawn(signals(shutdown.clone()));
     let stopped = match cfg.executor {

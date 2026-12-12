@@ -76,6 +76,27 @@ pub async fn run(ctx: &Ctx, cmd: SpecCmd) -> Result<u8> {
             let created = specs.job_specs().rerun(spec.id, run, latest).await?;
             finish(ctx, &client, &spec.name, created, follow).await
         }
+        SpecCmd::Cancel { spec, run } => {
+            let client = ctx.client()?;
+            let (specs, name) = ctx.locate(&client, &spec);
+            let spec = specs.job_specs().get(Ref::parse(name)).await?;
+            let done = specs.job_specs().cancel_run(spec.id, run).await?;
+            let entries = match done.entries {
+                0 => String::new(),
+                1 => ", 1 queue entry".to_string(),
+                n => format!(", {n} queue entries"),
+            };
+            let pretty = format!(
+                "{} {} #{run}: {} {}{entries}",
+                ctx.p.paint_out(crate::style::ACCENT, "⊘"),
+                spec.name,
+                done.jobs,
+                if done.jobs == 1 { "job" } else { "jobs" },
+            );
+            ctx.p
+                .object_line(&done, pretty, format!("{}\t{}", done.jobs, done.entries))?;
+            Ok(0)
+        }
         SpecCmd::Runs {
             spec,
             limit,
@@ -200,7 +221,11 @@ async fn apply(
 
 /// The run's arguments: `-a NAME=VALUE` pairs, checked against the inputs, plus answers
 /// to prompts for required inputs left out, when stdin is a terminal.
-fn collect_args(ctx: &Ctx, inputs: &[Input], given: &[String]) -> Result<Map<String, Value>> {
+pub(super) fn collect_args(
+    ctx: &Ctx,
+    inputs: &[Input],
+    given: &[String],
+) -> Result<Map<String, Value>> {
     let mut args = Map::new();
     for a in given {
         let (k, v) = parse_kv(a)?;

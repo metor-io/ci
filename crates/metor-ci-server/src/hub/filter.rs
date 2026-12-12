@@ -1,7 +1,7 @@
 //! Watch filters.
 
 use metor_ci_types::api::{
-    IdentityProviderFilter, JobFilter, JobSpecFilter, ProjectFilter, QueueFilter,
+    ArtifactFilter, IdentityProviderFilter, JobFilter, JobSpecFilter, ProjectFilter, QueueFilter,
     RoleBindingFilter, RunnerFilter, WebhookFilter,
 };
 use metor_ci_types::{ObjectType, ProjectId, Spec};
@@ -27,6 +27,7 @@ pub enum FilterCriteria {
     RoleBinding(RoleBindingFilter),
     JobSpec(JobSpecFilter),
     Project(ProjectFilter),
+    Artifact(ArtifactFilter),
 }
 
 impl FilterCriteria {
@@ -41,6 +42,7 @@ impl FilterCriteria {
             Self::RoleBinding(_) => ObjectType::RoleBinding,
             Self::JobSpec(_) => ObjectType::JobSpec,
             Self::Project(_) => ObjectType::Project,
+            Self::Artifact(_) => ObjectType::Artifact,
         }
     }
 
@@ -51,6 +53,7 @@ impl FilterCriteria {
             Self::Queue(f) => f.project,
             Self::Webhook(f) => f.project,
             Self::JobSpec(f) => f.project,
+            Self::Artifact(f) => f.project,
             _ => None,
         }
     }
@@ -63,7 +66,7 @@ impl FilterCriteria {
             Self::IdentityProvider(f) => Some(f.name.as_deref()),
             Self::JobSpec(f) => Some(f.name.as_deref()),
             Self::Project(f) => Some(f.name.as_deref()),
-            Self::Job(_) | Self::RoleBinding(_) => None,
+            Self::Job(_) | Self::RoleBinding(_) | Self::Artifact(_) => None,
         }
     }
 }
@@ -100,6 +103,7 @@ impl WatchFilter {
             ObjectType::RoleBinding => FilterCriteria::RoleBinding(RoleBindingFilter::default()),
             ObjectType::JobSpec => FilterCriteria::JobSpec(JobSpecFilter::default()),
             ObjectType::Project => FilterCriteria::Project(ProjectFilter::default()),
+            ObjectType::Artifact => FilterCriteria::Artifact(ArtifactFilter::default()),
         };
         Self { id, criteria }
     }
@@ -163,6 +167,14 @@ impl WatchFilter {
         }
     }
 
+    /// Artifact events matching `f`.
+    pub fn artifacts(f: &ArtifactFilter) -> Self {
+        Self {
+            id: None,
+            criteria: FilterCriteria::Artifact(f.clone()),
+        }
+    }
+
     /// Role binding events matching `f`.
     pub fn role_bindings(f: &RoleBindingFilter) -> Self {
         Self {
@@ -191,6 +203,7 @@ impl WatchFilter {
                     || f.name.is_some()
                     || f.queue.is_some()
                     || f.webhook.is_some()
+                    || f.action.is_some()
                     || f.ids.is_some()
                     || f.linked_to.is_some()
                     || f.spec.is_some()
@@ -198,6 +211,14 @@ impl WatchFilter {
                     || !f.meta.is_empty()
             }
             FilterCriteria::RoleBinding(f) => f.name.is_some() || f.provider.is_some(),
+            // Every artifact criterion is fixed: the job, task, kind and run never change.
+            FilterCriteria::Artifact(f) => {
+                f.job.is_some()
+                    || f.task.is_some()
+                    || f.kind.is_some()
+                    || f.spec.is_some()
+                    || f.spec_run.is_some()
+            }
             _ => unreachable!("handled by name_only"),
         }
     }
@@ -209,6 +230,7 @@ impl WatchFilter {
             FilterCriteria::Runner(f) => list::push_runner_where(&mut qb, f, 0),
             FilterCriteria::RoleBinding(f) => list::push_role_binding_where(&mut qb, f),
             FilterCriteria::Job(f) => list::push_job_where(&mut qb, f),
+            FilterCriteria::Artifact(f) => list::push_artifact_where(&mut qb, f),
             other => {
                 let name = other.name_only().flatten();
                 list::push_name_where(&mut qb, name);
@@ -268,6 +290,13 @@ impl WatchFilter {
                             .and_then(Value::as_i64)
                             == Some(w.0)
                     })
+                    && f.action.is_none_or(|a| {
+                        object
+                            .get("trigger")
+                            .and_then(|t| t.get("artifact_id"))
+                            .and_then(Value::as_i64)
+                            == Some(a.0)
+                    })
                     && f.ids.as_ref().is_none_or(|ids| {
                         let id = object.get("id").and_then(Value::as_i64);
                         ids.iter().any(|i| Some(i.0) == id)
@@ -298,6 +327,27 @@ impl WatchFilter {
                 f.name.as_deref().is_none_or(|n| name() == Some(n))
                     && f.provider
                         .is_none_or(|p| object.get("provider").and_then(Value::as_i64) == Some(p.0))
+            }
+            FilterCriteria::Artifact(f) => {
+                let job = object.get("job").and_then(Value::as_i64);
+                let run = object.get("spec_run");
+                let field = |k: &str| run.and_then(|r| r.get(k)).and_then(Value::as_i64);
+                let kind = object.get("kind").and_then(Value::as_str);
+                f.job
+                    .as_ref()
+                    .is_none_or(|ids| ids.iter().any(|i| Some(i.0) == job))
+                    && f.task.as_ref().is_none_or(|t| {
+                        object.get("task").and_then(Value::as_str) == Some(t.as_str())
+                    })
+                    && f.kind
+                        .as_ref()
+                        .is_none_or(|ks| ks.iter().any(|k| Some(k.as_str()) == kind))
+                    && f.spec.is_none_or(|s| field("spec") == Some(s.0))
+                    && f.spec_run.is_none_or(|n| {
+                        i64::try_from(n)
+                            .ok()
+                            .is_some_and(|n| field("number") == Some(n))
+                    })
             }
             _ => unreachable!("handled by name_only"),
         }
@@ -361,6 +411,12 @@ impl From<&RoleBindingFilter> for WatchFilter {
 impl From<&ProjectFilter> for WatchFilter {
     fn from(f: &ProjectFilter) -> Self {
         Self::projects(f)
+    }
+}
+
+impl From<&ArtifactFilter> for WatchFilter {
+    fn from(f: &ArtifactFilter) -> Self {
+        Self::artifacts(f)
     }
 }
 

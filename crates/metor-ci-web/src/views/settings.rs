@@ -35,7 +35,32 @@ pub struct SettingsPage {
     checking: bool,
     signing_out: bool,
     error: Option<SharedString>,
+    /// How many times the theme menu has opened, keying its fade, while it is open.
+    theme_menu: Option<usize>,
+    theme_menus: usize,
     _subscriptions: Vec<Subscription>,
+}
+
+/// Four of a theme's colours, side by side: its background, text, accent and success.
+fn swatch(palette: &metor_gpui::Theme) -> gpui::Div {
+    [
+        palette.bg_primary,
+        palette.text_primary,
+        palette.state_color(StateTone::Active),
+        palette.state_color(StateTone::Success),
+    ]
+    .into_iter()
+    .fold(
+        div()
+            .flex()
+            .flex_row()
+            .flex_none()
+            .rounded(px(2.0))
+            .overflow_hidden()
+            .border_1()
+            .border_color(palette.border_primary),
+        |row, color| row.child(div().size(px(10.0)).bg(color)),
+    )
 }
 
 impl SettingsPage {
@@ -55,8 +80,106 @@ impl SettingsPage {
             checking: false,
             signing_out: false,
             error: None,
+            theme_menu: None,
+            theme_menus: 0,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Opens the theme menu, or closes it and puts back the saved theme.
+    fn toggle_theme_menu(&mut self, cx: &mut Context<Self>) {
+        if self.theme_menu.take().is_some() {
+            Self::preview(None, cx);
+        } else {
+            self.theme_menus += 1;
+            self.theme_menu = Some(self.theme_menus);
+        }
+        cx.notify();
+    }
+
+    /// Shows theme `name` without saving it, or the saved theme again with `None`.
+    fn preview(name: Option<&str>, cx: &mut App) {
+        let saved = settings(cx).theme.clone();
+        let name = name.unwrap_or(&saved);
+        if let Some(palette) = themes(cx).into_iter().find(|t| t.name.as_ref() == name) {
+            metor_gpui::set_theme(cx, palette);
+            cx.refresh_windows();
+        }
+    }
+
+    /// The theme select (D225): the current theme and its swatch, opening a menu of every
+    /// theme that previews each under the pointer.
+    fn theme_select(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let theme = theme(cx);
+        let saved = settings(cx).theme.clone();
+        let current = themes(cx)
+            .into_iter()
+            .find(|t| t.name.as_ref() == saved)
+            .unwrap_or_else(|| theme.clone());
+        let trigger = button("theme-select", "", cx)
+            .gap(px(8.0))
+            .child(swatch(&current))
+            .child(current.name.clone())
+            .child(metor_gpui::Icon::ChevronDown.svg(10.0, theme.text_tertiary))
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_theme_menu(cx)));
+        let menu = self.theme_menu.map(|opened| {
+            let items = themes(cx).into_iter().enumerate().map(|(ix, palette)| {
+                let name = palette.name.to_string();
+                let on = name == saved;
+                let hovered = name.clone();
+                // The saved theme's row stays filled, the way a selected row is, rather than
+                // carrying a check mark beside its swatch.
+                metor_gpui::row::row_base(ix, on, cx)
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(if on {
+                                theme.text_primary
+                            } else {
+                                theme.text_secondary
+                            })
+                            .child(palette.name.clone()),
+                    )
+                    .child(div().flex_none().child(swatch(&palette)))
+                    .on_hover(move |inside, _, cx| {
+                        if *inside {
+                            Self::preview(Some(&hovered), cx);
+                        }
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let name = name.clone();
+                        Settings::update(cx, |s| s.theme = name);
+                        this.theme_menu = None;
+                        cx.notify();
+                    }))
+            });
+            let card = metor_gpui::menu::menu_card(cx)
+                .id("theme-menu")
+                .occlude()
+                .on_hover(|inside, _, cx| {
+                    if !*inside {
+                        Self::preview(None, cx);
+                    }
+                })
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    if this.theme_menu.take().is_some() {
+                        Self::preview(None, cx);
+                        cx.notify();
+                    }
+                }))
+                .children(items);
+            metor_gpui::menu::floating(
+                ("theme-menu-fade", opened),
+                None,
+                gpui::Anchor::TopLeft,
+                card,
+                cx,
+            )
+        });
+        div().child(trigger).children(menu)
     }
 
     /// Checks the URL and token in the fields with `/info` and adopts them.
@@ -226,7 +349,17 @@ impl SettingsPage {
             .child(heading("Connection & token", cx))
             .child(field(
                 "Server URL",
-                div().w(px(360.0)).child(self.api_url.clone()),
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(div().w(px(360.0)).max_w_full().child(self.api_url.clone()))
+                    .child(
+                        primary_button("connection-apply", label, cx)
+                            .on_click(cx.listener(|this, _, _, cx| this.apply(cx))),
+                    ),
                 cx,
             ))
             .child(field("Token", token_row, cx))
@@ -241,12 +374,6 @@ impl SettingsPage {
                 cx,
             ))
             .children(self.error.clone().map(|e| error_message(e, cx).p(px(0.0))))
-            .child(
-                div().flex().child(
-                    primary_button("connection-apply", label, cx)
-                        .on_click(cx.listener(|this, _, _, cx| this.apply(cx))),
-                ),
-            )
     }
 
     fn minting(&self, cx: &App) -> impl IntoElement {
@@ -260,13 +387,18 @@ impl SettingsPage {
                     .child("Tokens are minted with the CLI on a machine that holds the root key:"),
             )
             .child(
-                div()
-                    .px(px(8.0))
-                    .py(px(6.0))
-                    .rounded(px(CONTROL_RADIUS))
-                    .bg(theme.bg_primary)
-                    .text_color(theme.text_primary)
-                    .child(SelectableText::new("mint-command", command)),
+                crate::views::menus::copyable(
+                    div()
+                        .id("mint-command-box")
+                        .px(px(8.0))
+                        .py(px(6.0))
+                        .rounded(px(CONTROL_RADIUS))
+                        .bg(theme.bg_secondary)
+                        .text_color(theme.text_primary)
+                        .child(SelectableText::new("mint-command", command)),
+                    "Copy command",
+                    command.to_string(),
+                ),
             )
     }
 
@@ -320,47 +452,10 @@ impl SettingsPage {
     }
 
     fn appearance(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = theme(cx);
         let settings = settings(cx).clone();
-        let mut palettes = div().flex().flex_row().flex_wrap().gap(px(6.0));
-        for palette in themes(cx) {
-            let name = palette.name.clone();
-            let on = settings.theme == name.as_ref();
-            palettes = palettes.child(
-                div()
-                    .id(SharedString::from(format!("theme-{name}")))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.0))
-                    .h(px(26.0))
-                    .px(px(8.0))
-                    .rounded(px(CONTROL_RADIUS))
-                    .border_1()
-                    .border_color(if on {
-                        theme.text_tertiary
-                    } else {
-                        theme.border_primary
-                    })
-                    .bg(palette.bg_primary)
-                    .text_color(palette.text_primary)
-                    .cursor_pointer()
-                    .child(
-                        div()
-                            .size(px(8.0))
-                            .rounded_full()
-                            .bg(palette.state_color(StateTone::Active)),
-                    )
-                    .child(name.clone())
-                    .on_click(move |_, _, cx| {
-                        let name = name.to_string();
-                        Settings::update(cx, |s| s.theme = name);
-                    }),
-            );
-        }
         card(cx)
             .child(heading("Appearance", cx))
-            .child(field("Theme", palettes, cx))
+            .child(field("Theme", self.theme_select(cx), cx))
             .child(field(
                 "Density",
                 selector(
@@ -416,25 +511,26 @@ impl SettingsPage {
 
 impl Render for SettingsPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = theme(cx);
         div()
-            .id("settings")
             .size_full()
-            .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap(px(16.0))
-            .p(px(16.0))
+            .child(crate::views::common::page_header("Settings", cx))
             .child(
                 div()
-                    .text_size(px(15.0))
-                    .text_color(theme.text_primary)
-                    .child("Settings"),
+                    .id("settings")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap(px(16.0))
+                    .p(px(16.0))
+                    .child(self.connection(cx))
+                    .child(self.minting(cx))
+                    .child(self.server(cx))
+                    .child(self.appearance(cx)),
             )
-            .child(self.connection(cx))
-            .child(self.minting(cx))
-            .child(self.server(cx))
-            .child(self.appearance(cx))
     }
 }
 

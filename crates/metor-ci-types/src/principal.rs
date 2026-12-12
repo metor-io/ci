@@ -28,6 +28,21 @@ pub enum Principal {
 }
 
 impl Principal {
+    /// The principal as an ID token's `created_by` claim (D240): `token:<role>`,
+    /// `runner:<id>`, `job:<id>`, `webhook:<id>` or `session:<provider>:<subject>`. Ids rather
+    /// than names, since names can be reused.
+    pub fn claim(&self) -> String {
+        match self {
+            Principal::Token { role } => format!("token:{role}"),
+            Principal::Runner { id } => format!("runner:{id}"),
+            Principal::Job { id } => format!("job:{id}"),
+            Principal::Webhook { id } => format!("webhook:{id}"),
+            Principal::Session {
+                provider, subject, ..
+            } => format!("session:{provider}:{subject}"),
+        }
+    }
+
     /// A short label for lists: the session's name, else the kind and id.
     pub fn label(&self) -> String {
         match self {

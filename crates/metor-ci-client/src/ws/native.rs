@@ -1,5 +1,6 @@
 //! The native transport: tokio-tungstenite, with the token in `Authorization`.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -24,14 +25,26 @@ pub(crate) type Socket = Map<Raw, fn(Result<Message, tungstenite::Error>) -> Fra
 
 /// Opens a socket, sending the token as `Authorization: Bearer`. Pre-upgrade HTTP errors are
 /// decoded into [`Error::Api`] where possible.
-pub(super) async fn connect(url: Url, token: Option<&str>) -> Result<Socket> {
+pub(super) async fn connect(
+    url: Url,
+    token: Option<&str>,
+    tls: Arc<rustls::ClientConfig>,
+) -> Result<Socket> {
     let mut req = url.as_str().into_client_request().map_err(ws_error)?;
     if let Some(token) = token {
         let value = HeaderValue::from_str(&format!("Bearer {token}"))
             .map_err(|e| ws_error(tungstenite::Error::HttpFormat(e.into())))?;
         req.headers_mut().insert("authorization", value);
     }
-    let connected = tokio::time::timeout(WS_CONNECT_TIMEOUT, tokio_tungstenite::connect_async(req))
+    let connected = tokio::time::timeout(
+        WS_CONNECT_TIMEOUT,
+        tokio_tungstenite::connect_async_tls_with_config(
+            req,
+            None,
+            false,
+            Some(tokio_tungstenite::Connector::Rustls(tls)),
+        ),
+    )
         .await
         .map_err(|_| {
             ws_error(tungstenite::Error::Io(std::io::Error::new(
@@ -54,7 +67,10 @@ pub(super) async fn connect(url: Url, token: Option<&str>) -> Result<Socket> {
 }
 
 fn ws_error(e: tungstenite::Error) -> Error {
-    Error::WebSocket(Box::new(e))
+    match crate::tls::cert_error(&e) {
+        Some(reason) => Error::UntrustedCert(reason),
+        None => Error::WebSocket(Box::new(e)),
+    }
 }
 
 fn frame(m: Result<Message, tungstenite::Error>) -> Frame {

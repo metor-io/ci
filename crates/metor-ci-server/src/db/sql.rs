@@ -21,12 +21,16 @@ pub const FIND_OBJECT_BY_ID: &str = "SELECT id, type::text AS type, name, projec
      FROM objects WHERE id = $1 AND type = $2::object_type";
 pub const FIND_OBJECT_BY_NAME: &str = "SELECT id, type::text AS type, name, project_id, version, payload, created_at, updated_at \
      FROM objects WHERE type = $1::object_type AND name = $2 AND project_id IS NOT DISTINCT FROM $3";
+pub const LOCK_OBJECT_KEY_SHARE: &str = "SELECT id, type::text AS type, name, project_id, version, payload, created_at, updated_at \
+     FROM objects WHERE id = $1 AND type = $2::object_type FOR KEY SHARE";
 pub const LOCK_OBJECT_SHARE: &str = "SELECT id, type::text AS type, name, project_id, version, payload, created_at, updated_at \
      FROM objects WHERE id = $1 AND type = $2::object_type FOR SHARE";
 pub const LOCK_OBJECT_NO_KEY_UPDATE: &str = "SELECT id, type::text AS type, name, project_id, version, payload, created_at, updated_at \
      FROM objects WHERE id = $1 AND type = $2::object_type FOR NO KEY UPDATE";
 pub const LOCK_OBJECT_UPDATE: &str = "SELECT id, type::text AS type, name, project_id, version, payload, created_at, updated_at \
      FROM objects WHERE id = $1 AND type = $2::object_type FOR UPDATE";
+pub const LOCK_MANY_KEY_SHARE: &str = "SELECT id, type::text AS type, name, project_id, version, payload, created_at, updated_at \
+     FROM objects WHERE id = ANY($1) AND type = $2::object_type ORDER BY id ASC FOR KEY SHARE";
 pub const LOCK_MANY_SHARE: &str = "SELECT id, type::text AS type, name, project_id, version, payload, created_at, updated_at \
      FROM objects WHERE id = ANY($1) AND type = $2::object_type ORDER BY id ASC FOR SHARE";
 pub const LOCK_MANY_NO_KEY_UPDATE: &str = "SELECT id, type::text AS type, name, project_id, version, payload, created_at, updated_at \
@@ -84,6 +88,52 @@ pub const UNSUCCESSFUL_CHILDREN: &str = "SELECT id FROM objects WHERE type = 'jo
 pub const QUEUES_WITH_CHILD_ENTRY: &str = "SELECT id FROM objects WHERE type = 'queue' \
      AND payload->'entries' @> jsonb_build_array(jsonb_build_object('job', \
      jsonb_build_object('parent', $1::bigint))) ORDER BY id";
+
+/// The jobs of run `$2` of spec `$1` that a cancel changes: neither finished nor already
+/// cancelling. Uses `objects_job_spec_run`.
+pub const CANCELLABLE_RUN_JOBS: &str = "SELECT id FROM objects WHERE type = 'job' \
+     AND (payload->'spec_run'->>'spec')::bigint = $1 \
+     AND (payload->'spec_run'->>'number')::bigint = $2 \
+     AND payload->'state'->>'state' IN ('blocked', 'pending', 'claimed', 'running', 'waiting') \
+     ORDER BY id";
+
+/// The queues holding an entry of run `$2` of spec `$1`.
+pub const QUEUES_WITH_RUN_ENTRY: &str = "SELECT id FROM objects WHERE type = 'queue' \
+     AND payload->'entries' @> jsonb_build_array(jsonb_build_object('spec_run', \
+     jsonb_build_object('spec', $1::bigint, 'number', $2::bigint))) ORDER BY id";
+
+/// The top of job `$1`'s parent chain, as `(id, parent)`: a root job when `parent` is null,
+/// otherwise a job whose parent was deleted. Uses `objects_job_parent` only on the way down, so
+/// walking up is by primary key.
+pub const TOP_OF_JOB: &str = "WITH RECURSIVE up(id, parent, depth) AS (\
+     SELECT id, (payload->>'parent')::bigint, 0 FROM objects WHERE type = 'job' AND id = $1 \
+     UNION ALL SELECT o.id, (o.payload->>'parent')::bigint, up.depth + 1 FROM objects o \
+     JOIN up ON o.id = up.parent WHERE o.type = 'job' AND up.depth < 10000) \
+     SELECT id, parent FROM up ORDER BY depth DESC LIMIT 1";
+
+/// The task states in job `$1` and every job below it, as `(state, count)`, with allowed
+/// failures as `allowed` (D217). Uses
+/// `objects_job_parent`.
+pub const SUBTREE_TASK_STATES: &str = "WITH RECURSIVE tree(id) AS (\
+     SELECT $1::bigint \
+     UNION SELECT o.id FROM objects o JOIN tree ON o.type = 'job' \
+     AND (o.payload->>'parent')::bigint = tree.id) \
+     SELECT CASE WHEN t->'state'->>'state' IN ('failed', 'cancelled') \
+     AND coalesce((t->>'allow_failure')::boolean, false) THEN 'allowed' \
+     ELSE t->'state'->>'state' END, count(*) FROM objects o JOIN tree ON o.id = tree.id \
+     CROSS JOIN LATERAL jsonb_array_elements(o.payload->'tasks') t GROUP BY 1";
+
+/// The task states of every job below job `$1`, as `(state, count)` like
+/// [`SUBTREE_TASK_STATES`], for a root's own write.
+/// Uses `objects_job_parent`.
+pub const DESCENDANT_TASK_STATES: &str = "WITH RECURSIVE tree(id) AS (\
+     SELECT id FROM objects WHERE type = 'job' AND (payload->>'parent')::bigint = $1 \
+     UNION SELECT o.id FROM objects o JOIN tree ON o.type = 'job' \
+     AND (o.payload->>'parent')::bigint = tree.id) \
+     SELECT CASE WHEN t->'state'->>'state' IN ('failed', 'cancelled') \
+     AND coalesce((t->>'allow_failure')::boolean, false) THEN 'allowed' \
+     ELSE t->'state'->>'state' END, count(*) FROM objects o JOIN tree ON o.id = tree.id \
+     CROSS JOIN LATERAL jsonb_array_elements(o.payload->'tasks') t GROUP BY 1";
 
 /// The non-terminal descendants of job `$1`, for the cancel cascade.
 pub const NONTERMINAL_DESCENDANTS: &str = "WITH RECURSIVE d(id) AS (\
@@ -163,6 +213,23 @@ pub const RUNNER_ACTIVE_JOBS: &str = "SELECT id FROM objects WHERE type = 'job' 
 /// Advisory lock keys for the single-sweeper background tasks (one sweeper across replicas).
 pub const REAPER_KEY: i64 = 0x6d63_695f_7265_6170; // "mci_reap"
 pub const PRUNE_KEY: i64 = 0x6d63_695f_7072_756e; // "mci_prun"
+pub const ARTIFACT_SWEEP_KEY: i64 = 0x6d63_695f_6172_7466; // "mci_artf"
+
+/// The id of a job's artifact of kind `$3` named `$2`: an annotation's context or an action's
+/// label, which are unique per job.
+pub const FIND_NAMED_ARTIFACT: &str = "SELECT id FROM objects WHERE type = 'artifact' \
+     AND (payload->>'job')::bigint = $1 AND name = $2 AND payload->>'kind' = $3";
+/// The ids of a job's artifacts, ascending.
+pub const ARTIFACTS_OF_JOB: &str = "SELECT id FROM objects WHERE type = 'artifact' \
+     AND (payload->>'job')::bigint = $1 ORDER BY id";
+/// Artifacts whose blob is in state `$1` and that were created before `$2`, oldest first.
+pub const ARTIFACTS_IN_STATE_BEFORE: &str = "SELECT id FROM objects WHERE type = 'artifact' \
+     AND payload->'blob'->>'state' = $1 AND created_at < $2 ORDER BY created_at LIMIT $3";
+pub const QUEUE_BLOB_DELETION: &str =
+    "INSERT INTO blob_deletions (key) VALUES ($1) ON CONFLICT (key) DO NOTHING";
+pub const QUEUED_BLOB_DELETIONS: &str =
+    "SELECT key FROM blob_deletions ORDER BY queued_at LIMIT $1";
+pub const DELETE_BLOB_DELETION: &str = "DELETE FROM blob_deletions WHERE key = $1";
 pub const TRY_ADVISORY_LOCK: &str = "SELECT pg_try_advisory_lock($1)";
 pub const ADVISORY_UNLOCK: &str = "SELECT pg_advisory_unlock($1)";
 
@@ -327,3 +394,20 @@ pub const INSERT_SPEC_REVISION: &str = "INSERT INTO job_spec_revisions (spec_id,
      VALUES ($1, $2, $3, $4)";
 pub const SPEC_REVISIONS: &str = "SELECT revision, program, saved_at, saved_by FROM job_spec_revisions \
      WHERE spec_id = $1 ORDER BY revision DESC";
+
+/// The newest run of spec `$1`: its number, creation time and jobs.
+pub const LAST_SPEC_RUN: &str = "SELECT number, created_at, jobs FROM job_spec_runs \
+     WHERE spec_id = $1 ORDER BY number DESC LIMIT 1";
+
+/// The state and `allow_failure` of each job among ids `$1`.
+pub const JOB_STATES: &str = "SELECT payload->'state'->>'state', \
+     coalesce((payload->>'allow_failure')::boolean, false) FROM objects \
+     WHERE type = 'job' AND id = ANY($1)";
+
+/// Records an issued ID token: `$1` jti, `$2` job, `$3` task or NULL, `$4` audience, `$5` sub,
+/// `$6` issued at, `$7` expires at.
+pub const ID_TOKEN_INSERT: &str = "INSERT INTO id_tokens \
+     (jti, job_id, task, audience, sub, issued_at, expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7)";
+/// A job's issued ID tokens, oldest first: `$1` job.
+pub const ID_TOKEN_LIST: &str = "SELECT jti, job_id, task, audience, sub, issued_at, expires_at \
+     FROM id_tokens WHERE job_id = $1 ORDER BY issued_at, jti";

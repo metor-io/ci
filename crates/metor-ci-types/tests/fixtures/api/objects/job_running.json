@@ -11,7 +11,8 @@
       "succeeded": 1,
       "failed": 0,
       "cancelled": 0,
-      "skipped": 0
+      "skipped": 0,
+      "allowed": 0
     }
   },
   "tasks": [
@@ -28,7 +29,6 @@
       "state": {
         "state": "succeeded",
         "finished_at": "2026-11-26T22:00:41Z",
-        "artifacts": [],
         "started_at": "2026-11-26T22:00:21Z"
       }
     },
@@ -85,5 +85,14 @@
     "key": "tags",
     "value": "gpu"
   },
-  "allow_failure": false
+  "allow_failure": false,
+  "subtree": {
+    "pending": 3,
+    "running": 1,
+    "succeeded": 1,
+    "failed": 0,
+    "cancelled": 0,
+    "skipped": 0,
+    "allowed": 0
+  }
 }

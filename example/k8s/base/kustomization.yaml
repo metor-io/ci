@@ -1,4 +1,4 @@
-# metor-ci on Kubernetes: Postgres, the API server (with the web GUI) and a StatefulSet of
+# metor-ci on Kubernetes: Postgres, MinIO for artifacts, the API server (with the web GUI) and a StatefulSet of
 # runners, in the `metor-ci` namespace. See README.md; run `example/k8s/setup.sh`
 # first, because the secrets below are generated from files it writes to `secrets/`.
 #
@@ -14,6 +14,7 @@ labels:
 resources:
   - namespace.yaml
   - postgres.yaml
+  - minio.yaml
   - server.yaml
   - runner.yaml
 
@@ -30,6 +31,13 @@ secretGenerator:
   - name: metor-ci-postgres
     envs:
       - secrets/postgres.env
+  # MinIO's root user, which the server also signs artifact URLs with.
+  - name: metor-ci-minio
+    envs:
+      - secrets/minio.env
+  - name: metor-ci-s3-secret
+    files:
+      - s3.secret=secrets/s3.secret
   # One token per runner pod, keyed by pod name (runner tokens are bound to a name, D30).
   - name: metor-ci-runner-tokens
     envs:
@@ -46,4 +54,6 @@ images:
   - name: metor-ci-server
     newTag: dev
   - name: metor-ci-runner
+    newTag: dev
+  - name: metor-ci-minio
     newTag: dev

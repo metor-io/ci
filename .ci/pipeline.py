@@ -4,8 +4,8 @@
 parallel and reports its own status. Run it anywhere else to print the jobs instead.
 """
 
-from metor_ci import submit, task
-from steps import nix_job, nix_task
+from metor_ci import contains, job, submit, task
+from steps import checkout, nix_job, nix_task
 
 # The runner's work dir is <work_dir>/jobs/<id>; the target dir sits beside the jobs, so it
 # survives them and later builds on the same runner are incremental. Tools turn color off
@@ -26,7 +26,8 @@ def cargo(id, script, **kw):
 # server-<short sha> and runner-<short sha>. DOCKERHUB_USERNAME and DOCKERHUB_TOKEN come from
 # the runner's environment (example/k8s/github/setup.sh); without them the task says so and
 # succeeds, so the pipeline still runs elsewhere. skopeo comes from the flake's own nixpkgs
-# and logs in through a job-local auth file, so the token stays off argv.
+# and logs in through a job-local auth file, so the token stays off argv. Then it publishes
+# .ci/deploy.star for this commit as the job's Deploy action.
 DOCKERHUB_REPOSITORY = "sphw/metor-ci"
 PUBLISH = """\
 if [ -z "${DOCKERHUB_TOKEN:-}" ]; then
@@ -53,7 +54,68 @@ for image in server runner; do
     skopeo copy --authfile "$auth" --policy "$policy" "docker-archive:$image" "$dest"
     echo "pushed ${dest#docker://}"
 done
+sed "s/@SHA@/$GITHUB_SHA/" .ci/deploy.star |
+    metor-ci action add --label Deploy -f - \\
+        --description "Roll the cluster's server and runners to $DOCKERHUB_REPOSITORY:*-$tag"
 """
+
+# Applies example/k8s/github/terraform/ (the `github` spec and webhook, sign-in, role bindings)
+# to the server for pushes to main, and plans it for other branches. It runs on the deployer,
+# whose environment holds the admin token and the live values as TF_VAR_* variables
+# (example/k8s/github/setup.sh) and whose ServiceAccount may keep the state in metor-ci-terraform
+# (example/k8s/github/terraform/state.yaml). Without the token the task says so and succeeds,
+# so the pipeline still runs elsewhere. tf.sh builds the provider from the commit and runs
+# terraform: nixpkgs' OpenTofu predates the write-only secret attributes the config uses.
+TERRAFORM = """\
+set -euo pipefail
+if [ -z "${TF_VAR_token:-}" ]; then
+    echo "no TF_VAR_token on this runner: not applying terraform"
+    exit 0
+fi
+cd src
+export KUBE_IN_CLUSTER_CONFIG=true TF_IN_AUTOMATION=1 TF_INPUT=0
+export TF_VAR_endpoint=http://metor-ci-server.metor-ci.svc:8420
+if [ "$GITHUB_REF" = refs/heads/main ]; then
+    example/k8s/github/terraform/tf.sh apply -auto-approve -lock-timeout=10m
+else
+    example/k8s/github/terraform/tf.sh plan -lock-timeout=10m
+fi
+"""
+
+# The test task. The shell `nix develop` runs has no `compgen`, so the METOR_CI_* names come
+# from `env`. Postgres and MinIO run as children of this shell instead of through `just db-up`
+# and `just s3-up`: pg_ctl starts Postgres in a session of its own, where it outlived a
+# cancelled task and held the port against every later one on the runner. As children they
+# stay in the task's process group, which the runner kills when the task ends, however it ends.
+# MinIO takes the dev shell's TEST_S3_* credentials, which the artifact tests read (D204).
+# nextest writes its JUnit report under the workspace's own `target/nextest`, not
+# CARGO_TARGET_DIR, so it's in the checkout, where the test task's `junit` glob finds it and the
+# runner uploads it, pass or fail.
+TEST = """\
+unset $(env | sed -n 's/^\\(METOR_CI_[A-Za-z0-9_]*\\)=.*/\\1/p')
+pg="$PWD/.dev/pg"
+rm -rf "$pg"
+initdb -D "$pg" -U metor --auth=trust >/dev/null
+postgres -D "$pg" -p 54329 -k "$pg" -c listen_addresses=127.0.0.1 >"$pg.log" 2>&1 &
+pgpid=$!
+s3="$PWD/.dev/minio"
+rm -rf "$s3"
+mkdir -p "$s3"
+MINIO_ROOT_USER="$TEST_S3_ACCESS_KEY" MINIO_ROOT_PASSWORD="$TEST_S3_SECRET_KEY" \\
+    minio server "$s3/data" --address 127.0.0.1:54330 --console-address 127.0.0.1:54331 \\
+    >"$s3.log" 2>&1 &
+s3pid=$!
+trap 'kill "$pgpid" "$s3pid" 2>/dev/null || true' EXIT
+for _ in $(seq 150); do
+    pg_isready -q -h 127.0.0.1 -p 54329 && break
+    sleep 0.2
+done
+pg_isready -q -h 127.0.0.1 -p 54329 || { tail -n 20 "$pg.log"; exit 1; }
+createdb -h 127.0.0.1 -p 54329 -U metor metor_ci
+MC_HOST_ci="http://$TEST_S3_ACCESS_KEY:$TEST_S3_SECRET_KEY@127.0.0.1:54330" \\
+    timeout 30 mc --config-dir "$s3/mc" ready ci >/dev/null || { tail -n 20 "$s3.log"; exit 1; }
+cargo nextest run --workspace --locked --no-fail-fast --profile ci"""
+
 
 build = nix_job(
     "build",
@@ -68,11 +130,9 @@ build = nix_job(
         # starts its own Postgres in the checkout.
         cargo(
             "test",
-            "unset $(compgen -e | grep '^METOR_CI_')\n"
-            "just db-up\n"
-            "trap 'just db-down' EXIT\n"
-            "cargo nextest run --workspace --locked --no-fail-fast",
+            TEST,
             depends_on=["clippy"],
+            junit=["src/target/nextest/ci/junit.xml"],
         ),
     ],
 )
@@ -80,7 +140,10 @@ build = nix_job(
 submit(
     [
         build,
-        nix_job("web", [cargo("web", "just web\nls -lh dist")]),
+        nix_job(
+            "web",
+            [cargo("web", "just web\nls -lh dist", artifacts=["src/dist/**/*"])],
+        ),
         # After `build`, so publishing never competes with the test suite for the disk, and
         # only commits that pass get images.
         nix_job(
@@ -93,6 +156,13 @@ submit(
                     env={"DOCKERHUB_REPOSITORY": DOCKERHUB_REPOSITORY},
                 )
             ],
+            depends_on=[build],
+        ),
+        # On the deployer, the only runner that holds the admin token and may reach the state.
+        job(
+            "terraform",
+            [checkout(), task("terraform", [TERRAFORM], depends_on=["checkout"])],
+            selector=contains("tags", "deploy"),
             depends_on=[build],
         ),
     ]

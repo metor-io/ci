@@ -35,6 +35,11 @@
 1034 unknown_spec
 1035 bad_metadata
 1036 cross_project
+1037 bad_artifact
+1038 bad_action
+1039 bad_audience
+1040 bad_lifetime
+1041 bad_sub_template
 1100 immutable_field
 1101 illegal_transition
 1102 server_only_transition
@@ -61,6 +66,8 @@
 2013 session_revoked
 2014 login_failed
 2015 login_no_access
+2016 id_token_forbidden
+2017 oidc_key_invalid
 3001 bad_request
 3002 if_match_mismatch
 3003 filter_not_watchable
@@ -89,6 +96,14 @@
 3026 project_not_empty
 3027 project_required
 3028 default_project
+3029 artifact_store_failed
+3030 artifact_not_ready
+3031 artifact_expired
+3032 blob_already_uploaded
+3033 artifact_upload_mismatch
+3034 artifacts_disabled
+3035 id_tokens_disabled
+3036 id_token_job_inactive
 3090 internal
 3091 unavailable
 3095 db_wrong_object_type
@@ -103,6 +118,8 @@
 4007 work_dir_unusable
 4008 recovery_failed
 4009 job_token_mint_failed
+4010 artifact_upload_failed
+4011 test_report_parse_failed
 5001 client_connect
 5002 client_timeout
 5003 client_http
@@ -113,6 +130,10 @@
 5008 client_missing_env
 5009 client_aborted
 5010 client_unknown_code
+5011 client_untrusted_cert
+5012 client_bad_ca
+5013 client_store_failed
+5014 client_file_failed
 5101 usage
 5102 job_file_parse
 5103 job_file_format
@@ -123,8 +144,11 @@
 5108 interrupted
 5109 io
 5110 login_timeout
+5111 cert_not_trusted
 5201 config_not_found
 5202 config_parse
 5203 config_block_missing
 5204 token_file_unreadable
 5205 config_invalid
+5206 context_not_found
+5207 context_mismatch

@@ -8,7 +8,9 @@ use std::time::Duration;
 
 use clap::{Args, Subcommand, ValueEnum};
 use metor_ci_types::api::Order;
-use metor_ci_types::{DeliveryId, JobId, JobStateKind, LogStream, QueueEntryId, UnknownJobState};
+use metor_ci_types::{
+    ArtifactKindName, DeliveryId, JobId, JobStateKind, LogStream, QueueEntryId, UnknownJobState,
+};
 
 /// Top-level CLI commands; the binary flattens these next to `serve` and `runner`.
 #[derive(Subcommand, Debug)]
@@ -32,6 +34,15 @@ pub enum Command {
     /// default to the task's job
     #[command(subcommand)]
     Meta(MetaCmd),
+    /// Files and test reports jobs produce: upload them from a task, list and download them
+    #[command(subcommand)]
+    Artifact(ArtifactCmd),
+    /// Add a markdown card to a job's page, or replace or remove one. Inside a task it goes on
+    /// the task's job
+    Annotate(AnnotateArgs),
+    /// Actions: spec programs a task publishes as buttons on its job's page
+    #[command(subcommand)]
+    Action(ActionCmd),
     /// Identity providers people sign in through (admin only to change)
     #[command(subcommand, name = "identity-provider")]
     IdentityProvider(IdentityProviderCmd),
@@ -44,9 +55,16 @@ pub enum Command {
     /// Keys, tokens and signing in
     #[command(subcommand)]
     Auth(AuthCmd),
+    /// OIDC ID tokens for cloud and secret-store logins: request one inside a task, list a
+    /// job's, or print the issuer's keys
+    #[command(subcommand)]
+    Oidc(OidcCmd),
     /// Show the CLI configuration
     #[command(subcommand)]
     Config(ConfigCmd),
+    /// List, switch, show and remove the servers the CLI knows
+    #[command(subcommand)]
+    Context(ContextCmd),
     /// Client and server versions
     Version,
 }
@@ -87,6 +105,116 @@ pub enum MetaCmd {
         keys: Vec<String>,
         #[command(flatten)]
         target: MetaTarget,
+    },
+}
+
+/// `action` commands (plan 20 §8).
+#[derive(Subcommand, Debug)]
+pub enum ActionCmd {
+    /// Publish a spec program as a button on a job's page; one with the same label replaces it
+    Add {
+        /// The button's text
+        #[arg(long)]
+        label: String,
+        #[arg(long)]
+        description: Option<String>,
+        /// The Starlark program, or - for stdin; `ctx.action.job` is the publishing job
+        #[arg(short = 'f', long)]
+        file: PathBuf,
+        /// The job, by id; defaults to $METOR_CI_JOB_ID or a job token's job
+        #[arg(long)]
+        job: Option<i64>,
+    },
+    /// List a job's actions
+    List {
+        /// The job, by id; defaults to $METOR_CI_JOB_ID or a job token's job
+        #[arg(long)]
+        job: Option<i64>,
+    },
+    /// Run an action, creating the jobs its program returns
+    Run {
+        /// The action's id
+        id: i64,
+        /// An input, NAME=VALUE; choices take a comma-separated list
+        #[arg(short = 'a', long = "arg")]
+        args: Vec<String>,
+    },
+}
+
+/// `annotate` (plan 20 §7).
+#[derive(Args, Debug)]
+pub struct AnnotateArgs {
+    /// The card's markdown; read from stdin when omitted
+    pub body: Option<String>,
+    #[arg(long, value_enum, default_value_t = AnnotationStyleArg::Info)]
+    pub style: AnnotationStyleArg,
+    /// The card's name: a card replaces the job's card of the same name; "default" when
+    /// omitted. (`--context` picks the server, as everywhere.)
+    #[arg(long, value_name = "NAME")]
+    pub card: Option<String>,
+    /// Remove the job's card of this name instead
+    #[arg(long, conflicts_with = "body")]
+    pub remove: bool,
+    /// The job, by id; defaults to $METOR_CI_JOB_ID or a job token's job
+    #[arg(long)]
+    pub job: Option<i64>,
+}
+
+/// How an annotation card looks.
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnnotationStyleArg {
+    Info,
+    Success,
+    Warning,
+    Error,
+}
+
+/// `artifact` commands (plan 20).
+#[derive(Subcommand, Debug)]
+pub enum ArtifactCmd {
+    /// Upload files to a job, or with --junit parse JUnit XML reports and upload their tests
+    Upload {
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+        /// The files are JUnit XML reports
+        #[arg(long)]
+        junit: bool,
+        /// The job, by id; defaults to $METOR_CI_JOB_ID or a job token's job
+        #[arg(long)]
+        job: Option<i64>,
+        /// The task that made them; defaults to $METOR_CI_TASK_KEY
+        #[arg(long)]
+        task: Option<String>,
+    },
+    /// List a job's artifacts: the current job's, or every one in the project outside a task
+    List {
+        /// The job, by id; defaults to $METOR_CI_JOB_ID or a job token's job
+        #[arg(long)]
+        job: Option<i64>,
+        /// Only those of this task
+        #[arg(long)]
+        task: Option<String>,
+        /// file, test_report or annotation (comma-separated)
+        #[arg(long, value_delimiter = ',')]
+        kind: Vec<ArtifactKindName>,
+        #[command(flatten)]
+        paging: Paging,
+    },
+    /// Show one artifact
+    Get { id: i64 },
+    /// Download a file or test report's bytes, by id or by its path in a job
+    Download {
+        /// An artifact id, or a path such as dist/app.tar.gz in the job
+        artifact: String,
+        /// The job a path is looked up in; defaults to $METOR_CI_JOB_ID or a job token's job
+        #[arg(long)]
+        job: Option<i64>,
+        /// The directory to save into, under the file's own name
+        #[arg(short, long, default_value = ".", conflicts_with = "stdout")]
+        dir: PathBuf,
+        /// Write the bytes to stdout instead
+        #[arg(long)]
+        stdout: bool,
     },
 }
 
@@ -156,6 +284,28 @@ pub enum ProjectCmd {
         /// Metadata KEY=VALUE (repeatable); values are JSON when they parse, else strings
         #[arg(short = 'm', long = "meta", value_name = "KEY=VALUE")]
         metadata: Vec<String>,
+        /// The claim keys that make up its ID tokens' subject, such as
+        /// project_id,spec_id,run_trigger,run_args.branch [default: the default subject]
+        #[arg(long, value_delimiter = ',', value_name = "KEYS")]
+        id_token_sub: Option<Vec<String>>,
+    },
+    /// Change a project's description or ID token subject (admin only)
+    Update {
+        /// [default: the one commands use now]
+        project: Option<String>,
+        #[arg(long)]
+        description: Option<String>,
+        /// The claim keys that make up its ID tokens' subject, comma-separated
+        #[arg(
+            long,
+            value_delimiter = ',',
+            value_name = "KEYS",
+            conflicts_with = "default_sub"
+        )]
+        id_token_sub: Option<Vec<String>>,
+        /// Go back to the default ID token subject
+        #[arg(long)]
+        default_sub: bool,
     },
     /// Delete empty projects (admin only)
     Delete {
@@ -164,6 +314,49 @@ pub enum ProjectCmd {
         /// Don't ask for confirmation
         #[arg(short, long)]
         yes: bool,
+    },
+}
+
+/// `oidc` commands (plan 23).
+#[derive(Subcommand, Debug)]
+pub enum OidcCmd {
+    /// Print an ID token for the current job, to trade with AWS, GCP, Azure or Vault. Inside a
+    /// task only
+    Token {
+        /// Who the token is for, such as sts.amazonaws.com [default: the project's URL on the
+        /// server]
+        #[arg(long)]
+        audience: Option<String>,
+        /// How long it is valid, such as 15m [default: 5m; at most the server's cap]
+        #[arg(long, value_parser = humantime::parse_duration)]
+        lifetime: Option<Duration>,
+    },
+    /// List the ID tokens issued to a job (never the tokens themselves)
+    List {
+        /// The job, by id; defaults to $METOR_CI_JOB_ID or a job token's job
+        #[arg(long)]
+        job: Option<i64>,
+    },
+    /// Print the issuer's JWKS, from the server or from key files, for providers that take an
+    /// uploaded key set
+    Jwks {
+        /// Key files to read instead of asking the server: the current key, then previous ones
+        #[arg(long = "key", value_name = "PATH")]
+        keys: Vec<PathBuf>,
+    },
+    /// Write the issuer's discovery document and JWKS as static files, to host where cloud
+    /// providers can reach them when the server is private
+    Export {
+        /// The directory to write .well-known/openid-configuration and .well-known/jwks into;
+        /// upload its contents to the issuer URL
+        #[arg(long)]
+        out: PathBuf,
+        /// The issuer URL [default: the server's]; required with --key
+        #[arg(long)]
+        issuer: Option<String>,
+        /// Key files to read instead of asking the server: the current key, then previous ones
+        #[arg(long = "key", value_name = "PATH", requires = "issuer")]
+        keys: Vec<PathBuf>,
     },
 }
 
@@ -291,6 +484,12 @@ pub enum SpecCmd {
         latest: bool,
         #[command(flatten)]
         follow: FollowOpts,
+    },
+    /// Cancel a run: every unfinished job it made, and its entries waiting in queues
+    Cancel {
+        spec: String,
+        /// The run's number
+        run: u64,
     },
     /// A spec's runs, newest first
     Runs {
@@ -829,7 +1028,8 @@ pub enum MaxRoleArg {
 
 #[derive(Subcommand, Debug)]
 pub enum AuthCmd {
-    /// Generate the root key pair, or with --session the server's session key pair
+    /// Generate the root key pair, the server's session key pair (--session) or its ID token
+    /// signing key (--oidc)
     Keygen {
         /// [default: $XDG_CONFIG_HOME/metor-ci]
         #[arg(long)]
@@ -837,8 +1037,11 @@ pub enum AuthCmd {
         #[arg(long)]
         force: bool,
         /// Write session.key and session.pub, for `auth delegate`
-        #[arg(long)]
+        #[arg(long, conflicts_with = "oidc")]
         session: bool,
+        /// Write oidc.key, the RSA key that signs jobs' ID tokens
+        #[arg(long)]
+        oidc: bool,
     },
     /// Sign a certificate letting the server's session key mint session tokens
     Delegate {
@@ -884,13 +1087,43 @@ pub enum AuthCmd {
         /// Print the URL instead of opening a browser
         #[arg(long)]
         no_browser: bool,
+        /// Trust the server's CA without asking if its SHA-256 fingerprint is this
+        #[arg(long, value_name = "SHA256")]
+        trust_ca: Option<String>,
     },
     /// Sign out: revoke the session and forget its token
     Logout,
-    /// Save a token to token_path (mode 0600)
+    /// Save a token into a context (the config file, mode 0600)
     SaveToken {
         /// A token, or - for stdin [default: -]
         token: Option<String>,
+        /// Trust the server's CA without asking if its SHA-256 fingerprint is this
+        #[arg(long, value_name = "SHA256")]
+        trust_ca: Option<String>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ContextCmd {
+    /// List the contexts, marking the current one
+    List,
+    /// Make a context current
+    Use {
+        /// The context's name
+        name: String,
+    },
+    /// Show a context's settings, with the token described but not shown
+    Show {
+        /// The context's name [default: the current one]
+        name: Option<String>,
+    },
+    /// Delete a context
+    Remove {
+        /// The context's name
+        name: String,
+        /// End its session on the server first
+        #[arg(long)]
+        sign_out: bool,
     },
 }
 

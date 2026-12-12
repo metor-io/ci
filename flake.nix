@@ -104,6 +104,7 @@
         server-image = images.server;
         runner-image = images.runner;
         cloudflared-image = images.cloudflared;
+        minio-image = images.minio;
       };
 
       checks = {
@@ -125,6 +126,9 @@
         packages = with pkgs; [
           rustToolchain
           postgresql_17
+          # `just s3-up`: the artifact store for dev and tests (D204).
+          minio
+          minio-client
           just
           cargo-nextest
           # `just web`: the GUI bundle (D66).
@@ -133,6 +137,11 @@
           brotli
         ];
         DATABASE_URL = "postgres://metor@127.0.0.1:54329/metor_ci";
+        # The S3 store `just s3-up` starts, for the tests that need one. Not the AWS_* names, so
+        # a developer's own credentials aren't shadowed.
+        TEST_S3_ENDPOINT = "http://127.0.0.1:54330";
+        TEST_S3_ACCESS_KEY = "metor";
+        TEST_S3_SECRET_KEY = "metor-dev-secret";
       };
     });
 }

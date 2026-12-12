@@ -71,6 +71,10 @@ id_newtype!(
     WebhookId
 );
 id_newtype!(
+    /// The id of an [`Artifact`](crate::artifact::Artifact).
+    ArtifactId
+);
+id_newtype!(
     /// The id of a received webhook delivery, from the `webhook_deliveries` table.
     DeliveryId
 );

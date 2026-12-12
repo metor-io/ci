@@ -6,6 +6,7 @@ use std::path::Path;
 
 use chrono::TimeDelta;
 use metor_ci_types::api::*;
+use metor_ci_types::spec::JobSpec;
 use metor_ci_types::validate::validate_job_spec;
 use metor_ci_types::*;
 use serde::Serialize;
@@ -123,6 +124,27 @@ fn check_typed(rel: &str, v: &Value) {
         ("objects", "webhook") => roundtrip::<Object<Webhook>>(rel, v),
         ("objects", "identity_provider") => roundtrip::<Object<IdentityProvider>>(rel, v),
         ("objects", "role_binding") => roundtrip::<Object<RoleBinding>>(rel, v),
+        ("objects", "spec") => roundtrip::<Object<JobSpec>>(rel, v),
+        ("objects", "project") => roundtrip::<Object<Project>>(rel, v),
+        ("write", "create_id_token") => roundtrip::<CreateIdToken>(rel, v),
+        ("write", "issued_id_token") => roundtrip::<IssuedIdToken>(rel, v),
+        ("list", "id_tokens") => roundtrip::<IdTokenList>(rel, v),
+        ("info", "openid_configuration") => {
+            roundtrip::<metor_ci_types::id_token::OidcDiscovery>(rel, v);
+            let want = serde_json::to_value(metor_ci_types::id_token::OidcDiscovery::new(
+                "https://ci.example.com",
+            ));
+            assert_eq!(&want.unwrap(), v, "{rel}: OidcDiscovery::new drifted");
+        }
+        ("info", "jwks") => roundtrip::<metor_ci_types::id_token::Jwks>(rel, v),
+        ("info", "id_token_claims") => roundtrip::<metor_ci_types::id_token::IdTokenClaims>(rel, v),
+        ("objects", s) if s.starts_with("artifact_") => roundtrip::<Object<Artifact>>(rel, v),
+        ("write", s) if s.starts_with("create_artifact_") => roundtrip::<CreateArtifact>(rel, v),
+        ("write", "run_action") => roundtrip::<RunAction>(rel, v),
+        ("write", "action_run") => roundtrip::<ActionRun>(rel, v),
+        ("write", "upload_url") => roundtrip::<UploadUrl>(rel, v),
+        ("write", "download_link") => roundtrip::<DownloadLink>(rel, v),
+        ("list", "artifacts_page") => roundtrip::<ListResponse<Object<Artifact>>>(rel, v),
         ("write", "create_identity_provider") => roundtrip::<CreateIdentityProvider>(rel, v),
         ("write", "create_role_binding") => roundtrip::<CreateRoleBinding>(rel, v),
         ("list", "sessions_page") => roundtrip::<SessionList>(rel, v),
@@ -182,6 +204,12 @@ fn every_object_fixture_parses_as_put() {
             put_matches_object::<IdentityProvider>(rel, v);
         } else if rel.ends_with("role_binding.json") {
             put_matches_object::<RoleBinding>(rel, v);
+        } else if rel.contains("/artifact_") {
+            put_matches_object::<Artifact>(rel, v);
+        } else if rel.ends_with("/spec.json") {
+            put_matches_object::<JobSpec>(rel, v);
+        } else if rel.ends_with("/project.json") {
+            put_matches_object::<Project>(rel, v);
         } else {
             put_matches_object::<Job>(rel, v);
         }

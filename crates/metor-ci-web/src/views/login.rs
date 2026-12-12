@@ -236,17 +236,17 @@ impl LoginPage {
 }
 
 impl Render for LoginPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme(cx);
         div()
             .size_full()
             .flex()
             .items_center()
             .justify_center()
-            .bg(theme.bg_primary)
+            .bg(theme.bg_secondary)
             .child(
                 card(cx)
-                    .w(px(440.0))
+                    .w(crate::views::common::dialog_width(440.0, window))
                     .gap(px(12.0))
                     .p(px(20.0))
                     .child(

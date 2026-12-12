@@ -10,10 +10,12 @@ pub use miette as __miette;
 
 pub mod actor;
 pub mod api;
+pub mod artifact;
 pub mod codes;
 pub mod derive;
 pub mod event;
 pub mod grant;
+pub mod id_token;
 pub mod identity;
 pub mod ids;
 pub mod job;
@@ -30,11 +32,15 @@ pub mod stamp;
 pub mod task;
 #[cfg(feature = "template")]
 pub mod template;
+pub mod test_report;
 pub mod trigger;
 pub mod validate;
 pub mod webhook;
 
 pub use actor::{Actor, RunnerCreator};
+pub use artifact::{
+    AnnotationStyle, Artifact, ArtifactKind, ArtifactKindName, BlobState, TestCounts, TestFormat,
+};
 pub use codes::{Code, Coded};
 pub use event::Event;
 pub use grant::{Grant, GrantRole, Operation, ResourceKind, Right};
@@ -43,8 +49,8 @@ pub use identity::{
     MatchOutcome, ProviderKind, RoleBinding, Subject,
 };
 pub use ids::{
-    DeliveryId, IdentityProviderId, JobId, JobSpecId, LoginAttemptId, ProjectId, QueueEntryId,
-    QueueId, RoleBindingId, RunnerId, SessionId, TaskKey, WebhookId,
+    ArtifactId, DeliveryId, IdentityProviderId, JobId, JobSpecId, LoginAttemptId, ProjectId,
+    QueueEntryId, QueueId, RoleBindingId, RunnerId, SessionId, TaskKey, WebhookId,
 };
 pub use job::{Job, JobDerived, JobFailure, JobState, JobStateKind, TaskCounts, UnknownJobState};
 pub use log::{LogStream, UnknownLogStream};

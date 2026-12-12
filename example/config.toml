@@ -31,6 +31,35 @@ root_public_key_path = "example/keys/root.pub"
 # public_url = "http://127.0.0.1:8420"
 # session_ttl_hours = 12
 
+# ID tokens jobs trade for cloud credentials (plan 23). Make the key with
+# `metor-ci auth keygen --oidc`. The tokens' issuer is public_url above, unless `issuer` names a
+# public place the files from `metor-ci oidc export` are served (D248), for a private server.
+# [server.oidc]
+# key_path = "example/keys/oidc.key"
+# previous_key_paths = []         # older keys, still published after a rotation
+# max_lifetime_secs = 3600
+# issuer = "https://my-bucket.s3.us-east-1.amazonaws.com/metor-ci"
+
+# Files and test reports (plan 20) in the dev shell's MinIO, which `just s3-up` starts. Without
+# this block the server still takes annotations, but no files or test reports.
+[server.artifacts]
+bucket = "metor-ci"
+endpoint = "http://127.0.0.1:54330"
+path_style = true
+# The dev shell's MinIO credentials (TEST_S3_* in flake.nix); not a secret.
+access_key_id = "metor"
+secret_access_key_path = "example/s3.secret"
+# Optional, shown with their defaults:
+# public_endpoint = ""            # the host browsers and the CLI reach, if not `endpoint`
+# runner_endpoint = ""            # the host runners and their tasks reach, if not `endpoint`
+# region = "us-east-1"
+# prefix = "artifacts/"
+# max_artifact_bytes = 1073741824
+# retention_days = 30             # 0 keeps bytes until their job is deleted
+# upload_url_secs = 3600
+# download_url_secs = 300
+# sweep_interval_secs = 300
+
 [runner]
 api_url = "http://127.0.0.1:8420"
 # Overridden by METOR_CI_TOKEN.
@@ -51,6 +80,7 @@ max_concurrent_jobs = 2
 # shutdown_timeout_secs = 0       # 0 = drain running jobs forever on the first SIGTERM
 # bash_path = "bash"
 # task_api_url = ""               # if tasks reach the API at a different URL than the runner
+# ca_cert = "example/keys/ca.pem" # a private CA to trust; tasks get it as METOR_CI_CA_CERT
 # env_strip = ["AWS_SECRET_ACCESS_KEY"]   # host env withheld from tasks (METOR_CI_* always is)
 # metadata_omit = ["hostname"]
 
@@ -64,8 +94,15 @@ RUST_BACKTRACE = "1"
 tags = ["local", "example"]
 
 [cli]
-api_url = "http://127.0.0.1:8420"
-# Overridden by METOR_CI_TOKEN.
-token_path = "example/keys/admin.token"
+# The current context. Contexts are servers by name; --context or METOR_CI_CONTEXT picks
+# another, and `metor-ci context list` shows them. `auth login` and `auth save-token` write here.
+context = "local"
 # output = "pretty"               # pretty | raw | json; pretty downgrades to raw when piped
 # color = "auto"                  # auto | always | never
+
+[cli.contexts.local]
+api_url = "http://127.0.0.1:8420"
+# Overridden by METOR_CI_TOKEN. `auth save-token` and `auth login` store a `token` instead.
+token_path = "example/keys/admin.token"
+# project = "default"
+# ca_cert = "example/keys/ca.pem" # a private CA to trust besides the system's

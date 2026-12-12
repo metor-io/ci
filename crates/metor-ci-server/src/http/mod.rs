@@ -1,8 +1,10 @@
 //! The HTTP surface: the router and the handler modules.
 
 mod access;
+mod artifacts;
 mod extract;
 mod hooks;
+mod id_tokens;
 mod info;
 mod logs;
 mod metadata;
@@ -18,9 +20,13 @@ use axum::http::Uri;
 use axum::http::header::{AUTHORIZATION, SEC_WEBSOCKET_PROTOCOL};
 use axum::routing::{delete, get, patch, post, put};
 use metor_ci_types::api::Ref;
-use metor_ci_types::api::routes::{LOGS, LOGS_WATCH, PREFIX};
+use metor_ci_types::api::routes::{
+    ID_TOKENS, JWKS, LOGS, LOGS_WATCH, OPENID_CONFIGURATION, PREFIX,
+};
 use metor_ci_types::spec::JobSpec;
-use metor_ci_types::{IdentityProvider, Job, JobId, Project, Queue, RoleBinding, Runner, Webhook};
+use metor_ci_types::{
+    Artifact, IdentityProvider, Job, JobId, Project, Queue, RoleBinding, Runner, Webhook,
+};
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::sensitive_headers::SetSensitiveRequestHeadersLayer;
 use tower_http::trace::TraceLayer;
@@ -33,7 +39,7 @@ use crate::error::{Result, ServerError};
 
 /// The full router.
 pub fn router(state: AppState) -> Router {
-    // Jobs, specs, webhooks and queues: mounted flat, where ids work and lists span every
+    // Jobs, specs, webhooks, queues and artifacts: mounted flat, where ids work and lists span every
     // project, and under `/projects/{project}`, where creates and names work (D165).
     let projected = Router::new()
         .route("/jobs", get(objects::list_jobs).post(objects::create_job))
@@ -46,6 +52,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/jobs/{id}/watch", get(watch::watch_job))
         .route("/jobs/{id}/family", get(objects::job_family))
+        .route(ID_TOKENS, get(id_tokens::list).post(id_tokens::create))
         .route("/jobs/{id}/metadata", patch(metadata::merge_job))
         .route(
             "/jobs/{id}/tasks/{key}/metadata",
@@ -103,11 +110,28 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/job_specs/{id}/runs/{n}", get(specs::get_run))
         .route("/job_specs/{id}/runs/{n}/rerun", post(specs::rerun_spec))
+        .route("/job_specs/{id}/runs/{n}/cancel", post(specs::cancel_run))
         .route(
             "/job_specs/{id}/runs/{n}/metadata",
             patch(metadata::merge_run),
         )
-        .route("/job_specs/{id}/revisions", get(specs::list_revisions));
+        .route("/job_specs/{id}/revisions", get(specs::list_revisions))
+        .route(
+            "/artifacts",
+            get(artifacts::list_artifacts).post(artifacts::create_artifact),
+        )
+        .route("/artifacts/watch", get(watch::watch_collection::<Artifact>))
+        .route(
+            "/artifacts/{id}",
+            get(artifacts::get_artifact)
+                .put(artifacts::put_artifact)
+                .delete(artifacts::delete_artifact),
+        )
+        .route("/artifacts/{id}/upload", post(artifacts::upload_url))
+        .route("/artifacts/{id}/watch", get(artifacts::watch_artifact))
+        .route("/artifacts/{id}/complete", post(artifacts::complete))
+        .route("/artifacts/{id}/link", post(artifacts::link))
+        .route("/artifacts/{id}/run", post(artifacts::run_action));
     let api = Router::new()
         .route("/info", get(info::info))
         .merge(projected.clone())
@@ -191,6 +215,8 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(info::healthz))
         .route("/hooks/{project}/{name}", post(hooks::deliver))
+        .route(OPENID_CONFIGURATION, get(id_tokens::discovery))
+        .route(JWKS, get(id_tokens::jwks))
         .route("/auth/{provider}/login", get(signin::login))
         .route("/auth/{provider}/callback", get(signin::callback))
         .nest(PREFIX, api)

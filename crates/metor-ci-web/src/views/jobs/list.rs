@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use gpui::{
     Anchor, AnyElement, Context, Entity, IntoElement, MouseButton, MouseDownEvent, Pixels, Point,
-    Render, SharedString, Subscription, Task, Window, div, prelude::*, px,
+    Render, Subscription, Task, Window, div, prelude::*, px,
 };
 use metor_ci_types::api::{JobFilter, RunnerFilter};
 use metor_ci_types::{Job, JobId, JobStateKind, Object, Runner, RunnerId};
@@ -73,6 +73,8 @@ struct FilterMenu {
     at: Option<Point<Pixels>>,
     /// The filter offered for the right-clicked value.
     suggestion: Option<Suggestion>,
+    /// The right-clicked row's job, whose menu items come first (D181).
+    job: Option<crate::views::menus::Target>,
 }
 
 /// The jobs page.
@@ -99,7 +101,6 @@ pub struct JobsPage {
     unknown_runner: bool,
     /// The job a cancel is being confirmed for.
     confirm: Option<JobId>,
-    error: Option<SharedString>,
     subscriptions: Vec<Subscription>,
     _filter_changed: Subscription,
     _tick: Task<()>,
@@ -150,7 +151,6 @@ impl JobsPage {
             filter_closed_at: None,
             unknown_runner: false,
             confirm: None,
-            error: None,
             subscriptions: Vec::new(),
             _filter_changed: filter_changed,
             _tick: tick,
@@ -371,13 +371,15 @@ impl JobsPage {
             return;
         };
         let task = actions::cancel(id, cx);
-        cx.spawn(async move |this, cx| {
+        cx.spawn(async move |_, cx| {
             if let Err(e) = task.await {
-                this.update(cx, |this, cx| {
-                    this.error = Some(format!("Couldn't cancel #{id}: {e}").into());
-                    cx.notify();
-                })
-                .ok();
+                cx.update(|cx| {
+                    metor_gpui::Toasts::push(
+                        StateTone::Failure,
+                        format!("Couldn't cancel #{id}: {e}"),
+                        cx,
+                    );
+                });
             }
         })
         .detach();
@@ -385,14 +387,16 @@ impl JobsPage {
     }
 
     pub fn rerun(&mut self, id: JobId, cx: &mut Context<Self>) {
-        let task = actions::rerun(id, cx);
-        cx.spawn(async move |this, cx| {
+        let task = actions::rerun(id, true, cx);
+        cx.spawn(async move |_, cx| {
             if let Err(e) = task.await {
-                this.update(cx, |this, cx| {
-                    this.error = Some(format!("Couldn't re-run #{id}: {e}").into());
-                    cx.notify();
-                })
-                .ok();
+                cx.update(|cx| {
+                    metor_gpui::Toasts::push(
+                        StateTone::Failure,
+                        format!("Couldn't re-run #{id}: {e}"),
+                        cx,
+                    );
+                });
             }
         })
         .detach();
@@ -441,9 +445,8 @@ impl JobsPage {
                 cx.notify();
                 true
             }
-            "escape" if self.confirm.is_some() || self.error.is_some() => {
+            "escape" if self.confirm.is_some() => {
                 self.confirm = None;
-                self.error = None;
                 cx.notify();
                 true
             }
@@ -454,13 +457,17 @@ impl JobsPage {
     pub fn table(&self) -> &Entity<Table<JobRows>> {
         &self.table
     }
+
+    pub fn list(&self) -> &Entity<List<JobListRows>> {
+        &self.list
+    }
 }
 
 impl JobsPage {
     /// Focuses the filter bar, for `/`.
     pub fn focus_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.filter_menu.is_none() {
-            self.open_filter_menu(None, None, cx);
+            self.open_filter_menu(None, None, None, cx);
         }
         self.filter_bar.update(cx, |bar, cx| bar.focus(window, cx));
     }
@@ -471,10 +478,15 @@ impl JobsPage {
         &mut self,
         at: Option<Point<Pixels>>,
         suggestion: Option<Suggestion>,
+        job: Option<crate::views::menus::Target>,
         cx: &mut Context<Self>,
     ) {
         self.filter_menus += 1;
-        self.filter_menu = Some(FilterMenu { at, suggestion });
+        self.filter_menu = Some(FilterMenu {
+            at,
+            suggestion,
+            job,
+        });
         cx.notify();
     }
 
@@ -482,7 +494,22 @@ impl JobsPage {
     /// every filter.
     fn render_filter_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.filter_menu.as_ref()?;
+        let page = cx.entity().downgrade();
+        let close: std::rc::Rc<dyn Fn(&mut gpui::App)> = std::rc::Rc::new(move |cx| {
+            page.update(cx, |page, cx| {
+                page.filter_menu = None;
+                cx.notify();
+            })
+            .ok();
+        });
+        let row_items = menu
+            .job
+            .as_ref()
+            .map(|job| crate::views::menus::items(job, close, cx));
         let card = menu_card(cx)
+            .when_some(row_items, |card, items| {
+                card.children(items).child(menu_separator(cx))
+            })
             .when_some(menu.suggestion.clone(), |card, suggestion| {
                 let filter = suggestion.apply(self.filter.clone());
                 card.child(menu_heading("Filter by this value", cx))
@@ -497,6 +524,8 @@ impl JobsPage {
                     .child(menu_separator(cx))
             })
             .child(self.filter_bar.clone())
+            // A popover over the page, so it stands out more than a menu (D227).
+            .shadow_lg()
             .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, _, cx| {
                 this.filter_menu = None;
                 this.filter_closed_at = Some(event.position);
@@ -537,15 +566,16 @@ impl JobsPage {
                                 return;
                             }
                             if this.filter_menu.take().is_none() {
-                                this.open_filter_menu(None, None, cx);
+                                this.open_filter_menu(None, None, None, cx);
                             }
                             cx.notify();
                         }),
                     ),
             )
             .when(open_here, |b| b.children(self.render_filter_menu(cx)));
-        let pill_bg = theme.pill_bg;
-        let pill_border = theme.pill_border;
+        // Filter chips take the control look (D230).
+        let pill_bg = theme.bg_elevated;
+        let pill_border = theme.border_primary;
         let chips = chips.into_iter().enumerate().map(|(ix, (label, rest))| {
             div()
                 .id(("filter-chip", ix))
@@ -585,37 +615,14 @@ impl JobsPage {
 
 impl Render for JobsPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = theme(cx);
         let view = settings(cx).view("jobs");
         let mut page = div().relative().size_full().flex().flex_col().child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .h(px(44.0))
-                .px(px(16.0))
-                .border_b_1()
-                .border_color(theme.border_primary)
-                .child(
-                    div()
-                        .text_size(px(15.0))
-                        .text_color(theme.text_primary)
-                        .child("Jobs"),
-                )
-                .child(self.render_filter_controls(cx))
-                .child(view_selector("jobs", cx)),
+            crate::views::common::page_header("Jobs", cx)
+                .after_title(self.render_filter_controls(cx))
+                .action(view_selector("jobs", cx)),
         );
         if self.filter_menu.as_ref().is_some_and(|m| m.at.is_some()) {
             page = page.children(self.render_filter_menu(cx));
-        }
-        if let Some(error) = self.error.clone() {
-            page = page.child(metor_gpui::Banner::new(StateTone::Failure, error).end(
-                button("dismiss-error", "Dismiss", cx).on_click(cx.listener(|this, _, _, cx| {
-                    this.error = None;
-                    cx.notify();
-                })),
-            ));
         }
         if self.unknown_runner {
             page = page.child(message(

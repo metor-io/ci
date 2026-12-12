@@ -73,6 +73,15 @@ When `main` has a `ctx` parameter, it receives:
 - `ctx.trigger`: `{kind: "manual"}`, `{kind: "webhook", webhook_id, delivery_id}` or
   `{kind: "job", job_id}`.
 
+An action's program (`metor-ci action add`, plan 20) runs without a spec or a run number. Its
+`ctx` has instead:
+
+- `ctx.action.id`, `ctx.action.label`, and `ctx.action.job`, the job that published it;
+- `ctx.trigger`: `{kind: "action", artifact_id}`.
+
+Its jobs are plain root jobs in the publishing job's project, and `run(..., metadata = ...)`'s
+metadata has no run to go on, so it is dropped.
+
 ### Jobs
 
 - `job(name, tasks, depends_on = [], children = [], runner = None, queue = None,
@@ -81,9 +90,12 @@ When `main` has a `ctx` parameter, it receives:
   - `children` are created as the job's child jobs. A parent waits for its children (D116).
   - A job with a `queue` can't have children or dependents in the same run.
 - `task(id, cmds, depends_on = [], env = {}, name = None, timeout = None,
-  allow_failure = False)` builds a task.
+  allow_failure = False, artifacts = [], junit = [])` builds a task.
   - `cmds` is a string or a list of strings, run as one bash script.
   - `depends_on` names other tasks of the same job.
+  - `artifacts` and `junit` are globs relative to the job's work directory, such as
+    `"dist/*.tar.gz"`. When the task ends, however it ends, the runner uploads each match of
+    `artifacts` as a file and parses each match of `junit` as a JUnit test report (plan 20).
 - `runner.exact(key, value)`, `runner.contains(key, value)`, `runner.all(...)` and
   `runner.any(...)` choose runners by their metadata.
 - `shell_quote(s)` quotes `s` as one shell word. Use it when a value from arguments or a

@@ -474,3 +474,76 @@ async fn abort_abandons_job() {
         [("a".to_string(), StopSignal::Terminate)]
     );
 }
+
+/// Declared outputs go up with the job token after the process exits, whatever its result,
+/// and before the PUT that finishes the task. Failures are logged and change nothing.
+#[tokio::test]
+async fn uploads_outputs_before_the_terminal_put() {
+    let h = harness();
+    let dir = tempfile::tempdir().unwrap();
+    let w = dir.path();
+    std::fs::create_dir(w.join("dist")).unwrap();
+    std::fs::write(w.join("dist/app.tar.gz"), b"bytes").unwrap();
+    std::fs::write(w.join("dist/notes.txt"), b"n").unwrap();
+    std::fs::write(
+        w.join("junit.xml"),
+        r#"<testsuites><testsuite name="s"><testcase name="a"/><testcase name="b"><failure message="no"/></testcase></testsuite></testsuites>"#,
+    )
+    .unwrap();
+    std::fs::write(w.join("bad.xml"), "<html/>").unwrap();
+    h.exec.lock().workdir = Some(w.display().to_string());
+    h.exec.set("t", exit(3));
+    h.cp.lock()
+        .upload_errors
+        .push_back(api_err(Code::ArtifactStoreFailed, "store down", serde_json::Value::Null));
+    let mut t = task("t", &[]);
+    t.artifacts = vec!["dist/*".into()];
+    t.junit = vec!["junit.xml".into(), "bad.xml".into()];
+    let job = h.run(h.claim(job_spec(vec![t]))).await;
+    assert_eq!(kind(&job, "t"), TaskStateKind::Failed);
+
+    let st = h.cp.lock();
+    let paths: Vec<&str> = st.uploads.iter().map(|u| u.path.as_str()).collect();
+    // The first file met the injected failure.
+    assert_eq!(paths, ["dist/notes.txt", "junit.xml"]);
+    assert_eq!(st.uploads[0].bytes.as_deref(), Some(&b"n"[..]));
+    let counts = st.uploads[1].report.unwrap();
+    assert_eq!((counts.passed, counts.failed), (1, 1));
+    assert!(st.uploads.iter().all(|u| {
+        let scope = metor_ci_auth::TokenInfo::inspect(&u.token).unwrap().job_scope;
+        u.task.as_str() == "t" && scope == Some(job.id.0)
+    }));
+    let finished = st
+        .puts
+        .iter()
+        .position(|p| p.spec.task("t").unwrap().state.is_terminal())
+        .unwrap();
+    assert!(st.uploads.iter().all(|u| u.puts_before <= finished));
+    drop(st);
+
+    let log = h.cp.log_text(job.id, "t");
+    assert!(log.contains("MCI-4010: uploading dist/app.tar.gz failed: store down"), "{log}");
+    assert!(log.contains("uploaded dist/notes.txt (1 B) as artifact #1\n"), "{log}");
+    assert!(log.contains("uploaded junit.xml as test report #1: 1 passed, 1 failed"), "{log}");
+    assert!(log.contains("MCI-4011: bad.xml isn't a JUnit report: the root element"), "{log}");
+}
+
+/// A server without a store answers `artifacts_disabled`; the runner says so once and stops.
+#[tokio::test]
+async fn stops_uploading_without_a_store() {
+    let h = harness();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a"), b"a").unwrap();
+    std::fs::write(dir.path().join("b"), b"b").unwrap();
+    h.exec.lock().workdir = Some(dir.path().display().to_string());
+    h.cp.lock()
+        .upload_errors
+        .push_back(api_err(Code::ArtifactsDisabled, "no store", serde_json::Value::Null));
+    let mut t = task("t", &[]);
+    t.artifacts = vec!["*".into()];
+    let job = h.run(h.claim(job_spec(vec![t]))).await;
+    assert_eq!(kind(&job, "t"), TaskStateKind::Succeeded);
+    assert!(h.cp.lock().uploads.is_empty());
+    let log = h.cp.log_text(job.id, "t");
+    assert_eq!(log.matches("no artifact store").count(), 1, "{log}");
+}

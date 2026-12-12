@@ -291,6 +291,8 @@ async fn db_child_inherits_parent_slot(pool: PgPool) {
     // (D116). The slot frees when the last descendant finishes and the parent settles.
     run_job(&db, &child, r.id, succeeded()).await;
     assert!(popped(&db, q.id, waiting.entry_id).await.is_none());
+    // The children moved the root's task counts (D178), so read it again.
+    let parent = db.find::<Job>(parent.id).await.unwrap().unwrap();
     let parent = run_job(&db, &parent, r.id, succeeded()).await;
     assert_eq!(parent.spec.state.kind(), JobStateKind::Waiting);
     assert!(popped(&db, q.id, waiting.entry_id).await.is_none());

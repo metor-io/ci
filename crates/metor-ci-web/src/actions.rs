@@ -42,8 +42,8 @@ pub fn cancel(id: JobId, cx: &mut App) -> Task<Result<(), SharedString>> {
     })
 }
 
-/// The create request that re-runs `job`: the same name, tasks, runner selector,
-/// `allow_failure` and metadata, without `depends_on` or `parent`.
+/// The create request that re-runs `job`: the same name, tasks (with their outputs), runner
+/// selector, `allow_failure` and metadata, without `depends_on` or `parent`.
 pub fn rerun_request(job: &Object<Job>) -> CreateJob {
     CreateJob {
         metadata: job.spec.metadata.clone(),
@@ -61,6 +61,8 @@ pub fn rerun_request(job: &Object<Job>) -> CreateJob {
                 depends_on: task.depends_on.clone(),
                 timeout_secs: task.timeout_secs,
                 allow_failure: task.allow_failure,
+                artifacts: task.artifacts.clone(),
+                junit: task.junit.clone(),
                 state: None,
             })
             .collect(),
@@ -79,6 +81,7 @@ pub fn rerun_spec(
     spec: metor_ci_types::JobSpecId,
     number: u64,
     latest: bool,
+    open: bool,
     cx: &mut App,
 ) -> Task<Result<(), SharedString>> {
     let Some(client) = session(cx).client().cloned() else {
@@ -87,7 +90,7 @@ pub fn rerun_spec(
     cx.spawn(
         async move |cx| match client.job_specs().rerun(spec, number, latest).await {
             Ok(created) => {
-                if let Some(first) = created.first_job() {
+                if open && let Some(first) = created.first_job() {
                     cx.update(|cx| navigate(Route::Job(JobRoute::new(first)), cx));
                 }
                 Ok(())
@@ -100,20 +103,58 @@ pub fn rerun_spec(
     )
 }
 
-/// Re-runs job `id` and opens the new job. Resolves to the error message on failure.
-pub fn rerun(id: JobId, cx: &mut App) -> Task<Result<(), SharedString>> {
+/// Cancels run `number` of `spec`: its unfinished jobs and its waiting queue entries (D179).
+/// Resolves to the error message on failure.
+pub fn cancel_run(
+    spec: metor_ci_types::JobSpecId,
+    number: u64,
+    cx: &mut App,
+) -> Task<Result<(), SharedString>> {
+    let Some(client) = session(cx).client().cloned() else {
+        return Task::ready(Err("not signed in".into()));
+    };
+    cx.spawn(
+        async move |cx| match client.job_specs().cancel_run(spec, number).await {
+            Ok(_) => Ok(()),
+            Err(e) => {
+                cx.update(|cx| Session::expire(&e, cx));
+                Err(e.to_string().into())
+            }
+        },
+    )
+}
+
+/// Re-runs job `id`, opening the new job when `open`. Resolves to the error message on
+/// failure.
+pub fn rerun(id: JobId, open: bool, cx: &mut App) -> Task<Result<(), SharedString>> {
     let Some(client) = session(cx).client().cloned() else {
         return Task::ready(Err("not signed in".into()));
     };
     cx.spawn(async move |cx| {
-        let api = client.jobs();
-        let created = match api.get(id).await {
-            Ok(job) => api.create(&rerun_request(&job)).await,
-            Err(e) => Err(e),
+        let job = match client.jobs().get(id).await {
+            Ok(job) => job,
+            Err(e) => {
+                cx.update(|cx| Session::expire(&e, cx));
+                return Err(e.to_string().into());
+            }
         };
+        // Creating a job takes its project's route, so the copy goes into the same project.
+        let project = job
+            .project
+            .and_then(|p| cx.update(|cx| crate::project::Projects::name(p, cx)));
+        let Some(project) = project else {
+            return Err(format!("job #{id}'s project isn't loaded").into());
+        };
+        let created = client
+            .project(&project)
+            .jobs()
+            .create(&rerun_request(&job))
+            .await;
         match created {
             Ok(job) => {
-                cx.update(|cx| navigate(Route::Job(JobRoute::new(job.id)), cx));
+                if open {
+                    cx.update(|cx| navigate(Route::Job(JobRoute::new(job.id)), cx));
+                }
                 Ok(())
             }
             Err(e) => {
@@ -126,7 +167,13 @@ pub fn rerun(id: JobId, cx: &mut App) -> Task<Result<(), SharedString>> {
 
 /// Whether a job in `state` can be cancelled from the GUI.
 pub fn can_cancel(state: &JobState) -> bool {
-    !state.is_terminal() && state.kind() != JobStateKind::Cancelling
+    can_cancel_kind(state.kind())
+}
+
+/// Whether a job in a state of `kind` can be cancelled: not finished and not already
+/// cancelling.
+pub fn can_cancel_kind(kind: JobStateKind) -> bool {
+    !kind.is_terminal() && kind != JobStateKind::Cancelling
 }
 
 #[cfg(test)]
@@ -148,6 +195,7 @@ mod tests {
             derived: Default::default(),
             spec: Job {
                 metadata: Default::default(),
+                subtree: None,
                 tasks: vec![Task {
                     metadata: Default::default(),
                     id: TaskKey::new("build").unwrap(),
@@ -157,6 +205,8 @@ mod tests {
                     depends_on: vec![],
                     timeout_secs: Some(60),
                     allow_failure: true,
+                    artifacts: Vec::new(),
+                    junit: Vec::new(),
                     state: TaskState::Running {
                         started_at: DateTime::default(),
                     },

@@ -1,0 +1,14 @@
+{
+  "issuer": "https://ci.example.com",
+  "jwks_uri": "https://ci.example.com/.well-known/jwks",
+  "response_types_supported": ["id_token"],
+  "subject_types_supported": ["public"],
+  "id_token_signing_alg_values_supported": ["RS256"],
+  "scopes_supported": ["openid"],
+  "claims_supported": [
+    "iss", "sub", "aud", "iat", "nbf", "exp", "jti", "project", "project_id", "job_id",
+    "job_name", "parent_job_id", "root_job_id", "trigger", "trigger_name", "trigger_id",
+    "created_by", "spec", "spec_id", "spec_revision", "run_number", "run_trigger", "run_args",
+    "runner_name", "runner_id", "runner_scope"
+  ]
+}

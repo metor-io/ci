@@ -12,13 +12,15 @@ use metor_ci_types::{Job, JobId, JobStateKind, Object, RunnerId, Task, TaskCount
 use metor_gpui::motion::SECTION_SLIDE;
 use metor_gpui::row::PILL_RADIUS;
 use metor_gpui::{
-    CONTROL_RADIUS, Column, ColumnSort, Fade, Icon, StateTone, Table, TableDelegate, Theme, theme,
+    CONTROL_RADIUS, Column, ColumnSort, Fade, Icon, StateTone, Table, TableDelegate, Theme,
+    state_badge, theme,
 };
 
 use crate::app::navigate;
 use crate::route::{JobRoute, Route};
 use crate::session::session;
 use crate::store::Status;
+use crate::tone::Tone;
 use crate::views::common::{TimeStyle, format_duration, job_duration, link, muted, pill};
 use crate::views::job::graph::{task_duration, task_order};
 use crate::views::jobs::JobsPage;
@@ -346,18 +348,15 @@ const SEGMENT_FILL: f32 = 0.7;
 /// first and last segments round their outer corners to the track's inner radius themselves.
 pub fn progress_bar(counts: &TaskCounts, cx: &App) -> Div {
     let theme = theme(cx);
-    let total = counts.pending
-        + counts.running
-        + counts.succeeded
-        + counts.failed
-        + counts.cancelled
-        + counts.skipped;
+    let total = counts.total();
+    // The order of the list's bars: finished, then running, then waiting (D178, D216).
     let segments: Vec<_> = [
         (counts.succeeded, StateTone::Success),
+        (counts.allowed, StateTone::Allowed),
         (counts.failed, StateTone::Failure),
-        (counts.running, StateTone::Active),
         (counts.cancelled, StateTone::Cancelled),
         (counts.skipped, StateTone::Skipped),
+        (counts.running, StateTone::Active),
         (counts.pending, StateTone::Queued),
     ]
     .into_iter()
@@ -394,13 +393,16 @@ impl TableDelegate for JobRows {
     fn columns(&self) -> Vec<Column> {
         vec![
             Column::new("", 28.0).resizable(false).min_width(28.0),
-            Column::new("State", 120.0).sortable(),
-            Column::new("#", 70.0).sortable(),
-            Column::new("Name", 220.0).sortable().flex(),
-            Column::new("Tasks", 140.0),
-            Column::new("Runner", 120.0).sortable(),
-            Column::new("Started", 120.0).sortable(),
-            Column::new("Duration", 90.0).sortable(),
+            Column::new("State", 120.0).sortable().min_width(100.0),
+            Column::new("#", 70.0).sortable().min_width(56.0),
+            Column::new("Name", 220.0)
+                .sortable()
+                .flex()
+                .min_width(180.0),
+            Column::new("Tasks", 140.0).min_width(110.0),
+            Column::new("Runner", 120.0).sortable().min_width(90.0),
+            Column::new("Started", 120.0).sortable().min_width(90.0),
+            Column::new("Duration", 90.0).sortable().min_width(70.0),
             Column::new("", 120.0).resizable(false),
         ]
     }
@@ -564,14 +566,21 @@ impl JobRows {
                 .on_click(open)
         };
         let page = self.page.clone();
-        // A right click on a value offers to filter by it.
+        let target = crate::views::menus::Target::job(job);
+        // A right click on a value offers the row's menu (D181), then to filter by the value.
         let suggest = move |suggestion: Suggestion| {
             let page = page.clone();
+            let target = target.clone();
             move |event: &MouseDownEvent, _: &mut Window, cx: &mut App| {
                 cx.stop_propagation();
                 if let Some(page) = page.upgrade() {
                     page.update(cx, |page, cx| {
-                        page.open_filter_menu(Some(event.position), Some(suggestion.clone()), cx)
+                        page.open_filter_menu(
+                            Some(event.position),
+                            Some(suggestion.clone()),
+                            Some(target.clone()),
+                            cx,
+                        )
                     });
                 }
             }
@@ -604,9 +613,19 @@ impl JobRows {
                         .into_any_element()
                 }
             },
-            STATE => clickable(cell().child(pill(state.kind(), cx)))
-                .on_mouse_down(MouseButton::Right, suggest(Suggestion::State(state.kind())))
-                .into_any_element(),
+            // A tile and the word: rows carry the tile (D210), and the column sorts by state.
+            STATE => clickable(
+                cell()
+                    .gap(px(6.0))
+                    .child(state_badge(crate::tone::job_tone(&job.spec), 16.0, &theme))
+                    .child(
+                        div()
+                            .text_color(theme.text_secondary)
+                            .child(state.kind().label()),
+                    ),
+            )
+            .on_mouse_down(MouseButton::Right, suggest(Suggestion::State(state.kind())))
+            .into_any_element(),
             ID => clickable(cell().text_color(muted(cx)).child(format!("#{id}")))
                 .on_mouse_down(MouseButton::Right, suggest(Suggestion::Parent(id)))
                 .into_any_element(),
@@ -624,7 +643,7 @@ impl JobRows {
             TASKS => {
                 let counts = job.spec.task_counts();
                 let total = job.spec.tasks.len();
-                let done = counts.succeeded + counts.failed + counts.cancelled + counts.skipped;
+                let done = counts.finished();
                 clickable(
                     cell()
                         .child(div().flex_1().child(progress_bar(&counts, cx)))
@@ -702,14 +721,17 @@ impl JobRows {
                 },
             ));
         }
-        let page = self.page.clone();
-        actions = actions.child(action("rerun", Icon::Rerun, "Re-run").on_click(
-            move |_, _, cx| {
-                if let Some(page) = page.upgrade() {
-                    page.update(cx, |page, cx| page.rerun(id, cx));
-                }
-            },
-        ));
+        // Only a finished job can be re-run (D221).
+        if kind.is_terminal() {
+            let page = self.page.clone();
+            actions = actions.child(action("rerun", Icon::Rerun, "Re-run").on_click(
+                move |_, _, cx| {
+                    if let Some(page) = page.upgrade() {
+                        page.update(cx, |page, cx| page.rerun(id, cx));
+                    }
+                },
+            ));
+        }
         actions.into_any_element()
     }
 }

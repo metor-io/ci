@@ -60,10 +60,51 @@ pub struct ServerConfig {
     /// How long a session lasts before signing in again.
     #[serde(default = "defaults::session_ttl_hours")]
     pub session_ttl_hours: u64,
+    /// The S3 store for files and test reports (D183). Without it they are disabled (D203).
+    #[serde(default)]
+    pub artifacts: Option<crate::store::ArtifactsConfig>,
+    /// Job identity tokens (plan 23). Without it, jobs can't request ID tokens and the
+    /// discovery routes are 404.
+    #[serde(default)]
+    pub oidc: Option<IdTokenConfig>,
     /// Where the GUI's files come from. Not a config key: always the embedded bundle, except in
     /// tests.
     #[serde(skip)]
     pub web: WebAssets,
+}
+
+/// The `[server.oidc]` block: the key that signs jobs' ID tokens (D237). The issuer is
+/// `issuer` when set, else `public_url`, so one of them is required (D248).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IdTokenConfig {
+    /// The RSA private key, from `metor-ci auth keygen --oidc`.
+    pub key_path: PathBuf,
+    /// Keys signed with before a rotation. They stay in the JWKS, so tokens they signed keep
+    /// verifying, but never sign again.
+    #[serde(default)]
+    pub previous_key_paths: Vec<PathBuf>,
+    /// The longest lifetime a request may ask for (D239).
+    #[serde(default = "defaults::max_lifetime_secs")]
+    pub max_lifetime_secs: u32,
+    /// The tokens' issuer, when it isn't `public_url` (D248): a public HTTPS location, such as an
+    /// S3 bucket, serving the files `metor-ci oidc export` writes. That lets cloud providers
+    /// verify tokens from a server they can't reach.
+    #[serde(default)]
+    pub issuer: Option<String>,
+}
+
+impl IdTokenConfig {
+    /// A config signing with the key at `key_path`, with the default cap and no rotation or
+    /// issuer override.
+    pub fn new(key_path: impl Into<PathBuf>) -> Self {
+        Self {
+            key_path: key_path.into(),
+            previous_key_paths: Vec::new(),
+            max_lifetime_secs: defaults::max_lifetime_secs(),
+            issuer: None,
+        }
+    }
 }
 
 mod defaults {
@@ -103,6 +144,9 @@ mod defaults {
     pub fn session_ttl_hours() -> u64 {
         12
     }
+    pub fn max_lifetime_secs() -> u32 {
+        metor_ci_types::id_token::DEFAULT_MAX_LIFETIME_SECS
+    }
 }
 
 impl ServerConfig {
@@ -131,6 +175,8 @@ impl ServerConfig {
             session_cert_path: None,
             public_url: None,
             session_ttl_hours: defaults::session_ttl_hours(),
+            artifacts: None,
+            oidc: None,
             web: WebAssets::default(),
         }
     }
@@ -180,6 +226,29 @@ impl ServerConfig {
                 "sign-in needs public_url, which providers redirect back to".into(),
             ));
         }
+        if let Some(oidc) = &mut self.oidc {
+            if let Some(url) = &mut oidc.issuer {
+                if !(url.starts_with("https://") || url.starts_with("http://")) {
+                    return Err(ServerError::Config(
+                        "[server.oidc] issuer must start with https:// or http://".into(),
+                    ));
+                }
+                while url.ends_with('/') {
+                    url.pop();
+                }
+            }
+            if oidc.issuer.is_none() && self.public_url.is_none() {
+                return Err(ServerError::Config(
+                    "[server.oidc] needs an issuer: set its issuer, or [server] public_url".into(),
+                ));
+            }
+            let min = metor_ci_types::id_token::MIN_LIFETIME_SECS;
+            if oidc.max_lifetime_secs < min {
+                return Err(ServerError::Config(format!(
+                    "[server.oidc] max_lifetime_secs must be at least {min}"
+                )));
+            }
+        }
         if self.session_ttl_hours == 0 || self.session_ttl_hours.checked_mul(3600).is_none() {
             return Err(ServerError::Config(
                 "session_ttl_hours must be > 0 and not overflow".into(),
@@ -210,6 +279,32 @@ impl ServerConfig {
         let delegation =
             metor_ci_auth::Delegation::verify(&cert, root, std::time::SystemTime::now())?;
         crate::model::session::SessionSigner::new(key, delegation).map(Some)
+    }
+
+    /// Loads the ID token signing keys, or `None` when `[server.oidc]` isn't configured. A bad key
+    /// is a startup error.
+    pub fn load_id_token_issuer(
+        &self,
+    ) -> Result<Option<crate::model::id_token::Issuer>, ServerError> {
+        let Some(oidc) = &self.oidc else {
+            return Ok(None);
+        };
+        let Some(issuer) = oidc.issuer.as_ref().or(self.public_url.as_ref()) else {
+            return Ok(None);
+        };
+        let keys = metor_ci_auth::OidcKeys {
+            current: metor_ci_auth::OidcKey::load(&oidc.key_path)?,
+            previous: oidc
+                .previous_key_paths
+                .iter()
+                .map(metor_ci_auth::OidcKey::load)
+                .collect::<Result<_, _>>()?,
+        };
+        Ok(Some(crate::model::id_token::Issuer {
+            keys,
+            issuer: issuer.clone(),
+            max_lifetime_secs: oidc.max_lifetime_secs,
+        }))
     }
 
     /// `runner_stale_after_secs` as a duration for `last_seen` arithmetic.

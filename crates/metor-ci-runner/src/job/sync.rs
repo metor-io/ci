@@ -129,7 +129,6 @@ impl Op {
                         reason: reason.clone(),
                         started_at: None,
                         finished_at: Default::default(),
-                        artifacts: vec![],
                     };
                     set(job, k, state);
                 }
@@ -337,7 +336,6 @@ mod tests {
         TaskState::Succeeded {
             started_at: None,
             finished_at: Default::default(),
-            artifacts: vec![],
         }
     }
 

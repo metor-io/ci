@@ -419,3 +419,36 @@ pushes to this repository, so a credential every task can read was judged accept
   the base's `metor-ci-runner-env` entry, because a strategic merge replaces `envFrom`.
 - Every push publishes, not only `main`. Limiting it is a condition in `pipeline.py` on
   `GITHUB_REF`.
+
+### Deploying a build from its Deploy action
+
+The user wanted to deploy an image build to the cluster through an action (plan 20 §8), and
+chose a dedicated deployer runner over giving the existing runners cluster rights, and rolling
+both the server and the runners over the server alone.
+
+- After pushing, `images` publishes `.ci/deploy.star` as its job's **Deploy** action, with
+  `@SHA@` replaced by the commit. The program takes no inputs: each action deploys the commit
+  that published it. Its task env is `DEPLOY_SHA`, not `GITHUB_SHA`, because the reporter
+  posts any root job carrying `GITHUB_SHA` as the commit's `metor-ci` status, and a deploy
+  would overwrite the push's result.
+- The job selects `tags contains deploy`. `deployer.yaml` runs one more runner,
+  `metor-ci-deployer-0`, from the runner image with its own config (`deployer.toml`, tags
+  `["deploy"]`), an emptyDir work dir, and a ServiceAccount whose Role allows `get`, `list`,
+  `watch` and `patch` on the `metor-ci-server` Deployment and the `metor-ci-runner`
+  StatefulSet by name. `rollout status` lists and watches with a `metadata.name` field
+  selector, which `resourceNames` allows. Its token is minted by the overlay's `setup.sh`.
+- The task fetches kubectl with `nix shell --inputs-from github:metor-io/ci/<sha>`, so it
+  follows the commit's pin and the runner image doesn't change. kubectl uses the in-cluster
+  ServiceAccount config.
+- It patches each workload's container to `docker.io/sphw/metor-ci:<container>-<short sha>`
+  with `imagePullPolicy: IfNotPresent` (the imported images use `Never`), then waits for the
+  server's rollout (10 minutes) and the runners' (65 minutes, since a runner drains its running
+  job first, D40). The task's timeout is 80 minutes.
+- The deployer isn't among the workloads it rolls, so a deploy doesn't restart its own runner.
+- Checked on the cluster with a variant of the program that patches with `--dry-run=server`:
+  a task published it with `action add`, `action run` created a job with `trigger: action`,
+  the deployer claimed it, and both patches and rollout waits succeeded. A real deploy waits
+  for a commit with this change to pass `build` and push its images.
+- Left as is: patching drifts from the overlay, so `kubectl apply -k` restores the `:dev`
+  images; and a job without a selector can land on the deployer (D10), where tasks can read
+  its ServiceAccount token. The README says both.

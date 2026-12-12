@@ -55,6 +55,10 @@ pub struct Job {
     /// Labels such as a commit or a link (plan 16, D150).
     #[serde(default, skip_serializing_if = "crate::metadata::Metadata::is_empty")]
     pub metadata: crate::metadata::Metadata,
+    /// On a root job, the task counts of it and every job below it, kept current by the server
+    /// whenever a task in the tree changes (D178). `None` on child jobs. Server-set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtree: Option<TaskCounts>,
 }
 
 /// The job lifecycle. Every timestamp is server-stamped and defaults to the epoch, so
@@ -339,6 +343,60 @@ pub struct TaskCounts {
     pub failed: u32,
     pub cancelled: u32,
     pub skipped: u32,
+    /// Tasks that failed or were cancelled with `allow_failure`, counted here rather than in
+    /// `failed` or `cancelled` (D217). Absent from counts stored before it existed.
+    #[serde(default)]
+    pub allowed: u32,
+}
+
+impl TaskCounts {
+    /// Every task counted.
+    #[must_use]
+    pub fn total(&self) -> u32 {
+        self.pending + self.running + self.finished()
+    }
+
+    /// The tasks in a terminal state, allowed failures included.
+    #[must_use]
+    pub fn finished(&self) -> u32 {
+        self.succeeded + self.failed + self.cancelled + self.skipped + self.allowed
+    }
+
+    /// Counts one task in `state`, under `allowed` if it failed or was cancelled with
+    /// `allow_failure`.
+    pub fn add(&mut self, state: TaskStateKind, allow_failure: bool) {
+        let slot = match state {
+            TaskStateKind::Failed | TaskStateKind::Cancelled if allow_failure => &mut self.allowed,
+            TaskStateKind::Pending => &mut self.pending,
+            TaskStateKind::Running => &mut self.running,
+            TaskStateKind::Succeeded => &mut self.succeeded,
+            TaskStateKind::Failed => &mut self.failed,
+            TaskStateKind::Cancelled => &mut self.cancelled,
+            TaskStateKind::Skipped => &mut self.skipped,
+        };
+        *slot += 1;
+    }
+}
+
+impl std::ops::AddAssign for TaskCounts {
+    fn add_assign(&mut self, other: Self) {
+        self.pending += other.pending;
+        self.running += other.running;
+        self.succeeded += other.succeeded;
+        self.failed += other.failed;
+        self.cancelled += other.cancelled;
+        self.skipped += other.skipped;
+        self.allowed += other.allowed;
+    }
+}
+
+impl std::iter::Sum for TaskCounts {
+    fn sum<I: Iterator<Item = Self>>(iter: I) -> Self {
+        iter.fold(Self::default(), |mut sum, c| {
+            sum += c;
+            sum
+        })
+    }
 }
 
 /// Server-computed job fields.
@@ -442,15 +500,7 @@ impl Job {
     pub fn task_counts(&self) -> TaskCounts {
         let mut c = TaskCounts::default();
         for t in &self.tasks {
-            let slot = match t.state.kind() {
-                TaskStateKind::Pending => &mut c.pending,
-                TaskStateKind::Running => &mut c.running,
-                TaskStateKind::Succeeded => &mut c.succeeded,
-                TaskStateKind::Failed => &mut c.failed,
-                TaskStateKind::Cancelled => &mut c.cancelled,
-                TaskStateKind::Skipped => &mut c.skipped,
-            };
-            *slot += 1;
+            c.add(t.state.kind(), t.allow_failure);
         }
         c
     }

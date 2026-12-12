@@ -15,9 +15,10 @@ use crate::route::Route;
 use crate::session::{Session, session};
 use crate::store::{Scope, Status, Store, Stores};
 use crate::views::common::{
-    TimeStyle, button, card, dot, error_message, field, heading, message, muted,
+    TimeStyle, button, card, danger_button, error_message, field, heading, link, message, muted,
+    tone_pill,
 };
-use crate::views::jobs::rows::Names;
+use crate::views::jobs::rows::{JobLabels, Names};
 
 /// A runner's page.
 pub struct RunnerPage {
@@ -168,31 +169,39 @@ impl Render for RunnerPage {
             (StateTone::Idle, "stale")
         };
         let admin = session(cx).is_admin();
-        let header = div()
+        let crumbs = div()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(10.0))
-            .child(dot(tone, cx))
+            .gap(px(6.0))
+            .min_w_0()
+            .child(link("crumb-runners", "Runners", Route::Runners, cx))
+            .child(div().text_color(muted(cx)).child("›"))
             .child(
                 div()
-                    .text_size(px(16.0))
                     .text_color(theme.text_primary)
                     .child(SelectableText::new("runner-name", runner.name.clone())),
+            );
+        let header = crate::views::common::page_header(crumbs, cx)
+            .after_title(tone_pill(tone, state, cx))
+            .after_title(
+                div()
+                    .text_color(muted(cx))
+                    .child(SelectableText::new("runner-id", format!("#{}", runner.id))),
             )
-            .child(div().text_color(muted(cx)).child(SelectableText::new(
-                "runner-id",
-                format!("#{} · {state}", runner.id),
-            )))
-            .child(div().flex_1())
-            .when(admin, |row| {
-                row.child(button("runner-delete", "Delete", cx).on_click(cx.listener(
+            .actions(admin.then(|| {
+                danger_button("runner-delete", "Delete", cx).on_click(cx.listener(
                     |this, _, _, cx| {
                         this.confirm_delete = true;
                         cx.notify();
                     },
-                )))
-            });
+                ))
+            }));
+        // Every job here ran on this runner, so rows don't repeat its name.
+        let labels = JobLabels {
+            show_runner: false,
+            ..labels
+        };
         let (active, recent) = match (&self.active, &self.recent) {
             (Some(active), Some(recent)) => {
                 let active_rows = labels.job_rows(
@@ -227,13 +236,13 @@ impl Render for RunnerPage {
         };
         let content = div()
             .id("runner-page")
-            .size_full()
+            .flex_1()
+            .min_h_0()
             .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap(px(16.0))
             .p(px(16.0))
-            .child(header)
             .children(self.error.clone().map(|e| error_message(e, cx).p(px(0.0))))
             .child(
                 card(cx)
@@ -255,7 +264,13 @@ impl Render for RunnerPage {
             )
             .child(card(cx).child(heading("Active jobs", cx)).child(active))
             .child(card(cx).child(heading("Recent jobs", cx)).child(recent));
-        let mut page = div().relative().size_full().child(content);
+        let mut page = div()
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(content);
         if self.confirm_delete {
             page = page.child(Modal::confirm(
                 format!("Delete runner {}?", runner.name),

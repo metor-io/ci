@@ -13,7 +13,8 @@
           "succeeded": 0,
           "failed": 0,
           "cancelled": 0,
-          "skipped": 0
+          "skipped": 0,
+          "allowed": 0
         }
       },
       "tasks": [
@@ -94,7 +95,8 @@
           "succeeded": 0,
           "failed": 1,
           "cancelled": 0,
-          "skipped": 1
+          "skipped": 1,
+          "allowed": 0
         }
       },
       "tasks": [
@@ -116,7 +118,6 @@
               "message": "spawn bash: No such file or directory (os error 2)"
             },
             "finished_at": "2026-11-26T22:01:07Z",
-            "artifacts": [],
             "started_at": null
           }
         },

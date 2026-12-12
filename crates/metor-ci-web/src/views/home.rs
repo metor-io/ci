@@ -8,21 +8,21 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
-use gpui::{Context, Entity, IntoElement, Render, Subscription, Task, Window, div, prelude::*, px};
+use gpui::{Context, Entity, IntoElement, Render, Subscription, Task, Window, div, prelude::*};
 use metor_ci_types::api::{JobFilter, JobSpecFilter, QueueFilter, RunnerFilter};
 use metor_ci_types::spec::{JobSpec, SpecRun, SpecRunRef};
 use metor_ci_types::{Job, JobSpecId, JobStateKind, Object, Queue, Runner};
-use metor_gpui::{List, ListRow, StateTone, theme};
+use metor_gpui::{List, ListRow, StateTone};
 
 use crate::route::{JobRoute, Route};
 use crate::session::{Session, session};
 use crate::store::{Scope, Store, Stores};
-use crate::tone::Tone;
-use crate::views::common::{arg_pairs, format_duration, job_duration, message};
+use crate::views::common::{args_pill, format_duration, job_duration, message};
 use crate::views::items::{Item, Items, Line, More};
 use crate::views::job::graph::{task_duration, task_order};
 use crate::views::jobs::ACTIVE;
 use crate::views::jobs::rows::JobLabels;
+use crate::views::menus::Target;
 use crate::views::metadata::row_pills;
 
 /// A run, by spec and number.
@@ -38,7 +38,8 @@ pub fn severity(tone: StateTone) -> u8 {
         StateTone::Idle => 3,
         StateTone::Cancelled => 4,
         StateTone::Success => 5,
-        StateTone::Skipped => 6,
+        StateTone::Allowed => 6,
+        StateTone::Skipped => 7,
     }
 }
 
@@ -154,6 +155,8 @@ impl HomeData<'_> {
         match entry {
             Entry::Run(r, jobs) => self.run_item(r, jobs),
             Entry::Job(job) => Item {
+                target: Some(Target::job(job)),
+                hover: None,
                 within: None,
                 key: format!("job-{}", job.id).into(),
                 row: labels.row(job),
@@ -163,7 +166,7 @@ impl HomeData<'_> {
                     .map(|ix| {
                         let task = &job.spec.tasks[ix];
                         let mut line = Line::new(task.display_name().to_owned())
-                            .with_tone(task.state.kind().tone())
+                            .with_tone(crate::tone::task_tone(task))
                             .with_route(Route::Job(
                                 JobRoute::new(job.id).with_task(Some(task.id.clone())),
                             ));
@@ -182,6 +185,8 @@ impl HomeData<'_> {
                     .clone()
                     .unwrap_or_else(|| format!("entry {}", e.id));
                 Item {
+                    target: None,
+                    hover: None,
                     within: labels.within(q.project),
                     key: format!("entry-{}", e.id).into(),
                     route: Route::Queue(q.name.clone()),
@@ -204,12 +209,12 @@ impl HomeData<'_> {
         let labels = self.labels;
         let tone = jobs
             .iter()
-            .map(|j| j.spec.state.kind().tone())
+            .map(|j| crate::tone::job_tone(&j.spec))
             .min_by_key(|&t| severity(t))
             .unwrap_or(StateTone::Idle);
         let running = jobs
             .iter()
-            .filter(|j| j.spec.state.kind().tone() == StateTone::Active)
+            .filter(|j| crate::tone::job_tone(&j.spec) == StateTone::Active)
             .count();
         let failed = jobs
             .iter()
@@ -246,6 +251,14 @@ impl HomeData<'_> {
             None => Route::Job(JobRoute::new(jobs[0].id)),
         };
         Item {
+            hover: None,
+            target: Some(Target::Run {
+                spec: r.spec,
+                name: labels.specs.get(&r.spec).cloned(),
+                number: r.number,
+                active: jobs.iter().any(|j| !j.spec.state.is_terminal()),
+                project: labels.run_project(r),
+            }),
             within: labels.within(labels.run_project(r)),
             key: format!("run-{}-{}", r.spec, r.number).into(),
             route,
@@ -253,7 +266,7 @@ impl HomeData<'_> {
                 .iter()
                 .map(|j| {
                     let mut line = Line::new(format!("#{} {}", j.id, j.name))
-                        .with_tone(j.spec.state.kind().tone())
+                        .with_tone(crate::tone::job_tone(&j.spec))
                         .with_route(Route::Job(JobRoute::new(j.id)));
                     if let Some(d) = job_duration(&j.spec, labels.now) {
                         line = line.with_note(format_duration(d));
@@ -264,11 +277,14 @@ impl HomeData<'_> {
             row: ListRow {
                 state: Some(tone),
                 subtitle: Some(subtitle.into()),
-                args: self
-                    .runs
-                    .get(&(r.spec, r.number))
-                    .map(|run| arg_pairs(&run.args))
-                    .unwrap_or_default(),
+                // The run's progress is its root jobs' subtrees together (D178).
+                progress: jobs.iter().any(|j| j.spec.subtree.is_some()).then(|| {
+                    crate::views::common::progress_bar(
+                        &jobs.iter().filter_map(|j| j.spec.subtree).sum(),
+                        labels.pulse,
+                    )
+                }),
+                // Metadata, then the arguments as one hashed pill (D177).
                 tags: labels
                     .project_pill(labels.run_project(r))
                     .into_iter()
@@ -277,7 +293,10 @@ impl HomeData<'_> {
                             .get(&(r.spec, r.number))
                             .map(|run| {
                                 let repo = labels.repo(&run.metadata, Some(r), None);
-                                row_pills(&run.metadata, repo.as_deref(), &labels.theme)
+                                let mut pills =
+                                    row_pills(&run.metadata, repo.as_deref(), &labels.theme);
+                                pills.extend(args_pill(&run.args));
+                                pills
                             })
                             .unwrap_or_default(),
                     )
@@ -489,24 +508,12 @@ impl HomePage {
 
 impl Render for HomePage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = theme(cx);
         let loading = self.active.read(cx).status == crate::store::Status::Loading;
         div()
             .size_full()
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .h(px(44.0))
-                    .px(px(16.0))
-                    .border_b_1()
-                    .border_color(theme.border_primary)
-                    .text_size(px(15.0))
-                    .text_color(theme.text_primary)
-                    .child("Home"),
-            )
+            .child(crate::views::common::page_header("Home", cx))
             .child(div().flex_1().min_h_0().child(if loading {
                 message("Loading…", cx).into_any_element()
             } else {
@@ -556,6 +563,8 @@ mod tests {
             projects: HashMap::new(),
             project_repos: HashMap::new(),
             show_projects: false,
+            pulse: false,
+            show_runner: true,
             now: DateTime::from_timestamp(1_800_000_100, 0).unwrap(),
             time: TimeStyle {
                 relative: true,

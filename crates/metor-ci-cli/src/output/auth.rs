@@ -17,6 +17,14 @@ pub struct KeygenOut {
     pub public_key: String,
 }
 
+/// The result of `auth keygen --oidc`.
+#[derive(Serialize)]
+pub struct OidcKeygenOut {
+    pub private_key_path: PathBuf,
+    /// The key's id in the JWKS.
+    pub kid: String,
+}
+
 /// The result of `auth mint`.
 #[derive(Serialize)]
 pub struct MintOut {
@@ -63,6 +71,25 @@ impl Render for KeygenOut {
     }
     fn raw(&self, w: &mut dyn Write) -> io::Result<()> {
         writeln!(w, "{}", self.public_key)
+    }
+}
+
+impl Render for OidcKeygenOut {
+    type Json = Self;
+    fn json(&self) -> &Self {
+        self
+    }
+    fn pretty(&self, p: &Printer, w: &mut dyn Write) -> io::Result<()> {
+        let ok = p.paint_out(OK, "✓");
+        writeln!(
+            w,
+            " {ok} wrote {} (kid {})",
+            self.private_key_path.display(),
+            self.kid
+        )
+    }
+    fn raw(&self, w: &mut dyn Write) -> io::Result<()> {
+        writeln!(w, "{}", self.kid)
     }
 }
 

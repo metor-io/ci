@@ -43,6 +43,9 @@ impl Matches<Job> for JobFilter {
             && self.webhook.is_none_or(|hook| {
                 matches!(spec.trigger, Some(metor_ci_types::Trigger::Webhook { webhook_id, .. }) if webhook_id == hook)
             })
+            && self.action.is_none_or(|action| {
+                spec.trigger == Some(metor_ci_types::Trigger::Action { artifact_id: action })
+            })
             && self.ids.as_ref().is_none_or(|ids| ids.contains(&job.id))
             && self.linked_to.as_ref().is_none_or(|ids| {
                 spec.parent.is_some_and(|p| ids.contains(&p))
@@ -56,6 +59,31 @@ impl Matches<Job> for JobFilter {
                 .is_none_or(|n| spec.spec_run.is_some_and(|r| r.number == n))
             && spec.metadata.matches(&self.meta)
             && self.project.is_none_or(|p| job.project == Some(p))
+    }
+}
+
+impl Matches<metor_ci_types::Artifact> for metor_ci_types::api::ArtifactFilter {
+    fn matches(&self, a: &Object<metor_ci_types::Artifact>) -> bool {
+        let spec = &a.spec;
+        self.project.is_none_or(|p| a.project == Some(p))
+            && self
+                .job
+                .as_ref()
+                .is_none_or(|jobs| jobs.contains(&spec.job))
+            && self
+                .task
+                .as_ref()
+                .is_none_or(|t| spec.task.as_ref() == Some(t))
+            && self
+                .kind
+                .as_ref()
+                .is_none_or(|kinds| kinds.contains(&spec.kind_name()))
+            && self
+                .spec
+                .is_none_or(|s| spec.spec_run.is_some_and(|r| r.spec == s))
+            && self
+                .spec_run
+                .is_none_or(|n| spec.spec_run.is_some_and(|r| r.number == n))
     }
 }
 
@@ -252,6 +280,7 @@ mod tests {
             derived: Default::default(),
             spec: Job {
                 metadata: Default::default(),
+                subtree: None,
                 tasks: vec![Task {
                     metadata: Default::default(),
                     id: TaskKey::new("a").unwrap(),
@@ -261,6 +290,8 @@ mod tests {
                     depends_on: vec![],
                     timeout_secs: None,
                     allow_failure: false,
+                    artifacts: Vec::new(),
+                    junit: Vec::new(),
                     state: TaskState::Pending,
                 }],
                 state,

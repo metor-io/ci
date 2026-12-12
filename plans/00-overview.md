@@ -28,6 +28,12 @@ Base design: [`../DESIGN.md`](../DESIGN.md).
 | 16 | [Metadata](16-metadata.md) | all crates | 01–15 |
 | 17 | [Projects](17-projects.md) | all crates | 01–16 |
 | 18 | [Project isolation](18-project-isolation.md) | all crates | 17 |
+| 19 | [Job page, rows and runs](19-gui-polish.md) | web, metor-gpui, types, server, client, CLI | 01–17 |
+| 20 | [Job outputs](20-job-outputs.md) | all crates | 01–19 |
+| 21 | [CLI contexts and private CAs](21-cli-contexts.md) | client, CLI, runner | 01–19 |
+| 22 | [Design system, responsive layout and page polish](22-ui-polish.md) | web, metor-gpui, types, server, client | 01–20 |
+| 23 | [Job identity tokens](23-id-tokens.md) | all crates | 01–22 |
+| 24 | [Orthogonal edge routing](24-edge-routing.md) | metor-gpui (graph), example | 13, 22 |
 
 Plans 03 and 04 run in parallel. Both code against the contract and client from plan 02.
 
@@ -61,7 +67,7 @@ plan 09 (D83–D102).
 | D20 | Plan split | **Contract-first.** Plan 01 covers domain types, pure validation and the DB schema. Plan 02 covers the API contract and the typed client. Plan 03 implements the contract on the server. |
 | D21 | CLI grammar | Noun-first: `metor-ci job list`, `metor-ci job run -- cargo test`, `metor-ci serve`, `metor-ci runner start`. |
 | D22 | Tooling | Match the metor repo: nix flake (crane + rust-overlay) with Postgres and sqlx-cli/sea-orm-cli in the devshell, a `justfile`, `rust-toolchain.toml`, edition 2024, `[workspace.lints.clippy] all = "warn"`, thiserror in libraries, miette in the binary, clap derive, and tracing. |
-| D23 | Artifacts | **Deferred.** Terminal task states carry `artifacts: Vec<serde_json::Value>` (default empty) and the shape is designed later. |
+| D23 | Artifacts | ~~**Deferred.** Terminal task states carry `artifacts: Vec<serde_json::Value>` (default empty) and the shape is designed later.~~ Replaced by D182: artifacts are objects. |
 | D24 | Binary name | `metor-ci`. |
 
 ### Decisions from plan review (round 2)
@@ -89,7 +95,7 @@ These were settled after the five plan drafts came back. **Where one of these co
 | D41 | Log rules | `seq` must strictly increase per (job, task). Re-sending the same seq with identical content is a no-op; different content gets 409. Appends after the task is terminal are rejected, because the runner flushes before its final PUT. Logs live until their job is deleted. |
 | D42 | Packaging (amends D12) | v1 builds one **fat binary** with no server/runner cargo features. **No fake server crate.** Plan 04 writes most of the CLI against the plan 02 client and saves integration testing until plan 03 lands. Unit and snapshot tests of the output formatting can start right away. |
 | D43 | Piped output | When nothing explicit is set (`-o`, env or config) and stdout isn't a TTY, `pretty` downgrades to `raw`. |
-| D44 | Small defaults (all accepted) | (1) Runner DELETE returns 409 while the runner owns active jobs. (2) Deleting a job is rejected while a non-terminal job depends on it. (3) A job needs at least one task. (4) No idempotency keys in v1. (5) Lists default to newest first, with `?order=asc`. (6) Migrations auto-run on `serve` (`run_migrations = true`). (7) Work dirs are deleted on success, kept on failure, at most 10. (8) Claims go oldest first with 0–200 ms jitter. (9) A partial GIN index on `payload->'depends_on'` for blocked jobs. (10) An `event_watermark(pruned_through)` table detects when a watcher must resync. (11) `--wait` exit codes: 0 ok, 20 failed, 21 cancelled, 22 skipped. (12) `job create -f` accepts JSON and TOML. (13) Crates live under `crates/`; `rust-toolchain.toml` is pinned to 1.98.0. |
+| D44 | Small defaults (all accepted) | (1) Runner DELETE returns 409 while the runner owns active jobs. (2) Deleting a job is rejected while a non-terminal job depends on it. (3) A job needs at least one task. (4) No idempotency keys in v1. (5) Lists default to newest first, with `?order=asc`. (6) Migrations auto-run on `serve` (`run_migrations = true`). (7) Work dirs are deleted on success, kept on failure, at most 10. (8) Claims go oldest first with 0–200 ms jitter. (9) A partial GIN index on `payload->'depends_on'` for blocked jobs. (10) An `event_watermark(pruned_through)` table detects when a watcher must resync. (11) `--wait` exit codes: 0 ok, 20 failed, 21 cancelled, 22 skipped. (12) `job create -f` accepts JSON and TOML. (13) Crates live under `crates/`; `rust-toolchain.toml` is pinned to 1.100.0 (gpui 0.3 needs it; 1.98.0 until then). |
 | D45 | Selector wire shape (fixes the D10 sketch) | `RunnerSelector` is internally tagged with `kind`, and its list variants are struct-like: `{"kind":"all","selectors":[...]}`, `{"kind":"any","selectors":[...]}`, `{"kind":"exact","key":"os","value":"linux"}`. |
 | D47 | Errors & codes | **thiserror + miette everywhere, with globally registered numeric codes**, following metor-fsw-3's `framework_errors!` pattern. A single macro-generated registry in `metor_ci_types::codes` gives every error variant in every crate a stable `MCI-NNNN` code. Ranges: 1xxx validation/domain, 2xxx auth, 3xxx server/db/API transport, 4xxx runner, 5xxx CLI/config/client. Each error enum derives `thiserror::Error` + `miette::Diagnostic` with `#[diagnostic(code(...), help(...))]`, where the code comes from the registry. A test asserts codes are unique and listed in the registry, and retired codes are never reused. `docs/errors.md` is generated from the registry. API errors on the wire: `{"code":"MCI-1004","name":"task_cycle","message":"...","details":{...}}`. The HTTP status is a property of each registry entry. The client rebuilds the same diagnostic, so the CLI shows identical codes for local and server-side errors. |
 | D48 | Duplicate runner guard | At startup, if the runner's `last_seen` is recent, wait 2×`heartbeat_secs`. If `last_seen` moved forward, exit with an error. `--takeover` skips the wait. |
@@ -471,6 +477,139 @@ D159–D168 are taken by plan 17 (projects), still on its own branch.
 | D166 | GUI | A **project selector** replaces the "metor-ci" label; URLs are **`/projects/{p}/…`**, with an **All projects** view for Home and Jobs. Runners, Access and Settings stay server-wide. Old name routes are gone; `/jobs/{id}` redirects. |
 | D167 | CLI | **`--project`, then `$METOR_CI_PROJECT`** (set in every task), then config, then `default`. `project` commands. |
 | D168 | Plan shape | **Plan 17** (namespacing) on the stacked branch `projects` off `metadata`; **isolation (D163, D164) split into plan 18**, built next. |
+
+### Job page, rows and runs (plan 19)
+
+| # | Decision | Choice |
+|---|---|---|
+| D172 | Plan split | The GUI backlog is **plan 19** (job page, rows, runs) on the branch `gui-polish`. Artifacts, test results, annotations and actions are **plan 20**. |
+| D173 | Selection is the subject | Clicking a task or a job header in any family-graph box makes that job the page's **subject**: the header, Tasks and Timeline switch to it and the URL follows, while the page, graph and panel **stay mounted**. A task click also opens its log in the side panel. |
+| D174 | Job list | A **left column listing the family** (root, indented children, dependencies) with state, duration and subtree progress, on **every tab**, resizable and collapsible. Selecting a row makes it the subject. The Tasks tab keeps its expanding rows for the subject's tasks. |
+| D175 | Tabs | The job page's tabs become the standard **sliding switch** (`selector`), as on the run page. |
+| D176 | Header | Line 1 is a **breadcrumb ending in the title** (`release #3 › #42 build`), then the state pill and a live, counted note ("Waiting on 3 child jobs"), with actions on the right. Line 2 is **one wrapping row of compact fields**. Parent, children and dependencies leave the header for the job list and graph. |
+| D177 | Row arguments | List rows show **metadata pills, not arguments**, plus a short **arguments hash pill** that shows the full arguments on hover. The run page shows them in full. |
+| D178 | Progress | **Root jobs store their subtree's task counts** in a server-owned payload field, `Job.subtree`, recomputed in every transaction that writes a job in the tree, with a version bump and event. Runs sum their root jobs, and the job page sums non-root subtrees from the family. Shown as a segmented bar. (Planned as a column read into `derived`; changed while building, so D36 stands.) |
+| D179 | Run cancel | **`POST /job_specs/{ref}/runs/{n}/cancel`** cancels every non-terminal job of the run in one transaction (D51 forms, D118 cascade). It needs `cancel` on jobs, or the token of a job in the run. CLI `spec cancel`, and buttons on the run page and row menus. |
+| D180 | Metadata card | One **shared metadata card** on spec, run, job and task views, listing **own and inherited entries** with a source tag. Closer keys hide inherited ones. Rich entries come first, then plain ones, with click to copy. |
+| D181 | Row menus | Rows for jobs and runs get a **right-click menu and a hover `⋯`**, with Open, **Re-run / Re-run with latest**, **Cancel**, **Copy link** and **Copy id**. Home and jobs rows also show Re-run on hover. |
+| D192 | One page for runs and jobs | The run page and the job page are **one page whose subject is the run or one of its jobs**. A job from a spec run holds **every job of the run**: the job list starts with the run's row, and selecting it shows the run's header with Graph and Jobs tabs. Switching subjects keeps the page, graph and job list mounted (D173). A job outside a run holds its family as before. URLs stay `/runs/…` and `/jobs/…`. |
+
+### Job outputs (plan 20)
+
+| # | Decision | Choice |
+|---|---|---|
+| D182 | Artifact object (replaces D23) | **`artifact` is an object type** owned by a job (and optionally a task), with kinds **file, test report, annotation and action**. Versioned, evented, watchable, filtered by job, task, kind and run, and deleted with its job. D23's placeholder field leaves `TaskState`, which is a wire change. |
+| D183 | Storage | `[server.artifacts]` configures an **S3-compatible store; there is no filesystem store**. The server holds the credentials and **hands out presigned URLs**, so bytes go between clients and S3 directly. Postgres holds only the objects. |
+| D184 | Upload | **Both** declared globs (`task(artifacts=[…], junit=[…])`, uploaded by the runner when the task ends, even on failure) and **`metor-ci artifact upload`** from inside a task with the job token. |
+| D185 | Retention | Artifacts are deleted with their job, and their bytes **expire after `retention_days`** (default 30, 0 never). Expired artifacts stay listed. |
+| D186 | Test reports | **The runner or CLI parses JUnit** and posts a test report. **Every case** is kept: counts in the object, the full case list as the report's blob in the store. |
+| D187 | Annotations | **Markdown cards** (info, success, warning, error) set by `metor-ci annotate`, replaced by context, attached to the **job**. On the one run and job page (D192), a run shows every job's, a job its own, and a root job its family's too, labelled by job. |
+| D188 | Actions | A task publishes a spec with **`metor-ci action add`**, checked like a spec. It is a **button, not a gate**: reusable for as long as its job exists. Running one creates **plain root jobs** with `trigger: action`, and no spec run. First drafted as "offers". |
+| D189 | Action rights | **`run` on resource `artifact`, globbed by the action's label** (actions are artifacts, so no new resource kind), given to `admin` and `user` by default. Job tokens can't run actions. |
+| D190 | GUI | The job page gains **Artifacts and Tests tabs**. Annotations are cards under the header, actions are header buttons beside Re-run, and task rows show file and test-count pills. With a **run** as the page's subject (D192) the tabs show every job's outputs, labelled by job; with a **job**, its own, with a toggle for its family. |
+| D191 | Download links | **Every download goes through a short-lived presigned S3 GET**: `POST /artifacts/{id}/link` returns it, valid for minutes. The CLI and the browser both use it. |
+| D202 | Uploads | **Presigned PUT.** Creating a file or test report declares its size and sha256; the server returns a PUT URL signed with both, so S3 rejects other bytes. `POST /artifacts/{id}/complete` HEADs the object and sets it `ready`. |
+| D203 | No store configured | **Files and test reports are disabled** (`artifacts_disabled`), and the runner logs and skips declared globs. Annotations and actions still work. |
+| D204 | Dev and test store | **MinIO from `nix develop`**, started by `just s3-up` like Postgres, and by CI's test task. |
+
+### CLI contexts and private CAs (plan 21)
+
+| # | Decision | Choice |
+|---|---|---|
+| D193 | What is trusted | Trust on first use saves the **top certificate the server presents** (its CA, or a self-signed certificate) and trusts it **alongside the OS store** for that context, hostnames still checked. A later mismatch is an error; `auth login` re-prompts showing both fingerprints. |
+| D194 | One TLS setup | HTTP and websockets share **one rustls config**: rustls-platform-verifier plus the extra CAs. Watches stop using the bundled Mozilla roots. |
+| D195 | Contexts | **Named contexts**, kubectl-style, under `[cli.contexts.NAME]`: `api_url`, `token` or `token_path`, `project`, and `ca_cert_pem` (inline, with `ca_fingerprint`) or `ca_cert` (a path). `[cli] context` is current; `--context` and `METOR_CI_CONTEXT` pick one. A context's token and CA go only to its own URL. |
+| D196 | Tokens in the config | Tokens live **in the config file**, written 0600 with `toml_edit` to **whichever file is in use**; the CLI warns when a file holding a token is readable by others. |
+| D197 | Login and contexts | `auth login` and `auth save-token` create or update `--context`, else the current context when no URL is given, else one **named after the URL's host**, and make it current. |
+| D198 | Migration | Old `[cli]` keys and saved token files **migrate into a context named `default`** on first load, and the old keys and files are removed. |
+| D199 | Context commands | `context list`, `use`, `show` and `remove` (`--sign-out`). |
+| D200 | Scripted trust | `--ca-cert` / `METOR_CI_CA_CERT` name a PEM for one run; `--trust-ca sha256:…` accepts a matching CA without a prompt. |
+| D201 | Runners | `[runner] ca_cert` or `ca_cert_pem`, passed to tasks as `METOR_CI_CA_CERT`. |
+
+### Design system, responsive layout and page polish (plan 22)
+
+| # | Decision | Choice |
+|---|---|---|
+| D205 | Plan shape | **Plan 22** on the branch `ui-polish`, **stacked on `job-outputs`**, from the 2026-12-06 UI audit. |
+| D206 | Primitives | The shared pieces (**`Pill`, `PageHeader`, `selector` padding, `Table` minimum widths and scrolling, the `link` theme role**) go in **metor-gpui**, pinned by rev. |
+| D207 | Colour roles | A theme **`link` role**: `text_primary`, underlined on hover. Orange means only **running, the primary action and the selected control**; the graph's focus ring becomes `text_secondary`. |
+| D208 | Rows | List rows are **neutral**: the normal card background and border, with colour only in the status tile. |
+| D209 | Pills | One `Pill` with **four variants**: `State(tone)`, `Meta`, `Count(tone)` and `Toggle`, replacing every pill helper and badge. |
+| D210 | Status glyphs | **By density:** an icon tile in list and table rows, a State pill in page headers and the Tests table, a bare dot in graph nodes and Gantt rows. Never two at once. |
+| D211 | Page header | One **`PageHeader`**: a title row (breadcrumb or title, State pill, actions, danger buttons for destructive ones), an optional meta row, an optional tabs row, fixed heights and a divider on every page. Access and Runner pages get titles. |
+| D212 | Tabs | D175's **sliding switch on every page**, Access and Spec included, with equal segment padding and sideways scrolling when narrow. |
+| D213 | Minimum width | Fully usable down to **360 px**. |
+| D214 | Sidebar | **Auto-collapses to the icon rail below 1100 px, and to an overlay drawer behind a menu button below 700 px**; a manual collapse is remembered above those widths. |
+| D215 | Narrow tables | Columns keep their **minimum widths and the table scrolls sideways**; nothing is dropped. |
+| D216 | Allowed failures | A **muted, hatched "allowed" tone** and the text `1 failed (allowed)`. Allowed tasks count as done, so every count agrees. |
+| D217 | `allowed` count | **`TaskCounts.allowed`**: tasks that failed or were cancelled with `allow_failure`, apart from `failed` and `cancelled`, `#[serde(default)]`. A deliberate wire change. |
+| D218 | Running progress | Running tasks fill **their share with a pulse** (static without motion); only finished tasks fill solid. |
+| D219 | Row text | Rows **drop the state word** and show the task summary only when it adds information; the header's test-count pill drops its second red border. |
+| D220 | Typography | **Monospace stays**, as in metor-panel; prose is quieter (secondary colour, smaller, a maximum line length), and backticked commands render as code. |
+| D221 | Re-run | **Only on finished jobs**; active jobs show Cancel. |
+| D222 | Timeline axis | **Rounded offsets from the job's start**, the domain fitted to its span, the wall-clock start shown once. |
+| D223 | Spec rows | The **last run's status tile, number and time**, the description, and a hover **Run…**; run rows get the status tile and progress bar. |
+| D224 | `last_run` | Specs gain a server-derived **`last_run: { number, state, created_at }`**, updated with their runs and kept live by events. A deliberate wire change. |
+| D225 | Theme picker | A **select with a swatch**, previewing as you move through it. |
+| D226 | Run dialog | Name and description, no type words: **a sliding switch for a single choice, `Toggle` pills for a multi choice, the switch for booleans, a number field with steppers for integers**. |
+| D227 | Filter popover | **Below its button with elevation**, states **grouped Active / Waiting / Finished** with group toggles, **Clear** and a primary Apply, and a count on the Filter button. |
+| D228 | Project switcher | On server-wide pages it shows the **last project**. |
+| D229 | Switch knob | Fixed in metor-gpui: **knob radius = track radius minus padding**. |
+| D230 | Neutral fill | No third grey: neutral pills, inline code and tracks use the **control look**, `bg_elevated` fill with a `border_primary` border, radius 3. Inline code gets padded, rounded boxes. |
+| D231 | Progress bar | A **bordered track**: 8 px, radius 3, `border_primary` border on the control fill, solid segments inside. |
+| D232 | Tests pill | A **state-style pill in the worst tone**, worded failure first: "tests: 1 failed · 1 passed · 1 skipped". |
+| D233 | Metadata section | **Git chips on one header line, everything else in one property list**: muted sentence-case labels, plain values, provenance in a muted trailing column. Args become rows. |
+
+### Job identity tokens (plan 23)
+
+| # | Decision | Choice |
+|---|---|---|
+| D234 | Plan shape | **Plan 23**, GUI included, on the branch `id-tokens` **stacked on `ui-polish`**. |
+| D235 | Availability | **Every job may request OIDC ID tokens**, as on Buildkite; no project or job switch. Only job N's own token may mint for job N, and only while N is claimed, running or cancelling. |
+| D236 | Delivery | **On demand:** `POST /api/v1/jobs/{id}/id_tokens {audience?, lifetime_secs?, task?}` with the job token; CLI `metor-ci oidc token`. No new env vars. |
+| D237 | Signing | **RS256 with RSA-2048 key files** held by the server (`[server.oidc] key_path`), not root-delegated. `kid` is the JWK thumbprint; `previous_key_paths` stay in the JWKS for rotation. `auth keygen --oidc`. |
+| D238 | Issuer | **`public_url`**, with `/.well-known/openid-configuration` and `/.well-known/jwks` served unauthenticated by the server. `metor-ci oidc jwks` exports the JWKS for providers that take an upload. |
+| D239 | Lifetime | **300 s by default**; a request may ask for 60 s up to `max_lifetime_secs` (default 3600). |
+| D240 | Claims | **Server-set provenance only, flat snake_case, each name with an `_id` twin:** project, job, parent and root, the root's trigger and `created_by`, spec, revision, run number, run trigger and args, and the runner with its scope. Absent claims are omitted. |
+| D241 | Metadata | **Never a claim**, because a job can write its own. |
+| D242 | Run args | A **`run_args`** object claim, beside **`run_trigger`**, which says whether a verified webhook or a user chose them. |
+| D243 | Subject | Default **`project:<p>:spec:<s or none>:trigger:<kind>[:<name>]`**. A project may replace it with **`Project.id_token_sub`**, a list of claim keys joined as `key:value` (GitHub's `include_claim_keys`), set by admins. A wire change. |
+| D244 | Audience | **One per token; default `{public_url}/projects/{p}`**, otherwise whatever the request names. |
+| D245 | Audit | An **`id_tokens` table** (jti, job, self-reported task, audience, sub, times; never the token), deleted with the job, listed by `GET /jobs/{id}/id_tokens`, `job get` and the job page. |
+| D246 | Runners | Tokens carry **`runner_name`, `runner_id` and `runner_scope`**; plan 18 stays separate and makes `project` scope real. |
+| D247 | Deferred | **Log redaction, AWS session tags, a GCP credential file and an AWS `credential_process` helper.** |
+| D248 | Private issuer | **`[server.oidc] issuer` overrides `public_url` as the issuer**, for servers the internet can't reach. `metor-ci oidc export` writes the discovery document and JWKS as static files to host there, such as S3. The default audience follows the issuer. Amends D238. |
+| D249 | Surfaces | **One hierarchy, metor-panel's**: the page, sidebars and panes sit on `bg_secondary`; headers, the selected sidebar item and tab, and list rows and cards are raised to `bg_primary`; `selection_bg` for hover and open rows; controls and floating layers on `bg_elevated`; inputs and code inside cards sink back to `bg_secondary`. |
+| D250 | Progress bar | **Borderless**: solid segments with the pill radius (3) at the ends, no track border. Amends D231. |
+
+### Orthogonal edge routing (plan 24)
+
+| # | Decision | Choice |
+|---|---|---|
+| D251 | Plan shape | **Plan 24, one milestone**, on metor branch **`sphw/graph-routing` stacked on `sphw/gpui-ui-polish`**, through a path dependency, with the rev bumped once pushed. |
+| D252 | Style | **Orthogonal routing replaces the curves everywhere**, between boxes and inside them. |
+| D253 | Algorithm | **Sander's layered orthogonal hyperedge routing**, as in ELK Layered: per-gap buses, tracks ordered by cycle breaking, gaps sized to fit. |
+| D254 | Merge rule | **Complete groups only:** a bus joins sources S to targets T only when every S × T edge exists, so it never implies a false edge. Built by a greedy biclique cover. |
+| D255 | Mixed styles | Edges merge **only with the same bundle key** (style); dashed and solid never share a bus. |
+| D256 | Gap width | **Grows with tracks:** `max(48, 2 × margin + (slots − 1) × track_gap)`. |
+| D257 | Track spacing | **8 px**. |
+| D258 | Corners | **Adaptive, at most 6 px**: shrunk to half the shorter adjacent segment. |
+| D259 | Ports | **Group boxes attach in their header row, nodes at their centre**, as `NodeSpec.port`, an offset from the top. |
+| D260 | Small jogs | **Placement aligns ports**, then a **snap pass** straightens jogs under `2 × corner` where the move is free. |
+| D261 | Long edges | Long edges from **one source with one bundle key share a lane** through skipped columns, and split in the gap before their target. |
+| D262 | Track order | **Sander greedy:** pairwise crossing costs (a critical conflict costs 1000), Eades–Lin–Smyth cycle breaking, longest-path slots. |
+| D263 | Track position | The block of tracks is **centred in its gap**. |
+| D264 | Painting | Layout emits **deduplicated `Segment`s**, each painted once, so dashes stay in step. Rounding happens at paint time. |
+| D265 | Focus | The focused node's edges' **full routes are painted on top** in `text_secondary`; the rest of a bus stays dim. |
+| D266 | Junctions | **Rounded tees, no dots.** |
+| D267 | Back edges | **Loop around** through a channel above or below, the side with **fewer crossings, below on ties**. |
+| D268 | API | **`EdgeSpec { from, to, bundle }`**, **`NodeSpec.port`**, `Route` kept as an orthogonal corner polyline, plus **`segments`** and **`arrows`** on `Layout`. |
+| D269 | Tests | **Random-graph invariants**: orthogonality, bends only in gaps, no box intrusions, track spacing, no false edges, no overlapping stubs, determinism. |
+| D270 | Demo | **`example/jobs/wide-family.toml`**, a real family with fan-outs, fan-ins, a complete group, a near-complete group and column-skipping edges. |
+| D271 | Merging (amends D254) | After a look in the browser: **fan-outs and fan-ins only**. A bus is one source's edges or one target's, never a complete group, so a trunk never has branches on both sides. |
+| D272 | Crossings | **Gaps at crossings:** where two lines cross without joining, the vertical one breaks for a few pixels. Lines join only where an edge turns. |
+| D273 | Tees (amends D266) | **Square T's**, no shoulders; only a line that turns gets a rounded corner. |
+| D274 | Parent edges | The family graph draws parent→child **only for a child with no `depends_on` link in the family**; its dependencies already connect the others. |
 
 The type sketches and the transition table near the top of this file are superseded by D25–D60 wherever they conflict. That includes If-Match (now D33), the "job role" (now D30) and the cancel forms (now D51).
 

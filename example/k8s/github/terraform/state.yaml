@@ -1,0 +1,39 @@
+# Terraform's state for terraform/ (versions.tf's kubernetes backend), in a namespace of its own:
+# the deployer, which applies it from CI, may read and write Secrets and Leases here, and so sees
+# none of metor-ci's. Outside the overlay, because its kustomization moves every resource into
+# metor-ci. Apply it once, before the first `terraform init`:
+#
+#   kubectl apply -f example/k8s/github/terraform/state.yaml
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: metor-ci-terraform
+  labels:
+    app.kubernetes.io/part-of: metor-ci
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: terraform-state
+  namespace: metor-ci-terraform
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "list", "create", "update", "patch", "delete"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "list", "create", "update", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: metor-ci-deployer
+  namespace: metor-ci-terraform
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: terraform-state
+subjects:
+  - kind: ServiceAccount
+    name: metor-ci-deployer
+    namespace: metor-ci

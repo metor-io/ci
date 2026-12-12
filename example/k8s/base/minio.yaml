@@ -1,0 +1,103 @@
+# MinIO, the artifact store (plan 20, D204), with its data on a PersistentVolume. The server
+# reaches it in the cluster; browsers and the CLI reach it through the Ingress below, on the
+# same host as the GUI, under the bucket's path.
+apiVersion: v1
+kind: Service
+metadata:
+  name: metor-ci-minio
+spec:
+  selector:
+    app.kubernetes.io/name: metor-ci-minio
+  ports:
+    - name: s3
+      port: 9000
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: metor-ci-minio
+spec:
+  serviceName: metor-ci-minio
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: metor-ci-minio
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: metor-ci-minio
+    spec:
+      securityContext:
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+      containers:
+        - name: minio
+          image: metor-ci-minio
+          imagePullPolicy: Never
+          args: ["server", "/data", "--address", ":9000", "--console-address", ":9001"]
+          envFrom:
+            - secretRef:
+                name: metor-ci-minio
+          env:
+            - name: HOME
+              value: /tmp
+          ports:
+            - name: s3
+              containerPort: 9000
+          readinessProbe:
+            httpGet:
+              path: /minio/health/ready
+              port: s3
+            periodSeconds: 5
+          # The bucket the server's config names. MinIO starts empty, and `mb` is a no-op once
+          # the bucket exists.
+          lifecycle:
+            postStart:
+              exec:
+                command:
+                  - bash
+                  - -c
+                  - >-
+                    export MC_HOST_local="http://$MINIO_ROOT_USER:$MINIO_ROOT_PASSWORD@127.0.0.1:9000";
+                    mc --config-dir /tmp/mc ready local &&
+                    mc --config-dir /tmp/mc mb --ignore-existing local/metor-ci-artifacts
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            # HOME, and the hook's mc config. The image has no /tmp.
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 20Gi
+---
+# Presigned URLs for browsers and the CLI name http://127.0.0.1/metor-ci-artifacts/..., so
+# this path goes to MinIO and everything else to the server (server.yaml).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: metor-ci-minio
+spec:
+  rules:
+    - http:
+        paths:
+          - path: /metor-ci-artifacts
+            pathType: Prefix
+            backend:
+              service:
+                name: metor-ci-minio
+                port:
+                  name: s3

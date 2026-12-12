@@ -60,6 +60,11 @@ impl Render for ProjectView {
         )?;
         p.field(w, 12, "description", dash(pr.spec.description.clone()))?;
         p.field(w, 12, "version", pr.version)?;
+        let sub = match &pr.spec.id_token_sub {
+            Some(keys) => keys.join(","),
+            None => "default (project, spec, trigger)".to_owned(),
+        };
+        p.field(w, 12, "token sub", sub)?;
         if pr.spec.metadata.is_empty() {
             return writeln!(w, "\n  {}", p.paint_out(DIM, "no metadata"));
         }

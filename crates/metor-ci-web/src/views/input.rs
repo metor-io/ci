@@ -125,7 +125,8 @@ impl Render for Input {
             .rounded(px(CONTROL_RADIUS))
             .border_1()
             .border_color(border)
-            .bg(theme.bg_primary)
+            // Sunk into whatever it sits on, header or card.
+            .bg(theme.bg_secondary)
             .cursor_text()
             .child(
                 div().flex_1().min_w_0().child(

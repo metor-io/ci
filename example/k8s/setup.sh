@@ -5,9 +5,10 @@
 #   admin.token           for the CLI and GUI on this machine
 #   runner-tokens.env     one token per runner pod, metor-ci-runner-0 .. RUNNERS-1
 #   postgres.env          a random Postgres password
+#   s3.secret, minio.env  a random password for MinIO's root user, which the server signs with
 #   runner.env            extra environment for runners and their tasks; empty at first
 #
-# Existing keys and the password are kept, so re-running it only mints missing runner tokens:
+# Existing keys and passwords are kept, so re-running it only mints missing runner tokens:
 #   RUNNERS=4 example/k8s/setup.sh
 #
 # Uses `metor-ci` from PATH, or builds it with Nix.
@@ -33,6 +34,10 @@ fi
 if [ ! -f "$dir/postgres.env" ]; then
     echo "POSTGRES_PASSWORD=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')" > "$dir/postgres.env"
 fi
+if [ ! -f "$dir/s3.secret" ]; then
+    head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$dir/s3.secret"
+fi
+printf 'MINIO_ROOT_USER=metor\nMINIO_ROOT_PASSWORD=%s\n' "$(cat "$dir/s3.secret")" > "$dir/minio.env"
 
 touch "$dir/runner-tokens.env" "$dir/runner.env"
 for ((i = 0; i < runners; i++)); do

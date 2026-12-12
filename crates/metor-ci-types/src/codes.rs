@@ -110,6 +110,11 @@ codes! {
     UnknownSpec = 1034, "unknown_spec", 422, "no spec by that name or id; create it with `metor-ci spec apply`";
     BadMetadata = 1035, "bad_metadata", 422, "metadata keys are 1-64 characters of [a-z0-9_.-]; at most 64 keys and 16 KiB per object";
     CrossProject = 1036, "cross_project", 422, "references stay within one project: children, dependencies, queues and specs must be in the job's, run's or webhook's project";
+    BadArtifact = 1037, "bad_artifact", 422, "artifact paths are relative with no `.` or `..` parts, digests are lowercase hex SHA-256, contexts are [a-z0-9_.-], and annotation bodies are at most 64 KiB";
+    BadAction = 1038, "bad_action", 422, "actions need a label of 1-64 characters, a description of at most 1000, and a spec program that defines main";
+    BadAudience = 1039, "bad_audience", 422, "audiences are 1-256 printable characters with no spaces; omit it for the project's default";
+    BadLifetime = 1040, "bad_lifetime", 422, "ID token lifetimes are from 60 seconds up to the server's max_lifetime_secs (3600 by default)";
+    BadSubTemplate = 1041, "bad_sub_template", 422, "id_token_sub lists 1-16 distinct claim keys, such as project_id, spec_id, run_trigger or run_args.branch";
     // 1100–1199: update / transition validation
     ImmutableField = 1100, "immutable_field", 422, "only state and task states may change after creation";
     IllegalTransition = 1101, "illegal_transition", 422, "this state change is not allowed; see the transition table";
@@ -138,6 +143,8 @@ codes! {
     SessionRevoked = 2013, "session_revoked", 401, "your session was signed out or revoked; sign in again";
     LoginFailed = 2014, "login_failed", 401, "sign-in didn't complete; start again from the sign-in page";
     LoginNoAccess = 2015, "login_no_access", 403, "you signed in, but no role binding grants you anything; ask an admin to add one";
+    IdTokenForbidden = 2016, "id_token_forbidden", 403, "only a task of the job, with its own METOR_CI_TOKEN, can request the job's ID tokens";
+    OidcKeyInvalid = 2017, "oidc_key_invalid", -, "the ID token signing key must be an RSA private key (PKCS#8 PEM) of at least 2048 bits; make one with `metor-ci auth keygen --oidc`";
     // 3000–3094: API transport
     BadRequest = 3001, "bad_request", 400, "the request was malformed";
     IfMatchMismatch = 3002, "if_match_mismatch", 400, "If-Match must equal the body version";
@@ -168,6 +175,14 @@ codes! {
     ProjectNotEmpty = 3026, "project_not_empty", 409, "delete the project's jobs, specs, webhooks and queues first";
     ProjectRequired = 3027, "project_required", 400, "names are unique per project: use /api/v1/projects/{project}/... or pass --project";
     DefaultProject = 3028, "default_project", 409, "the default project can't be deleted";
+    ArtifactStoreFailed = 3029, "artifact_store_failed", 502, "the artifact store couldn't be reached or refused the request; see the server logs";
+    ArtifactNotReady = 3030, "artifact_not_ready", 409, "the artifact's bytes haven't been uploaded and completed yet";
+    ArtifactExpired = 3031, "artifact_expired", 410, "the artifact's bytes passed the server's retention_days and were deleted";
+    BlobAlreadyUploaded = 3032, "blob_already_uploaded", 409, "the artifact is already complete; create a new one to upload again";
+    ArtifactUploadMismatch = 3033, "artifact_upload_mismatch", 409, "the store doesn't hold the declared bytes; upload them to the URL from /upload, then complete again";
+    ArtifactsDisabled = 3034, "artifacts_disabled", 501, "files and test reports need an S3 store: configure [server.artifacts]";
+    IdTokensDisabled = 3035, "id_tokens_disabled", 501, "ID tokens need a signing key and public_url: configure [server.oidc]";
+    IdTokenJobInactive = 3036, "id_token_job_inactive", 409, "ID tokens are issued only while the job is claimed, running or cancelling";
     Internal = 3090, "internal", 500, "an internal server error occurred; see the server logs";
     Unavailable = 3091, "unavailable", 503, "the server is temporarily unavailable; retry";
     // 3095–3099: database
@@ -184,6 +199,8 @@ codes! {
     WorkDirUnusable = 4007, "work_dir_unusable", -, "check work_dir exists and is writable";
     RecoveryFailed = 4008, "recovery_failed", -, "orphaned jobs could not be abandoned at startup";
     JobTokenMintFailed = 4009, "job_token_mint_failed", -, "the job-scoped token could not be derived";
+    ArtifactUploadFailed = 4010, "artifact_upload_failed", -, "a declared artifact or test report could not be uploaded; the task's result is unchanged";
+    TestReportParseFailed = 4011, "test_report_parse_failed", -, "test reports must be JUnit XML with a <testsuites> or <testsuite> root";
     // 5000–5099: client
     ClientConnect = 5001, "client_connect", -, "check api_url and that the server is running";
     ClientTimeout = 5002, "client_timeout", -, "the request timed out";
@@ -195,6 +212,10 @@ codes! {
     ClientMissingEnv = 5008, "client_missing_env", -, "set METOR_CI_API_URL and METOR_CI_TOKEN or a config file";
     ClientAborted = 5009, "client_aborted", -, "the operation was aborted";
     ClientUnknownCode = 5010, "client_unknown_code", -, "the server sent an error code this client does not know; upgrade metor-ci";
+    ClientUntrustedCert = 5011, "client_untrusted_cert", -, "the server's certificate isn't trusted; run `metor-ci auth login` to trust its CA, or pass --ca-cert";
+    ClientBadCa = 5012, "client_bad_ca", -, "the configured CA must be a PEM certificate";
+    ClientStoreFailed = 5013, "client_store_failed", -, "the artifact store refused the transfer; an upload must send exactly the declared bytes before its URL expires";
+    ClientFileFailed = 5014, "client_file_failed", -, "a local file to upload could not be read";
     // 5100–5199: CLI
     Usage = 5101, "usage", -, "see --help";
     JobFileParse = 5102, "job_file_parse", -, "the job file could not be parsed";
@@ -206,12 +227,15 @@ codes! {
     Interrupted = 5108, "interrupted", -, "interrupted; the job keeps running";
     Io = 5109, "io", -, "an I/O error occurred";
     LoginTimeout = 5110, "login_timeout", -, "the browser didn't finish signing in within five minutes; run `metor-ci auth login` again";
+    CertNotTrusted = 5111, "cert_not_trusted", -, "the server's CA was not trusted; answer the prompt, or pass --trust-ca with its fingerprint";
     // 5200–5299: config (shared by CLI, server, and runner)
     ConfigNotFound = 5201, "config_not_found", -, "pass --config, set METOR_CI_CONFIG, or create $XDG_CONFIG_HOME/metor-ci/config.toml";
     ConfigParse = 5202, "config_parse", -, "the config file is not valid TOML";
     ConfigBlockMissing = 5203, "config_block_missing", -, "the config file lacks the block this role needs";
     TokenFileUnreadable = 5204, "token_file_unreadable", -, "check token_path";
     ConfigInvalid = 5205, "config_invalid", -, "a config value is invalid (see message)";
+    ContextNotFound = 5206, "context_not_found", -, "run `metor-ci context list` to see the contexts, or `metor-ci auth login` to add one";
+    ContextMismatch = 5207, "context_mismatch", -, "a context's token and CA only go to its own api_url; drop --api-url or pick another context";
 }
 
 impl Code {

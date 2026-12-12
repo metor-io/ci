@@ -11,6 +11,8 @@ use metor_ci_types::api::{
 use metor_ci_types::{Code, IdentityProvider, Object, ProviderKind, RoleBinding, Subject};
 use metor_gpui::{SelectableText, StateTone, theme};
 
+use crate::views::menus::copyable;
+
 use super::{
     BindingActions, BindingForm, Dialog, DialogForm, FormEvent, SecretForm, binding_rows,
     dialog_element, grant_summary, kind_label, provider_names, status_pill,
@@ -20,7 +22,8 @@ use crate::route::{AccessTab, Route};
 use crate::session::{Session, session};
 use crate::store::{Scope, Status, Store, Stores};
 use crate::views::common::{
-    TimeStyle, button, card, error_message, field, heading, message, muted, tone_pill,
+    TimeStyle, button, card, danger_button, error_message, field, heading, link, message, muted,
+    tone_pill,
 };
 
 /// `/access/providers/{name}`: one provider, its bindings, and its recent sign-ins.
@@ -207,70 +210,94 @@ impl ProviderPage {
         false
     }
 
-    fn header(&self, p: &Object<IdentityProvider>, admin: bool, cx: &mut Context<Self>) -> Div {
+    /// The page header: the provider's name, kind and status, and for admins enable, the
+    /// secret and Delete.
+    fn header(
+        &self,
+        p: &Object<IdentityProvider>,
+        admin: bool,
+        cx: &mut Context<Self>,
+    ) -> metor_gpui::PageHeader {
         let theme = theme(cx);
         let enabled = p.spec.enabled;
         let has_secret = p.spec.secret_set_at.is_some();
         let (id, delete) = (p.id, p.clone());
-        div()
+        let crumbs = div()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(10.0))
+            .gap(px(6.0))
+            .min_w_0()
+            .child(link(
+                "crumb-access",
+                "Access",
+                Route::Access(AccessTab::Providers),
+                cx,
+            ))
+            .child(div().text_color(muted(cx)).child("›"))
             .child(
-                div()
-                    .text_size(px(16.0))
-                    .text_color(theme.text_primary)
-                    .child(SelectableText::new("provider-name", p.name.clone())),
+                copyable(
+                    div()
+                        .text_color(theme.text_primary)
+                        .child(SelectableText::new("provider-name", p.name.clone())),
+                    "Copy name",
+                    p.name.clone(),
+                ),
+            );
+        let header = crate::views::common::page_header(crumbs, cx)
+            .after_title(status_pill(p, cx))
+            .after_title(div().text_color(muted(cx)).child(kind_label(&p.spec.kind)));
+        if !admin {
+            return header;
+        }
+        header
+            .action(
+                button(
+                    "provider-enable",
+                    if enabled { "Disable" } else { "Enable" },
+                    cx,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.set_enabled(!enabled, cx))),
             )
-            .child(div().text_color(muted(cx)).child(kind_label(&p.spec.kind)))
-            .child(status_pill(p, cx))
-            .child(div().flex_1())
-            .when(admin, |row| {
-                row.child(
-                    button(
-                        "provider-enable",
-                        if enabled { "Disable" } else { "Enable" },
-                        cx,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_enabled(!enabled, cx))),
+            .action(
+                button(
+                    "provider-secret",
+                    if has_secret {
+                        "Replace secret"
+                    } else {
+                        "Set secret"
+                    },
+                    cx,
                 )
-                .child(
-                    button(
-                        "provider-secret",
-                        if has_secret {
-                            "Replace secret"
-                        } else {
-                            "Set secret"
-                        },
-                        cx,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let form = cx.new(|cx| SecretForm::new(id, cx));
-                        this.open(form, cx);
-                    })),
-                )
-                .child(
-                    button("provider-delete", "Delete", cx).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            this.dialog = Some(Dialog::DeleteProvider(delete.clone()));
-                            this.dialog_sub = None;
-                            cx.notify();
-                        },
-                    )),
-                )
-            })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let form = cx.new(|cx| SecretForm::new(id, cx));
+                    this.open(form, cx);
+                })),
+            )
+            .action(
+                danger_button("provider-delete", "Delete", cx).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.dialog = Some(Dialog::DeleteProvider(delete.clone()));
+                        this.dialog_sub = None;
+                        cx.notify();
+                    },
+                )),
+            )
     }
 
     fn details(&self, p: &Object<IdentityProvider>, cx: &mut Context<Self>) -> Div {
         let time = TimeStyle::from_settings(cx);
         let public_url = session(cx).info.as_ref().and_then(|i| i.public_url.clone());
         let callback = match public_url {
-            Some(u) => SelectableText::new(
-                "provider-callback",
-                format!("{u}{}", IdentityProvider::callback_path(&p.name)),
-            )
-            .into_any_element(),
+            Some(u) => {
+                let url = format!("{u}{}", IdentityProvider::callback_path(&p.name));
+                copyable(
+                    div().child(SelectableText::new("provider-callback", url.clone())),
+                    "Copy URL",
+                    url,
+                )
+                .into_any_element()
+            }
             None => div()
                 .text_color(muted(cx))
                 .child("set [server] public_url to sign in")
@@ -288,12 +315,23 @@ impl ProviderPage {
             .child(field("Sign-in button", p.spec.display_name.clone(), cx))
             .child(field(
                 place.0,
-                SelectableText::new("provider-place", place.1),
+                copyable(
+                    div().child(SelectableText::new("provider-place", place.1.clone())),
+                    "Copy",
+                    place.1,
+                ),
                 cx,
             ))
             .child(field(
                 "Client id",
-                SelectableText::new("provider-client", p.spec.client_id.clone()),
+                copyable(
+                    div().child(SelectableText::new(
+                        "provider-client",
+                        p.spec.client_id.clone(),
+                    )),
+                    "Copy client id",
+                    p.spec.client_id.clone(),
+                ),
                 cx,
             ))
             .child(field("Callback URL", callback, cx))
@@ -441,13 +479,13 @@ impl Render for ProviderPage {
         let attempts = self.attempts_card(cx);
         let content = div()
             .id("provider-page")
-            .size_full()
+            .flex_1()
+            .min_h_0()
             .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap(px(16.0))
             .p(px(16.0))
-            .child(header)
             .children(self.error.clone().map(|e| error_message(e, cx).p(px(0.0))))
             .child(details)
             .child(
@@ -479,6 +517,13 @@ impl Render for ProviderPage {
             },
             cx,
         );
-        div().relative().size_full().child(content).children(dialog)
+        div()
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(content)
+            .children(dialog)
     }
 }

@@ -26,6 +26,8 @@ fn task(id: &str, state: TaskState, deps: &[&str]) -> Task {
         depends_on: deps.iter().map(|d| TaskKey::new(*d).unwrap()).collect(),
         timeout_secs: None,
         allow_failure: false,
+        artifacts: Vec::new(),
+        junit: Vec::new(),
         state,
     }
 }
@@ -33,6 +35,7 @@ fn task(id: &str, state: TaskState, deps: &[&str]) -> Task {
 fn job(id: i64, name: &str, state: JobState, tasks: Vec<Task>) -> Object<Job> {
     let spec = Job {
         metadata: Default::default(),
+        subtree: None,
         tasks,
         state,
         depends_on: vec![],
@@ -94,7 +97,6 @@ pub fn jobs() -> Vec<Object<Job>> {
                 started_at: Some(ago(95)),
                 reason: TaskFailure::Signal { signal: 9 },
                 finished_at: ago(30),
-                artifacts: vec![],
             },
             &[],
         )],
@@ -121,7 +123,6 @@ pub fn jobs() -> Vec<Object<Job>> {
                     TaskState::Succeeded {
                         started_at: Some(ago(165)),
                         finished_at: ago(100),
-                        artifacts: vec![],
                     },
                     &[],
                 ),
@@ -173,7 +174,6 @@ pub fn jobs() -> Vec<Object<Job>> {
                 TaskState::Succeeded {
                     started_at: Some(ago(4250)),
                     finished_at: ago(4000),
-                    artifacts: vec![],
                 },
                 &[],
             )],
@@ -194,7 +194,6 @@ pub fn jobs() -> Vec<Object<Job>> {
                         started_at: Some(ago(3790)),
                         reason: TaskFailure::ExitCode { code: 101 },
                         finished_at: ago(3700),
-                        artifacts: vec![],
                     },
                     &[],
                 ),
@@ -204,7 +203,6 @@ pub fn jobs() -> Vec<Object<Job>> {
                         started_at: Some(ago(4300)),
                         reason: TaskFailure::Timeout,
                         finished_at: ago(3700),
-                        artifacts: vec![],
                     },
                     &[],
                 ),
@@ -214,7 +212,6 @@ pub fn jobs() -> Vec<Object<Job>> {
                         started_at: Some(ago(3720)),
                         reason: TaskFailure::RunnerLost,
                         finished_at: ago(3600),
-                        artifacts: vec![],
                     },
                     &[],
                 ),
@@ -227,7 +224,6 @@ pub fn jobs() -> Vec<Object<Job>> {
                             message: "spawn failed".into(),
                         },
                         finished_at: ago(3600),
-                        artifacts: vec![],
                     },
                     &[],
                 ),
@@ -299,7 +295,6 @@ pub fn jobs() -> Vec<Object<Job>> {
                 TaskState::Succeeded {
                     started_at: Some(ago(290)),
                     finished_at: ago(240),
-                    artifacts: vec![],
                 },
                 &[],
             )],
@@ -318,7 +313,6 @@ pub fn jobs() -> Vec<Object<Job>> {
                 TaskState::Succeeded {
                     started_at: Some(ago(590)),
                     finished_at: ago(560),
-                    artifacts: vec![],
                 },
                 &[],
             )],

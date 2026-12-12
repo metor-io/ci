@@ -49,6 +49,7 @@ const RESOURCES: &[(&str, ResourceKind)] = &[
     ("queue", ResourceKind::Queue),
     ("spec", ResourceKind::JobSpec),
     ("webhook", ResourceKind::Webhook),
+    ("artifact", ResourceKind::Artifact),
 ];
 
 /// One right being edited.
@@ -381,7 +382,7 @@ impl BindingForm {
 }
 
 impl Render for BindingForm {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity().downgrade();
         let (pick_kind, pick_role) = (this.clone(), this);
         let title = match &self.editing {
@@ -408,7 +409,7 @@ impl Render for BindingForm {
         );
         let body = div()
             .id("binding-form")
-            .w(px(480.0))
+            .w(crate::views::common::dialog_width(480.0, window))
             .max_h(px(560.0))
             .overflow_y_scroll()
             .flex()

@@ -1,11 +1,18 @@
 //! Projects in the GUI (plan 17 §7, D166): the selector at the top of the sidebar, the New
-//! project dialog, and a project's settings page.
+//! project dialog, and a project's settings page, with its ID token subject (plan 23 §7).
 
 use gpui::{
-    Anchor, Context, Entity, EventEmitter, IntoElement, MouseDownEvent, Render, SharedString,
-    Subscription, Window, div, prelude::*, px,
+    Anchor, App, Context, Entity, EventEmitter, IntoElement, MouseDownEvent, Render, SharedString,
+    Subscription, Task, Window, div, prelude::*, px,
 };
 use metor_ci_types::api::{CreateProject, Put};
+use metor_ci_types::id_token::{
+    IdTokenClaims, RUN_ARGS_PREFIX, RootTrigger, RunClaims, RunTriggerKind, RunnerScope,
+    SUB_CLAIM_KEYS,
+};
+use metor_ci_types::validate::validate_sub_template;
+use metor_ci_types::{JobId, JobSpecId, Object, Project, RunnerId};
+use metor_gpui::Pill;
 use metor_gpui::menu::{floating, menu_card, menu_heading, menu_item, menu_separator};
 use metor_gpui::{CONTROL_HEIGHT, CONTROL_RADIUS, DialogButton, Icon, Modal, StateTone, theme};
 
@@ -140,11 +147,20 @@ impl Render for ProjectPicker {
             self.watching = Some(cx.observe(&store, |_, _, cx| cx.notify()));
         }
         let theme = theme(cx);
-        let compact = settings(cx).sidebar_collapsed;
+        let compact = match crate::views::sidebar::Layout::get(cx).sidebar {
+            crate::views::sidebar::SidebarMode::Full => settings(cx).sidebar_collapsed,
+            crate::views::sidebar::SidebarMode::Rail => true,
+            crate::views::sidebar::SidebarMode::Drawer => false,
+        };
+        // Server pages belong to no project; the switcher keeps naming the last one, which
+        // the project pages open in (D228).
         let label: SharedString = match here(cx) {
             Here::Project(p) => p.name.clone().into(),
             Here::All => "All projects".into(),
-            Here::Nowhere => "…".into(),
+            Here::Nowhere => settings(cx)
+                .last_project
+                .clone()
+                .map_or_else(|| "Projects".into(), Into::into),
         };
         let initial: SharedString = match here(cx) {
             Here::All => "*".into(),
@@ -155,7 +171,7 @@ impl Render for ProjectPicker {
                 .unwrap_or_default()
                 .into(),
         };
-        let hover = theme.bg_elevated;
+        let hover = theme.bg_primary;
         let trigger = div()
             .id("project-picker")
             .h(px(CONTROL_HEIGHT - 2.0))
@@ -249,6 +265,7 @@ impl NewProject {
             name: name.clone(),
             description: (!description.is_empty()).then_some(description),
             metadata: Default::default(),
+            id_token_sub: None,
         };
         self.creating = true;
         self.error = None;
@@ -274,9 +291,9 @@ impl NewProject {
 }
 
 impl Render for NewProject {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = div()
-            .w(px(380.0))
+            .w(crate::views::common::dialog_width(380.0, window))
             .flex()
             .flex_col()
             .gap(px(10.0))
@@ -307,13 +324,73 @@ impl Render for NewProject {
     }
 }
 
-/// `/projects/{p}/settings`: the project's description and metadata, the description editable
-/// by admins.
+/// `/projects/{p}/settings`: the project's description, metadata and ID token subject, the
+/// description and subject editable by admins.
 pub struct ProjectPage {
     description: Entity<Input>,
     saving: bool,
     error: Option<SharedString>,
+    /// The ID token subject template, as comma-separated claim keys.
+    sub: Entity<Input>,
+    sub_saving: bool,
+    sub_error: Option<SharedString>,
+    issuer: Issuer,
+    _fetch_issuer: Task<()>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// Whether the server issues ID tokens, from its discovery document.
+#[derive(Clone, Debug, PartialEq)]
+enum Issuer {
+    Loading,
+    On(String),
+    Off,
+}
+
+/// The claim keys in a template field: comma-separated, blanks dropped.
+fn template_keys(text: &str) -> Vec<String> {
+    text.split(',')
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Claims for the subject preview: the project's own, and example values for a job of run #12
+/// of spec `deploy`, started by webhook `push` with `branch = main`.
+fn example_claims(project: &Object<Project>, issuer: &str) -> IdTokenClaims {
+    IdTokenClaims {
+        iss: issuer.to_owned(),
+        sub: String::new(),
+        aud: IdTokenClaims::default_audience(issuer, &project.name),
+        iat: 0,
+        nbf: 0,
+        exp: 0,
+        jti: String::new(),
+        project: project.name.clone(),
+        project_id: project.id,
+        job_id: JobId(4411),
+        job_name: "deploy".into(),
+        parent_job_id: Some(JobId(4402)),
+        root_job_id: JobId(4400),
+        trigger: RootTrigger::Webhook,
+        trigger_name: Some("push".into()),
+        trigger_id: Some(7),
+        created_by: Some("webhook:7".into()),
+        run: Some(RunClaims {
+            spec: "deploy".into(),
+            spec_id: JobSpecId(340),
+            spec_revision: 3,
+            run_number: 12,
+            run_trigger: RunTriggerKind::Webhook,
+            run_args: [("branch".to_owned(), serde_json::json!("main"))]
+                .into_iter()
+                .collect(),
+        }),
+        runner_name: "runner-1".into(),
+        runner_id: RunnerId(3),
+        runner_scope: RunnerScope::Global,
+    }
 }
 
 impl ProjectPage {
@@ -327,17 +404,238 @@ impl ProjectPage {
             input.set_text(text, cx);
             input
         });
+        let template = match here(cx) {
+            Here::Project(p) => p.spec.id_token_sub.clone().unwrap_or_default().join(", "),
+            _ => String::new(),
+        };
+        let sub_input = cx.new(|cx| {
+            let mut input = Input::new("project, spec, trigger (the default)", cx);
+            input.set_text(template, cx);
+            input
+        });
         let sub = cx.subscribe(&description, |this, _, e: &InputEvent, cx| {
             if *e == InputEvent::Submitted {
                 this.save(cx);
             }
         });
+        let template_sub = cx.subscribe(&sub_input, |this, _, e: &InputEvent, cx| match e {
+            InputEvent::Submitted => this.save_sub(cx),
+            InputEvent::Changed => cx.notify(),
+            _ => {}
+        });
+        let fetch_issuer = match session(cx).client().cloned() {
+            Some(client) => cx.spawn(async move |this, cx| {
+                let issuer = match client.openid_configuration().await {
+                    Ok(doc) => Issuer::On(doc.issuer),
+                    Err(_) => Issuer::Off,
+                };
+                this.update(cx, |this, cx| {
+                    this.issuer = issuer;
+                    cx.notify();
+                })
+                .ok();
+            }),
+            None => Task::ready(()),
+        };
         Self {
             description,
             saving: false,
             error: None,
-            _subscriptions: vec![sub, cx.observe_global::<Here>(|_, cx| cx.notify())],
+            sub: sub_input,
+            sub_saving: false,
+            sub_error: None,
+            issuer: Issuer::Loading,
+            _fetch_issuer: fetch_issuer,
+            _subscriptions: vec![
+                sub,
+                template_sub,
+                cx.observe_global::<Here>(|_, cx| cx.notify()),
+            ],
         }
+    }
+
+    /// The subject the template field would give, against the preview's example values: `None`
+    /// while the issuer loads, when the server issues no tokens, or when the template is invalid.
+    pub fn subject_preview(&self, cx: &App) -> Option<String> {
+        let (Issuer::On(issuer), Here::Project(project)) = (&self.issuer, here(cx)) else {
+            return None;
+        };
+        let keys = template_keys(self.sub.read(cx).text());
+        if !keys.is_empty() && !validate_sub_template(&keys).is_empty() {
+            return None;
+        }
+        let claims = example_claims(project, issuer);
+        Some(claims.subject((!keys.is_empty()).then_some(keys.as_slice())))
+    }
+
+    /// Whether the server answered that it issues no ID tokens.
+    pub fn id_tokens_off(&self) -> bool {
+        self.issuer == Issuer::Off
+    }
+
+    /// Adds `key` to the template, or removes it when it's there.
+    pub fn toggle_key(&mut self, key: &str, cx: &mut Context<Self>) {
+        let mut keys = template_keys(self.sub.read(cx).text());
+        match keys.iter().position(|k| k == key) {
+            Some(ix) => {
+                keys.remove(ix);
+            }
+            None => keys.push(key.to_owned()),
+        }
+        self.sub
+            .update(cx, |input, cx| input.set_text(keys.join(", "), cx));
+        cx.notify();
+    }
+
+    /// Saves the template; an empty field goes back to the default subject.
+    pub fn save_sub(&mut self, cx: &mut Context<Self>) {
+        let (Here::Project(project), Some(client)) =
+            (here(cx).clone(), session(cx).client().cloned())
+        else {
+            return;
+        };
+        let keys = template_keys(self.sub.read(cx).text());
+        if let Some(v) = validate_sub_template(&keys)
+            .into_iter()
+            .next()
+            .filter(|_| !keys.is_empty())
+        {
+            self.sub_error = Some(v.message.into());
+            cx.notify();
+            return;
+        }
+        let mut put = Put::from(&project);
+        put.spec.id_token_sub = (!keys.is_empty()).then_some(keys);
+        self.sub_saving = true;
+        self.sub_error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = client
+                .projects()
+                .update(&Object {
+                    spec: put.spec,
+                    ..project
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.sub_saving = false;
+                match result {
+                    Ok(p) => crate::project::set(Here::Project(p), cx),
+                    Err(e) => {
+                        if !Session::expire(&e, cx) {
+                            this.sub_error = Some(e.to_string().into());
+                        }
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The ID tokens card: the issuer, the default audience, and the subject template with a
+    /// live preview against example values.
+    fn id_token_card(
+        &self,
+        project: &Object<Project>,
+        admin: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let card = card(cx).child(heading("ID tokens", cx));
+        let issuer = match &self.issuer {
+            Issuer::Loading => return card.child(div().text_color(muted(cx)).child("Loading…")),
+            Issuer::Off => {
+                return card.child(div().text_color(muted(cx)).child(
+                    "This server doesn't issue ID tokens. An admin configures [server.oidc] to let \
+                     jobs trade them for cloud credentials.",
+                ));
+            }
+            Issuer::On(issuer) => issuer.clone(),
+        };
+        let theme = theme(cx);
+        let text = self.sub.read(cx).text().to_owned();
+        let keys = template_keys(&text);
+        let problem = (!keys.is_empty())
+            .then(|| validate_sub_template(&keys).into_iter().next())
+            .flatten();
+        let claims = example_claims(project, &issuer);
+        let preview = match &problem {
+            Some(v) => div()
+                .text_color(theme.state_color(StateTone::Failure))
+                .child(v.message.clone()),
+            None => div()
+                .text_color(theme.text_primary)
+                .child(claims.subject((!keys.is_empty()).then_some(keys.as_slice()))),
+        };
+        let saved = project.spec.id_token_sub.clone().unwrap_or_default();
+        let editor = if admin {
+            let pills = SUB_CLAIM_KEYS.iter().enumerate().fold(
+                div().flex().flex_row().flex_wrap().gap(px(4.0)),
+                |row, (ix, key)| {
+                    row.child(
+                        Pill::toggle(keys.iter().any(|k| k == key), *key)
+                            .render(("sub-key", ix), &theme)
+                            .on_click(cx.listener(move |this, _, _, cx| this.toggle_key(key, cx))),
+                    )
+                },
+            );
+            let dirty = keys != saved;
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .child(div().flex_1().child(self.sub.clone()))
+                        .child(if self.sub_saving {
+                            button("sub-save", "Saving…", cx)
+                        } else if dirty && problem.is_none() {
+                            primary_button("sub-save", "Save", cx)
+                                .on_click(cx.listener(|this, _, _, cx| this.save_sub(cx)))
+                        } else {
+                            crate::views::common::disabled_button("sub-save", "Save", cx)
+                        }),
+                )
+                .child(pills)
+                .child(div().text_color(muted(cx)).child(format!(
+                    "Click claims to add them in order, or type {RUN_ARGS_PREFIX}<name> for a \
+                     run argument. Leave it empty for the default."
+                )))
+        } else {
+            div().child(if saved.is_empty() {
+                "Default: project, spec and trigger".to_owned()
+            } else {
+                saved.join(", ")
+            })
+        };
+        card.child(field("Issuer", issuer.clone(), cx))
+            .child(field(
+                "Default audience",
+                IdTokenClaims::default_audience(&issuer, &project.name),
+                cx,
+            ))
+            .child(heading("Subject", cx))
+            .child(editor)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(div().text_color(muted(cx)).child(
+                        "Preview, for a job of run #12 of spec deploy, started by webhook push \
+                         with branch main:",
+                    ))
+                    .child(preview),
+            )
+            .children(
+                self.sub_error
+                    .clone()
+                    .map(|e| error_message(e, cx).p(px(0.0))),
+            )
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
@@ -380,7 +678,6 @@ impl ProjectPage {
 
 impl Render for ProjectPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = theme(cx);
         let Here::Project(project) = here(cx).clone() else {
             return div();
         };
@@ -406,19 +703,13 @@ impl Render for ProjectPage {
                     .unwrap_or_else(|| "—".to_owned()),
             )
         };
-        let repo = metadata::nearest_repo([&project.spec.metadata]);
-        div()
-            .size_full()
+        let body = div()
+            .flex_1()
+            .min_h_0()
             .flex()
             .flex_col()
             .gap(px(16.0))
             .p(px(16.0))
-            .child(
-                div()
-                    .text_size(px(15.0))
-                    .text_color(theme.text_primary)
-                    .child(project.name.clone()),
-            )
             .child(
                 card(cx)
                     .child(heading("Description", cx))
@@ -428,10 +719,10 @@ impl Render for ProjectPage {
             .child(
                 card(cx)
                     .child(field("Id", format!("#{}", project.id), cx))
-                    .children(metadata::section(
+                    .children(metadata::card(
                         "project-meta",
-                        &project.spec.metadata,
-                        repo.as_deref(),
+                        &[metadata::Level::own(&project.spec.metadata)],
+                        &[],
                         cx,
                     ))
                     .when(project.spec.metadata.is_empty(), |c| {
@@ -440,5 +731,12 @@ impl Render for ProjectPage {
                         ))
                     }),
             )
+            .child(self.id_token_card(&project, admin, cx));
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(crate::views::common::page_header(project.name.clone(), cx))
+            .child(body)
     }
 }

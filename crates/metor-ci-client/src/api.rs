@@ -7,13 +7,14 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use futures_util::{Stream, StreamExt, TryStreamExt, pin_mut};
 use metor_ci_types::api::{
-    CreateJob, CreateRunner, Delivery, DeliveryList, Enqueued, HookResponse, JobFamily, JobFilter,
-    ListResponse, LoginAttemptList, Order, PageParams, Put, Ref, Resource, SetSecret, headers,
-    list, routes,
+    ActionRun, CreateArtifact, CreateIdToken, CreateJob, CreateRunner, Delivery, DeliveryList,
+    DownloadLink, Enqueued, HookResponse, IdTokenList, IssuedIdToken, JobFamily, JobFilter,
+    ListResponse, LoginAttemptList, Order, PageParams, Put, Ref, Resource, RunAction, SetSecret,
+    UploadUrl, headers, list, routes,
 };
 use metor_ci_types::{
-    Code, DeliveryId, Event, IdentityProvider, Job, JobId, JobState, Metadata, Object, Queue,
-    QueueEntryId, QueueId, Runner, TaskKey, Webhook,
+    Artifact, ArtifactId, Code, DeliveryId, Event, IdentityProvider, Job, JobId, JobState,
+    Metadata, Object, Queue, QueueEntryId, QueueId, Runner, TaskKey, Webhook,
 };
 use reqwest::Method;
 use serde_json::Value;
@@ -50,6 +51,11 @@ impl ProjectApi {
 
     /// The project's JobSpecs.
     pub fn job_specs(&self) -> Api<metor_ci_types::spec::JobSpec> {
+        self.api()
+    }
+
+    /// The project's artifacts.
+    pub fn artifacts(&self) -> Api<Artifact> {
         self.api()
     }
 
@@ -304,6 +310,20 @@ impl Api<Job> {
             .await
     }
 
+    /// `POST /jobs/{id}/id_tokens`: an ID token for the job, with the job's own token (plan 23).
+    pub async fn id_token(&self, id: JobId, req: &CreateIdToken) -> Result<IssuedIdToken> {
+        let path = routes::id_tokens_path(id);
+        self.client
+            .send(self.req(Method::POST, &path).json(req))
+            .await
+    }
+
+    /// `GET /jobs/{id}/id_tokens`: the ID tokens issued to the job, oldest first.
+    pub async fn id_tokens(&self, id: JobId) -> Result<IdTokenList> {
+        let path = routes::id_tokens_path(id);
+        self.client.send(self.req(Method::GET, &path)).await
+    }
+
     /// `GET /jobs/{id}/family`: the job's whole family, with the `as_of` to watch it
     /// from.
     pub async fn family(&self, id: JobId) -> Result<JobFamily> {
@@ -466,6 +486,92 @@ impl<R: Resource> Api<R> {
         let req = self.req(Method::DELETE, &format!("{}/secret", routes::item_path(&r)));
         self.client.send(req).await
     }
+}
+
+/// How long one upload or download through a presigned URL may take: an upload URL's default
+/// lifetime.
+const BLOB_TIMEOUT: Duration = Duration::from_secs(3600);
+
+impl Api<Artifact> {
+    /// `POST /artifacts/{id}/upload`: where to `PUT` an uploading artifact's bytes.
+    pub async fn upload_url(&self, id: ArtifactId) -> Result<UploadUrl> {
+        let path = format!("{}/upload", routes::item_path::<Artifact>(&Ref::Id(id)));
+        self.client.send(self.req(Method::POST, &path)).await
+    }
+
+    /// `POST /artifacts/{id}/complete`: marks the artifact ready once its bytes are stored.
+    pub async fn complete(&self, id: ArtifactId) -> Result<Object<Artifact>> {
+        let path = format!("{}/complete", routes::item_path::<Artifact>(&Ref::Id(id)));
+        self.client.send(self.req(Method::POST, &path)).await
+    }
+
+    /// `POST /artifacts/{id}/link`: a presigned URL for a ready artifact's bytes (D191).
+    pub async fn link(&self, id: ArtifactId) -> Result<DownloadLink> {
+        let path = format!("{}/link", routes::item_path::<Artifact>(&Ref::Id(id)));
+        self.client.send(self.req(Method::POST, &path)).await
+    }
+
+    /// `POST /artifacts/{id}/run`: runs an action with `args` (D188).
+    pub async fn run(&self, id: ArtifactId, args: &RunAction) -> Result<ActionRun> {
+        let path = format!("{}/run", routes::item_path::<Artifact>(&Ref::Id(id)));
+        self.client
+            .send(self.req(Method::POST, &path).json(args))
+            .await
+    }
+
+    /// `PUT`s `body` to a presigned upload URL, with the headers its signature covers and no
+    /// bearer token.
+    pub async fn put_blob(&self, url: &UploadUrl, body: impl Into<reqwest::Body>) -> Result<()> {
+        let mut req = self
+            .client
+            .unauthenticated(Method::PUT, &url.url)
+            .timeout(BLOB_TIMEOUT);
+        // Every header, the length included: the signature covers it, and a streamed body
+        // would otherwise go chunked.
+        for (k, v) in &url.headers {
+            req = req.header(k, v);
+        }
+        let resp = req.body(body).send().await?;
+        store_ok(resp).await.map(drop)
+    }
+
+    /// Creates a file or test report, uploads `body`, whose size and digest `req` declares,
+    /// and completes it.
+    pub async fn upload(
+        &self,
+        req: &CreateArtifact,
+        body: impl Into<reqwest::Body>,
+    ) -> Result<Object<Artifact>> {
+        let created = self.create(req).await?;
+        let url = self.upload_url(created.id).await?;
+        self.put_blob(&url, body).await?;
+        self.complete(created.id).await
+    }
+
+    /// GETs a ready artifact's bytes through a fresh download link. The response streams.
+    pub async fn download(&self, id: ArtifactId) -> Result<reqwest::Response> {
+        let link = self.link(id).await?;
+        let resp = self
+            .client
+            .unauthenticated(Method::GET, &link.url)
+            .timeout(BLOB_TIMEOUT)
+            .send()
+            .await?;
+        store_ok(resp).await
+    }
+}
+
+/// The response, or [`Error::Store`](crate::Error::Store) with the store's own error body.
+async fn store_ok(resp: reqwest::Response) -> Result<reqwest::Response> {
+    let status = resp.status();
+    if status.is_success() {
+        return Ok(resp);
+    }
+    let body = resp.text().await.unwrap_or_default();
+    Err(crate::Error::Store {
+        status: status.as_u16(),
+        body,
+    })
 }
 
 impl Api<Webhook> {
@@ -644,6 +750,17 @@ impl Api<metor_ci_types::spec::JobSpec> {
             .req(Method::POST, &path)
             .query(&metor_ci_types::api::RerunParams { latest });
         self.client.send(req).await
+    }
+
+    /// `POST /job_specs/{ref}/runs/{n}/cancel`: cancels the run's unfinished jobs and removes
+    /// its entries waiting in queues (D179).
+    pub async fn cancel_run(
+        &self,
+        r: impl Into<Ref<metor_ci_types::spec::JobSpec>>,
+        number: u64,
+    ) -> Result<metor_ci_types::api::RunCancelled> {
+        let path = Self::spec_path(&r.into(), &format!("/runs/{number}/cancel"));
+        self.client.send(self.req(Method::POST, &path)).await
     }
 
     /// `GET /job_specs/{ref}/runs`: newest first.

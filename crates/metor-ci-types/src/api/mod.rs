@@ -2,10 +2,12 @@
 //! bodies, query parameters, routes and headers. Wasm-safe: no HTTP crates.
 
 pub mod access;
+pub mod artifact;
 pub mod error;
 #[cfg(feature = "fixtures")]
 pub mod fixtures;
 pub mod headers;
+pub mod id_token;
 pub mod info;
 pub mod list;
 pub mod logs;
@@ -22,7 +24,11 @@ pub use access::{
     LoginAttemptList, LoginOutcome, ProviderButton, RoleBindingFilter, Session, SessionFilter,
     SessionList,
 };
+pub use artifact::{
+    ActionRun, ArtifactFilter, CreateArtifact, DownloadLink, NewArtifact, RunAction, UploadUrl,
+};
 pub use error::ApiError;
+pub use id_token::{CreateIdToken, IdTokenList, IdTokenRecord, IssuedIdToken};
 pub use info::{CallerInfo, ServerInfo};
 pub use list::{
     CursorPage, JobFamily, JobFilter, JobSpecFilter, ListResponse, MAX_FAMILY, MAX_FILTER_IDS,
@@ -32,7 +38,7 @@ pub use logs::{AppendLogs, AppendLogsResponse, LogChunk, LogChunkIn, LogFrame, L
 pub use project::{CreateProject, ProjectFilter};
 pub use resource::{NameAddressable, Ref, Resource};
 pub use spec::{
-    CheckSpec, CreateJobSpec, RerunParams, RunCreated, RunPage, RunSpec, SpecChecked,
+    CheckSpec, CreateJobSpec, RerunParams, RunCancelled, RunCreated, RunPage, RunSpec, SpecChecked,
     SpecRevisionList, SpecRunList,
 };
 pub use watch::{WatchFrame, WatchParams};

@@ -10,6 +10,10 @@ mod backoff;
 mod error;
 mod logs;
 mod time;
+#[cfg(not(target_family = "wasm"))]
+pub mod tls;
+#[cfg(not(target_family = "wasm"))]
+mod upload;
 mod watch;
 mod ws;
 
@@ -54,6 +58,9 @@ struct Inner {
     token: Option<String>,
     /// Set on wasm, whose HTTP client has no timeout of its own.
     request_timeout: Option<Duration>,
+    /// The websocket's TLS: the platform's roots and the extra CAs (D194).
+    #[cfg(not(target_family = "wasm"))]
+    ws_tls: Arc<rustls::ClientConfig>,
 }
 
 impl std::fmt::Debug for Client {
@@ -71,6 +78,9 @@ pub struct ClientBuilder {
     timeout: Duration,
     user_agent: String,
     http: Option<reqwest::Client>,
+    /// CAs to trust besides the platform's.
+    #[cfg(not(target_family = "wasm"))]
+    ca_certs: Vec<tls::Certificate>,
 }
 
 impl std::fmt::Debug for ClientBuilder {
@@ -107,6 +117,15 @@ impl ClientBuilder {
         self
     }
 
+    /// Trusts `certs` besides the platform's roots, for plain requests and websockets alike
+    /// (D193). A preconfigured [`Self::http_client`] keeps its own trust for plain requests.
+    #[cfg(not(target_family = "wasm"))]
+    #[must_use]
+    pub fn ca_certs(mut self, certs: impl IntoIterator<Item = tls::Certificate>) -> Self {
+        self.ca_certs.extend(certs);
+        self
+    }
+
     /// Uses a preconfigured reqwest client instead of building one.
     #[must_use]
     pub fn http_client(mut self, http: reqwest::Client) -> Self {
@@ -128,17 +147,27 @@ impl ClientBuilder {
         // The browser's fetch has no client-wide timeout, so wasm builds set it per request.
         let (http, request_timeout) = match self.http {
             Some(h) => (h, None),
+            #[cfg(not(target_family = "wasm"))]
+            None => (
+                default_http(self.timeout, self.user_agent, &self.ca_certs)?,
+                None,
+            ),
+            #[cfg(target_family = "wasm")]
             None => (
                 default_http(self.timeout, self.user_agent)?,
-                cfg!(target_family = "wasm").then_some(self.timeout),
+                Some(self.timeout),
             ),
         };
+        #[cfg(not(target_family = "wasm"))]
+        let ws_tls = tls::ws_config(&self.ca_certs)?;
         Ok(Client {
             inner: Arc::new(Inner {
                 http,
                 base,
                 token: self.token,
                 request_timeout,
+                #[cfg(not(target_family = "wasm"))]
+                ws_tls,
             }),
         })
     }
@@ -146,13 +175,25 @@ impl ClientBuilder {
 
 /// The HTTP client [`ClientBuilder::build`] makes when none is given.
 #[cfg(not(target_family = "wasm"))]
-fn default_http(timeout: Duration, user_agent: String) -> reqwest::Result<reqwest::Client> {
+fn default_http(
+    timeout: Duration,
+    user_agent: String,
+    ca_certs: &[tls::Certificate],
+) -> Result<reqwest::Client> {
     install_crypto_provider();
-    reqwest::Client::builder()
+    let mut builder = reqwest::Client::builder()
         .timeout(timeout)
         .connect_timeout(CONNECT_TIMEOUT)
-        .user_agent(user_agent)
-        .build()
+        .user_agent(user_agent);
+    if !ca_certs.is_empty() {
+        let certs = ca_certs
+            .iter()
+            .map(|c| reqwest::Certificate::from_der(c.as_ref()))
+            .collect::<reqwest::Result<Vec<_>>>()
+            .map_err(|e| Error::BadCa(e.to_string()))?;
+        builder = builder.tls_certs_merge(certs);
+    }
+    Ok(builder.build()?)
 }
 
 /// The HTTP client [`ClientBuilder::build`] makes when none is given. Timeouts are set per
@@ -165,7 +206,7 @@ fn default_http(_timeout: Duration, user_agent: String) -> reqwest::Result<reqwe
 /// Installs aws-lc-rs as the process rustls provider, so the first `wss://` connect cannot panic
 /// when several providers are compiled in.
 #[cfg(not(target_family = "wasm"))]
-fn install_crypto_provider() {
+pub(crate) fn install_crypto_provider() {
     use std::sync::Once;
 
     static ONCE: Once = Once::new();
@@ -188,6 +229,25 @@ impl Client {
             timeout: DEFAULT_TIMEOUT,
             user_agent: concat!("metor-ci-client/", env!("CARGO_PKG_VERSION")).into(),
             http: None,
+            #[cfg(not(target_family = "wasm"))]
+            ca_certs: Vec::new(),
+        }
+    }
+
+    /// The same server and connection pool, authenticating with `token` instead. The runner
+    /// uploads a task's outputs with the task's job token this way.
+    #[must_use]
+    pub fn with_token(&self, token: impl Into<String>) -> Self {
+        let i = &self.inner;
+        Client {
+            inner: Arc::new(Inner {
+                http: i.http.clone(),
+                base: i.base.clone(),
+                token: Some(token.into()),
+                request_timeout: i.request_timeout,
+                #[cfg(not(target_family = "wasm"))]
+                ws_tls: i.ws_tls.clone(),
+            }),
         }
     }
 
@@ -214,6 +274,11 @@ impl Client {
     /// Every project's jobs, by id or in lists that span projects. Creating a job takes a
     /// [`project`](Self::project).
     pub fn jobs(&self) -> Api<Job> {
+        self.api()
+    }
+
+    /// The artifacts collection: files, test reports and annotations (plan 20).
+    pub fn artifacts(&self) -> Api<metor_ci_types::Artifact> {
         self.api()
     }
 
@@ -272,6 +337,20 @@ impl Client {
         url.push_str("?return_to=");
         url.extend(url::form_urlencoded::byte_serialize(return_to.as_bytes()));
         url
+    }
+
+    /// `GET /.well-known/openid-configuration` at the server root, without a token: the ID token
+    /// issuer's discovery document (plan 23).
+    pub async fn openid_configuration(&self) -> Result<metor_ci_types::id_token::OidcDiscovery> {
+        let url = format!("{}{}", self.root_url(), routes::OPENID_CONFIGURATION);
+        self.send(self.unauthenticated(Method::GET, &url)).await
+    }
+
+    /// `GET /.well-known/jwks` at the server root, without a token: the keys ID tokens are
+    /// signed with.
+    pub async fn jwks(&self) -> Result<metor_ci_types::id_token::Jwks> {
+        let url = format!("{}{}", self.root_url(), routes::JWKS);
+        self.send(self.unauthenticated(Method::GET, &url)).await
     }
 
     /// `GET /auth/providers`, without a token: what the sign-in page offers.

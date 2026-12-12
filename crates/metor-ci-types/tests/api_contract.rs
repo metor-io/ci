@@ -90,7 +90,7 @@ fn create_job_defaults_and_strictness() {
 fn put_accepts_full_object_and_minimal_body() {
     let full = json!({
         "id": 42, "name": "ci", "version": 7, "created_at": "2026-11-26T10:00:00Z", "updated_at": "2026-11-26T10:00:00Z",
-        "derived": {"task_counts": {"pending": 1, "running": 0, "succeeded": 0, "failed": 0, "cancelled": 0, "skipped": 0}},
+        "derived": {"task_counts": {"pending": 1, "running": 0, "succeeded": 0, "failed": 0, "cancelled": 0, "skipped": 0, "allowed": 0}},
         "tasks": [{"id": "t", "cmds": ["true"]}], "state": {"state": "claimed", "runner_id": 7}
     });
     let p: Put<Job> = serde_json::from_value(full).unwrap();

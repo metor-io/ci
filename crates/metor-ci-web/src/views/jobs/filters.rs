@@ -8,13 +8,30 @@ use gpui::{
 };
 use metor_ci_types::{JobId, JobStateKind};
 use metor_gpui::menu::menu_heading;
-use metor_gpui::row::{ACCENT_FILL, PILL_RADIUS};
-use metor_gpui::{Theme, theme};
+use metor_gpui::{Pill, theme};
 
 use crate::route::JobsFilter;
 use crate::tone::Tone;
-use crate::views::common::button;
+use crate::views::common::{button, primary_button};
 use crate::views::input::{Input, InputEvent};
+
+/// The filter popover's state groups (D227).
+const ACTIVE: &[JobStateKind] = &[
+    JobStateKind::Claimed,
+    JobStateKind::Running,
+    JobStateKind::Cancelling,
+];
+const WAITING: &[JobStateKind] = &[
+    JobStateKind::Blocked,
+    JobStateKind::Pending,
+    JobStateKind::Waiting,
+];
+const FINISHED: &[JobStateKind] = &[
+    JobStateKind::Succeeded,
+    JobStateKind::Failed,
+    JobStateKind::Cancelled,
+    JobStateKind::Skipped,
+];
 
 /// A changed filter, for the page to put in the URL.
 pub struct FilterChanged(pub JobsFilter);
@@ -130,6 +147,22 @@ impl FilterBar {
         self.emit(filter, cx);
     }
 
+    /// Turns on every state of a group, or turns them all off when they all are on.
+    fn toggle_group(&mut self, members: &[JobStateKind], cx: &mut Context<Self>) {
+        let mut filter = self.filter.clone();
+        if members.iter().all(|s| filter.states.contains(s)) {
+            filter.states.retain(|s| !members.contains(s));
+        } else {
+            filter
+                .states
+                .extend(members.iter().filter(|s| !self.filter.states.contains(s)));
+            filter
+                .states
+                .sort_by_key(|s| JobStateKind::ALL.iter().position(|k| k == s));
+        }
+        self.emit(filter, cx);
+    }
+
     fn emit(&mut self, filter: JobsFilter, cx: &mut Context<Self>) {
         if filter != self.filter {
             self.filter = filter.clone();
@@ -144,48 +177,41 @@ impl EventEmitter<FilterChanged> for FilterBar {}
 impl Render for FilterBar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme(cx);
-        let mut states = div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .gap(px(4.0))
-            .px(px(12.0));
-        for &state in JobStateKind::ALL {
-            let on = self.filter.states.contains(&state);
-            let color = theme.state_color(state.tone());
-            states = states.child(
-                div()
-                    .id(state.as_str())
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(4.0))
-                    .h(px(22.0))
-                    .px(px(7.0))
-                    .rounded(px(PILL_RADIUS))
-                    .border_1()
-                    .border_color(if on { color } else { theme.border_primary })
-                    .bg(if on {
-                        Theme::dim(color, ACCENT_FILL)
-                    } else {
-                        theme.bg_primary
-                    })
-                    .text_size(px(11.0))
-                    .text_color(if on {
-                        theme.text_primary
-                    } else {
-                        theme.text_secondary
-                    })
-                    .cursor_pointer()
-                    .child(div().size(px(6.0)).rounded_full().bg(color))
-                    .child(state.label())
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_state(state, cx))),
-            );
-        }
+        // States in three groups, each with a toggle for the whole group (D227).
+        let groups: [(&str, &[JobStateKind]); 3] = [
+            ("Active", ACTIVE),
+            ("Waiting", WAITING),
+            ("Finished", FINISHED),
+        ];
+        let states = groups.into_iter().enumerate().fold(
+            div().flex().flex_col().gap(px(6.0)).px(px(12.0)),
+            |col, (g, (label, members))| {
+                let all = members.iter().all(|s| self.filter.states.contains(s));
+                let group = Pill::toggle(all, label)
+                    .render(("state-group", g), &theme)
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_group(members, cx)));
+                let chips = members.iter().map(|&state| {
+                    Pill::toggle(self.filter.states.contains(&state), state.label())
+                        .render(state.as_str(), &theme)
+                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_state(state, cx)))
+                });
+                col.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(4.0))
+                        .child(group)
+                        .child(div().w(px(1.0)).h(px(14.0)).bg(theme.border_primary))
+                        .children(chips),
+                )
+            },
+        );
         let has_filter = !self.filter.is_empty();
         let input = |input: &Entity<Input>| div().px(px(12.0)).child(input.clone());
         div()
-            .w(px(300.0))
+            .w(px(320.0))
             .flex()
             .flex_col()
             .gap(px(2.0))
@@ -207,15 +233,16 @@ impl Render for FilterBar {
                     .gap(px(6.0))
                     .px(px(12.0))
                     .pt(px(8.0))
-                    .child(
-                        button("filters-apply", "Apply", cx)
-                            .on_click(cx.listener(|this, _, _, cx| this.apply_inputs(cx))),
-                    )
+                    .child(div().flex_1())
                     .when(has_filter, |row| {
-                        row.child(button("filters-clear", "Clear all", cx).on_click(
+                        row.child(button("filters-clear", "Clear", cx).on_click(
                             cx.listener(|this, _, _, cx| this.emit(JobsFilter::default(), cx)),
                         ))
-                    }),
+                    })
+                    .child(
+                        primary_button("filters-apply", "Apply", cx)
+                            .on_click(cx.listener(|this, _, _, cx| this.apply_inputs(cx))),
+                    ),
             )
     }
 }

@@ -7,3 +7,9 @@ postgres = { max-threads = 4 }
 [[profile.default.overrides]]
 filter = "test(/^db_/) | (package(metor-ci-web) & test(/^tests::/)) | binary(exchanges)"
 test-group = "postgres"
+
+# CI's test task (.ci/pipeline.py) runs this profile and declares its JUnit report, which the
+# runner uploads as a test report (plan 20). It lands in the workspace's `target/nextest/ci/`,
+# whatever CARGO_TARGET_DIR says. The default profile's overrides still apply.
+[profile.ci.junit]
+path = "junit.xml"

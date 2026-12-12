@@ -27,6 +27,7 @@ impl CreateJobSpec {
                 program: self.program,
                 inputs: Vec::new(),
                 revision: 0,
+                last_run: None,
             },
         )
     }
@@ -55,6 +56,15 @@ pub struct RunCreated {
     /// What `main` printed, for `spec run` and `spec check` to show.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub printed: Vec<String>,
+}
+
+/// The answer to cancelling a run (D179).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct RunCancelled {
+    /// The run's jobs it cancelled or started cancelling.
+    pub jobs: u32,
+    /// The run's entries it removed from queues before they became jobs.
+    pub entries: u32,
 }
 
 impl RunCreated {

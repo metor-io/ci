@@ -9,6 +9,7 @@ pub mod http;
 pub mod hub;
 pub mod model;
 pub mod oidc;
+pub mod store;
 pub mod tasks;
 pub mod testing;
 
@@ -41,6 +42,10 @@ pub struct AppState {
     /// Provider adapters and their discovery cache.
     pub oidc: Arc<oidc::Flows>,
     pub cfg: Arc<ServerConfig>,
+    /// The artifact store, when `[server.artifacts]` configures one (D203).
+    pub artifacts: Option<Arc<store::ArtifactStore>>,
+    /// Signs jobs' ID tokens, when `[server.oidc]` is configured (plan 23).
+    pub id_tokens: Option<Arc<model::id_token::Issuer>>,
     pub hub: hub::Hub,
     pub shutdown: CancellationToken,
 }
@@ -156,8 +161,22 @@ pub async fn serve_on(
     pool: PgPool,
     shutdown: CancellationToken,
 ) -> Result<(), ServerError> {
+    let artifacts = match &cfg.artifacts {
+        Some(a) => {
+            let store = store::ArtifactStore::new(a)?;
+            tracing::info!(store = ?store, "artifact store");
+            Some(Arc::new(store))
+        }
+        None => None,
+    };
+    let id_tokens = cfg.load_id_token_issuer()?.map(|i| {
+        tracing::info!(issuer = %i.issuer, kid = i.keys.current.kid(), "ID tokens enabled");
+        Arc::new(i)
+    });
     let state = AppState {
+        id_tokens,
         hub: hub::Hub::new(pool.clone(), &cfg),
+        artifacts,
         pool,
         keys: Arc::new(TrustedKeys {
             root: trust.root,

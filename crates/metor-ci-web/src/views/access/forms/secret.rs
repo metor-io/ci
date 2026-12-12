@@ -71,12 +71,12 @@ impl SecretForm {
 }
 
 impl Render for SecretForm {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let label = if self.saving { "Saving…" } else { "Save" };
         Modal::new("Set the client secret")
             .child(
                 div()
-                    .w(px(420.0))
+                    .w(crate::views::common::dialog_width(420.0, window))
                     .flex()
                     .flex_col()
                     .gap(px(8.0))

@@ -175,7 +175,6 @@ impl Job {
                     reason: TaskFailure::RunnerLost,
                     started_at: Some(started_at),
                     finished_at: now,
-                    artifacts: vec![],
                 },
                 TaskState::Pending => TaskState::Skipped {
                     started_at: None,

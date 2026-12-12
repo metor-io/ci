@@ -6,7 +6,7 @@ use gpui::{
 };
 use metor_ci_types::api::WebhookFilter;
 use metor_ci_types::{Object, Webhook};
-use metor_gpui::{Column, ColumnSort, Table, TableDelegate, theme};
+use metor_gpui::{Column, ColumnSort, Table, TableDelegate};
 
 use super::verify_pill;
 use crate::route::Route;
@@ -40,7 +40,7 @@ impl TableDelegate for WebhookRows {
         vec![
             Column::new("Name", 220.0).sortable(),
             Column::new("Verify", 240.0),
-            Column::new("When", 320.0).flex(),
+            Column::new("When", 320.0).flex().min_width(200.0),
         ]
     }
 
@@ -159,6 +159,8 @@ impl WebhooksPage {
             .items
             .iter()
             .map(|h| Item {
+                target: None,
+                hover: None,
                 within: None,
                 key: h.name.clone().into(),
                 route: Route::Webhook(h.name.clone()),
@@ -187,8 +189,9 @@ impl WebhooksPage {
 
 impl Render for WebhooksPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = theme(cx);
         let store = self.hooks.read(cx);
+        // Nothing to switch between on an empty page.
+        let empty = store.items.is_empty();
         let body = match &store.status {
             Status::Failed(e) => {
                 message(format!("Couldn't load webhooks: {e}"), cx).into_any_element()
@@ -209,18 +212,8 @@ impl Render for WebhooksPage {
             .flex()
             .flex_col()
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .h(px(44.0))
-                    .px(px(16.0))
-                    .border_b_1()
-                    .border_color(theme.border_primary)
-                    .text_size(px(15.0))
-                    .text_color(theme.text_primary)
-                    .gap(px(6.0))
-                    .child(div().flex_1().child("Webhooks"))
-                    .child(view_selector("webhooks", cx)),
+                crate::views::common::page_header("Webhooks", cx)
+                    .actions((!empty).then(|| view_selector("webhooks", cx))),
             )
             .child(div().flex_1().min_h_0().child(body))
     }

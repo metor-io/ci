@@ -8,6 +8,7 @@ pub mod items;
 pub mod job;
 pub mod jobs;
 pub mod login;
+pub mod menus;
 pub mod metadata;
 pub mod project;
 pub mod queues;

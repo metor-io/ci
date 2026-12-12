@@ -3,12 +3,14 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::path::Path;
 
 use futures_util::stream::{BoxStream, StreamExt};
 use metor_ci_client::{Backoff, Client, Error as ClientError};
 use metor_ci_types::api::{JobFilter, Order, PageParams, Ref, ServerInfo, list};
 use metor_ci_types::spec::{SpecRun, SpecRunRef};
-use metor_ci_types::{Event, Job, JobId, Object, Project, ProjectId, Runner};
+use metor_ci_types::test_report::TestReport;
+use metor_ci_types::{Artifact, Event, Job, JobId, Object, Project, ProjectId, Runner, TaskKey};
 use serde_json::Value;
 
 use crate::logs::LogSink;
@@ -61,6 +63,25 @@ pub trait ControlPlane: LogSink {
         &self,
         id: ProjectId,
     ) -> impl Future<Output = Result<Object<Project>, ClientError>> + Send;
+    /// Uploads the file at `local` as an artifact of `task` named `path`, authenticated by the
+    /// job token: runner tokens can't write artifacts.
+    fn upload_file(
+        &self,
+        token: &str,
+        job: JobId,
+        task: &TaskKey,
+        local: &Path,
+        path: &str,
+    ) -> impl Future<Output = Result<Object<Artifact>, ClientError>> + Send;
+    /// Uploads a parsed JUnit report of `task`, named `path`, authenticated by the job token.
+    fn upload_report(
+        &self,
+        token: &str,
+        job: JobId,
+        task: &TaskKey,
+        path: &str,
+        report: &TestReport,
+    ) -> impl Future<Output = Result<Object<Artifact>, ClientError>> + Send;
 }
 
 impl ControlPlane for Client {
@@ -122,6 +143,34 @@ impl ControlPlane for Client {
 
     async fn project(&self, id: ProjectId) -> Result<Object<Project>, ClientError> {
         self.projects().get(id).await
+    }
+
+    async fn upload_file(
+        &self,
+        token: &str,
+        job: JobId,
+        task: &TaskKey,
+        local: &Path,
+        path: &str,
+    ) -> Result<Object<Artifact>, ClientError> {
+        self.with_token(token)
+            .artifacts()
+            .upload_file(job, Some(task.clone()), local, path)
+            .await
+    }
+
+    async fn upload_report(
+        &self,
+        token: &str,
+        job: JobId,
+        task: &TaskKey,
+        path: &str,
+        report: &TestReport,
+    ) -> Result<Object<Artifact>, ClientError> {
+        self.with_token(token)
+            .artifacts()
+            .upload_report(job, Some(task.clone()), path, report)
+            .await
     }
 }
 

@@ -1,4 +1,4 @@
-//! The auth error type (codes 2001–2008, 2011–2012).
+//! The auth error type (codes 2001–2008, 2011–2012, 2017).
 
 use std::path::PathBuf;
 
@@ -39,6 +39,9 @@ pub enum AuthError {
     /// A session token, or a grant about to be minted, exceeds the delegation's cap.
     #[error("the session exceeds its delegation: {0}")]
     GrantExceedsDelegation(String),
+    /// The ID token signing key isn't a usable RSA private key.
+    #[error("invalid ID token signing key: {0}")]
+    OidcKeyInvalid(String),
 }
 
 impl AuthError {
@@ -62,4 +65,5 @@ coded_diagnostic!(AuthError, |e| match e {
     AuthError::KeyExists(_) => Code::KeyExists,
     AuthError::DelegationInvalid(_) => Code::DelegationInvalid,
     AuthError::GrantExceedsDelegation(_) => Code::GrantExceedsDelegation,
+    AuthError::OidcKeyInvalid(_) => Code::OidcKeyInvalid,
 });

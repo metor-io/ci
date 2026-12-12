@@ -11,7 +11,8 @@
       "succeeded": 3,
       "failed": 0,
       "cancelled": 0,
-      "skipped": 0
+      "skipped": 0,
+      "allowed": 0
     }
   },
   "tasks": [
@@ -28,7 +29,6 @@
       "state": {
         "state": "succeeded",
         "finished_at": "2026-11-26T22:03:10Z",
-        "artifacts": [],
         "started_at": "2026-11-26T22:00:21Z"
       }
     },
@@ -49,7 +49,6 @@
       "state": {
         "state": "succeeded",
         "finished_at": "2026-11-26T22:03:10Z",
-        "artifacts": [],
         "started_at": "2026-11-26T22:00:21Z"
       }
     },
@@ -68,7 +67,6 @@
       "state": {
         "state": "succeeded",
         "finished_at": "2026-11-26T22:03:10Z",
-        "artifacts": [],
         "started_at": "2026-11-26T22:00:21Z"
       }
     }

@@ -1,30 +1,53 @@
-//! The Run dialog: one control per input of a spec, starting from the defaults,
+//! The Run dialog: one control per input of a spec or an action, starting from the defaults,
 //! each checked with the same rules as the server before the run is sent.
 //!
-//! The inputs come from the spec's stored `inputs`, which the server read from its program, so
-//! the GUI never runs Starlark.
+//! The inputs come from the spec's or action's stored `inputs`, which the server read from its
+//! program, so the GUI never runs Starlark.
 
+use std::rc::Rc;
+
+use futures_util::FutureExt;
 use gpui::{
     App, Context, Entity, EventEmitter, IntoElement, Render, SharedString, Subscription, Window,
     div, prelude::*, px,
 };
-use metor_ci_types::Object;
+use metor_ci_types::api::RunAction;
 use metor_ci_types::spec::{Input, InputKind, JobSpec};
-use metor_gpui::{DialogButton, Modal, StateTone, theme};
+use metor_ci_types::{ArtifactId, Object};
+use metor_gpui::{CONTROL_HEIGHT, DialogButton, Modal, Pill, StateTone, Switch, theme};
 use serde_json::{Map, Value};
 
 use crate::app::navigate;
-use crate::route::Route;
+use crate::route::{JobRoute, Route};
 use crate::session::{Session, session};
-use crate::views::common::{button, error_message, muted, primary_button};
+use crate::views::common::{button, error_message, muted};
 use crate::views::input::{Input as TextInput, InputEvent};
 
 /// What the dialog tells its owner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RunEvent {
-    /// The spec ran; carries the run's number.
-    Ran(u64),
+    /// The spec or action ran, and the app went to what it made.
+    Ran,
     Closed,
+}
+
+/// What the dialog runs.
+enum Runs {
+    Spec(Object<JobSpec>),
+    /// An action (plan 20 §8): its jobs are plain root jobs, and the first one opens.
+    Action {
+        id: ArtifactId,
+        label: String,
+    },
+}
+
+impl Runs {
+    fn title(&self) -> String {
+        match self {
+            Self::Spec(spec) => format!("Run {}", spec.name),
+            Self::Action { label, .. } => label.clone(),
+        }
+    }
 }
 
 /// One input's control and its current value.
@@ -69,9 +92,9 @@ impl Field {
     }
 }
 
-/// Runs one spec with arguments picked from its inputs.
+/// Runs one spec or action with arguments picked from its inputs.
 pub struct RunDialog {
-    spec: Object<JobSpec>,
+    runs: Runs,
     fields: Vec<Field>,
     error: Option<SharedString>,
     running: bool,
@@ -91,10 +114,23 @@ fn default_text(v: &Option<Value>) -> String {
 
 impl RunDialog {
     pub fn new(spec: Object<JobSpec>, cx: &mut Context<Self>) -> Self {
+        let inputs = spec.spec.inputs.clone();
+        Self::with_inputs(Runs::Spec(spec), &inputs, cx)
+    }
+
+    /// The dialog for action `id`, labelled `label`, with its inputs.
+    pub fn for_action(
+        id: ArtifactId,
+        label: String,
+        inputs: &[Input],
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::with_inputs(Runs::Action { id, label }, inputs, cx)
+    }
+
+    fn with_inputs(runs: Runs, inputs: &[Input], cx: &mut Context<Self>) -> Self {
         let mut subscriptions = Vec::new();
-        let fields = spec
-            .spec
-            .inputs
+        let fields = inputs
             .iter()
             .enumerate()
             .map(|(i, input)| {
@@ -157,7 +193,7 @@ impl RunDialog {
             })
             .collect();
         Self {
-            spec,
+            runs,
             fields,
             error: None,
             running: false,
@@ -221,20 +257,37 @@ impl RunDialog {
         let Some(client) = session(cx).client().cloned() else {
             return;
         };
-        let id = self.spec.id;
         self.running = true;
         self.error = None;
+        let run = match &self.runs {
+            Runs::Spec(spec) => {
+                let (id, name) = (spec.id, spec.name.clone());
+                let api = client.job_specs();
+                async move {
+                    let created = api.run(id, args).await?;
+                    Ok(Some(Route::SpecRun(name, created.run.number)))
+                }
+                .boxed_local()
+            }
+            Runs::Action { id, .. } => {
+                let (id, api) = (*id, client.artifacts());
+                async move {
+                    let ran = api.run(id, &RunAction { args }).await?;
+                    Ok(ran.jobs.first().map(|j| Route::Job(JobRoute::new(*j))))
+                }
+                .boxed_local()
+            }
+        };
         cx.spawn(async move |this, cx| {
-            let result = client.job_specs().run(id, args).await;
+            let result: Result<Option<Route>, metor_ci_client::Error> = run.await;
             this.update(cx, |this, cx| {
                 this.running = false;
                 match result {
-                    Ok(created) => {
-                        cx.emit(RunEvent::Ran(created.run.number));
-                        navigate(
-                            Route::SpecRun(this.spec.name.clone(), created.run.number),
-                            cx,
-                        );
+                    Ok(route) => {
+                        cx.emit(RunEvent::Ran);
+                        if let Some(route) = route {
+                            navigate(route, cx);
+                        }
                     }
                     Err(e) => {
                         if !Session::expire(&e, cx) {
@@ -249,37 +302,85 @@ impl RunDialog {
         .detach();
     }
 
+    /// Adds `by` to integer field `name`, within its bounds; an empty field starts at its
+    /// lower bound or zero.
+    fn step(&mut self, name: &str, by: i64, cx: &mut Context<Self>) {
+        let Some(field) = self.fields.iter_mut().find(|f| f.input.name == name) else {
+            return;
+        };
+        let (Control::Text(text), InputKind::Integer { min, max }) =
+            (&field.control, &field.input.kind)
+        else {
+            return;
+        };
+        let now = text.read(cx).text().trim().parse::<i64>().ok();
+        let next = now.map_or(min.unwrap_or(0), |n| n.saturating_add(by));
+        let next = next
+            .max(min.unwrap_or(i64::MIN))
+            .min(max.unwrap_or(i64::MAX));
+        text.update(cx, |t, cx| t.set_text(next.to_string(), cx));
+        field.check(cx);
+        cx.notify();
+    }
+
+    /// One input: its name and description, then its control (D226): a text field, number
+    /// steppers for integers, the sliding switch for one choice and for booleans, and toggle
+    /// pills for several choices.
     fn render_field(&self, ix: usize, f: &Field, cx: &mut Context<Self>) -> gpui::Div {
         let theme = theme(cx);
         let name = f.input.name.clone();
-        let option_button =
-            |id: (&'static str, usize), label: String, on: bool, cx: &mut Context<Self>| {
-                let (name, value) = (name.clone(), label.clone());
-                let b = if on {
-                    primary_button(id, label, cx)
-                } else {
-                    button(id, label, cx)
-                };
-                b.on_click(cx.listener(move |this, _, _, cx| this.pick(&name, &value, cx)))
-            };
         let control = match &f.control {
+            Control::Text(t) if matches!(f.input.kind, InputKind::Integer { .. }) => {
+                let stepper =
+                    |id: &'static str, label: &'static str, by: i64, cx: &mut Context<Self>| {
+                        let name = name.clone();
+                        button((id, ix), label, cx)
+                            .on_click(cx.listener(move |this, _, _, cx| this.step(&name, by, cx)))
+                    };
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(stepper("int-less", "−", -1, cx))
+                    .child(div().w(px(120.0)).child(t.clone()))
+                    .child(stepper("int-more", "+", 1, cx))
+            }
             Control::Text(t) => div().child(t.clone()),
-            Control::Boolean(b) => div()
-                .flex()
-                .flex_row()
-                .gap(px(6.0))
-                .child(option_button(("bool-no", ix), "false".into(), !b, cx))
-                .child(option_button(("bool-yes", ix), "true".into(), *b, cx)),
+            Control::Boolean(b) => {
+                let (on, name) = (*b, name.clone());
+                div().child(
+                    Switch::new(on, CONTROL_HEIGHT - 8.0, cx)
+                        .apply(div().id(("bool", ix)).cursor_pointer(), &theme)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.pick(&name, if on { "false" } else { "true" }, cx)
+                        })),
+                )
+            }
             Control::Choice(picked) => {
                 let InputKind::Choice { options } = &f.input.kind else {
                     return div();
                 };
-                options.iter().enumerate().fold(
-                    div().flex().flex_row().flex_wrap().gap(px(6.0)),
-                    |row, (o_ix, o)| {
-                        let on = picked.as_deref() == Some(o.as_str());
-                        row.child(option_button(("choice", ix * 64 + o_ix), o.clone(), on, cx))
-                    },
+                let labels = options
+                    .iter()
+                    .map(|o| SharedString::from(o.clone()))
+                    .collect();
+                let chosen = options
+                    .iter()
+                    .position(|o| picked.as_deref() == Some(o.as_str()));
+                let options = options.clone();
+                let this = cx.entity().downgrade();
+                // Scrolls sideways when the options don't fit.
+                div().child(
+                    div().id(("choice-scroll", ix)).overflow_x_scroll().child(
+                        Switch::choice(labels, chosen, CONTROL_HEIGHT - 4.0, cx)
+                            .fit()
+                            .on_pick(Rc::new(move |o, _, cx| {
+                                this.update(cx, |this, cx| this.pick(&name, &options[o], cx))
+                                    .ok();
+                            }))
+                            .apply(div().id(("choice", ix)), &theme),
+                    ),
                 )
             }
             Control::Choices(picked) => {
@@ -289,13 +390,14 @@ impl RunDialog {
                 options.iter().enumerate().fold(
                     div().flex().flex_row().flex_wrap().gap(px(6.0)),
                     |row, (o_ix, o)| {
-                        let on = picked.contains(o);
-                        row.child(option_button(
-                            ("choices", ix * 64 + o_ix),
-                            o.clone(),
-                            on,
-                            cx,
-                        ))
+                        let (name, value) = (name.clone(), o.clone());
+                        row.child(
+                            Pill::toggle(picked.contains(o), o.clone())
+                                .render(("choices", ix * 64 + o_ix), &theme)
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.pick(&name, &value, cx)),
+                                ),
+                        )
                     },
                 )
             }
@@ -322,7 +424,6 @@ impl RunDialog {
                             .text_color(theme.text_primary)
                             .child(f.input.name.clone()),
                     )
-                    .child(div().text_color(muted(cx)).child(f.input.kind.as_str()))
                     .child(required),
             )
             .children(
@@ -341,7 +442,7 @@ impl RunDialog {
 }
 
 impl Render for RunDialog {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let fields: Vec<_> = self
             .fields
             .iter()
@@ -350,23 +451,19 @@ impl Render for RunDialog {
             .collect();
         let body = div()
             .id("run-dialog")
-            .w(px(460.0))
+            .w(crate::views::common::dialog_width(460.0, window))
             .max_h(px(520.0))
             .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap(px(14.0))
             .when(fields.is_empty(), |b| {
-                b.child(
-                    div()
-                        .text_color(muted(cx))
-                        .child("This spec takes no inputs."),
-                )
+                b.child(div().text_color(muted(cx)).child("This takes no inputs."))
             })
             .children(fields)
             .children(self.error.clone().map(|e| error_message(e, cx).p(px(0.0))));
         let label = if self.running { "Running…" } else { "Run" };
-        Modal::new(format!("Run {}", self.spec.name))
+        Modal::new(self.runs.title())
             .child(body)
             .action(
                 DialogButton::new("run-cancel", "Cancel", None)
