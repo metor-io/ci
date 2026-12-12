@@ -268,3 +268,53 @@ releases.
   one; an empty key skips publishing.
 - **Sync on every `main` push**, not only those touching `terraform-provider-mci/`: the shallow
   checkout can't diff against the previous push, and an unchanged snapshot is already a no-op.
+
+### Milestone 4: v0.1.0
+
+- Tagged `terraform-provider-mci/v0.1.0` (annotated) on `306a623`. Its first pipeline failed on
+  the timing-sensitive `db_e2e_child_job_via_cli`; a manual re-run passed, and
+  `provider-publish` pushed `v0.1.0` to `f60bcba`, the snapshot `main` already had. That push
+  was the deploy key's first write.
+- The release workflow published 16 assets; the `SHA256SUMS` signature verifies against
+  `B5F050CA…B51814E8`. Registered on registry.terraform.io as `metor-io/mci`. A scratch config
+  with `source = "metor-io/mci"`, `version = "~> 0.1"` installs it ("self-signed, key ID
+  89CC76E7B51814E8", as for any community provider).
+- The registry's UI showed "No provider versions found" right after publishing, while its API
+  already listed 0.1.0.
+
+### After v0.1.0: the CLI's contexts
+
+The provider falls back to the metor-ci CLI's config for whatever the provider block and the
+environment leave unset (`internal/cliconfig`), so `provider "mci" {}` works after
+`metor-ci auth login`:
+
+- **Same choices as the CLI** (D195): the file is `config_path`, `METOR_CI_CONFIG`, or
+  `$XDG_CONFIG_HOME/metor-ci/config.toml` when it exists; the context is `context` or
+  `METOR_CI_CONTEXT` (which must exist and match `endpoint` if given), else the one whose
+  `api_url` is `endpoint`, else `[cli] context`. It supplies `api_url`, `token` or `token_path`,
+  `project`, and `ca_cert_pem` or `ca_cert`. `ca_cert` also gained the CLI's `METOR_CI_CA_CERT`.
+- **Read only when needed:** when `context` is set, or the endpoint or token is still missing.
+  The `terraform` job passes both, so the deployer's environment never makes it read a file.
+- **Lenient parsing:** only those keys are decoded and the rest ignored, unlike the CLI's
+  `deny_unknown_fields`, so a newer CLI's file doesn't break an older provider. Settings from
+  before contexts (D198) aren't read; any CLI command migrates them.
+- TOML through `github.com/BurntSushi/toml`.
+
+### After v0.1.0: a release button
+
+Releasing no longer needs a tag typed by hand (the user chose a button over releasing on every
+merge):
+
+- **`.ci/provider-publish.sh`** holds what the `provider-publish` job's inline script did, as
+  `sync` and `release VERSION`, so the pipeline and the button share it.
+- **`sync`** (pushes to `main`) then reads the newest `## X.Y.Z` heading in `CHANGELOG.md`
+  (`## Unreleased` doesn't count) and, when the external repository has no `vX.Y.Z` tag, adds a
+  **Release provider vX.Y.Z** action to its job with `metor-ci action add`, like the `images`
+  job's Deploy.
+- **`.ci/provider-release.star`**, the action: a `provider-release` job on the deployer that
+  checks out the commit and runs `provider-publish.sh release VERSION`. Its env is `RELEASE_*`,
+  not `GITHUB_*`, so the reporter doesn't post it as the commit's status.
+- The `terraform-provider-mci/v*` tag still works and runs the same `release`.
+- The script turns off commit and tag signing for its own commits, so a local
+  `tag.gpgSign = true` doesn't make it stop for a message; `--unshallow` only applies to a
+  shallow checkout; `PROVIDER_REMOTE` overrides the remote, to try it against a local copy.

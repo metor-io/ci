@@ -3,8 +3,11 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 
@@ -130,6 +133,8 @@ func TestWebhookWriteOnlySecretLifecycleProtocol6(t *testing.T) {
 		"default_project": tftypes.NewValue(tftypes.String, nil),
 		"ca_cert":         tftypes.NewValue(tftypes.String, nil),
 		"ca_cert_pem":     tftypes.NewValue(tftypes.String, nil),
+		"context":         tftypes.NewValue(tftypes.String, nil),
+		"config_path":     tftypes.NewValue(tftypes.String, nil),
 	})
 	provDyn, err := tfprotov6.NewDynamicValue(provType, provVal)
 	if err != nil {
@@ -288,6 +293,8 @@ func TestConfigureRejectsOtherAPIVersions(t *testing.T) {
 		"default_project": tftypes.NewValue(tftypes.String, nil),
 		"ca_cert":         tftypes.NewValue(tftypes.String, nil),
 		"ca_cert_pem":     tftypes.NewValue(tftypes.String, nil),
+		"context":         tftypes.NewValue(tftypes.String, nil),
+		"config_path":     tftypes.NewValue(tftypes.String, nil),
 	}))
 	if err != nil {
 		t.Fatal(err)
@@ -298,5 +305,55 @@ func TestConfigureRejectsOtherAPIVersions(t *testing.T) {
 	}
 	if len(resp.Diagnostics) != 1 || resp.Diagnostics[0].Summary != "Unsupported metor-ci API version" {
 		t.Fatalf("expected one API version diagnostic, got %+v", resp.Diagnostics)
+	}
+}
+
+// With neither endpoint nor token set, the provider takes both from the metor-ci CLI's current
+// context, as `metor-ci auth login` leaves it.
+func TestConfigureFromCLIContext(t *testing.T) {
+	for _, k := range []string{"METOR_CI_API_URL", "METOR_CI_TOKEN", "METOR_CI_CONTEXT", "METOR_CI_PROJECT", "METOR_CI_CA_CERT", "METOR_CI_CONFIG"} {
+		t.Setenv(k, "")
+	}
+	var auth string
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth = r.Header.Get("Authorization")
+		writeInfo(w, APIVersion)
+	}))
+	defer api.Close()
+
+	cfgPath := filepath.Join(t.TempDir(), "config.toml")
+	text := fmt.Sprintf("[cli]\ncontext = \"test\"\n\n[cli.contexts.test]\napi_url = %q\ntoken = \"cli-tok\"\n", api.URL)
+	if err := os.WriteFile(cfgPath, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+	srv := providerserver.NewProtocol6(New("test")())()
+	schemaResp, err := srv.GetProviderSchema(ctx, &tfprotov6.GetProviderSchemaRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	provType := schemaResp.Provider.Block.ValueType()
+	provDyn, err := tfprotov6.NewDynamicValue(provType, tftypes.NewValue(provType, map[string]tftypes.Value{
+		"endpoint":        tftypes.NewValue(tftypes.String, nil),
+		"token":           tftypes.NewValue(tftypes.String, nil),
+		"default_project": tftypes.NewValue(tftypes.String, nil),
+		"ca_cert":         tftypes.NewValue(tftypes.String, nil),
+		"ca_cert_pem":     tftypes.NewValue(tftypes.String, nil),
+		"context":         tftypes.NewValue(tftypes.String, nil),
+		"config_path":     tftypes.NewValue(tftypes.String, cfgPath),
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := srv.ConfigureProvider(ctx, &tfprotov6.ConfigureProviderRequest{Config: &provDyn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Diagnostics) != 0 {
+		t.Fatalf("unexpected diagnostics: %+v", resp.Diagnostics)
+	}
+	if auth != "Bearer cli-tok" {
+		t.Fatalf("Authorization = %q, want the context's token", auth)
 	}
 }

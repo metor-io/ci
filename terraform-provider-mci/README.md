@@ -15,16 +15,34 @@ terraform {
   }
 }
 
-provider "mci" {
-  endpoint = "https://ci.example.com" # or METOR_CI_API_URL
-  # token from METOR_CI_TOKEN; identity providers and role bindings need an admin token
-}
+# With no settings, the server and token come from the metor-ci CLI's current context.
+provider "mci" {}
 
 resource "mci_job_spec" "build" {
   name    = "build"
   program = file("${path.module}/build.star")
 }
 ```
+
+## Configuration
+
+Each setting comes from the first of: the provider block, an environment variable, and a
+[metor-ci CLI](https://github.com/metor-io/ci) context. After `metor-ci auth login`, a provider
+block with nothing in it talks to the same server as the CLI, with the same token.
+
+| Attribute | Environment | From the CLI context |
+| --- | --- | --- |
+| `endpoint` | `METOR_CI_API_URL` | `api_url` |
+| `token` | `METOR_CI_TOKEN` | `token`, else the file at `token_path` |
+| `default_project` | `METOR_CI_PROJECT` | `project`, else `default` |
+| `ca_cert` / `ca_cert_pem` | `METOR_CI_CA_CERT` | `ca_cert_pem`, else `ca_cert` |
+
+The context is the one named by `context` or `METOR_CI_CONTEXT`, else the one whose `api_url`
+is `endpoint`, else the CLI's current context, all as the CLI chooses. The file is
+`config_path`, `METOR_CI_CONFIG`, or `$XDG_CONFIG_HOME/metor-ci/config.toml`
+(`~/.config/metor-ci/config.toml`). The provider reads it only when `context` is set or the
+endpoint or token is missing, so a fully configured provider, as in CI, never depends on it.
+Identity providers and role bindings need an admin token.
 
 Each resource and data source is documented in [`docs/`](docs/), which the registry shows, with
 examples from [`examples/`](examples/).
@@ -58,5 +76,5 @@ published copy, which `export.sh` fills. CI runs all three (the `provider` job i
 
 To try a local build, `example/k8s/github/terraform/tf.sh` shows how: it builds the provider into
 a filesystem mirror and points Terraform's CLI config at it, so `terraform init` installs it like
-a registry release. Releases are cut from metor-io/ci with a `terraform-provider-mci/vX.Y.Z` tag
-(plan 25).
+a registry release. Releases are cut from metor-io/ci: add a `## X.Y.Z` section to `CHANGELOG.md`, merge it, and
+press **Release provider vX.Y.Z** on the `provider-publish` job (plan 25).

@@ -208,9 +208,16 @@ metor-io/terraform-provider-mci:
 
 - **A push to `main`** syncs that repository's `main` to the commit's snapshot, or does nothing
   if it's already there.
-- **A tag `terraform-provider-mci/vX.Y.Z`** on a commit on `main` pushes the tag `vX.Y.Z` there,
-  and its release workflow builds and GPG-signs the release. `CHANGELOG.md` needs a `## X.Y.Z`
-  section first. The webhook runs for these tags as well as for branches.
+- **To release,** add a `## X.Y.Z` section to `terraform-provider-mci/CHANGELOG.md` and merge it.
+  When the newest version there isn't released yet, the `main` push's `provider-publish` job
+  gets a **Release provider vX.Y.Z** button ([`.ci/provider-release.star`](../../../.ci/provider-release.star)).
+  Pressing it tags `vX.Y.Z` there from that commit, and its release workflow builds and
+  GPG-signs the release.
+- **A tag `terraform-provider-mci/vX.Y.Z`** on a commit on `main` does the same without the
+  button. The webhook runs for these tags as well as for branches.
+
+Both go through [`.ci/provider-publish.sh`](../../../.ci/provider-publish.sh) (`sync` or
+`release VERSION`).
 
 It pushes with a deploy key that has write access to that repository alone, mounted from
 `secrets/provider-deploy-key` as a file at `PROVIDER_DEPLOY_KEY`. Create it, add its public half
