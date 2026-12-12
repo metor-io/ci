@@ -61,6 +61,10 @@ secretGenerator:
   - name: metor-ci-terraform
     envs:
       - secrets/terraform.env
+  # deployer: the write deploy key of metor-io/terraform-provider-mci, for `provider-publish`.
+  - name: metor-ci-provider-deploy-key
+    files:
+      - deploy-key=secrets/provider-deploy-key
   # cloudflared: the credentials from `cloudflared tunnel create`, and TUNNEL_ID read out of them.
   - name: cloudflared-credentials
     files:

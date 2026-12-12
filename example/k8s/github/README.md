@@ -200,6 +200,31 @@ export METOR_CI_CONFIG="$PWD/example/k8s/cli.toml"
 metor-ci webhook test github -f push.json --header X-GitHub-Event=push
 ```
 
+### Publishing the Terraform provider
+
+The `provider-publish` job (plan 25) runs on the deployer after `build` and `provider` pass, and
+pushes the provider's snapshot (`terraform-provider-mci/export.sh`) to
+metor-io/terraform-provider-mci:
+
+- **A push to `main`** syncs that repository's `main` to the commit's snapshot, or does nothing
+  if it's already there.
+- **A tag `terraform-provider-mci/vX.Y.Z`** on a commit on `main` pushes the tag `vX.Y.Z` there,
+  and its release workflow builds and GPG-signs the release. `CHANGELOG.md` needs a `## X.Y.Z`
+  section first. The webhook runs for these tags as well as for branches.
+
+It pushes with a deploy key that has write access to that repository alone, mounted from
+`secrets/provider-deploy-key` as a file at `PROVIDER_DEPLOY_KEY`. Create it, add its public half
+under the repository's Settings > Deploy keys with **Allow write access**, and apply:
+
+```sh
+ssh-keygen -t ed25519 -N "" -C "metor-ci provider-publish" \
+  -f example/k8s/github/secrets/provider-deploy-key
+cat example/k8s/github/secrets/provider-deploy-key.pub
+```
+
+Without the key (`setup.sh` leaves an empty file) the job says so and succeeds. The release's
+signing key never enters the cluster: it's an Actions secret of the provider's repository.
+
 ## 5. Push
 
 Push a commit to any branch. Then:
@@ -212,7 +237,8 @@ kubectl -n metor-ci logs deploy/github-reporter
 ```
 
 The commit shows `metor-ci/github`, `metor-ci/pipeline`, `metor-ci/build`, `metor-ci/web` and,
-once `build` passes, `metor-ci/images` and `metor-ci/terraform`.
+once `build` passes, `metor-ci/images` and `metor-ci/terraform`, plus `metor-ci/provider` and, on
+`main` and provider tags, `metor-ci/provider-publish`.
 To try the pipeline without a push:
 
 ```sh
@@ -256,6 +282,10 @@ python3 .ci/pipeline.py      # outside a job: prints the jobs it would create
   deployer can read `TF_VAR_token`. Any branch's `.ci/` could select `deploy` and use
   it, as it could the ServiceAccount: the same trust in whoever can push as the Docker Hub
   token, with more at stake.
+- **The deployer can push the provider.** Every job on it can read the deploy key file, so a
+  branch's `.ci/` could push to metor-io/terraform-provider-mci, including a `v*` tag that
+  publishes a signed release. The key reaches that repository alone, and it can't read the
+  signing key.
 - **Jobs without a selector can land on the deployer.** A selector matches every runner by
   default (D10), and the deployer holds its ServiceAccount's token. This repository's jobs all
   select `nix`, `k8s` or `deploy`; jobs created by hand should too.

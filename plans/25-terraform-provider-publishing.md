@@ -230,3 +230,41 @@ Small choices and deviations:
 - **The MIT notice names "The metor-ci contributors"** as copyright holder.
 - **Example Starlark** (`examples/resources/mci_job_spec/resource.tf`) was checked against the
   live server's `POST /job_specs/check`, which evaluates without saving.
+
+### Milestone 2: external repository and keys
+
+- `metor-io/terraform-provider-mci` was created private; it must be public before registering
+  (milestone 4). The signing key is RSA 4096, "metor publish key", fingerprint
+  `B5F050CAE3D92A2916297E5789CC76E7B51814E8`, in the repository's `GPG_PRIVATE_KEY` and
+  `PASSPHRASE` Actions secrets.
+- The first export (`cb32dd1`) failed its tests: the snapshot carried this directory's
+  `.gitignore`, which ignores `internal/client/testdata/`, so the fixtures weren't committed.
+  `export.sh` now drops that line from the snapshot's `.gitignore`, and `--check` commits first,
+  runs `git clean -xdf`, then tests, so it tests what a clone of the published repository has.
+
+### Milestone 3: automated release
+
+Built with §10 questions 1 and 2 as recommended: namespaced tags here, and `main` synced between
+releases.
+
+- **Webhook:** `webhook_when.star` also accepts `refs/tags/terraform-provider-mci/v*`.
+  `webhook_args.star` passes `head_commit.id` as the sha for tags, since `after` is the tag object
+  for an annotated tag and the checkout, the reporter and image tags all want the commit.
+- **`provider-publish`** in `.ci/pipeline.py`, on the deployer, after `build` and `provider`,
+  created only for `refs/heads/main` and provider tags. It clones the external repository over
+  SSH with GitHub's ed25519 host key pinned, exports into it, and:
+  - on `main`, commits `Sync from metor-io/ci@<sha>` if the tree changed and pushes `main`;
+  - on a tag, checks the commit is on `main` (a treeless `--unshallow` fetch, then
+    `merge-base --is-ancestor`) and that `CHANGELOG.md` has the version's section, commits the
+    snapshot on top of the external `main` if it differs, and pushes only the tag `vX.Y.Z`. Not
+    pushing `main` means tagging an older commit never rewinds it; when the tag is on the latest
+    `main`, the `main` sync has already made the same tree and the tag lands on that commit. An
+    existing tag is a no-op that says so.
+  - Commits are by `metor-ci <metor-ci@users.noreply.github.com>`.
+- **Deploy key:** `secrets/provider-deploy-key`, the Secret `metor-ci-provider-deploy-key`,
+  mounted read-only at `/etc/metor-ci-provider/deploy-key` with `PROVIDER_DEPLOY_KEY` naming it.
+  The job copies it to its work dir with mode 600 before ssh reads it. `setup.sh` copies it from
+  `PROVIDER_DEPLOY_KEY=path` when given and otherwise leaves an empty file, since kustomize needs
+  one; an empty key skips publishing.
+- **Sync on every `main` push**, not only those touching `terraform-provider-mci/`: the shallow
+  checkout can't diff against the previous push, and an unchanged snapshot is already a no-op.
