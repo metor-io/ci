@@ -3,7 +3,7 @@
 Each release's section becomes its GitHub release notes (`.github/workflows/release.yml`), so
 the heading is the bare version.
 
-## Unreleased
+## 0.2.0
 
 - The provider falls back to the metor-ci CLI's context for its endpoint, token, default
   project and CAs, so it works with nothing configured after `metor-ci auth login`. New
