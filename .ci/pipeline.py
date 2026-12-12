@@ -103,59 +103,16 @@ fi
 ./export.sh --check
 """
 
-# Publishes the provider to metor-io/terraform-provider-mci (plan 25 §2), from the deployer, whose
-# PROVIDER_DEPLOY_KEY is a deploy key with write access to that repository alone. A push to main
-# syncs its `main` to this commit's snapshot. A tag terraform-provider-mci/vX.Y.Z commits the
-# snapshot on top of its `main` if it differs and pushes vX.Y.Z there, but not `main`, so tagging
-# an older commit never rewinds it; the tag starts the repository's signed release workflow. The
-# tag must be on main here and CHANGELOG.md must have its section. Without the key the task says
-# so and succeeds, so the pipeline still runs elsewhere. GitHub's host key is pinned.
-PROVIDER_REPOSITORY = "metor-io/terraform-provider-mci"
+# Publishes the provider to metor-io/terraform-provider-mci (plan 25 §2) with
+# .ci/provider-publish.sh, on the deployer, which holds the deploy key: a push to main syncs its
+# `main` and offers a "Release provider" button when CHANGELOG.md has an unreleased version, and a
+# tag terraform-provider-mci/vX.Y.Z releases that version directly.
 PUBLISH_PROVIDER = """\
 set -euo pipefail
-if [ ! -s "${PROVIDER_DEPLOY_KEY:-}" ]; then
-    echo "no PROVIDER_DEPLOY_KEY on this runner: not publishing the provider"
-    exit 0
-fi
 case "$GITHUB_REF" in
-    refs/tags/terraform-provider-mci/v*) version=${GITHUB_REF#refs/tags/terraform-provider-mci/} ;;
-    *) version= ;;
+    refs/tags/terraform-provider-mci/v*) src/.ci/provider-publish.sh release "${GITHUB_REF##*/}" ;;
+    *) src/.ci/provider-publish.sh sync ;;
 esac
-cd src
-if [ -n "$version" ]; then
-    git fetch -q --filter=tree:0 --unshallow "https://github.com/$GITHUB_REPOSITORY.git" \\
-        refs/heads/main:refs/remotes/origin/main
-    git merge-base --is-ancestor HEAD origin/main ||
-        { echo "$GITHUB_REF is not on main: not releasing it"; exit 1; }
-    grep -qx "## ${version#v}" terraform-provider-mci/CHANGELOG.md ||
-        { echo "terraform-provider-mci/CHANGELOG.md has no '## ${version#v}' section"; exit 1; }
-fi
-key="$METOR_CI_WORKDIR/deploy-key"
-known_hosts="$METOR_CI_WORKDIR/known_hosts"
-install -m 600 "$PROVIDER_DEPLOY_KEY" "$key"
-echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" \\
-    > "$known_hosts"
-export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o UserKnownHostsFile=$known_hosts"
-dest="$METOR_CI_WORKDIR/provider"
-git clone -q "git@github.com:$PROVIDER_REPOSITORY.git" "$dest"
-terraform-provider-mci/export.sh "$dest"
-cd "$dest"
-git add -A
-if git diff --cached --quiet; then
-    echo "the snapshot of ${GITHUB_SHA:0:7} is already $PROVIDER_REPOSITORY's main"
-else
-    git -c user.name=metor-ci -c user.email=metor-ci@users.noreply.github.com \\
-        commit -qm "Sync from $GITHUB_REPOSITORY@${GITHUB_SHA:0:7}"
-    [ -n "$version" ] || { git push -q origin HEAD:main; echo "synced $PROVIDER_REPOSITORY main"; }
-fi
-[ -n "$version" ] || exit 0
-if git ls-remote --exit-code -q origin "refs/tags/$version" >/dev/null; then
-    echo "$PROVIDER_REPOSITORY already has $version: nothing to release"
-    exit 0
-fi
-git tag "$version"
-git push -q origin "refs/tags/$version"
-echo "tagged $version in $PROVIDER_REPOSITORY: its release workflow signs and publishes it"
 """
 
 # The test task. The shell `nix develop` runs has no `compgen`, so the METOR_CI_* names come
@@ -258,7 +215,6 @@ if ref == "refs/heads/main" or ref.startswith("refs/tags/terraform-provider-mci/
                     "publish",
                     [PUBLISH_PROVIDER],
                     depends_on=["checkout"],
-                    env={"PROVIDER_REPOSITORY": PROVIDER_REPOSITORY},
                 ),
             ],
             selector=contains("tags", "deploy"),

@@ -76,5 +76,5 @@ published copy, which `export.sh` fills. CI runs all three (the `provider` job i
 
 To try a local build, `example/k8s/github/terraform/tf.sh` shows how: it builds the provider into
 a filesystem mirror and points Terraform's CLI config at it, so `terraform init` installs it like
-a registry release. Releases are cut from metor-io/ci with a `terraform-provider-mci/vX.Y.Z` tag
-(plan 25).
+a registry release. Releases are cut from metor-io/ci: add a `## X.Y.Z` section to `CHANGELOG.md`, merge it, and
+press **Release provider vX.Y.Z** on the `provider-publish` job (plan 25).

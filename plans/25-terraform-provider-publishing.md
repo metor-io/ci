@@ -299,3 +299,22 @@ environment leave unset (`internal/cliconfig`), so `provider "mci" {}` works aft
   `deny_unknown_fields`, so a newer CLI's file doesn't break an older provider. Settings from
   before contexts (D198) aren't read; any CLI command migrates them.
 - TOML through `github.com/BurntSushi/toml`.
+
+### After v0.1.0: a release button
+
+Releasing no longer needs a tag typed by hand (the user chose a button over releasing on every
+merge):
+
+- **`.ci/provider-publish.sh`** holds what the `provider-publish` job's inline script did, as
+  `sync` and `release VERSION`, so the pipeline and the button share it.
+- **`sync`** (pushes to `main`) then reads the newest `## X.Y.Z` heading in `CHANGELOG.md`
+  (`## Unreleased` doesn't count) and, when the external repository has no `vX.Y.Z` tag, adds a
+  **Release provider vX.Y.Z** action to its job with `metor-ci action add`, like the `images`
+  job's Deploy.
+- **`.ci/provider-release.star`**, the action: a `provider-release` job on the deployer that
+  checks out the commit and runs `provider-publish.sh release VERSION`. Its env is `RELEASE_*`,
+  not `GITHUB_*`, so the reporter doesn't post it as the commit's status.
+- The `terraform-provider-mci/v*` tag still works and runs the same `release`.
+- The script turns off commit and tag signing for its own commits, so a local
+  `tag.gpgSign = true` doesn't make it stop for a message; `--unshallow` only applies to a
+  shallow checkout; `PROVIDER_REMOTE` overrides the remote, to try it against a local copy.
