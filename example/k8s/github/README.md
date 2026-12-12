@@ -160,24 +160,16 @@ and [`imports.tf`](terraform/imports.tf) imports them by name; it's harmless aft
 the live settings (`github_oauth_client_id`, `github_oauth_display_name`, an email binding in
 `github_admin_emails`), and check a plan shows imports and in-place updates only.
 
-**By hand.** Build the provider and point Terraform at it with a CLI config. Terraform 1.11 or
-newer is needed for the write-only attributes; nixpkgs' OpenTofu is older.
+**By hand.** [`terraform/tf.sh`](terraform/tf.sh) builds the provider from the checkout into a
+local mirror, runs `terraform init`, then the command you give it, with Go and Terraform from the
+flake's nixpkgs (the job uses it too). Terraform 1.11 or newer is needed for the write-only
+attributes; nixpkgs' OpenTofu is older.
 
 ```sh
-CGO_ENABLED=0 go -C terraform-provider-mci build -o terraform-provider-mci .
-cat > /tmp/terraformrc <<RC
-provider_installation {
-  dev_overrides {
-    "metor-io/mci" = "$PWD/terraform-provider-mci"
-  }
-  direct {}
-}
-RC
-export TF_CLI_CONFIG_FILE=/tmp/terraformrc KUBE_CONFIG_PATH=/etc/rancher/k3s/k3s.yaml  # or ~/.kube/config
+export KUBE_CONFIG_PATH=/etc/rancher/k3s/k3s.yaml    # or ~/.kube/config
 export METOR_CI_API_URL="http://127.0.0.1"
 export METOR_CI_TOKEN="$(cat example/k8s/base/secrets/admin.token)"
-terraform -chdir=example/k8s/github/terraform init
-terraform -chdir=example/k8s/github/terraform plan    # or apply
+example/k8s/github/terraform/tf.sh plan    # or apply
 ```
 
 Put the variables in `terraform/terraform.tfvars` (git-ignored; see
@@ -188,12 +180,12 @@ On GitHub, in the repository's Settings → Webhooks → Add webhook:
 
 | Field | Value |
 | --- | --- |
-| Payload URL | `terraform -chdir=example/k8s/github/terraform output -raw webhook_url` (`https://ci.metor.io/hooks/default/github`) |
+| Payload URL | `example/k8s/github/terraform/tf.sh output -raw webhook_url` (`https://ci.metor.io/hooks/default/github`) |
 | Content type | `application/json` |
 | Secret | `github_webhook_secret` from `terraform.tfvars` |
 | Events | **Just the push event** |
 
-If you enabled GitHub sign-in, register `output -raw github_oauth_callback_url`
+If you enabled GitHub sign-in, register `tf.sh output -raw github_oauth_callback_url`
 (`https://ci.metor.io/auth/github/callback`) as the callback URL on your GitHub OAuth app. The
 login page shows the GitHub button once the server has sign-in configured and the provider is
 enabled.

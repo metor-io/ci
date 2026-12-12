@@ -64,9 +64,8 @@ sed "s/@SHA@/$GITHUB_SHA/" .ci/deploy.star |
 # whose environment holds the admin token and the live values as TF_VAR_* variables
 # (example/k8s/github/setup.sh) and whose ServiceAccount may keep the state in metor-ci-terraform
 # (example/k8s/github/terraform/state.yaml). Without the token the task says so and succeeds,
-# so the pipeline still runs elsewhere. The provider is built from the commit; terraform is
-# unfree in nixpkgs, and nixpkgs' OpenTofu predates the write-only secret attributes the config
-# uses.
+# so the pipeline still runs elsewhere. tf.sh builds the provider from the commit and runs
+# terraform: nixpkgs' OpenTofu predates the write-only secret attributes the config uses.
 TERRAFORM = """\
 set -euo pipefail
 if [ -z "${TF_VAR_token:-}" ]; then
@@ -74,29 +73,12 @@ if [ -z "${TF_VAR_token:-}" ]; then
     exit 0
 fi
 cd src
-export GOPATH="$METOR_CI_WORKDIR/go" GOCACHE="$METOR_CI_WORKDIR/go-cache" CGO_ENABLED=0
-nix shell --inputs-from . nixpkgs#go -c \\
-    go -C terraform-provider-mci build -o terraform-provider-mci .
-export TF_CLI_CONFIG_FILE="$METOR_CI_WORKDIR/terraformrc"
-cat > "$TF_CLI_CONFIG_FILE" <<EOF
-provider_installation {
-  dev_overrides {
-    "metor-io/mci" = "$PWD/terraform-provider-mci"
-  }
-  direct {}
-}
-EOF
 export KUBE_IN_CLUSTER_CONFIG=true TF_IN_AUTOMATION=1 TF_INPUT=0
 export TF_VAR_endpoint=http://metor-ci-server.metor-ci.svc:8420
-tf() {
-    NIXPKGS_ALLOW_UNFREE=1 nix shell --impure --inputs-from . nixpkgs#terraform -c \\
-        terraform -chdir=example/k8s/github/terraform "$@"
-}
-tf init
 if [ "$GITHUB_REF" = refs/heads/main ]; then
-    tf apply -auto-approve -lock-timeout=10m
+    example/k8s/github/terraform/tf.sh apply -auto-approve -lock-timeout=10m
 else
-    tf plan -lock-timeout=10m
+    example/k8s/github/terraform/tf.sh plan -lock-timeout=10m
 fi
 """
 
