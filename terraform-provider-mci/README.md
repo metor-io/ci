@@ -15,16 +15,34 @@ terraform {
   }
 }
 
-provider "mci" {
-  endpoint = "https://ci.example.com" # or METOR_CI_API_URL
-  # token from METOR_CI_TOKEN; identity providers and role bindings need an admin token
-}
+# With no settings, the server and token come from the metor-ci CLI's current context.
+provider "mci" {}
 
 resource "mci_job_spec" "build" {
   name    = "build"
   program = file("${path.module}/build.star")
 }
 ```
+
+## Configuration
+
+Each setting comes from the first of: the provider block, an environment variable, and a
+[metor-ci CLI](https://github.com/metor-io/ci) context. After `metor-ci auth login`, a provider
+block with nothing in it talks to the same server as the CLI, with the same token.
+
+| Attribute | Environment | From the CLI context |
+| --- | --- | --- |
+| `endpoint` | `METOR_CI_API_URL` | `api_url` |
+| `token` | `METOR_CI_TOKEN` | `token`, else the file at `token_path` |
+| `default_project` | `METOR_CI_PROJECT` | `project`, else `default` |
+| `ca_cert` / `ca_cert_pem` | `METOR_CI_CA_CERT` | `ca_cert_pem`, else `ca_cert` |
+
+The context is the one named by `context` or `METOR_CI_CONTEXT`, else the one whose `api_url`
+is `endpoint`, else the CLI's current context, all as the CLI chooses. The file is
+`config_path`, `METOR_CI_CONFIG`, or `$XDG_CONFIG_HOME/metor-ci/config.toml`
+(`~/.config/metor-ci/config.toml`). The provider reads it only when `context` is set or the
+endpoint or token is missing, so a fully configured provider, as in CI, never depends on it.
+Identity providers and role bindings need an admin token.
 
 Each resource and data source is documented in [`docs/`](docs/), which the registry shows, with
 examples from [`examples/`](examples/).

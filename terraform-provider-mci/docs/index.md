@@ -21,8 +21,9 @@ terraform {
   }
 }
 
-# The endpoint and token can also come from METOR_CI_API_URL and METOR_CI_TOKEN. Managing
-# identity providers and role bindings needs an admin token.
+# Settings left out come from METOR_CI_API_URL, METOR_CI_TOKEN and METOR_CI_PROJECT, then from
+# the metor-ci CLI's current context (`metor-ci auth login`). Managing identity providers and
+# role bindings needs an admin token.
 provider "mci" {
   endpoint        = "https://ci.example.com"
   default_project = "default"
@@ -34,8 +35,10 @@ provider "mci" {
 
 ### Optional
 
-- `ca_cert` (String) Path to a PEM file of additional trusted CAs.
+- `ca_cert` (String) Path to a PEM file of additional trusted CAs. Defaults to `METOR_CI_CA_CERT`, then the CLI context's `ca_cert_pem` or `ca_cert`.
 - `ca_cert_pem` (String) Inline PEM of additional trusted CAs.
-- `default_project` (String) Default project name for project-scoped resources. Defaults to METOR_CI_PROJECT or "default".
-- `endpoint` (String) Base URL of the metor-ci server (e.g. https://ci.metor.io). Defaults to METOR_CI_API_URL.
-- `token` (String, Sensitive) Bearer token (typically an admin Biscuit token). Defaults to METOR_CI_TOKEN.
+- `config_path` (String) The metor-ci CLI config file. Defaults to `METOR_CI_CONFIG`, then `$XDG_CONFIG_HOME/metor-ci/config.toml` or `~/.config/metor-ci/config.toml` when it exists.
+- `context` (String) The metor-ci CLI context to take unset settings from, as `metor-ci --context` does. Defaults to `METOR_CI_CONTEXT`, then the context whose `api_url` is `endpoint`, then the CLI's current context. The CLI config is read only when this is set or when `endpoint` or `token` is unset.
+- `default_project` (String) Default project name for project-scoped resources. Defaults to `METOR_CI_PROJECT`, then the CLI context's `project`, then `default`.
+- `endpoint` (String) Base URL of the metor-ci server, such as `https://ci.metor.io`. Defaults to `METOR_CI_API_URL`, then the CLI context's `api_url`.
+- `token` (String, Sensitive) Bearer token, typically an admin token. Defaults to `METOR_CI_TOKEN`, then the CLI context's `token` or `token_path`, which is where `metor-ci auth login` saves it.

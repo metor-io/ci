@@ -281,3 +281,21 @@ releases.
   89CC76E7B51814E8", as for any community provider).
 - The registry's UI showed "No provider versions found" right after publishing, while its API
   already listed 0.1.0.
+
+### After v0.1.0: the CLI's contexts
+
+The provider falls back to the metor-ci CLI's config for whatever the provider block and the
+environment leave unset (`internal/cliconfig`), so `provider "mci" {}` works after
+`metor-ci auth login`:
+
+- **Same choices as the CLI** (D195): the file is `config_path`, `METOR_CI_CONFIG`, or
+  `$XDG_CONFIG_HOME/metor-ci/config.toml` when it exists; the context is `context` or
+  `METOR_CI_CONTEXT` (which must exist and match `endpoint` if given), else the one whose
+  `api_url` is `endpoint`, else `[cli] context`. It supplies `api_url`, `token` or `token_path`,
+  `project`, and `ca_cert_pem` or `ca_cert`. `ca_cert` also gained the CLI's `METOR_CI_CA_CERT`.
+- **Read only when needed:** when `context` is set, or the endpoint or token is still missing.
+  The `terraform` job passes both, so the deployer's environment never makes it read a file.
+- **Lenient parsing:** only those keys are decoded and the rest ignored, unlike the CLI's
+  `deny_unknown_fields`, so a newer CLI's file doesn't break an older provider. Settings from
+  before contexts (D198) aren't read; any CLI command migrates them.
+- TOML through `github.com/BurntSushi/toml`.
