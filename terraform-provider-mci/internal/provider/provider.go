@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"fmt"
 	"os"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
@@ -16,6 +17,10 @@ import (
 )
 
 var _ provider.Provider = &mciProvider{}
+
+// APIVersion is the metor-ci API version this provider speaks. Configure refuses a server that
+// reports another, so a mismatch fails before any resource is read or written.
+const APIVersion = 1
 
 // ProviderData is passed to every resource and data source during Configure.
 type ProviderData struct {
@@ -131,6 +136,19 @@ func (p *mciProvider) Configure(ctx context.Context, req provider.ConfigureReque
 	})
 	if err != nil {
 		resp.Diagnostics.AddError("Failed to initialize metor-ci client", err.Error())
+		return
+	}
+
+	info, err := c.GetServerInfo(ctx)
+	if err != nil {
+		resp.Diagnostics.AddError("Failed to reach metor-ci", fmt.Sprintf("GET /api/v1/info on %s: %s", endpoint, err))
+		return
+	}
+	if info.APIVersion != APIVersion {
+		resp.Diagnostics.AddError(
+			"Unsupported metor-ci API version",
+			fmt.Sprintf("The server at %s speaks API version %d; this provider (%s) speaks version %d. Use a provider release made for this server.", endpoint, info.APIVersion, p.version, APIVersion),
+		)
 		return
 	}
 

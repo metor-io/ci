@@ -10,6 +10,8 @@
 #   deployer.env       METOR_CI_TOKEN for the deployer, a runner token for metor-ci-deployer-0
 #   terraform.env      TF_VAR_token, an admin token the deployer applies terraform/ with,
 #                      and any TF_VAR_* lines you add there, which are kept
+#   provider-deploy-key  a deploy key with write access to metor-io/terraform-provider-mci, copied
+#                      from $PROVIDER_DEPLOY_KEY or generated there; empty skips publishing
 #
 # Run ../setup.sh first: minting needs its root key. Existing files are kept, so re-running it
 # only fills in what's missing. Set GITHUB_TOKEN to store or replace the reporter's token, and
@@ -70,6 +72,16 @@ if ! grep -q '^TF_VAR_token=.' "$dir/terraform.env"; then
     token=$("${mci[@]}" auth mint --role admin --private-key "$root_key")
     printf 'TF_VAR_token=%s\n' "$token" >> "$dir/terraform.env"
 fi
+
+# The deployer pushes the provider's snapshot and release tags with it (plan 25). Its public half
+# goes under the repository's Settings > Deploy keys, with write access. Kustomize needs the file,
+# so an empty one stands in until there is a key.
+if [ -n "${PROVIDER_DEPLOY_KEY:-}" ]; then
+    cp "$PROVIDER_DEPLOY_KEY" "$dir/provider-deploy-key"
+fi
+touch "$dir/provider-deploy-key"
+[ -s "$dir/provider-deploy-key" ] || echo "no provider-deploy-key yet: provider-publish will skip;" \
+    "create one with ssh-keygen -t ed25519 -N \"\" -f $dir/provider-deploy-key" >&2
 
 touch "$dir/dockerhub.env"
 if [ -n "${DOCKERHUB_TOKEN:-}" ]; then

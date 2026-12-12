@@ -62,7 +62,8 @@ func (r *projectResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 				},
 			},
 			"description": schema.StringAttribute{
-				Optional: true,
+				Optional:    true,
+				Description: "Free-form description shown in the GUI.",
 			},
 			"metadata_json": schema.StringAttribute{
 				Optional:    true,
@@ -74,9 +75,9 @@ func (r *projectResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 				ElementType: types.StringType,
 				Description: "Claim keys forming the project's OIDC ID token `sub` claim.",
 			},
-			"version":    schema.Int64Attribute{Computed: true},
-			"created_at": schema.StringAttribute{Computed: true, PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
-			"updated_at": schema.StringAttribute{Computed: true},
+			"version":    schema.Int64Attribute{Description: "The object's version on the server, which updates send as If-Match so a concurrent change is detected.", Computed: true},
+			"created_at": schema.StringAttribute{Description: "When the object was created (RFC 3339).", Computed: true, PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
+			"updated_at": schema.StringAttribute{Description: "When the object last changed (RFC 3339).", Computed: true},
 		},
 	}
 }

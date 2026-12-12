@@ -79,6 +79,8 @@ func TestWebhookWriteOnlySecretLifecycleProtocol6(t *testing.T) {
 		}
 
 		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/info":
+			writeInfo(w, APIVersion)
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/default/webhooks":
 			writeHook(http.StatusCreated)
 		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/webhooks/15/secret":
@@ -247,5 +249,54 @@ func TestWebhookWriteOnlySecretLifecycleProtocol6(t *testing.T) {
 	})
 	if err != nil || len(delResp.Diagnostics) > 0 {
 		t.Fatalf("ApplyResourceChange destroy failed: err=%v diags=%+v", err, delResp.Diagnostics)
+	}
+}
+
+// writeInfo answers GET /api/v1/info for a server speaking apiVersion.
+func writeInfo(w http.ResponseWriter, apiVersion int) {
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"api_version":             apiVersion,
+		"server_version":          "0.1.0",
+		"runner_stale_after_secs": 300,
+		"event_retention_hours":   72,
+		"now":                     "2026-12-10T00:00:00Z",
+		"caller":                  map[string]any{"role": "admin"},
+	})
+}
+
+func TestConfigureRejectsOtherAPIVersions(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/info" {
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		writeInfo(w, APIVersion+1)
+	}))
+	defer api.Close()
+
+	ctx := context.Background()
+	srv := providerserver.NewProtocol6(New("test")())()
+	schemaResp, err := srv.GetProviderSchema(ctx, &tfprotov6.GetProviderSchemaRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	provType := schemaResp.Provider.Block.ValueType()
+	provDyn, err := tfprotov6.NewDynamicValue(provType, tftypes.NewValue(provType, map[string]tftypes.Value{
+		"endpoint":        tftypes.NewValue(tftypes.String, api.URL),
+		"token":           tftypes.NewValue(tftypes.String, "admin-tok"),
+		"default_project": tftypes.NewValue(tftypes.String, nil),
+		"ca_cert":         tftypes.NewValue(tftypes.String, nil),
+		"ca_cert_pem":     tftypes.NewValue(tftypes.String, nil),
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := srv.ConfigureProvider(ctx, &tfprotov6.ConfigureProviderRequest{Config: &provDyn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Diagnostics) != 1 || resp.Diagnostics[0].Summary != "Unsupported metor-ci API version" {
+		t.Fatalf("expected one API version diagnostic, got %+v", resp.Diagnostics)
 	}
 }

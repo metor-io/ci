@@ -15,7 +15,7 @@ resource "mci_job_spec" "github" {
 }
 
 # The `github` webhook (plans 12 §3 and 14 §4): verifies GitHub's HMAC-SHA256 signature,
-# filters to branch pushes of metor-io/ci, and runs the `github` spec.
+# filters to branch pushes and provider release tags of metor-io/ci, and runs the `github` spec.
 resource "mci_webhook" "github" {
   project     = var.project
   name        = "github"

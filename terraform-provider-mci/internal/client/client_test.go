@@ -11,9 +11,20 @@ import (
 	"testing"
 )
 
+// fixtureDir is where the server's golden wire fixtures are: testdata/api in the published
+// repository, which export.sh copies them into, or metor-ci-types' own copy in the monorepo.
+func fixtureDir() string {
+	if _, err := os.Stat(filepath.Join("testdata", "api")); err == nil {
+		return filepath.Join("testdata", "api")
+	}
+	return filepath.Join("..", "..", "..", "crates", "metor-ci-types", "tests", "fixtures", "api")
+}
+
+// readFixture reads one golden wire fixture, so decoding is checked against what the server
+// actually sends.
 func readFixture(t *testing.T, rel string) []byte {
 	t.Helper()
-	p := filepath.Join("..", "..", "..", "crates", "metor-ci-types", "tests", "fixtures", "api", rel)
+	p := filepath.Join(fixtureDir(), rel)
 	b, err := os.ReadFile(p)
 	if err != nil {
 		t.Fatalf("read fixture %s: %v", p, err)

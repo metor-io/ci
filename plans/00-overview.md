@@ -34,6 +34,7 @@ Base design: [`../DESIGN.md`](../DESIGN.md).
 | 22 | [Design system, responsive layout and page polish](22-ui-polish.md) | web, metor-gpui, types, server, client | 01–20 |
 | 23 | [Job identity tokens](23-id-tokens.md) | all crates | 01–22 |
 | 24 | [Orthogonal edge routing](24-edge-routing.md) | metor-gpui (graph), example | 13, 22 |
+| 25 | [Publishing the Terraform provider](25-terraform-provider-publishing.md) | terraform-provider-mci, .ci, example | 12, 14 |
 
 Plans 03 and 04 run in parallel. Both code against the contract and client from plan 02.
 
@@ -610,6 +611,15 @@ D159–D168 are taken by plan 17 (projects), still on its own branch.
 | D272 | Crossings | **Gaps at crossings:** where two lines cross without joining, the vertical one breaks for a few pixels. Lines join only where an edge turns. |
 | D273 | Tees (amends D266) | **Square T's**, no shoulders; only a line that turns gets a rounded corner. |
 | D274 | Parent edges | The family graph draws parent→child **only for a child with no `depends_on` link in the family**; its dependencies already connect the others. |
+
+### Publishing the Terraform provider (plan 25)
+
+| # | Decision | Choice |
+|---|---|---|
+| D275 | Source | **This repository stays the source.** `metor-io/terraform-provider-mci` is a generated snapshot of `terraform-provider-mci/` plus the wire fixtures, one commit per export, never committed to by hand. |
+| D276 | Name | **`mci`**: `registry.terraform.io/metor-io/mci`, resources `mci_*`, as the provider already serves. Permanent once published. |
+| D277 | Signing | **GitHub Actions in the external repository** signs releases with GoReleaser; the GPG key is its Actions secret and never enters the cluster. The deployer holds only a deploy key for that repository. |
+| D278 | License | **MIT OR Apache-2.0**, matching the workspace. |
 
 The type sketches and the transition table near the top of this file are superseded by D25–D60 wherever they conflict. That includes If-Match (now D33), the "job role" (now D30) and the cancel forms (now D51).
 

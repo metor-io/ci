@@ -116,13 +116,13 @@ func (r *roleBindingResource) Schema(_ context.Context, _ resource.SchemaRequest
 					"email": schema.SingleNestedAttribute{
 						Optional: true,
 						Attributes: map[string]schema.Attribute{
-							"email": schema.StringAttribute{Required: true},
+							"email": schema.StringAttribute{Required: true, Description: "Email address the provider verified for the user."},
 						},
 					},
 					"group": schema.SingleNestedAttribute{
 						Optional: true,
 						Attributes: map[string]schema.Attribute{
-							"id": schema.StringAttribute{Required: true},
+							"id": schema.StringAttribute{Required: true, Description: "Group as the provider names it: an OIDC group claim value, an Entra group object ID, or a GitHub `org` or `org/team` slug."},
 						},
 					},
 				},
@@ -132,10 +132,10 @@ func (r *roleBindingResource) Schema(_ context.Context, _ resource.SchemaRequest
 				Description: "Optional Starlark predicate over the normalized identity.",
 			},
 			"grant":       grantSchemaAttribute(true, "Role and/or rights granted when this binding matches."),
-			"description": schema.StringAttribute{Optional: true},
-			"version":     schema.Int64Attribute{Computed: true},
-			"created_at":  schema.StringAttribute{Computed: true, PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
-			"updated_at":  schema.StringAttribute{Computed: true},
+			"description": schema.StringAttribute{Optional: true, Description: "Free-form note on why the binding exists."},
+			"version":     schema.Int64Attribute{Description: "The object's version on the server, which updates send as If-Match so a concurrent change is detected.", Computed: true},
+			"created_at":  schema.StringAttribute{Description: "When the object was created (RFC 3339).", Computed: true, PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
+			"updated_at":  schema.StringAttribute{Description: "When the object last changed (RFC 3339).", Computed: true},
 		},
 	}
 }

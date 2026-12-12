@@ -261,10 +261,13 @@ fn the_github_example_runs_for_a_push_only() {
     let when = include_str!("../../../example/k8s/github/terraform/webhook_when.star").trim();
     let args = include_str!("../../../example/k8s/github/terraform/webhook_args.star").trim();
     let sha = "0123456789abcdef0123456789abcdef01234567";
+    let tag_object = "fedcba9876543210fedcba9876543210fedcba98";
     let push = |event: &str, repo: &str, r#ref: &str| {
+        let after = if r#ref.starts_with("refs/tags/") { tag_object } else { sha };
         obj(json!({
             "headers": {"x-github-event": event},
-            "body": {"ref": r#ref, "after": sha, "deleted": false,
+            "body": {"ref": r#ref, "after": after, "deleted": false,
+                     "head_commit": {"id": sha},
                      "repository": {"full_name": repo}},
         }))
     };
@@ -274,9 +277,16 @@ fn the_github_example_runs_for_a_push_only() {
         push("ping", "metor-io/ci", "refs/heads/main"),
         push("push", "someone/fork", "refs/heads/main"),
         push("push", "metor-io/ci", "refs/tags/v1"),
+        push("push", "metor-io/ci", "refs/tags/terraform-provider-mci-v1"),
     ] {
         assert_eq!(eval_when(when, &skipped), Ok(false));
     }
+    // A provider release tag runs, and builds the commit an annotated tag points to.
+    let release = push("push", "metor-io/ci", "refs/tags/terraform-provider-mci/v0.1.0");
+    assert_eq!(eval_when(when, &release), Ok(true));
+    let release_args = eval_args(args, &release).unwrap();
+    assert_eq!(release_args["sha"], sha);
+    assert_eq!(release_args["ref"], "refs/tags/terraform-provider-mci/v0.1.0");
     let args = eval_args(args, &vars).unwrap();
     let inputs = inputs_of(program).unwrap();
     assert_eq!(inputs.len(), 3);

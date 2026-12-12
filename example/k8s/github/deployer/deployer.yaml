@@ -2,7 +2,8 @@
 # job publishes (.ci/deploy.star). Its ServiceAccount may patch the server Deployment and the
 # runner StatefulSet and watch their rollouts, and keep Terraform's state in metor-ci-terraform
 # (../terraform/state.yaml), nothing else, so build tasks on the other runners never hold cluster
-# rights. It also holds the admin token the pipeline's `terraform` job applies terraform/ with.
+# rights. It also holds the admin token the pipeline's `terraform` job applies terraform/ with, and
+# the deploy key `provider-publish` pushes to metor-io/terraform-provider-mci with (plan 25).
 # It isn't one of the workloads it rolls, so a deploy can wait for the runners to restart. Its
 # token is metor-ci-deployer-0's, from setup.sh.
 apiVersion: v1
@@ -72,6 +73,10 @@ spec:
             - secretRef:
                 name: metor-ci-terraform
           env:
+            # For the pipeline's `provider-publish` job: a file, so it stays out of the environment
+            # tasks inherit; the job copies it into its work dir.
+            - name: PROVIDER_DEPLOY_KEY
+              value: /etc/metor-ci-provider/deploy-key
             - name: METOR_CI_CONFIG
               value: /etc/metor-ci/config.toml
             - name: RUST_LOG
@@ -86,10 +91,17 @@ spec:
               subPath: config.toml
             - name: work
               mountPath: /work
+            - name: provider-deploy-key
+              mountPath: /etc/metor-ci-provider
+              readOnly: true
       volumes:
         - name: config
           configMap:
             name: metor-ci-deployer-config
+        - name: provider-deploy-key
+          secret:
+            secretName: metor-ci-provider-deploy-key
+            defaultMode: 0400
         # Deploys keep nothing between jobs.
         - name: work
           emptyDir: {}

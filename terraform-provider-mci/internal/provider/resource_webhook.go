@@ -145,14 +145,14 @@ func (r *webhookResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 					"token": schema.SingleNestedAttribute{
 						Optional: true,
 						Attributes: map[string]schema.Attribute{
-							"header": schema.StringAttribute{Required: true},
+							"header": schema.StringAttribute{Required: true, Description: "Request header that carries the token or signature."},
 						},
 					},
 					"hmac_sha256": schema.SingleNestedAttribute{
 						Optional: true,
 						Attributes: map[string]schema.Attribute{
-							"header": schema.StringAttribute{Required: true},
-							"prefix": schema.StringAttribute{Optional: true},
+							"header": schema.StringAttribute{Required: true, Description: "Request header that carries the token or signature."},
+							"prefix": schema.StringAttribute{Optional: true, Description: "Text before the signature in the header, such as `sha256=`."},
 						},
 					},
 				},
@@ -176,11 +176,11 @@ func (r *webhookResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 				Computed:    true,
 				Description: "Server path accepting deliveries: `/hooks/{project}/{name}`.",
 			},
-			"secret_set":    schema.BoolAttribute{Computed: true},
-			"secret_set_at": schema.StringAttribute{Computed: true},
-			"version":       schema.Int64Attribute{Computed: true},
-			"created_at":    schema.StringAttribute{Computed: true, PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
-			"updated_at":    schema.StringAttribute{Computed: true},
+			"secret_set":    schema.BoolAttribute{Description: "Whether the server holds a secret.", Computed: true},
+			"secret_set_at": schema.StringAttribute{Description: "When the secret was last set (RFC 3339).", Computed: true},
+			"version":       schema.Int64Attribute{Description: "The object's version on the server, which updates send as If-Match so a concurrent change is detected.", Computed: true},
+			"created_at":    schema.StringAttribute{Description: "When the object was created (RFC 3339).", Computed: true, PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
+			"updated_at":    schema.StringAttribute{Description: "When the object last changed (RFC 3339).", Computed: true},
 		},
 	}
 }
