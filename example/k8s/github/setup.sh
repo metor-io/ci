@@ -8,7 +8,7 @@
 #   session.cert       its certificate from the root key, capped at the admin role
 #   dockerhub.env      DOCKERHUB_USERNAME and DOCKERHUB_TOKEN, for the runner to push images
 #   deployer.env       METOR_CI_TOKEN for the deployer, a runner token for metor-ci-deployer-0
-#   terraform.env      METOR_CI_ADMIN_TOKEN, an admin token the deployer applies terraform/ with,
+#   terraform.env      TF_VAR_token, an admin token the deployer applies terraform/ with,
 #                      and any TF_VAR_* lines you add there, which are kept
 #
 # Run ../setup.sh first: minting needs its root key. Existing files are kept, so re-running it
@@ -63,11 +63,12 @@ if [ ! -f "$dir/deployer.env" ]; then
 fi
 
 # Terraform's variables for the live server (TF_VAR_github_oauth_client_id and so on) stay here
-# rather than in the repository; the token is minted once and kept.
+# rather than in the repository; the token is minted once and kept. Its name mustn't start with
+# METOR_CI_: the runner strips those from what tasks inherit (D38).
 touch "$dir/terraform.env"
-if ! grep -q '^METOR_CI_ADMIN_TOKEN=.' "$dir/terraform.env"; then
+if ! grep -q '^TF_VAR_token=.' "$dir/terraform.env"; then
     token=$("${mci[@]}" auth mint --role admin --private-key "$root_key")
-    printf 'METOR_CI_ADMIN_TOKEN=%s\n' "$token" >> "$dir/terraform.env"
+    printf 'TF_VAR_token=%s\n' "$token" >> "$dir/terraform.env"
 fi
 
 touch "$dir/dockerhub.env"

@@ -57,7 +57,7 @@ secretGenerator:
   - name: metor-ci-deployer-token
     envs:
       - secrets/deployer.env
-  # deployer: METOR_CI_ADMIN_TOKEN and TF_VAR_*, for the pipeline's `terraform` job.
+  # deployer: TF_VAR_token (an admin token) and other TF_VAR_*, for the `terraform` job.
   - name: metor-ci-terraform
     envs:
       - secrets/terraform.env

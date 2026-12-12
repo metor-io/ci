@@ -137,7 +137,8 @@ lines, which `setup.sh` keeps, rather than in the repository:
 
 ```sh
 # example/k8s/github/secrets/terraform.env
-METOR_CI_ADMIN_TOKEN=...
+# The admin token. Not METOR_CI_*: the runner strips those from tasks (D38).
+TF_VAR_token=...
 TF_VAR_github_oauth_client_id=Ov23li...
 TF_VAR_github_admin_emails={ sphw = "you@example.com" }
 ```
@@ -260,7 +261,7 @@ python3 .ci/pipeline.py      # outside a job: prints the jobs it would create
   stops (D40), so the deploy job waits for any build in progress, up to an hour.
 - **The deployer holds an admin token.** `terraform` needs one to manage identity providers
   and role bindings, and tasks inherit the runner's environment (D38), so every job on the
-  deployer can read `METOR_CI_ADMIN_TOKEN`. Any branch's `.ci/` could select `deploy` and use
+  deployer can read `TF_VAR_token`. Any branch's `.ci/` could select `deploy` and use
   it, as it could the ServiceAccount: the same trust in whoever can push as the Docker Hub
   token, with more at stake.
 - **Jobs without a selector can land on the deployer.** A selector matches every runner by

@@ -61,7 +61,7 @@ sed "s/@SHA@/$GITHUB_SHA/" .ci/deploy.star |
 
 # Applies example/k8s/github/terraform/ (the `github` spec and webhook, sign-in, role bindings)
 # to the server for pushes to main, and plans it for other branches. It runs on the deployer,
-# whose environment holds METOR_CI_ADMIN_TOKEN and the live TF_VAR_* values
+# whose environment holds the admin token and the live values as TF_VAR_* variables
 # (example/k8s/github/setup.sh) and whose ServiceAccount may keep the state in metor-ci-terraform
 # (example/k8s/github/terraform/state.yaml). Without the token the task says so and succeeds,
 # so the pipeline still runs elsewhere. The provider is built from the commit; terraform is
@@ -69,8 +69,8 @@ sed "s/@SHA@/$GITHUB_SHA/" .ci/deploy.star |
 # uses.
 TERRAFORM = """\
 set -euo pipefail
-if [ -z "${METOR_CI_ADMIN_TOKEN:-}" ]; then
-    echo "no METOR_CI_ADMIN_TOKEN on this runner: not applying terraform"
+if [ -z "${TF_VAR_token:-}" ]; then
+    echo "no TF_VAR_token on this runner: not applying terraform"
     exit 0
 fi
 cd src
@@ -88,7 +88,6 @@ provider_installation {
 EOF
 export KUBE_IN_CLUSTER_CONFIG=true TF_IN_AUTOMATION=1 TF_INPUT=0
 export TF_VAR_endpoint=http://metor-ci-server.metor-ci.svc:8420
-export TF_VAR_token="$METOR_CI_ADMIN_TOKEN"
 tf() {
     NIXPKGS_ALLOW_UNFREE=1 nix shell --impure --inputs-from . nixpkgs#terraform -c \\
         terraform -chdir=example/k8s/github/terraform "$@"
