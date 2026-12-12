@@ -4,8 +4,8 @@
 parallel and reports its own status. Run it anywhere else to print the jobs instead.
 """
 
-from metor_ci import submit, task
-from steps import nix_job, nix_task
+from metor_ci import contains, job, submit, task
+from steps import checkout, nix_job, nix_task
 
 # The runner's work dir is <work_dir>/jobs/<id>; the target dir sits beside the jobs, so it
 # survives them and later builds on the same runner are incremental. Tools turn color off
@@ -57,6 +57,48 @@ done
 sed "s/@SHA@/$GITHUB_SHA/" .ci/deploy.star |
     metor-ci action add --label Deploy -f - \\
         --description "Roll the cluster's server and runners to $DOCKERHUB_REPOSITORY:*-$tag"
+"""
+
+# Applies example/k8s/github/terraform/ (the `github` spec and webhook, sign-in, role bindings)
+# to the server for pushes to main, and plans it for other branches. It runs on the deployer,
+# whose environment holds METOR_CI_ADMIN_TOKEN and the live TF_VAR_* values
+# (example/k8s/github/setup.sh) and whose ServiceAccount may keep the state in metor-ci-terraform
+# (example/k8s/github/terraform/state.yaml). Without the token the task says so and succeeds,
+# so the pipeline still runs elsewhere. The provider is built from the commit; terraform is
+# unfree in nixpkgs, and nixpkgs' OpenTofu predates the write-only secret attributes the config
+# uses.
+TERRAFORM = """\
+set -euo pipefail
+if [ -z "${METOR_CI_ADMIN_TOKEN:-}" ]; then
+    echo "no METOR_CI_ADMIN_TOKEN on this runner: not applying terraform"
+    exit 0
+fi
+cd src
+export GOPATH="$METOR_CI_WORKDIR/go" GOCACHE="$METOR_CI_WORKDIR/go-cache" CGO_ENABLED=0
+nix shell --inputs-from . nixpkgs#go -c \\
+    go -C terraform-provider-mci build -o terraform-provider-mci .
+export TF_CLI_CONFIG_FILE="$METOR_CI_WORKDIR/terraformrc"
+cat > "$TF_CLI_CONFIG_FILE" <<EOF
+provider_installation {
+  dev_overrides {
+    "metor-io/mci" = "$PWD/terraform-provider-mci"
+  }
+  direct {}
+}
+EOF
+export KUBE_IN_CLUSTER_CONFIG=true TF_IN_AUTOMATION=1 TF_INPUT=0
+export TF_VAR_endpoint=http://metor-ci-server.metor-ci.svc:8420
+export TF_VAR_token="$METOR_CI_ADMIN_TOKEN"
+tf() {
+    NIXPKGS_ALLOW_UNFREE=1 nix shell --impure --inputs-from . nixpkgs#terraform -c \\
+        terraform -chdir=example/k8s/github/terraform "$@"
+}
+tf init
+if [ "$GITHUB_REF" = refs/heads/main ]; then
+    tf apply -auto-approve -lock-timeout=10m
+else
+    tf plan -lock-timeout=10m
+fi
 """
 
 # The test task. The shell `nix develop` runs has no `compgen`, so the METOR_CI_* names come
@@ -133,6 +175,13 @@ submit(
                     env={"DOCKERHUB_REPOSITORY": DOCKERHUB_REPOSITORY},
                 )
             ],
+            depends_on=[build],
+        ),
+        # On the deployer, the only runner that holds the admin token and may reach the state.
+        job(
+            "terraform",
+            [checkout(), task("terraform", [TERRAFORM], depends_on=["checkout"])],
+            selector=contains("tags", "deploy"),
             depends_on=[build],
         ),
     ]

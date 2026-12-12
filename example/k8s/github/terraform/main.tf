@@ -11,7 +11,7 @@ resource "mci_job_spec" "github" {
   project     = var.project
   name        = "github"
   description = "Runs CI for pushes to metor-io/ci"
-  program     = file("${path.module}/../github.star")
+  program     = file("${path.module}/github.star")
 }
 
 # The `github` webhook (plans 12 §3 and 14 §4): verifies GitHub's HMAC-SHA256 signature,
@@ -26,8 +26,8 @@ resource "mci_webhook" "github" {
     github = {}
   }
 
-  when = trimspace(file("${path.module}/../webhook_when.star"))
-  args = trimspace(file("${path.module}/../webhook_args.star"))
+  when = trimspace(file("${path.module}/webhook_when.star"))
+  args = trimspace(file("${path.module}/webhook_args.star"))
 
   secret_wo         = var.github_webhook_secret
   secret_wo_version = var.github_webhook_secret_version
@@ -38,7 +38,7 @@ resource "mci_identity_provider" "github" {
   count = var.github_oauth_client_id != null ? 1 : 0
 
   name         = "github"
-  display_name = "GitHub"
+  display_name = var.github_oauth_display_name
   client_id    = var.github_oauth_client_id
   enabled      = true
 
@@ -78,6 +78,24 @@ resource "mci_role_binding" "github_admin_users" {
   subject = {
     user = {
       login = each.value
+    }
+  }
+
+  grant = {
+    role = "admin"
+  }
+}
+
+# Grant admin access by verified email address, keyed by binding name.
+resource "mci_role_binding" "github_admin_emails" {
+  for_each = var.github_oauth_client_id != null ? var.github_admin_emails : {}
+
+  name        = each.key
+  provider_id = mci_identity_provider.github[0].id
+
+  subject = {
+    email = {
+      email = each.value
     }
   }
 

@@ -32,7 +32,7 @@ resource "mci_job_spec" "github" {
   project     = mci_project.ci.name
   name        = "github"
   description = "Runs CI for pushes to metor-io/ci"
-  program     = file("${path.module}/../../example/k8s/github/github.star")
+  program     = file("${path.module}/../../example/k8s/github/terraform/github.star")
 }
 
 resource "mci_webhook" "github" {

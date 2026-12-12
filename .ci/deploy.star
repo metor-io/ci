@@ -2,7 +2,7 @@
 # images. Running it rolls the cluster's server and runners to that commit's Docker Hub tags.
 # `images` fills in SHA before publishing, so each action deploys its own commit.
 #
-# The job runs on the deployer (example/k8s/github/deployer.yaml), the only runner tagged
+# The job runs on the deployer (example/k8s/github/deployer/deployer.yaml), the only runner tagged
 # `deploy`, whose ServiceAccount may patch those two workloads and nothing else. kubectl comes
 # from the commit's own flake inputs. The env name isn't GITHUB_SHA: the reporter would post the
 # deploy as the commit's status.

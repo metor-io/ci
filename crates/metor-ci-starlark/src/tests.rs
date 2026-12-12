@@ -257,9 +257,9 @@ fn identity_when_and_args_helpers() {
 /// The k8s GitHub example's spec and webhook (example/k8s/github), run against a push.
 #[test]
 fn the_github_example_runs_for_a_push_only() {
-    let program = include_str!("../../../example/k8s/github/github.star");
-    let when = include_str!("../../../example/k8s/github/webhook_when.star").trim();
-    let args = include_str!("../../../example/k8s/github/webhook_args.star").trim();
+    let program = include_str!("../../../example/k8s/github/terraform/github.star");
+    let when = include_str!("../../../example/k8s/github/terraform/webhook_when.star").trim();
+    let args = include_str!("../../../example/k8s/github/terraform/webhook_args.star").trim();
     let sha = "0123456789abcdef0123456789abcdef01234567";
     let push = |event: &str, repo: &str, r#ref: &str| {
         obj(json!({

@@ -3,8 +3,12 @@
 # Connection (optional if METOR_CI_API_URL and METOR_CI_TOKEN are exported):
 # endpoint = "http://127.0.0.1"
 
+# Adopting a server set up with the CLI (README step 4's older commands): import its objects.
+# import_existing = true
+
 # Webhook secret (also paste this into GitHub -> Settings -> Webhooks -> Secret).
 # Increment `github_webhook_secret_version` whenever you rotate `github_webhook_secret`.
+# Leave both unset on an adopted server to keep its current secret.
 github_webhook_secret         = "replace-with-random-secret"
 github_webhook_secret_version = 1
 
@@ -14,3 +18,4 @@ github_webhook_secret_version = 1
 # github_oauth_client_secret_version = 1
 # github_admin_group                 = "metor-io/core"
 # github_admin_logins                = ["sphw"]
+# github_admin_emails                = { sphw = "you@example.com" }

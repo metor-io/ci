@@ -15,7 +15,8 @@
 # 4. Applies the overlay to the new cluster with the same secrets from this checkout (keys,
 #    tokens, passwords, the tunnel), stops its apps again at once, and copies the data:
 #    Postgres with pg_dump into a recreated database, and MinIO's artifact bucket with
-#    `mc mirror`. Runner work volumes (build caches) aren't copied.
+#    `mc mirror`, and Terraform's state (github/terraform/state.yaml). Runner work volumes
+#    (build caches) aren't copied.
 # 5. Applies the overlay again, which starts everything, and checks https://ci.metor.io.
 #
 # The old cluster keeps Postgres and MinIO running with their data, so the way back is to scale
@@ -59,7 +60,8 @@ apps_gone() {
     done
 }
 
-old=(kubectl --context "${OLD_CONTEXT:-$(kubectl config current-context)}" -n "$ns")
+old_context=${OLD_CONTEXT:-$(kubectl config current-context)}
+old=(kubectl --context "$old_context" -n "$ns")
 new=(kubectl --kubeconfig "$work/k3s.yaml" -n "$ns")
 "${old[@]}" get sts/metor-ci-postgres >/dev/null
 
@@ -123,6 +125,17 @@ step "restoring Postgres"
 "${new[@]}" exec metor-ci-postgres-0 -- createdb -U metor metor_ci
 "${new[@]}" exec -i metor-ci-postgres-0 -- psql -U metor -d metor_ci -q -v ON_ERROR_STOP=1 \
     >/dev/null <"$backup/metor_ci.sql"
+
+step "copying Terraform's state"
+# It describes the database just restored, so it moves with it (github/terraform/state.yaml).
+tf_ns=metor-ci-terraform
+old_tf=(kubectl --context "$old_context" -n "$tf_ns")
+kubectl --kubeconfig "$work/k3s.yaml" apply -f "$overlay/terraform/state.yaml" >/dev/null
+if "${old_tf[@]}" get namespace "$tf_ns" >/dev/null 2>&1; then
+    "${old_tf[@]}" get secrets -l tfstate=true -o json |
+        jq '.items |= map(.metadata |= {name, namespace, labels, annotations})' |
+        kubectl --kubeconfig "$work/k3s.yaml" apply -f - >/dev/null
+fi
 
 step "copying the artifact bucket"
 "${old[@]}" port-forward pod/metor-ci-minio-0 19000:9000 >/dev/null &

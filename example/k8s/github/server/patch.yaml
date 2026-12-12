@@ -1,4 +1,4 @@
-# Gives the server its own config (server.toml, with sign-in) and mounts the session key and
+# Gives the server its own config (config.toml, with sign-in) and mounts the session key and
 # certificate it names. Runners keep the base config, so changing this doesn't restart them.
 apiVersion: apps/v1
 kind: Deployment
