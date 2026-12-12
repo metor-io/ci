@@ -22,6 +22,8 @@ export_to() {
         (cd "$here" && xargs -0 cp --parents -t "$dest")
     mkdir -p "$dest/internal/client/testdata"
     cp -r "$root/crates/metor-ci-types/tests/fixtures/api" "$dest/internal/client/testdata/api"
+    # The published repository commits the fixtures that the monorepo ignores.
+    sed -i -e "/^# The wire fixtures/d" -e "\\@^/internal/client/testdata/\$@d" "$dest/.gitignore"
 }
 
 case "${1:-}" in
@@ -37,11 +39,13 @@ case "${1:-}" in
         work="${METOR_CI_WORKDIR:-$tmp}"
         CGO_ENABLED=0 GOFLAGS=-modcacherw GOPATH="$work/go" GOCACHE="$work/go-cache" \
             nix shell --inputs-from "$root" nixpkgs#go nixpkgs#goreleaser -c bash -euo pipefail -c '
-                go vet ./...
-                go test ./...
                 git init -q
                 git add -A
                 git -c user.name=export -c user.email=export@localhost commit -qm snapshot
+                # Test what was committed, as a fresh clone of the published repository would.
+                git clean -qxdf
+                go vet ./...
+                go test ./...
                 goreleaser check
                 goreleaser build --snapshot --clean --single-target
             '
