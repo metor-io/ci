@@ -268,3 +268,16 @@ releases.
   one; an empty key skips publishing.
 - **Sync on every `main` push**, not only those touching `terraform-provider-mci/`: the shallow
   checkout can't diff against the previous push, and an unchanged snapshot is already a no-op.
+
+### Milestone 4: v0.1.0
+
+- Tagged `terraform-provider-mci/v0.1.0` (annotated) on `306a623`. Its first pipeline failed on
+  the timing-sensitive `db_e2e_child_job_via_cli`; a manual re-run passed, and
+  `provider-publish` pushed `v0.1.0` to `f60bcba`, the snapshot `main` already had. That push
+  was the deploy key's first write.
+- The release workflow published 16 assets; the `SHA256SUMS` signature verifies against
+  `B5F050CA…B51814E8`. Registered on registry.terraform.io as `metor-io/mci`. A scratch config
+  with `source = "metor-io/mci"`, `version = "~> 0.1"` installs it ("self-signed, key ID
+  89CC76E7B51814E8", as for any community provider).
+- The registry's UI showed "No provider versions found" right after publishing, while its API
+  already listed 0.1.0.
