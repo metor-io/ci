@@ -191,3 +191,42 @@ repository's GitHub Actions (D277), and the license (D278). Still open:
 | 3 | Compatibility rule | **Exact `api_version` match** in `Configure`, one supported version per release | A minimum version only; or no check |
 | 4 | OpenTofu registry | **Later**, milestone 5 | Together with the Terraform registry |
 | 5 | Go tooling | **`nix shell`** per job, as `tf.sh` does | Add Go and `tfplugindocs` to the flake's dev shell |
+
+## Implementation notes
+
+### Milestone 1: a releasable directory
+
+Built as planned, all in `terraform-provider-mci/`:
+
+- **`Configure` checks the API version** (§10 question 3, taken as recommended): it calls
+  `GET /api/v1/info` and refuses any `api_version` but `APIVersion` (1), which also surfaces a bad
+  token or endpoint before any resource is touched. `TestConfigureRejectsOtherAPIVersions`
+  covers it; the webhook test's fake server answers `/info`.
+- **Fixtures:** `fixtureDir()` in the client test prefers `testdata/api` and falls back to the
+  monorepo's copy. `internal/client/testdata/` is git-ignored here.
+- **Release files:** `.goreleaser.yml` (HashiCorp's layout: zips, `SHA256SUMS`, its GPG
+  signature, the manifest as `..._manifest.json`), `terraform-registry-manifest.json`,
+  `.github/workflows/release.yml` and `test.yml`, `LICENSE-MIT` and `LICENSE-APACHE` (D278),
+  `CHANGELOG.md` with a `## 0.1.0` section.
+- **Docs:** `docs/` from `tfplugindocs` 0.24, with an example per resource and data source under
+  `examples/` (and an `import.sh` per resource) in its layout; the old `examples/main.tf` is gone.
+  Every attribute now has a description; 53 had none.
+- **`export.sh DIR`** writes the snapshot; `export.sh --check` writes one to a temporary
+  directory and runs `go vet`, `go test`, `goreleaser check` and a one-platform
+  `goreleaser build --snapshot` there. Outside the monorepo the client tests can only find the
+  fixtures in `testdata/`, so this checks the export as well as the build.
+- **The `provider` job** in `.ci/pipeline.py`, on a `nix` runner: vet, test, regenerate the docs
+  and fail if `docs/` changed, then `export.sh --check`. Tools come from `nix shell` per task
+  (§10 question 5, as recommended).
+
+Small choices and deviations:
+
+- **`release.github` names `metor-io/terraform-provider-mci`** in `.goreleaser.yml`; GoReleaser
+  otherwise reads it from a git remote, which the dry run's throwaway repository doesn't have.
+- **windows/arm is excluded** from the release targets: Go has dropped it and GoReleaser marks it
+  broken.
+- **Release notes come from `CHANGELOG.md`**: the workflow extracts the tag's `## X.Y.Z` section
+  and fails without one; GoReleaser's own changelog is off.
+- **The MIT notice names "The metor-ci contributors"** as copyright holder.
+- **Example Starlark** (`examples/resources/mci_job_spec/resource.tf`) was checked against the
+  live server's `POST /job_specs/check`, which evaluates without saving.

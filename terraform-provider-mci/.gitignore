@@ -1,4 +1,7 @@
 /terraform-provider-mci
+/dist/
+# The wire fixtures, which export.sh copies in for the published repository.
+/internal/client/testdata/
 .terraform/
 *.tfstate
 *.tfstate.*

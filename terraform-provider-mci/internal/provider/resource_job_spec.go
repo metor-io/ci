@@ -69,7 +69,8 @@ func (r *jobSpecResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
 			"description": schema.StringAttribute{
-				Optional: true,
+				Optional:    true,
+				Description: "Free-form description shown in the GUI.",
 			},
 			"program": schema.StringAttribute{
 				Required:    true,
@@ -89,9 +90,9 @@ func (r *jobSpecResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 				CustomType:  jsontypes.NormalizedType{},
 				Description: "JSON object of the program's top-level `METADATA` dict.",
 			},
-			"version":    schema.Int64Attribute{Computed: true},
-			"created_at": schema.StringAttribute{Computed: true, PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
-			"updated_at": schema.StringAttribute{Computed: true},
+			"version":    schema.Int64Attribute{Description: "The object's version on the server, which updates send as If-Match so a concurrent change is detected.", Computed: true},
+			"created_at": schema.StringAttribute{Description: "When the object was created (RFC 3339).", Computed: true, PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
+			"updated_at": schema.StringAttribute{Description: "When the object last changed (RFC 3339).", Computed: true},
 		},
 	}
 }

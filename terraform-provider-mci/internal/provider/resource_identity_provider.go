@@ -98,9 +98,10 @@ func (r *identityProviderResource) Schema(_ context.Context, _ resource.SchemaRe
 				Description: "OAuth client ID registered with the provider.",
 			},
 			"enabled": schema.BoolAttribute{
-				Optional: true,
-				Computed: true,
-				Default:  booldefault.StaticBool(true),
+				Description: "Whether the login page offers this provider. Defaults to true.",
+				Optional:    true,
+				Computed:    true,
+				Default:     booldefault.StaticBool(true),
 			},
 			"extra_scopes": schema.ListAttribute{
 				Optional:    true,
@@ -115,8 +116,8 @@ func (r *identityProviderResource) Schema(_ context.Context, _ resource.SchemaRe
 					objectvalidator.ExactlyOneOf(path.MatchRoot("entra"), path.MatchRoot("github")),
 				},
 				Attributes: map[string]schema.Attribute{
-					"issuer":       schema.StringAttribute{Required: true},
-					"groups_claim": schema.StringAttribute{Optional: true},
+					"issuer":       schema.StringAttribute{Required: true, Description: "The issuer URL, whose /.well-known/openid-configuration the server reads."},
+					"groups_claim": schema.StringAttribute{Optional: true, Description: "ID token claim that lists the user's groups, for `group` role bindings."},
 				},
 			},
 			"entra": schema.SingleNestedAttribute{
@@ -124,8 +125,8 @@ func (r *identityProviderResource) Schema(_ context.Context, _ resource.SchemaRe
 				Description: "Microsoft Entra ID (single tenant).",
 				Attributes: map[string]schema.Attribute{
 					"tenant":    schema.StringAttribute{Required: true, Description: "Entra tenant GUID."},
-					"authority": schema.StringAttribute{Optional: true},
-					"graph_url": schema.StringAttribute{Optional: true},
+					"authority": schema.StringAttribute{Optional: true, Description: "Login authority, for national clouds. Defaults to https://login.microsoftonline.com."},
+					"graph_url": schema.StringAttribute{Optional: true, Description: "Microsoft Graph base URL, for national clouds, used to read group membership."},
 				},
 			},
 			"github": schema.SingleNestedAttribute{
@@ -152,11 +153,11 @@ func (r *identityProviderResource) Schema(_ context.Context, _ resource.SchemaRe
 				Computed:    true,
 				Description: "Callback path below the server's public URL: `/auth/{name}/callback`.",
 			},
-			"secret_set":    schema.BoolAttribute{Computed: true},
-			"secret_set_at": schema.StringAttribute{Computed: true},
-			"version":       schema.Int64Attribute{Computed: true},
-			"created_at":    schema.StringAttribute{Computed: true, PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
-			"updated_at":    schema.StringAttribute{Computed: true},
+			"secret_set":    schema.BoolAttribute{Description: "Whether the server holds a secret.", Computed: true},
+			"secret_set_at": schema.StringAttribute{Description: "When the secret was last set (RFC 3339).", Computed: true},
+			"version":       schema.Int64Attribute{Description: "The object's version on the server, which updates send as If-Match so a concurrent change is detected.", Computed: true},
+			"created_at":    schema.StringAttribute{Description: "When the object was created (RFC 3339).", Computed: true, PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
+			"updated_at":    schema.StringAttribute{Description: "When the object last changed (RFC 3339).", Computed: true},
 		},
 	}
 }

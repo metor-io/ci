@@ -82,6 +82,25 @@ else
 fi
 """
 
+# Vets and tests the Terraform provider, fails if its generated docs are stale, and builds the
+# snapshot published to metor-io/terraform-provider-mci (export.sh --check), so a release is
+# never the first time the export runs (plan 25). The tools come from nixpkgs per task rather
+# than the dev shell; tfplugindocs reads the schema through terraform, which is unfree there.
+PROVIDER = """\
+set -euo pipefail
+cd src/terraform-provider-mci
+export CGO_ENABLED=0 GOFLAGS=-modcacherw NIXPKGS_ALLOW_UNFREE=1
+export GOPATH="$METOR_CI_WORKDIR/go" GOCACHE="$METOR_CI_WORKDIR/go-cache"
+nix shell --impure --inputs-from .. nixpkgs#go nixpkgs#terraform nixpkgs#terraform-plugin-docs \\
+    -c bash -euo pipefail -c 'go vet ./...; go test ./...; tfplugindocs generate --provider-name mci'
+if [ -n "$(git status --porcelain -- docs)" ]; then
+    git status --short -- docs
+    echo "docs/ is stale: run tfplugindocs generate --provider-name mci in terraform-provider-mci"
+    exit 1
+fi
+./export.sh --check
+"""
+
 # The test task. The shell `nix develop` runs has no `compgen`, so the METOR_CI_* names come
 # from `env`. Postgres and MinIO run as children of this shell instead of through `just db-up`
 # and `just s3-up`: pg_ctl starts Postgres in a session of its own, where it outlived a
@@ -140,6 +159,7 @@ build = nix_job(
 submit(
     [
         build,
+        nix_job("provider", [task("provider", [PROVIDER], depends_on=["checkout"])]),
         nix_job(
             "web",
             [cargo("web", "just web\nls -lh dist", artifacts=["src/dist/**/*"])],

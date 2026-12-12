@@ -38,12 +38,12 @@ func (d *serverInfoDataSource) Schema(_ context.Context, _ datasource.SchemaRequ
 	resp.Schema = schema.Schema{
 		Description: "Reads server metadata from GET /api/v1/info.",
 		Attributes: map[string]schema.Attribute{
-			"api_version":             schema.Int64Attribute{Computed: true},
-			"server_version":          schema.StringAttribute{Computed: true},
-			"runner_stale_after_secs": schema.Int64Attribute{Computed: true},
-			"event_retention_hours":   schema.Int64Attribute{Computed: true},
-			"public_url":              schema.StringAttribute{Computed: true},
-			"token_expires_at":        schema.StringAttribute{Computed: true},
+			"api_version":             schema.Int64Attribute{Computed: true, Description: "The API version the server speaks."},
+			"server_version":          schema.StringAttribute{Computed: true, Description: "The server's release version."},
+			"runner_stale_after_secs": schema.Int64Attribute{Computed: true, Description: "Seconds after which a runner that hasn't been seen counts as offline."},
+			"event_retention_hours":   schema.Int64Attribute{Computed: true, Description: "Hours the server keeps events; a watch resuming from before that must resync."},
+			"public_url":              schema.StringAttribute{Computed: true, Description: "The server's public URL, if configured; webhook and sign-in callback URLs start with it."},
+			"token_expires_at":        schema.StringAttribute{Computed: true, Description: "When the provider's token expires (RFC 3339), or null if it doesn't."},
 		},
 	}
 }
@@ -97,11 +97,11 @@ func (d *oidcConfigDataSource) Schema(_ context.Context, _ datasource.SchemaRequ
 	resp.Schema = schema.Schema{
 		Description: "Reads the server's OIDC ID token discovery document and JWKS for wiring cloud IAM federation.",
 		Attributes: map[string]schema.Attribute{
-			"issuer":           schema.StringAttribute{Computed: true},
-			"jwks_uri":         schema.StringAttribute{Computed: true},
-			"jwks_json":        schema.StringAttribute{CustomType: jsontypes.NormalizedType{}, Computed: true},
-			"claims_supported": schema.ListAttribute{ElementType: types.StringType, Computed: true},
-			"signing_algs":     schema.ListAttribute{ElementType: types.StringType, Computed: true},
+			"issuer":           schema.StringAttribute{Computed: true, Description: "The `iss` of job ID tokens, which a cloud provider's federation trusts."},
+			"jwks_uri":         schema.StringAttribute{Computed: true, Description: "URL of the keys that sign job ID tokens."},
+			"jwks_json":        schema.StringAttribute{CustomType: jsontypes.NormalizedType{}, Computed: true, Description: "The key set itself, as JSON, for providers that take keys inline."},
+			"claims_supported": schema.ListAttribute{ElementType: types.StringType, Computed: true, Description: "Claims job ID tokens carry, for writing trust conditions."},
+			"signing_algs":     schema.ListAttribute{ElementType: types.StringType, Computed: true, Description: "Algorithms the server signs job ID tokens with."},
 		},
 	}
 }
@@ -159,14 +159,14 @@ func (d *projectDataSource) Schema(_ context.Context, _ datasource.SchemaRequest
 	resp.Schema = schema.Schema{
 		Description: "Looks up an existing metor-ci project by name (e.g. the built-in `default` project).",
 		Attributes: map[string]schema.Attribute{
-			"id":            schema.Int64Attribute{Computed: true},
-			"name":          schema.StringAttribute{Required: true},
-			"description":   schema.StringAttribute{Computed: true},
-			"metadata_json": schema.StringAttribute{CustomType: jsontypes.NormalizedType{}, Computed: true},
-			"id_token_sub":  schema.ListAttribute{ElementType: types.StringType, Computed: true},
-			"version":       schema.Int64Attribute{Computed: true},
-			"created_at":    schema.StringAttribute{Computed: true},
-			"updated_at":    schema.StringAttribute{Computed: true},
+			"id":            schema.Int64Attribute{Computed: true, Description: "Numeric project ID."},
+			"name":          schema.StringAttribute{Required: true, Description: "Project name to look up."},
+			"description":   schema.StringAttribute{Computed: true, Description: "The project's description."},
+			"metadata_json": schema.StringAttribute{CustomType: jsontypes.NormalizedType{}, Computed: true, Description: "Project metadata as a JSON object."},
+			"id_token_sub":  schema.ListAttribute{ElementType: types.StringType, Computed: true, Description: "Claims joined into the `sub` of this project's job ID tokens."},
+			"version":       schema.Int64Attribute{Description: "The object's version on the server, which updates send as If-Match so a concurrent change is detected.", Computed: true},
+			"created_at":    schema.StringAttribute{Description: "When the object was created (RFC 3339).", Computed: true},
+			"updated_at":    schema.StringAttribute{Description: "When the object last changed (RFC 3339).", Computed: true},
 		},
 	}
 }
