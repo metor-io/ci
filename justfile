@@ -85,8 +85,26 @@ web:
         if command -v brotli >/dev/null; then brotli -k -q 11 "$f"; fi
     done
     rm -rf "$out"
-    echo "built dist/ ($js, $wasm)"
+    mb() { [ -f "$1" ] && awk -v n="$(wc -c < "$1")" 'BEGIN { printf "%.1f MB", n / 1000000 }'; }
+    echo "built dist/ ($js, $wasm: $(mb "dist/$wasm"), gzip $(mb "dist/$wasm.gz"), br $(mb "dist/$wasm.br"))"
+
+# Build the web GUI quickly into dist-dev/: the wasm-dev profile, no wasm-opt, no compression
+# and fixed names, for fast browser iteration.
+web-dev:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    web=crates/metor-ci-web
+    target=${CARGO_TARGET_DIR:-target}
+    cargo build -p metor-ci-web --target wasm32-unknown-unknown --profile wasm-dev
+    mkdir -p dist-dev
+    wasm-bindgen --target web --no-typescript --out-dir dist-dev --out-name metor-ci-web \
+        "$target/wasm32-unknown-unknown/wasm-dev/metor-ci-web.wasm"
+    mv dist-dev/metor-ci-web_bg.wasm dist-dev/metor-ci-web.wasm
+    if [ -d "$web/assets" ]; then cp -r "$web/assets/." dist-dev/; fi
+    sed -e "s|__METOR_CI_WEB_JS__|/metor-ci-web.js|g" -e "s|__METOR_CI_WEB_WASM__|/metor-ci-web.wasm|g" \
+        "$web/index.html" > dist-dev/index.html
+    awk -v n="$(wc -c < dist-dev/metor-ci-web.wasm)" 'BEGIN { printf "built dist-dev/ (%.1f MB wasm)\n", n / 1000000 }'
 
 # Build the server binary with the web GUI embedded.
 build-web: web
-    cargo build -p metor-ci --features web
+    cargo build -p metor-ci --release --features web

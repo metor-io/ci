@@ -15,7 +15,7 @@ use metor_gpui::theme;
 
 use crate::platform;
 use crate::session::{Session, is_unauthorized, session};
-use crate::views::common::{card, error_message, glyph_button, heading, muted, primary_button};
+use crate::views::common::{H2, card, error_message, glyph_button, heading, muted, primary_button};
 use crate::views::input::{Input, InputEvent};
 
 /// The sign-in page. Signing in updates the [`Session`], and the app then opens the page the
@@ -251,7 +251,7 @@ impl Render for LoginPage {
                     .p(px(20.0))
                     .child(
                         div()
-                            .text_size(px(16.0))
+                            .text_size(px(H2))
                             .text_color(theme.text_primary)
                             .child("metor-ci"),
                     )

@@ -18,7 +18,7 @@ use metor_gpui::{
 
 use crate::route::{JobRoute, JobTab, Route};
 use crate::session::{Session, session};
-use crate::views::common::{error_message, format_duration, message, muted, tone_pill};
+use crate::views::common::{TEXT, error_message, format_duration, message, muted, tone_pill};
 use crate::views::job::JobPage;
 use crate::views::job::header::job_label;
 use crate::views::job::outputs::{Cases, counts_label, total_counts};
@@ -419,7 +419,7 @@ impl JobPage {
                         .border_color(theme.border_primary)
                         .bg(theme.bg_secondary)
                         .font_family(metor_gpui::BUNDLED_FAMILY)
-                        .text_size(px(12.0))
+                        .text_size(px(TEXT))
                         .text_color(theme.text_secondary)
                         .child(SelectableText::new(
                             ("failure-output", fx),

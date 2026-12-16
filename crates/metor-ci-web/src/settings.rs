@@ -10,7 +10,7 @@ use crate::platform;
 const KEY: &str = "metor-ci.settings";
 
 /// The sidebar's width range in pixels.
-pub const SIDEBAR_WIDTH: std::ops::RangeInclusive<f32> = 140.0..=420.0;
+pub const SIDEBAR_WIDTH: std::ops::RangeInclusive<f32> = 160.0..=400.0;
 
 /// The job page's job list width range in pixels (D174).
 pub const JOB_LIST_WIDTH: std::ops::RangeInclusive<f32> = 180.0..=480.0;
@@ -51,7 +51,7 @@ impl Default for Settings {
             relative_times: true,
             utc: false,
             motion: Motion::Full,
-            sidebar_width: 200.0,
+            sidebar_width: 220.0,
             sidebar_collapsed: false,
             views: std::collections::BTreeMap::new(),
             log_timestamps: false,
@@ -136,13 +136,19 @@ impl Settings {
         cx.set_global(self);
     }
 
-    /// Changes the settings, saves them and redraws.
+    /// Changes the settings, saves them and redraws. Unchanged settings aren't written.
     pub fn update(cx: &mut App, change: impl FnOnce(&mut Settings)) {
         let mut settings = cx.global::<Settings>().clone();
         change(&mut settings);
         settings.sidebar_width = settings
             .sidebar_width
             .clamp(*SIDEBAR_WIDTH.start(), *SIDEBAR_WIDTH.end());
+        settings.job_list_width = settings
+            .job_list_width
+            .clamp(*JOB_LIST_WIDTH.start(), *JOB_LIST_WIDTH.end());
+        if settings == *cx.global::<Settings>() {
+            return;
+        }
         if let Ok(json) = serde_json::to_string(&settings) {
             platform::save(KEY, &json);
         }

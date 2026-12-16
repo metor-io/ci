@@ -21,7 +21,7 @@ use crate::session::{Health, Session, session};
 use crate::settings::{SIDEBAR_WIDTH, Settings, settings};
 use crate::store::{Links, Stores};
 use crate::views::access::{AccessPage, ProviderPage};
-use crate::views::common::link;
+use crate::views::common::{TEXT, link};
 use crate::views::home::HomePage;
 use crate::views::job::JobPage;
 use crate::views::jobs::JobsPage;
@@ -725,18 +725,12 @@ impl Render for Root {
             // `bg_primary` above it.
             .bg(theme.bg_secondary)
             .text_color(theme.text_secondary)
-            .text_size(px(12.0));
+            .text_size(px(TEXT));
         if matches!(self.page, Page::Login(_)) {
             return root.child(self.page_element(cx));
         }
         let viewport = f32::from(window.viewport_size().width);
         let mode = SidebarMode::for_width(viewport);
-        let layout = Layout {
-            sidebar: mode,
-            narrow: viewport < NARROW_BELOW,
-            drawer_open: mode == SidebarMode::Drawer && Layout::get(cx).drawer_open,
-        };
-        cx.set_global(layout);
         // Below the rail width the rail is forced, whatever the remembered choice (D214).
         let collapsed = settings(cx).sidebar_collapsed || mode != SidebarMode::Full;
         if collapsed != self.sidebar_collapsed {
@@ -748,6 +742,16 @@ impl Render for Root {
             }
         }
         let open = self.sidebar_open.opacity(window, cx);
+        let width = self.resizing.unwrap_or(settings(cx).sidebar_width);
+        let shown = SIDE_RAIL_WIDTH + (width - SIDE_RAIL_WIDTH) * open;
+        let compact = collapsed && open == 0.0;
+        let layout = Layout {
+            sidebar: mode,
+            narrow: viewport < NARROW_BELOW,
+            drawer_open: mode == SidebarMode::Drawer && Layout::get(cx).drawer_open,
+            sidebar_compact: mode != SidebarMode::Drawer && compact,
+        };
+        cx.set_global(layout);
         if layout.drawer_open != self.drawer_shown {
             self.drawer_shown = layout.drawer_open;
             if layout.drawer_open {
@@ -758,11 +762,6 @@ impl Render for Root {
         }
         // The drawer slides in from the left as the scrim darkens, and back out on close.
         let slid = self.drawer.opacity(window, cx);
-        let width = self.resizing.unwrap_or(settings(cx).sidebar_width);
-        // The rail and its right border.
-        let rail = SIDE_RAIL_WIDTH + 1.0;
-        let shown = rail + (width - rail) * open;
-        let compact = collapsed && open == 0.0;
         let section = self.route.section();
         let root = root
             .on_mouse_move(cx.listener(|root, event: &MouseMoveEvent, _, cx| {
@@ -787,15 +786,27 @@ impl Render for Root {
                         .flex_none()
                         .w(px(shown))
                         .h_full()
-                        .border_r_1()
-                        .border_color(theme.border_primary)
-                        .child(sidebar(
-                            section,
-                            compact,
-                            mode == SidebarMode::Full,
-                            &self.picker,
-                            cx,
-                        ))
+                        .child(
+                            div()
+                                .size_full()
+                                .overflow_hidden()
+                                .border_r_1()
+                                .border_color(theme.border_primary)
+                                // Drawn at full width and clipped while sliding, so labels don't
+                                // wrap mid-animation.
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(px(if compact { SIDE_RAIL_WIDTH } else { width } - 1.0))
+                                        .child(sidebar(
+                                            section,
+                                            compact,
+                                            mode == SidebarMode::Full,
+                                            &self.picker,
+                                            cx,
+                                        )),
+                                ),
+                        )
                         .when(!collapsed, |column| {
                             column.child(
                                 div()

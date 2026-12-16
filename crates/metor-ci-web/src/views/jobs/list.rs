@@ -19,7 +19,7 @@ use crate::app::{History, navigate, navigate_with};
 use crate::route::{JobRoute, JobsFilter, Route};
 use crate::settings::{ListView, settings};
 use crate::store::{Scope, Status, Store, Stores};
-use crate::views::common::{button, message, view_selector};
+use crate::views::common::{SMALL, button, message, view_selector};
 use crate::views::jobs::filters::{FilterBar, FilterChanged, Suggestion, active_filters};
 use crate::views::jobs::rows::{JobLabels, JobListRows};
 use crate::views::jobs::table::{Children, JobList, JobNode, JobRows};
@@ -591,7 +591,7 @@ impl JobsPage {
                 .border_1()
                 .border_color(pill_border)
                 .bg(pill_bg)
-                .text_size(px(11.0))
+                .text_size(px(SMALL))
                 .text_color(theme.text_primary)
                 .cursor_pointer()
                 .hover(|s| s.border_color(theme.text_tertiary))

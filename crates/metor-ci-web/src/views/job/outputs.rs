@@ -22,7 +22,7 @@ use crate::route::{JobRoute, Route};
 use crate::session::{Session, session};
 use crate::store::{Scope, Status, Stores};
 use crate::views::common::{
-    CARD_RADIUS, TimeStyle, button, error_message, link, message, muted, tone_pill,
+    CARD_RADIUS, SMALL, TimeStyle, button, error_message, link, message, muted, tone_pill,
 };
 use crate::views::job::JobPage;
 use crate::views::job::family::Members;
@@ -355,7 +355,7 @@ impl JobPage {
                     .text_color(theme.text_primary)
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(px(SMALL))
                             .text_color(theme.text_tertiary)
                             .child(label),
                     )
@@ -637,7 +637,7 @@ impl JobPage {
             .gap(px(6.0))
             .pt(px(10.0))
             .pb(px(2.0))
-            .text_size(px(11.0))
+            .text_size(px(SMALL))
             .text_color(theme(cx).text_tertiary);
         if self.outputs_span_jobs() {
             let label = self
@@ -689,7 +689,7 @@ impl JobPage {
             list = list.child(
                 div()
                     .pt(px(4.0))
-                    .text_size(px(11.0))
+                    .text_size(px(SMALL))
                     .text_color(theme.text_tertiary)
                     .child("Actions"),
             );

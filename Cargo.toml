@@ -111,6 +111,16 @@ lto = "fat"
 codegen-units = 1
 strip = "debuginfo"
 
+# `just web-dev`: optimized enough for gpui to run smoothly, but no LTO, many codegen units and
+# incremental builds, so a rebuild takes seconds rather than minutes.
+[profile.wasm-dev]
+inherits = "release"
+opt-level = 1
+lto = false
+codegen-units = 256
+incremental = true
+strip = "debuginfo"
+
 [patch.crates-io]
 # Crates that depend on crates.io `gpui` resolve to the same fork rev as the workspace.
 gpui = { version = "0.3.0", git = "https://github.com/metor-io/gpui", rev = "2f9c11f7b72be6b4173b267078615c78e4903601" }

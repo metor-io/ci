@@ -187,6 +187,7 @@ fn copy_items(entries: &CopyEntries, done: Rc<dyn Fn(&mut App)>, cx: &App) -> Ve
             menu_item(ix, *label, false, cx)
                 .on_click(move |_, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                    metor_gpui::Toasts::push(StateTone::Success, "Copied", cx);
                     done(cx);
                 })
                 .into_any_element()
@@ -355,12 +356,18 @@ pub fn items(target: &Target, done: Rc<dyn Fn(&mut App)>, cx: &App) -> Vec<AnyEl
     let t = target.clone();
     items.push(item(
         "Copy link",
-        Rc::new(move |cx| cx.write_to_clipboard(ClipboardItem::new_string(t.link(cx)))),
+        Rc::new(move |cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(t.link(cx)));
+            metor_gpui::Toasts::push(StateTone::Success, "Copied link", cx);
+        }),
     ));
     let t = target.clone();
     items.push(item(
         "Copy id",
-        Rc::new(move |cx| cx.write_to_clipboard(ClipboardItem::new_string(t.id_text()))),
+        Rc::new(move |cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(t.id_text()));
+            metor_gpui::Toasts::push(StateTone::Success, "Copied id", cx);
+        }),
     ));
     items
 }
