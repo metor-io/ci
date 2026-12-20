@@ -258,10 +258,6 @@ pub(crate) fn push_job_where(qb: &mut QueryBuilder<Postgres>, f: &JobFilter) {
         qb.push(" AND (payload->'trigger'->>'webhook_id')::bigint = ")
             .push_bind(hook.0);
     }
-    if let Some(action) = f.action {
-        qb.push(" AND payload->'trigger'->>'kind' = 'action' AND (payload->'trigger'->>'artifact_id')::bigint = ")
-            .push_bind(action.0);
-    }
     if let Some(ids) = &f.ids {
         let raw: Vec<i64> = ids.iter().map(|i| i.0).collect();
         qb.push(" AND id = ANY(").push_bind(raw).push(")");

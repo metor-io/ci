@@ -5,10 +5,7 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use metor_ci_auth::{Operation, ResourceKind};
-use metor_ci_types::api::{
-    ArtifactFilter, CreateArtifact, NewArtifact, PageParams, Put, Ref, RunAction,
-};
-use metor_ci_types::validate::validate_artifact_create;
+use metor_ci_types::api::{ArtifactFilter, CreateArtifact, PageParams, Put, Ref};
 use metor_ci_types::{Artifact, ArtifactId, ArtifactKindName, Job, Object};
 
 use super::ApiJson;
@@ -80,22 +77,11 @@ pub async fn create_artifact(
 ) -> Result<Response> {
     authed.authorize(Operation::Create, ResourceKind::Artifact, on_job(req.job))?;
     scope.holds::<Job>(&s.pool, req.job).await?;
-    // An action's program is checked like a saved spec's, and its inputs recorded (D188).
-    let inputs = match &req.kind {
-        NewArtifact::Action { program, .. } => {
-            validate_artifact_create(&req)?;
-            let program = metor_ci_starlark::Program::new(program);
-            model::spec::blocking(move || program.describe())
-                .await?
-                .inputs
-        }
-        _ => Vec::new(),
-    };
     let store = s.artifacts.clone();
     let created = with_retry(&s.pool, |tx| {
-        let (req, inputs) = (req.clone(), inputs.clone());
+        let req = req.clone();
         let store = store.clone();
-        async move { model::artifact::create(tx, store.as_deref(), req, inputs).await }
+        async move { model::artifact::create(tx, store.as_deref(), req).await }
     })
     .await?;
     Ok(match created {
@@ -119,8 +105,7 @@ pub async fn get_artifact(
     Ok(object_response(&s, StatusCode::OK, obj))
 }
 
-/// `GET /artifacts/{id}/watch`: one artifact's events. The job page follows the action that
-/// made its job this way.
+/// `GET /artifacts/{id}/watch`: one artifact's events.
 pub async fn watch_artifact(
     State(s): State<AppState>,
     authed: Authed,
@@ -264,32 +249,4 @@ pub async fn link(
     )
     .await?;
     Ok(Json(link).into_response())
-}
-
-/// `POST /artifacts/{id}/run`: runs an action (D188). Needs `run` on `artifact` for its label
-/// (D189), which users and admins have by default and job tokens don't.
-pub async fn run_action(
-    State(s): State<AppState>,
-    authed: Authed,
-    scope: Scope,
-    Path(Item { id }): Path<Item>,
-    ApiJson(req): ApiJson<RunAction>,
-) -> Result<Response> {
-    let current = load(&s, &scope, &id).await?;
-    authed.authorize(
-        Operation::Run,
-        ResourceKind::Artifact,
-        Target {
-            object_id: Some(current.id.0),
-            object_name: Some(current.spec.name().to_owned()),
-            ..Target::default()
-        },
-    )?;
-    let created_by = authed.principal();
-    let ran = with_retry(&s.pool, |tx| {
-        let (args, by) = (req.args.clone(), created_by.clone());
-        async move { model::artifact::run(tx, current.id, args, by).await }
-    })
-    .await?;
-    Ok((StatusCode::CREATED, Json(ran)).into_response())
 }

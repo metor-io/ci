@@ -1538,64 +1538,6 @@ async fn annotation_cards_follow_the_job_and_its_children(pool: PgPool) {
     .await;
 }
 
-/// Actions (D188): the job shows its action, the Run dialog runs it with an input, and the app
-/// goes to the job it made, whose header names the action.
-#[sqlx::test]
-async fn actions_run_from_the_job_page(pool: PgPool) {
-    use metor_ci_types::api::{CreateArtifact, NewArtifact};
-
-    Harness::run(pool, None, |h| {
-        let id = h.create_job("build");
-        let program = "def main(target = choice(['staging', 'prod'], default = 'staging'), ctx = None):\n    \
-            return job('deploy-' + target, [task('t', 'echo %d' % ctx.action.job)])";
-        h.block(h.client.artifacts().create(&CreateArtifact {
-            job: id,
-            task: None,
-            kind: NewArtifact::Action {
-                label: "Deploy".into(),
-                description: Some("Ship it".into()),
-                program: program.into(),
-            },
-        }))
-        .unwrap();
-
-        let root = h.open();
-        go(&mut h.cx, &format!("/projects/default/jobs/{id}"));
-        h.wait("the action", |cx| {
-            root.update(cx, |root, _, cx| {
-                root.job_page()
-                    .is_some_and(|p| p.read(cx).actions_of(id, cx).len() == 1)
-            })
-            .unwrap()
-        });
-        root.update(&mut h.cx, |root, _, cx| {
-            let page = root.job_page().unwrap().clone();
-            let action = page.read(cx).actions_of(id, cx)[0].clone();
-            page.update(cx, |p, cx| p.open_action(&action, cx));
-            let dialog = page.read(cx).run_dialog().unwrap().clone();
-            dialog.update(cx, |d, cx| {
-                d.pick("target", "prod", cx);
-                d.run(cx);
-            });
-        })
-        .unwrap();
-        h.wait("the job the action made", |cx| {
-            root.update(cx, |root, _, cx| {
-                let at = root.location();
-                at.starts_with("/projects/default/jobs/")
-                    && at != format!("/projects/default/jobs/{id}")
-                    && root.job_page().is_some_and(|p| {
-                        p.read(cx)
-                            .job(cx)
-                            .is_some_and(|j| j.name == "deploy-prod")
-                    })
-            })
-            .unwrap()
-        });
-    })
-    .await;
-}
-
 /// ID tokens in the GUI (plan 23 §7): the job page lists the subject's tokens as a task mints
 /// them, and the project settings page edits the subject template with a live preview.
 #[sqlx::test]
@@ -1795,7 +1737,7 @@ async fn gates_are_answered_from_the_job_page(pool: PgPool) {
             // The preview waits for the edits to settle, on the app's clock.
             cx.executor().advance_clock(Duration::from_millis(400));
             cx.read(|cx| {
-                let pane = form.read(cx).preview().unwrap().read(cx);
+                let pane = form.read(cx).preview().read(cx);
                 matches!(pane.shown(), Some(Err(e)) if e.contains("at most two"))
             })
         });
@@ -1813,7 +1755,7 @@ async fn gates_are_answered_from_the_job_page(pool: PgPool) {
             // The preview waits for the edits to settle, on the app's clock.
             cx.executor().advance_clock(Duration::from_millis(400));
             cx.read(|cx| {
-                let pane = form.read(cx).preview().unwrap().read(cx);
+                let pane = form.read(cx).preview().read(cx);
                 match pane.shown() {
                     Some(Ok(p)) => {
                         let names: Vec<&str> = p.jobs.iter().map(|j| j.name.as_str()).collect();

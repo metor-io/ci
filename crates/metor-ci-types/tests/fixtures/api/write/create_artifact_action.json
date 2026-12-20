@@ -1,7 +1,0 @@
-{
-  "job": 42,
-  "kind": "action",
-  "label": "Deploy",
-  "description": "Ship this build to staging",
-  "program": "def main():\n    return job(\"deploy\", [task(\"t\", \"./deploy.sh\")])\n"
-}

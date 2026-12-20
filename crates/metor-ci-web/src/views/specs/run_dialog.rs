@@ -1,4 +1,4 @@
-//! The Run dialog: a form for the inputs of a spec, an action or a gate, with a preview of the
+//! The Run dialog: a form for the inputs of a spec or a gate, with a preview of the
 //! jobs it would create, checked with the same rules as the server before it is sent.
 //!
 //! The inputs are the stored ones, which the server read from the program, so the GUI never
@@ -9,10 +9,9 @@ use gpui::{
     Context, Div, Entity, EventEmitter, IntoElement, Render, SharedString, Subscription, Window,
     div, prelude::*, px,
 };
-use metor_ci_types::api::RunAction;
 use metor_ci_types::gate::Gate;
-use metor_ci_types::spec::{Input, JobSpec};
-use metor_ci_types::{ArtifactId, Job, JobId, Object};
+use metor_ci_types::spec::JobSpec;
+use metor_ci_types::{Job, JobId, Object};
 use metor_gpui::{DialogButton, Modal, StateTone};
 use serde_json::Map;
 
@@ -34,11 +33,6 @@ pub enum RunEvent {
 /// What the dialog runs.
 enum Runs {
     Spec(Object<JobSpec>),
-    /// An action (plan 20 §8): its jobs are plain root jobs, and the first one opens.
-    Action {
-        id: ArtifactId,
-        label: String,
-    },
     /// A gate (plan 26): its jobs become its children.
     Gate {
         id: JobId,
@@ -54,18 +48,16 @@ impl Runs {
     fn title(&self) -> String {
         match self {
             Self::Spec(spec) => format!("Run {}", spec.name),
-            Self::Action { label, .. } => label.clone(),
             Self::Gate { name, .. } => name.clone(),
         }
     }
 }
 
-/// Runs one spec or action, or answers one gate, with arguments picked from its inputs.
+/// Runs one spec, or answers one gate, with arguments picked from its inputs.
 pub struct RunDialog {
     runs: Runs,
     form: Entity<InputForm>,
-    /// `None` for an action, which has no preview.
-    preview: Option<Entity<PreviewPane>>,
+    preview: Entity<PreviewPane>,
     error: Option<SharedString>,
     running: bool,
     _subscriptions: Vec<Subscription>,
@@ -77,18 +69,7 @@ impl RunDialog {
     pub fn new(spec: Object<JobSpec>, cx: &mut Context<Self>) -> Self {
         let form = cx.new(|cx| InputForm::new(&spec.spec.inputs, &Map::new(), cx));
         let source = Source::Spec(spec.id);
-        Self::with_form(Runs::Spec(spec), form, Some(source), cx)
-    }
-
-    /// The dialog for action `id`, labelled `label`, with its inputs.
-    pub fn for_action(
-        id: ArtifactId,
-        label: String,
-        inputs: &[Input],
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let form = cx.new(|cx| InputForm::new(inputs, &Map::new(), cx));
-        Self::with_form(Runs::Action { id, label }, form, None, cx)
+        Self::with_form(Runs::Spec(spec), form, source, cx)
     }
 
     /// The form that answers `gate`, the gate of `job`, opened on the earlier answer if it was
@@ -103,26 +84,26 @@ impl RunDialog {
             from: gate.prefill.as_ref().map(|p| p.from),
             inline,
         };
-        Self::with_form(runs, form, Some(Source::Gate(job.id)), cx)
+        Self::with_form(runs, form, Source::Gate(job.id), cx)
     }
 
     fn with_form(
         runs: Runs,
         form: Entity<InputForm>,
-        source: Option<Source>,
+        source: Source,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut subscriptions = vec![cx.subscribe(&form, |this, _, event, cx| match event {
-            FormEvent::Changed => this.ask_preview(cx),
-            FormEvent::Submitted => this.run(cx),
-        })];
-        let preview = source.map(|s| cx.new(|_| PreviewPane::new(s)));
-        if let Some(preview) = &preview {
-            subscriptions.push(cx.subscribe(preview, |this, pane, _: &Previewed, cx| {
+        let preview = cx.new(|_| PreviewPane::new(source));
+        let subscriptions = vec![
+            cx.subscribe(&form, |this, _, event, cx| match event {
+                FormEvent::Changed => this.ask_preview(cx),
+                FormEvent::Submitted => this.run(cx),
+            }),
+            cx.subscribe(&preview, |this, pane, _: &Previewed, cx| {
                 let places = pane.read(cx).stage_places();
                 this.form.update(cx, |f, cx| f.set_places(&places, cx));
-            }));
-        }
+            }),
+        ];
         let mut this = Self {
             runs,
             form,
@@ -138,9 +119,7 @@ impl RunDialog {
     fn ask_preview(&mut self, cx: &mut Context<Self>) {
         let form = self.form.read(cx);
         let args = form.passes(cx).then(|| form.values(cx));
-        if let Some(preview) = &self.preview {
-            preview.update(cx, |p, cx| p.ask(args, cx));
-        }
+        self.preview.update(cx, |p, cx| p.ask(args, cx));
     }
 
     pub fn form(&self) -> &Entity<InputForm> {
@@ -148,8 +127,8 @@ impl RunDialog {
     }
 
     /// The preview of the jobs it would create.
-    pub fn preview(&self) -> Option<&Entity<PreviewPane>> {
-        self.preview.as_ref()
+    pub fn preview(&self) -> &Entity<PreviewPane> {
+        &self.preview
     }
 
     /// Why the last attempt failed.
@@ -172,7 +151,7 @@ impl RunDialog {
         self.form.read(cx).problems()
     }
 
-    /// Checks every field and, if they all pass, runs the spec or action or answers the gate.
+    /// Checks every field and, if they all pass, runs the spec or answers the gate.
     pub fn run(&mut self, cx: &mut Context<Self>) {
         let args = self.form.update(cx, |f, cx| f.submit(cx));
         cx.notify();
@@ -191,14 +170,6 @@ impl RunDialog {
                 async move {
                     let created = api.run(id, args).await?;
                     Ok(Some(Route::SpecRun(name, created.run.number)))
-                }
-                .boxed_local()
-            }
-            Runs::Action { id, .. } => {
-                let (id, api) = (*id, client.artifacts());
-                async move {
-                    let ran = api.run(id, &RunAction { args }).await?;
-                    Ok(ran.jobs.first().map(|j| Route::Job(JobRoute::new(*j))))
                 }
                 .boxed_local()
             }
@@ -269,7 +240,7 @@ impl RunDialog {
                 b.child(div().text_color(muted(cx)).child(nothing))
             })
             .child(self.form.clone())
-            .children(self.preview.clone())
+            .child(self.preview.clone())
             .children(self.error.clone().map(|e| error_message(e, cx).p(px(0.0))))
     }
 

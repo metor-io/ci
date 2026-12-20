@@ -371,3 +371,18 @@ retired, never reused.
 - **Home** lists open gates inside other jobs as their own rows, or under their run. Optional gates
   appear once answered. The jobs list still shows them all.
 - **An answered plan** is drawn with the existing read-only `GraphView`.
+
+### G5 (actions removed), as built
+
+- **The migration** deletes published actions and tells watchers, and clears the `action` trigger from
+  jobs, queue entries and the events watchers replay. Jobs that actions made stay, as plain root jobs.
+- **Old `run` on `artifact` rights are let through and allow nothing.** Refusing them would fail every
+  sign-in and call of anyone whose binding still has one.
+- **ID tokens:** any job under an optional gate has `trigger: gate`, the gate's name and id, and
+  `created_by` is whoever answered, even when the gate came from a webhook's run.
+- **No description:** actions had one, and gates don't. The inputs have theirs.
+- **This repository's Deploy** is created by the `images` job with `gate create --optional --value
+  sha=...`, so the commit is no longer substituted into the program.
+- **The first rollout is by hand.** Until the runners have this version, their `metor-ci` has no `gate`
+  command, so `images` pushes the images and then fails on it, with no Deploy button. Patch the server
+  and the runners to that commit's tags with kubectl once. The next commit's gate works.

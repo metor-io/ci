@@ -36,7 +36,7 @@
 1035 bad_metadata
 1036 cross_project
 1037 bad_artifact
-1038 bad_action
+1038 bad_action retired
 1039 bad_audience
 1040 bad_lifetime
 1041 bad_sub_template

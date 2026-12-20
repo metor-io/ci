@@ -100,9 +100,6 @@ pub(crate) fn task_env(
             env.insert("METOR_CI_WEBHOOK_ID".into(), webhook_id.to_string());
             env.insert("METOR_CI_WEBHOOK_DELIVERY".into(), delivery_id.to_string());
         }
-        Some(Trigger::Action { artifact_id }) => {
-            env.insert("METOR_CI_ACTION_ID".into(), artifact_id.to_string());
-        }
         None => {}
     }
     env

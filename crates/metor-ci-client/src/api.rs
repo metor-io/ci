@@ -7,10 +7,10 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use futures_util::{Stream, StreamExt, TryStreamExt, pin_mut};
 use metor_ci_types::api::{
-    ActionRun, AnswerGate, CreateArtifact, CreateIdToken, CreateJob, CreateRunner, Delivery,
-    DeliveryList, DownloadLink, Enqueued, GateAnswered, HookResponse, IdTokenList, IssuedIdToken,
-    JobFamily, JobFilter, ListResponse, LoginAttemptList, Order, PageParams, Preview, Put, Ref,
-    Resource, RunAction, SetSecret, UploadUrl, headers, list, routes,
+    AnswerGate, CreateArtifact, CreateIdToken, CreateJob, CreateRunner, Delivery, DeliveryList,
+    DownloadLink, Enqueued, GateAnswered, HookResponse, IdTokenList, IssuedIdToken, JobFamily,
+    JobFilter, ListResponse, LoginAttemptList, Order, PageParams, Preview, Put, Ref, Resource,
+    SetSecret, UploadUrl, headers, list, routes,
 };
 use metor_ci_types::{
     Artifact, ArtifactId, Code, DeliveryId, Event, IdentityProvider, Job, JobId, JobState,
@@ -541,14 +541,6 @@ impl Api<Artifact> {
     pub async fn link(&self, id: ArtifactId) -> Result<DownloadLink> {
         let path = format!("{}/link", routes::item_path::<Artifact>(&Ref::Id(id)));
         self.client.send(self.req(Method::POST, &path)).await
-    }
-
-    /// `POST /artifacts/{id}/run`: runs an action with `args` (D188).
-    pub async fn run(&self, id: ArtifactId, args: &RunAction) -> Result<ActionRun> {
-        let path = format!("{}/run", routes::item_path::<Artifact>(&Ref::Id(id)));
-        self.client
-            .send(self.req(Method::POST, &path).json(args))
-            .await
     }
 
     /// `PUT`s `body` to a presigned upload URL, with the headers its signature covers and no

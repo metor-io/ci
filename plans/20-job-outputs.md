@@ -251,6 +251,8 @@ metor-ci annotate --card clippy --remove
 
 ## 8. Actions (D188, D189)
 
+*Actions were replaced by optional gates in plan 26 (D291) and removed.*
+
 A task publishes a spec for people to run later, as a button on the job's pages.
 
 ```sh

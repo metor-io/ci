@@ -25,9 +25,7 @@ pub use access::{
     LoginAttemptList, LoginOutcome, ProviderButton, RoleBindingFilter, Session, SessionFilter,
     SessionList,
 };
-pub use artifact::{
-    ActionRun, ArtifactFilter, CreateArtifact, DownloadLink, NewArtifact, RunAction, UploadUrl,
-};
+pub use artifact::{ArtifactFilter, CreateArtifact, DownloadLink, NewArtifact, UploadUrl};
 pub use error::ApiError;
 pub use gate::{AnswerGate, GateAnswered, Place, Preview, PreviewJob};
 pub use id_token::{CreateIdToken, IdTokenList, IdTokenRecord, IssuedIdToken};

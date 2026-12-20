@@ -40,10 +40,11 @@ fn right_problem(r: &Right) -> Option<String> {
     if r.op == Operation::LogsAppend {
         return Some("logs_append belongs to runners and can't be granted".into());
     }
-    // Actions are artifacts, run by label (D189).
+    // Artifacts held actions, run by label, before gates replaced them (D291). The right now allows
+    // nothing, but a stored grant that has it must still sign people in.
     let runs_actions = r.op == Operation::Run && r.resource == ResourceKind::Artifact;
     if r.op == Operation::Run && r.resource != ResourceKind::JobSpec && !runs_actions {
-        return Some("run applies to job_spec and artifact (actions) only".into());
+        return Some("run applies to job_spec only".into());
     }
     // Gates are jobs, answered by name (D287).
     let answers = r.op == Operation::Answer;

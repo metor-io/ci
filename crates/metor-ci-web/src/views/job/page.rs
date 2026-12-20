@@ -191,16 +191,12 @@ pub struct JobPage {
     pub(super) cards: Vec<(Object<Artifact>, metor_gpui::Markdown)>,
     /// Whether every card shows, when there are more than fit collapsed.
     pub(super) cards_expanded: bool,
-    /// The jobs each held action's runs made, newest first, by action.
-    pub(super) action_jobs: HashMap<ArtifactId, Entity<Store<Job>>>,
-    /// The action that made the subject, when an action did, for its header.
-    pub(super) made_by: Option<Entity<Store<Artifact>>>,
     /// The Gate tab, while the subject is a gate.
     pub(super) gate: Option<super::gate::GateView>,
     /// Whether the subject has loaded since it became the subject, so an open gate moves the
     /// reader to its form only once.
     pub(super) landed: bool,
-    /// The dialog that runs an action or answers a gate, while open.
+    /// The dialog that answers a gate, while open.
     pub(super) run_dialog: Option<Entity<crate::views::specs::run_dialog::RunDialog>>,
     pub(super) run_dialog_sub: Option<Subscription>,
     /// What the case table was last filled from, so it is only refilled when that changes.
@@ -322,8 +318,6 @@ impl JobPage {
             case_rows_key: None,
             cards: Vec::new(),
             cards_expanded: false,
-            action_jobs: HashMap::new(),
-            made_by: None,
             gate: None,
             landed: false,
             run_dialog: None,
@@ -690,7 +684,6 @@ impl JobPage {
         follow_project(job.project, cx);
         self.fetch_id_tokens(&job, cx);
         self.hold(&job, cx);
-        self.follow_made_by(&job, cx);
         self.sync_gate(&job, cx);
         self.ensure_tab(cx);
         let spec = &job.spec;

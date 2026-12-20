@@ -452,18 +452,11 @@ fn policy_matrix() {
         check(t, req(Read, Artifact), ok);
         check(t, on_job(Delete, 42), deny);
     }
-    // actions (D189): users and admins run them; runner and job tokens don't.
-    let action = RequestFacts {
-        object_name: Some("Deploy".into()),
-        ..req(Run, Artifact)
-    };
-    for t in [&user, &admin] {
-        check(t, action.clone(), ok);
+    // Nobody but an admin, who may do anything, runs an artifact since actions went (D291).
+    for t in [&user, &runner, &job] {
+        check(t, req(Run, Artifact), deny);
     }
-    for t in [&runner, &job] {
-        check(t, action.clone(), deny);
-    }
-    // gates (D287): the same, even for a gate of the token's own job.
+    // gates (D287): users and admins answer them; runner and job tokens don't, even for a gate of the token's own job.
     let gate = RequestFacts {
         object_name: Some("Deploy".into()),
         object_parent: Some(42),

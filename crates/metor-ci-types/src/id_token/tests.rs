@@ -69,13 +69,13 @@ fn default_subject() {
 #[test]
 fn subject_escapes_separators() {
     let c = IdTokenClaims {
-        trigger: RootTrigger::Action,
+        trigger: RootTrigger::Gate,
         trigger_name: Some("ship: 100%".into()),
         ..plain()
     };
     assert_eq!(
         c.default_subject(),
-        "project:ci:spec:none:trigger:action:ship%3A 100%25"
+        "project:ci:spec:none:trigger:gate:ship%3A 100%25"
     );
 }
 
