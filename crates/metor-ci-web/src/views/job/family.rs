@@ -466,7 +466,11 @@ impl FamilyGraph {
                     crate::views::menus::open(target, at, cx);
                 }
             }
-            GraphEvent::NodeHovered(_) => {}
+            // The rest come from views that can be edited.
+            GraphEvent::NodeHovered(_)
+            | GraphEvent::Selected(_)
+            | GraphEvent::Connect { .. }
+            | GraphEvent::Delete(_) => {}
         }
     }
 

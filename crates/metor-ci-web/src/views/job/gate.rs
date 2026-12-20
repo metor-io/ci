@@ -1,13 +1,16 @@
 //! A gate on the job page (plan 26 §8): its form while it waits, who submitted it and with what
 //! after, and the buttons that submit the gates around another subject.
 
-use gpui::{AnyElement, App, AppContext, Context, Div, Entity, IntoElement, div, prelude::*, px};
+use gpui::{
+    AnyElement, App, AppContext, Context, Div, Entity, IntoElement, SharedString, div, prelude::*,
+    px,
+};
 use metor_ci_types::gate::{Gate, Submission};
 use metor_ci_types::plan::Plan;
 use metor_ci_types::{Job, JobId, JobStateKind, Object};
 use metor_gpui::graph::{EdgeStyle, GraphEdge, GraphModel, GraphNode, GraphView};
 use metor_gpui::theme;
-use serde_json::Map;
+use serde_json::{Map, Value};
 
 use crate::app::{History, navigate_with};
 use crate::route::{JobTab, Route};
@@ -21,6 +24,15 @@ use crate::views::specs::run_dialog::{RunDialog, RunEvent};
 /// Height of a submitted plan's graph.
 const PLAN_HEIGHT: f32 = 260.0;
 
+/// A stage's settings on one line, without their names. `None` if it has none.
+pub fn settings_line(args: &Map<String, Value>) -> Option<SharedString> {
+    let values: Vec<String> = arg_pairs(args)
+        .into_iter()
+        .map(|(_, v)| v.to_string())
+        .collect();
+    (!values.is_empty()).then(|| values.join(" · ").into())
+}
+
 /// A plan as a graph: a node per stage, named by its block, with its settings beside.
 pub fn plan_model(plan: &Plan) -> GraphModel {
     let index = |id: &str| plan.stages.iter().position(|s| s.id == id);
@@ -28,15 +40,9 @@ pub fn plan_model(plan: &Plan) -> GraphModel {
         .stages
         .iter()
         .enumerate()
-        .map(|(i, s)| {
-            let settings: Vec<String> = arg_pairs(&s.args)
-                .into_iter()
-                .map(|(_, v)| v.to_string())
-                .collect();
-            GraphNode {
-                detail: (!settings.is_empty()).then(|| settings.join(" · ").into()),
-                ..GraphNode::new(i as u64, s.block.clone())
-            }
+        .map(|(i, s)| GraphNode {
+            detail: settings_line(&s.args),
+            ..GraphNode::new(i as u64, s.block.clone())
         })
         .collect();
     let edges = plan

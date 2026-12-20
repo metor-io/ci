@@ -4,6 +4,7 @@
 //! When the inputs depend on each other (D300), the form asks the server which ones there are after
 //! every change. Fields are kept by name, so the one being typed in stays as it is.
 
+mod canvas;
 mod stages;
 
 use std::collections::HashMap;
@@ -19,7 +20,7 @@ use metor_gpui::menu::{floating, menu_card, menu_item};
 use metor_gpui::{CONTROL_HEIGHT, Icon, Pill, StateTone, Switch, theme};
 use serde_json::{Map, Value};
 
-pub use stages::StageList;
+pub use stages::{BuilderView, StageBuilder};
 
 use crate::session::{Session, session};
 use crate::views::common::{button, muted};
@@ -49,7 +50,7 @@ enum Control {
     Boolean(bool),
     Choice(Option<String>),
     Choices(Vec<String>),
-    Stages(Entity<StageList>),
+    Stages(Entity<StageBuilder>),
 }
 
 struct Field {
@@ -350,7 +351,8 @@ impl InputForm {
                 let plan = value
                     .and_then(|v| serde_json::from_value(v.clone()).ok())
                     .unwrap_or_default();
-                let list = cx.new(|cx| StageList::new(blocks.clone(), presets.clone(), plan, cx));
+                let list =
+                    cx.new(|cx| StageBuilder::new(blocks.clone(), presets.clone(), plan, cx));
                 let sub = cx.subscribe(&list, move |this, _, event, cx| {
                     this.changed(&name, *event, cx)
                 });
@@ -406,7 +408,7 @@ impl InputForm {
     }
 
     /// The stage list of input `name`.
-    pub fn stages(&self, name: &str) -> Option<&Entity<StageList>> {
+    pub fn stages(&self, name: &str) -> Option<&Entity<StageBuilder>> {
         match &self.fields[self.position(name)?].control {
             Control::Stages(s) => Some(s),
             _ => None,

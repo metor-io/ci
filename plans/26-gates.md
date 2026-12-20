@@ -415,3 +415,23 @@ retired, never reused.
   for every choice.
 - **`number()` limits** couldn't be read back by the command line or the native client, because
   starlark turns on serde_json's `arbitrary_precision`. Fixed here.
+
+### G6 (canvas), as built
+
+- **Editing is a mode of metor-gpui's `GraphView`,** `GraphView::editable()`, not a separate
+  `GraphEditor`: it shares the layout, routing, zoom, selection and arrow keys. The view never changes
+  its model. It emits `Selected`, `Connect` and `Delete`, and the app answers with a new model.
+- **Connecting:** hovering a stage shows a port on each side. Dragging from the right one makes the
+  other stage run after it, and from the left one before it. The stages it can't reach dim while
+  dragging, and the line snaps to one it can.
+- **Edges** select within 6 px. Where several share a line, clicking again goes to the next.
+- **The view follows the plan:** it fits after each change until the user pans or zooms. After that it
+  keeps their view and scrolls to the stage that gets selected.
+- **The panel** beside the canvas is always there, since a canvas that changed size on each selection
+  would fit itself again. It goes under the canvas below 800 px. It also says what a selected connection
+  joins, with a Disconnect button.
+- **The builder opens on the canvas,** or on the list in a narrow window. The choice isn't stored.
+- **Keys** on the canvas: Delete or Backspace, Escape, arrows, Ctrl/Cmd+Z and with Shift.
+- **A block added while a connection is selected** goes at the end, as with nothing selected.
+- **`Modal::max_width`** is new. Cards stopped at 520 px, so the wide Run dialog ran past its card.
+- **The wheel over a graph** only zooms it now, and no longer also scrolls what the graph sits in.

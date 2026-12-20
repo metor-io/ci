@@ -303,21 +303,27 @@ impl Render for RunDialog {
                 .size_full()
                 .overflow_y_scroll()
                 .child(
-                    body.max_w(px(if wide { 860.0 } else { 560.0 }))
+                    body.max_w(px(if wide { 1100.0 } else { 560.0 }))
                         .px(px(16.0))
                         .py(px(14.0))
                         .child(div().flex().flex_row().child(submit)),
                 )
                 .into_any_element();
         }
-        let width = if wide { 720.0 } else { 460.0 };
+        // The stage builder's canvas takes what room there is.
+        let (width, height) = if wide {
+            (1000.0, f32::from(window.viewport_size().height) - 180.0)
+        } else {
+            (460.0, 520.0)
+        };
         let body = div()
             .id("run-dialog")
             .w(crate::views::common::dialog_width(width, window))
-            .max_h(px(520.0))
+            .max_h(px(height.max(240.0)))
             .overflow_y_scroll()
             .child(body);
         Modal::new(self.runs.title())
+            .max_width(width + 34.0)
             .child(body)
             .action(
                 DialogButton::new("run-cancel", "Cancel", None)
