@@ -240,7 +240,7 @@ metor-ci oidc token --audience sts.amazonaws.com            # prints the JWT
 metor-ci oidc token -o json | jq .claims                     # what it says about the job
 ```
 
-Its `sub` is `project:<project>:spec:<spec or none>:trigger:<manual|webhook|action>[:<name>]`,
+Its `sub` is `project:<project>:spec:<spec or none>:trigger:<manual|webhook|gate>[:<name>]`,
 and its claims name the project, the spec run and its args, the root job's trigger and creator,
 and the runner, each with an id. A project can build `sub` from other claims:
 

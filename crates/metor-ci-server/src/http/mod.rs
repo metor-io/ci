@@ -3,6 +3,7 @@
 mod access;
 mod artifacts;
 mod extract;
+mod gates;
 mod hooks;
 mod id_tokens;
 mod info;
@@ -52,6 +53,10 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/jobs/{id}/watch", get(watch::watch_job))
         .route("/jobs/{id}/family", get(objects::job_family))
+        .route("/jobs/{id}/submit", post(gates::submit))
+        .route("/jobs/{id}/preview", post(gates::preview))
+        .route("/jobs/{id}/form", post(gates::form))
+        .route("/jobs/{id}/rerun", post(gates::rerun))
         .route(ID_TOKENS, get(id_tokens::list).post(id_tokens::create))
         .route("/jobs/{id}/metadata", patch(metadata::merge_job))
         .route(
@@ -108,6 +113,8 @@ pub fn router(state: AppState) -> Router {
             "/job_specs/{id}/runs",
             get(specs::list_runs).post(specs::run_spec),
         )
+        .route("/job_specs/{id}/preview", post(specs::preview_spec))
+        .route("/job_specs/{id}/form", post(specs::form_spec))
         .route("/job_specs/{id}/runs/{n}", get(specs::get_run))
         .route("/job_specs/{id}/runs/{n}/rerun", post(specs::rerun_spec))
         .route("/job_specs/{id}/runs/{n}/cancel", post(specs::cancel_run))
@@ -130,8 +137,7 @@ pub fn router(state: AppState) -> Router {
         .route("/artifacts/{id}/upload", post(artifacts::upload_url))
         .route("/artifacts/{id}/watch", get(artifacts::watch_artifact))
         .route("/artifacts/{id}/complete", post(artifacts::complete))
-        .route("/artifacts/{id}/link", post(artifacts::link))
-        .route("/artifacts/{id}/run", post(artifacts::run_action));
+        .route("/artifacts/{id}/link", post(artifacts::link));
     let api = Router::new()
         .route("/info", get(info::info))
         .merge(projected.clone())

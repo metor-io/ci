@@ -67,6 +67,7 @@ fn t(id: &str, cmds: &[&str], deps: &[&str]) -> CreateTask {
 
 fn job(tasks: Vec<CreateTask>) -> CreateJob {
     CreateJob {
+        gate: None,
         metadata: Default::default(),
         name: None,
         tasks,
@@ -1190,8 +1191,8 @@ async fn db_e2e_outputs_reach_the_store(pool: PgPool) {
             "echo 'Deployed **staging**' | \"$MCI\" -o raw annotate --style warning --card deploy",
             "\"$MCI\" -o raw annotate --card gone 'soon gone'",
             "\"$MCI\" -o raw annotate --card gone --remove",
-            "printf 'def main(ctx = None):\\n    return job(\"deploy\", [task(\"t\", \"echo %%d\" %% ctx.action.job)])\\n' > deploy.star",
-            "\"$MCI\" -o raw action add --label Deploy -f deploy.star",
+            "printf 'def main(ctx = None):\\n    return job(\"deploy\", [task(\"t\", \"echo %%d\" %% ctx.gate.depends_on[0])])\\n' > deploy.star",
+            "\"$MCI\" -o raw gate create --name Deploy --optional -f deploy.star",
             "exit 3",
         ],
         &[],
@@ -1223,19 +1224,21 @@ async fn db_e2e_outputs_reach_the_store(pool: PgPool) {
         kind: Some(vec![metor_ci_types::ArtifactKindName::Annotation]),
         ..Default::default()
     };
-    let actions = metor_ci_types::api::ArtifactFilter {
-        job: Some(vec![j.id]),
-        kind: Some(vec![metor_ci_types::ArtifactKindName::Action]),
+    // The gate it offered waits for a job that failed, so nobody is asked (D291).
+    let gates = metor_ci_types::api::JobFilter {
+        depends_on: Some(j.id),
         ..Default::default()
     };
-    let actions = api.list(&actions, &Default::default()).await.unwrap().items;
-    assert_eq!(actions.len(), 1, "{actions:#?}");
-    let ran = api
-        .run(actions[0].id, &metor_ci_types::api::RunAction::default())
+    let gates = env
+        .admin
+        .jobs()
+        .list(&gates, &Default::default())
         .await
-        .unwrap();
-    let made = env.admin.jobs().get(ran.jobs[0]).await.unwrap();
-    assert_eq!(made.spec.tasks[0].cmds, [format!("echo {}", j.id)]);
+        .unwrap()
+        .items;
+    assert_eq!(gates.len(), 1, "{gates:#?}");
+    assert!(gates[0].spec.is_optional_gate());
+    assert!(matches!(gates[0].spec.state, JobState::Skipped { .. }));
     let cards = api.list(&cards, &Default::default()).await.unwrap().items;
     assert_eq!(cards.len(), 1, "{cards:#?}");
     match &cards[0].spec.kind {

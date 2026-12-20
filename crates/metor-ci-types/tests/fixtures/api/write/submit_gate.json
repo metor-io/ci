@@ -1,0 +1,5 @@
+{
+  "args": {
+    "plan": { "stages": [{ "id": "flash", "block": "Flash", "args": { "bench": "bench-a" } }] }
+  }
+}

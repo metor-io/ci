@@ -46,6 +46,7 @@ pub fn job_icon(k: JobStateKind) -> (&'static str, Style) {
     match k {
         K::Blocked => ("◌", DIM),
         K::Pending => ("○", WARN),
+        K::AwaitingInput => ("◇", WARN),
         K::Claimed => ("◔", Style::new().cyan()),
         K::Running => ("●", Style::new().blue().bold()),
         K::Cancelling => ("⊘", Style::new().magenta()),
@@ -85,6 +86,7 @@ pub fn job_state(color: bool, state: &JobState, allow_failure: bool) -> String {
             style,
             format!("{icon} failed ({})", job_reason(reason)),
         ),
+        JobState::AwaitingInput { .. } => paint(color, style, format!("{icon} awaiting input")),
         JobState::Waiting { .. } => paint(color, style, format!("{icon} waiting for child jobs")),
         _ => paint(color, style, format!("{icon} {k}")),
     }

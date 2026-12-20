@@ -203,7 +203,6 @@ impl WatchFilter {
                     || f.name.is_some()
                     || f.queue.is_some()
                     || f.webhook.is_some()
-                    || f.action.is_some()
                     || f.ids.is_some()
                     || f.linked_to.is_some()
                     || f.spec.is_some()
@@ -289,13 +288,6 @@ impl WatchFilter {
                             .and_then(|t| t.get("webhook_id"))
                             .and_then(Value::as_i64)
                             == Some(w.0)
-                    })
-                    && f.action.is_none_or(|a| {
-                        object
-                            .get("trigger")
-                            .and_then(|t| t.get("artifact_id"))
-                            .and_then(Value::as_i64)
-                            == Some(a.0)
                     })
                     && f.ids.as_ref().is_none_or(|ids| {
                         let id = object.get("id").and_then(Value::as_i64);

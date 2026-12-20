@@ -326,7 +326,7 @@ async fn test(
         "run": {"number": 0},
         "trigger": {"kind": "webhook", "webhook_id": hook.id, "delivery_id": 0},
     });
-    let run = metor_ci_starlark::run(&spec.spec.program, &args, &run_ctx)?;
+    let run = metor_ci_starlark::Program::new(&spec.spec.program).run(&args, &run_ctx)?;
     ctx.p.print(&HookPreview(Some(HookRun {
         spec: spec.name,
         args: run.args,

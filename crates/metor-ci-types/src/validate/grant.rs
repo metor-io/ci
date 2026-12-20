@@ -40,13 +40,19 @@ fn right_problem(r: &Right) -> Option<String> {
     if r.op == Operation::LogsAppend {
         return Some("logs_append belongs to runners and can't be granted".into());
     }
-    // Actions are artifacts, run by label (D189).
+    // Artifacts held actions, run by label, before gates replaced them (D291). The right now allows
+    // nothing, but a stored grant that has it must still sign people in.
     let runs_actions = r.op == Operation::Run && r.resource == ResourceKind::Artifact;
     if r.op == Operation::Run && r.resource != ResourceKind::JobSpec && !runs_actions {
-        return Some("run applies to job_spec and artifact (actions) only".into());
+        return Some("run applies to job_spec only".into());
+    }
+    // Gates are jobs, submitted by name (D287).
+    let submits = r.op == Operation::Submit;
+    if submits && r.resource != ResourceKind::Job {
+        return Some("submit applies to job (gates) only".into());
     }
     let name = r.name.as_deref()?;
-    if !r.resource.is_named() && !runs_actions {
+    if !r.resource.is_named() && !runs_actions && !submits {
         return Some(format!("{} names are labels; drop `name`", r.resource));
     }
     if name.is_empty() || name.len() > MAX_GLOB || !name.chars().all(Right::glob_char_ok) {
@@ -103,12 +109,17 @@ mod tests {
                 r(Operation::Run, ResourceKind::Artifact, Some("Deploy*")),
                 r(Operation::Run, ResourceKind::Job, None),
                 r(Operation::Read, ResourceKind::Artifact, Some("x")),
+                r(Operation::Submit, ResourceKind::Job, Some("Deploy*")),
+                r(Operation::Submit, ResourceKind::Queue, None),
             ],
         };
         let paths: Vec<_> = validate_grant("/grant", &grant)
             .into_iter()
             .map(|v| v.path)
             .collect();
-        assert_eq!(paths, ["/grant/rights/1", "/grant/rights/2"]);
+        assert_eq!(
+            paths,
+            ["/grant/rights/1", "/grant/rights/2", "/grant/rights/4"]
+        );
     }
 }

@@ -14,6 +14,7 @@ pub mod artifact;
 pub mod codes;
 pub mod derive;
 pub mod event;
+pub mod gate;
 pub mod grant;
 pub mod id_token;
 pub mod identity;
@@ -22,6 +23,7 @@ pub mod job;
 pub mod log;
 pub mod metadata;
 pub mod object;
+pub mod plan;
 pub mod principal;
 pub mod project;
 pub mod queue;
@@ -43,6 +45,7 @@ pub use artifact::{
 };
 pub use codes::{Code, Coded};
 pub use event::Event;
+pub use gate::{Gate, Prefill, Submission};
 pub use grant::{Grant, GrantRole, Operation, ResourceKind, Right};
 pub use identity::{
     BindingMatch, GrantResolution, Identity, IdentityProvider, IdentityProviderDerived,
@@ -56,6 +59,7 @@ pub use job::{Job, JobDerived, JobFailure, JobState, JobStateKind, TaskCounts, U
 pub use log::{LogStream, UnknownLogStream};
 pub use metadata::Metadata;
 pub use object::{DeriveCtx, Object, ObjectType, Spec};
+pub use plan::{Block, BlockSpec, Plan, PlanProblem, Preset, SpecPin, Stage};
 pub use principal::Principal;
 pub use project::{DEFAULT_PROJECT, Project};
 pub use queue::{Queue, QueueDerived, QueueEntry};

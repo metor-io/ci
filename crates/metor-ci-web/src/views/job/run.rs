@@ -2,7 +2,7 @@
 
 use gpui::{App, Context, Div, IntoElement, div, prelude::*, px};
 use metor_ci_types::spec::{RunTrigger, SpecRun};
-use metor_ci_types::{Job, Object, TaskCounts};
+use metor_ci_types::{Job, JobId, Object, TaskCounts};
 use metor_gpui::{ListRow, SelectableText, StateTone, theme};
 
 use crate::route::{JobRoute, Route};
@@ -27,6 +27,7 @@ impl JobPage {
         family
             .jobs
             .values()
+            .filter(|j| family.in_run(&j.spec))
             .filter(|j| j.spec.parent.is_none_or(|p| !family.jobs.contains_key(&p)))
             .collect()
     }
@@ -43,18 +44,20 @@ impl JobPage {
     /// The task counts of every job of the run.
     pub(super) fn run_counts(&self, cx: &App) -> Option<TaskCounts> {
         let family = self.family.read(cx).family()?;
-        Some(family.jobs.values().map(|j| j.spec.task_counts()).sum())
+        let own = family.jobs.values().filter(|j| family.in_run(&j.spec));
+        Some(own.map(|j| j.spec.task_counts()).sum())
     }
 
     /// Whether any job of the run is unfinished, so Cancel has something to do.
     pub(super) fn run_active(&self, cx: &App) -> bool {
-        self.family
-            .read(cx)
-            .family()
-            .is_some_and(|f| f.jobs.values().any(|j| !j.spec.state.is_terminal()))
+        self.family.read(cx).family().is_some_and(|f| {
+            let mut own = f.jobs.values().filter(|j| f.in_run(&j.spec));
+            own.any(|j| !j.spec.state.is_terminal())
+        })
     }
 
-    /// Refreshes the Jobs tab: the run's top-level jobs, each expanding to its tasks.
+    /// Refreshes the Jobs tab: the run's top-level jobs, each expanding to its tasks, and an open
+    /// gate to its planned stages (D301).
     pub(super) fn sync_run_list(&mut self, cx: &mut Context<Self>) {
         let labels = JobLabels::new(self.runners.read(cx), self.specs.read(cx), cx);
         let items: Vec<Item> = self
@@ -76,6 +79,7 @@ impl JobPage {
                                 JobRoute::new(job.id).with_task(Some(task.id.clone())),
                             ))
                     })
+                    .chain(self.family.read(cx).gate_lines(job.id, &self.family, cx))
                     .collect(),
                 row: {
                     let mut row = ListRow {
@@ -95,8 +99,22 @@ impl JobPage {
                 },
             })
             .collect();
+        let family = self.family.read(cx);
+        let open: Vec<JobId> = self
+            .top_level(cx)
+            .iter()
+            .map(|j| j.id)
+            .filter(|id| family.gate(*id).is_some())
+            .collect();
+        let new: Vec<JobId> = open
+            .into_iter()
+            .filter(|id| self.expanded_gates.insert(*id))
+            .collect();
         self.run_list.update(cx, |list, cx| {
             list.delegate_mut().set_items(items);
+            for id in new {
+                list.delegate_mut().expand(format!("job-{id}").into());
+            }
             cx.notify();
         });
     }
@@ -195,6 +213,7 @@ impl JobPage {
                     )
                     .children(self.tests_pill(&jobs, cx)),
             )
+            .actions(self.gate_buttons(cx))
             .actions(active.then(|| {
                 button("run-cancel", "Cancel", cx).on_click(cx.listener(|this, _, _, cx| {
                     this.confirm_cancel = true;

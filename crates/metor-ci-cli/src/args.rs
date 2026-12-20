@@ -40,9 +40,9 @@ pub enum Command {
     /// Add a markdown card to a job's page, or replace or remove one. Inside a task it goes on
     /// the task's job
     Annotate(AnnotateArgs),
-    /// Actions: spec programs a task publishes as buttons on its job's page
+    /// Gates: pause for a person, who picks what runs next. Decline one with `job cancel`
     #[command(subcommand)]
-    Action(ActionCmd),
+    Gate(GateCmd),
     /// Identity providers people sign in through (admin only to change)
     #[command(subcommand, name = "identity-provider")]
     IdentityProvider(IdentityProviderCmd),
@@ -108,37 +108,70 @@ pub enum MetaCmd {
     },
 }
 
-/// `action` commands (plan 20 §8).
+/// `gate` commands (plan 26).
 #[derive(Subcommand, Debug)]
-pub enum ActionCmd {
-    /// Publish a spec program as a button on a job's page; one with the same label replaces it
-    Add {
-        /// The button's text
-        #[arg(long)]
-        label: String,
-        #[arg(long)]
-        description: Option<String>,
-        /// The Starlark program, or - for stdin; `ctx.action.job` is the publishing job
-        #[arg(short = 'f', long)]
-        file: PathBuf,
-        /// The job, by id; defaults to $METOR_CI_JOB_ID or a job token's job
-        #[arg(long)]
-        job: Option<i64>,
-    },
-    /// List a job's actions
+pub enum GateCmd {
+    /// Create a gate. Inside a task it becomes a child of the task's job, or with --optional
+    /// opens once that job succeeds
+    Create(GateCreateArgs),
+    /// List gates waiting for someone
     List {
-        /// The job, by id; defaults to $METOR_CI_JOB_ID or a job token's job
+        /// Gates of every project, not just the current one
         #[arg(long)]
-        job: Option<i64>,
+        all_projects: bool,
+        #[command(flatten)]
+        paging: Paging,
     },
-    /// Run an action, creating the jobs its program returns
-    Run {
-        /// The action's id
-        id: i64,
-        /// An input, NAME=VALUE; choices take a comma-separated list
+    /// Submit a gate, creating the jobs its program returns. Missing required inputs are asked
+    /// for when stdin is a terminal
+    Submit {
+        id: JobId,
+        /// An input, NAME=VALUE; choices take a comma-separated list, and stages take
+        /// preset:NAME, JSON or @FILE
         #[arg(short = 'a', long = "arg")]
         args: Vec<String>,
+        /// Start from what was submitted before, on a gate that was asked again
+        #[arg(long)]
+        prefilled: bool,
+        /// Show the jobs and their places in line, without submitting
+        #[arg(long, conflicts_with_all = ["follow", "wait"])]
+        preview: bool,
+        #[command(flatten)]
+        follow: FollowOpts,
     },
+    /// Ask a submitted or finished gate's question again, in a new optional gate
+    Rerun { id: JobId },
+}
+
+/// `gate create`.
+#[derive(Args, Debug)]
+pub struct GateCreateArgs {
+    /// What the gate is called, which is also what rights to submit it match
+    #[arg(long)]
+    pub name: String,
+    /// The Starlark program, or - for stdin
+    #[arg(short = 'f', long)]
+    pub file: String,
+    /// The function to call with what was submitted
+    #[arg(long, default_value = "main")]
+    pub entry: String,
+    /// A value the function reads as `ctx.values`, NAME=VALUE (repeatable)
+    #[arg(long = "value", value_name = "NAME=VALUE")]
+    pub values: Vec<String>,
+    /// Offer a follow-up that nothing waits for, instead of pausing the run
+    #[arg(long)]
+    pub optional: bool,
+    /// Cancel the gate if nobody submits it in this long, such as 2h
+    #[arg(long, value_parser = humantime::parse_duration)]
+    pub timeout: Option<Duration>,
+    /// A job to wait for before opening (repeatable)
+    #[arg(long = "depends-on", value_name = "ID")]
+    pub depends_on: Vec<JobId>,
+    /// Don't tie the gate to the task's job
+    #[arg(long)]
+    pub no_parent: bool,
+    #[command(flatten)]
+    pub follow: FollowOpts,
 }
 
 /// `annotate` (plan 20 §7).
@@ -471,6 +504,9 @@ pub enum SpecCmd {
         /// An input, NAME=VALUE; choices take a comma-separated list
         #[arg(short = 'a', long = "arg")]
         args: Vec<String>,
+        /// Show the jobs and their places in line, without running
+        #[arg(long, conflicts_with_all = ["follow", "wait"])]
+        preview: bool,
         #[command(flatten)]
         follow: FollowOpts,
     },
@@ -867,6 +903,7 @@ pub fn parse_state(s: &str) -> Result<StateArg, UnknownJobState> {
         "active" => vec![
             K::Blocked,
             K::Pending,
+            K::AwaitingInput,
             K::Claimed,
             K::Running,
             K::Cancelling,

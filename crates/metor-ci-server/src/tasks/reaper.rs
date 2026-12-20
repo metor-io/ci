@@ -1,4 +1,4 @@
-//! The reaper: fails jobs whose runner is gone or stale. Runner staleness is
+//! The reaper: fails jobs whose runner is gone or stale, and cancels gates that timed out. Runner staleness is
 //! derived from `last_seen` and never written.
 
 use std::future::Future;
@@ -74,9 +74,29 @@ async fn sweep(
                 Err(e) => tracing::warn!(job = %id, error = %e, "reaping job failed"),
             }
         }
+        expire_gates(pool, shutdown).await?;
         Ok(reaped)
     })
     .await
+}
+
+/// Cancels the gates nobody submitted within their timeout (D289).
+async fn expire_gates(pool: &PgPool, shutdown: &CancellationToken) -> Result<()> {
+    let expired: Vec<i64> = sqlx::query_scalar(sql::EXPIRED_GATES)
+        .fetch_all(pool)
+        .await?;
+    for id in expired {
+        if shutdown.is_cancelled() {
+            break;
+        }
+        let id = JobId(id);
+        match with_retry(pool, |tx| model::gate::expire(tx, id)).await {
+            Ok(true) => tracing::info!(job = %id, "cancelled gate: timed out"),
+            Ok(false) => {}
+            Err(e) => tracing::warn!(job = %id, error = %e, "cancelling a timed-out gate failed"),
+        }
+    }
+    Ok(())
 }
 
 /// Runs `f` while holding the session advisory lock `key` on a dedicated pooled connection, or

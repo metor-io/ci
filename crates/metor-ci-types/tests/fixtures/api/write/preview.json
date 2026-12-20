@@ -1,0 +1,11 @@
+{
+  "jobs": [
+    { "key": 0, "name": "flash bench-a", "stage": "flash", "starts_now": true,
+      "place": { "kind": "runner", "position": 5, "runners": 1, "running": 1 } },
+    { "key": 1, "name": "soak", "after": [0], "stage": "soak", "starts_now": false,
+      "place": { "kind": "queue", "queue": 9, "name": "bench-b", "position": 1, "active": 1 } },
+    { "key": 2, "name": "chamber", "parent": 1, "starts_now": true,
+      "place": { "kind": "no_runner" } },
+    { "key": 3, "name": "Ship it", "after": [1], "starts_now": false }
+  ]
+}

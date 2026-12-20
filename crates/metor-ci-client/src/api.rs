@@ -7,17 +7,18 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use futures_util::{Stream, StreamExt, TryStreamExt, pin_mut};
 use metor_ci_types::api::{
-    ActionRun, CreateArtifact, CreateIdToken, CreateJob, CreateRunner, Delivery, DeliveryList,
-    DownloadLink, Enqueued, HookResponse, IdTokenList, IssuedIdToken, JobFamily, JobFilter,
-    ListResponse, LoginAttemptList, Order, PageParams, Put, Ref, Resource, RunAction, SetSecret,
-    UploadUrl, headers, list, routes,
+    CreateArtifact, CreateIdToken, CreateJob, CreateRunner, Delivery, DeliveryList, DownloadLink,
+    Enqueued, Form, GateSubmitted, HookResponse, IdTokenList, IssuedIdToken, JobFamily, JobFilter,
+    ListResponse, LoginAttemptList, Order, PageParams, Preview, Put, Ref, Resource, SetSecret,
+    SubmitGate, UploadUrl, headers, list, routes,
 };
 use metor_ci_types::{
     Artifact, ArtifactId, Code, DeliveryId, Event, IdentityProvider, Job, JobId, JobState,
     Metadata, Object, Queue, QueueEntryId, QueueId, Runner, TaskKey, Webhook,
 };
 use reqwest::Method;
-use serde_json::Value;
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value};
 
 use crate::backoff::Backoff;
 use crate::{Client, Result};
@@ -367,22 +368,59 @@ impl Api<Job> {
         Ok(None)
     }
 
+    /// `POST /jobs/{id}/submit`: submits an open gate with `args`, creating the jobs its function
+    /// returns. Only the first submission counts; a later one fails with `gate_not_open`.
+    pub async fn submit_gate(&self, id: JobId, args: Map<String, Value>) -> Result<GateSubmitted> {
+        self.gate_call(id, "submit", args).await
+    }
+
+    /// `POST /jobs/{id}/preview`: the jobs that submitting an open gate with `args` would create,
+    /// and where each would stand in line.
+    pub async fn preview(&self, id: JobId, args: Map<String, Value>) -> Result<Preview> {
+        self.gate_call(id, "preview", args).await
+    }
+
+    /// `POST /jobs/{id}/form`: what an open gate asks for with `args` so far, which needn't
+    /// pass.
+    pub async fn form(&self, id: JobId, args: Map<String, Value>) -> Result<Form> {
+        self.gate_call(id, "form", args).await
+    }
+
+    async fn gate_call<T: DeserializeOwned>(
+        &self,
+        id: JobId,
+        verb: &str,
+        args: Map<String, Value>,
+    ) -> Result<T> {
+        let path = format!("{}/{verb}", routes::item_path::<Job>(&Ref::Id(id)));
+        let req = self.req(Method::POST, &path).json(&SubmitGate { args });
+        self.client.send(req).await
+    }
+
+    /// `POST /jobs/{id}/rerun`: asks a finished or submitted gate's question again, in a new
+    /// optional gate that opens on the old submission.
+    pub async fn rerun(&self, id: JobId) -> Result<Object<Job>> {
+        let path = format!("{}/rerun", routes::item_path::<Job>(&Ref::Id(id)));
+        self.client.send(self.req(Method::POST, &path)).await
+    }
+
     /// Cancels a job using the right form for its state, retrying on conflict.
     ///
-    /// `blocked`, `pending` and `waiting` become `cancelled`; `claimed`/`running` become
-    /// `cancelling` with the current runner. Cancelling or terminal jobs are returned unchanged.
+    /// `blocked`, `pending`, `awaiting_input` and `waiting` become `cancelled`;
+    /// `claimed`/`running` become `cancelling` with the current runner. Cancelling or terminal jobs are returned unchanged.
     /// The server cancels the job's child jobs too. The timestamps sent
     /// are placeholders; the server stamps the transition.
     pub async fn cancel(&self, id: JobId) -> Result<Object<Job>> {
         self.retry_on_conflict(id, |job| {
             let next = match &job.spec.state {
-                JobState::Blocked | JobState::Pending | JobState::Waiting { .. } => {
-                    JobState::Cancelled {
-                        runner_id: None,
-                        started_at: None,
-                        finished_at: DateTime::<Utc>::default(),
-                    }
-                }
+                JobState::Blocked
+                | JobState::Pending
+                | JobState::AwaitingInput { .. }
+                | JobState::Waiting { .. } => JobState::Cancelled {
+                    runner_id: None,
+                    started_at: None,
+                    finished_at: DateTime::<Utc>::default(),
+                },
                 JobState::Claimed { runner_id, .. } | JobState::Running { runner_id, .. } => {
                     JobState::Cancelling {
                         started_at: None,
@@ -509,14 +547,6 @@ impl Api<Artifact> {
     pub async fn link(&self, id: ArtifactId) -> Result<DownloadLink> {
         let path = format!("{}/link", routes::item_path::<Artifact>(&Ref::Id(id)));
         self.client.send(self.req(Method::POST, &path)).await
-    }
-
-    /// `POST /artifacts/{id}/run`: runs an action with `args` (D188).
-    pub async fn run(&self, id: ArtifactId, args: &RunAction) -> Result<ActionRun> {
-        let path = format!("{}/run", routes::item_path::<Artifact>(&Ref::Id(id)));
-        self.client
-            .send(self.req(Method::POST, &path).json(args))
-            .await
     }
 
     /// `PUT`s `body` to a presigned upload URL, with the headers its signature covers and no
@@ -731,6 +761,34 @@ impl Api<metor_ci_types::spec::JobSpec> {
         args: serde_json::Map<String, Value>,
     ) -> Result<metor_ci_types::api::RunCreated> {
         let path = Self::spec_path(&r.into(), "/runs");
+        let body = metor_ci_types::api::RunSpec { args };
+        self.client
+            .send(self.req(Method::POST, &path).json(&body))
+            .await
+    }
+
+    /// `POST /job_specs/{ref}/preview`: the jobs a run with `args` would create, and where each
+    /// would stand in line.
+    pub async fn preview(
+        &self,
+        r: impl Into<Ref<metor_ci_types::spec::JobSpec>>,
+        args: serde_json::Map<String, Value>,
+    ) -> Result<Preview> {
+        let path = Self::spec_path(&r.into(), "/preview");
+        let body = metor_ci_types::api::RunSpec { args };
+        self.client
+            .send(self.req(Method::POST, &path).json(&body))
+            .await
+    }
+
+    /// `POST /job_specs/{ref}/form`: what the spec asks for with `args` so far, which needn't
+    /// pass.
+    pub async fn form(
+        &self,
+        r: impl Into<Ref<metor_ci_types::spec::JobSpec>>,
+        args: serde_json::Map<String, Value>,
+    ) -> Result<Form> {
+        let path = Self::spec_path(&r.into(), "/form");
         let body = metor_ci_types::api::RunSpec { args };
         self.client
             .send(self.req(Method::POST, &path).json(&body))

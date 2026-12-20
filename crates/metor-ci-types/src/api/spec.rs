@@ -26,6 +26,7 @@ impl CreateJobSpec {
                 description: self.description,
                 program: self.program,
                 inputs: Vec::new(),
+                dynamic: false,
                 revision: 0,
                 last_run: None,
             },

@@ -55,9 +55,13 @@ pub struct Reconciled {
 }
 
 impl Job {
-    /// Moves a blocked or pending job according to `r`. Returns whether anything changed.
+    /// Moves a blocked or pending job according to `r`. Once ready, a gate opens instead of
+    /// becoming pending, so no runner sees it. Returns whether anything changed.
     pub fn apply_readiness(&mut self, r: Readiness, now: DateTime<Utc>) -> bool {
         match (&self.state, r) {
+            (JobState::Blocked | JobState::Pending, Readiness::Ready) if self.gate.is_some() => {
+                self.state = JobState::AwaitingInput { since: now };
+            }
             (JobState::Blocked, Readiness::Ready) => self.state = JobState::Pending,
             (JobState::Pending, Readiness::Blocked) => self.state = JobState::Blocked,
             (JobState::Blocked | JobState::Pending, Readiness::Skip) => {

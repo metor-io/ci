@@ -6,8 +6,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use metor_ci_auth::{Operation, ResourceKind};
 use metor_ci_types::api::{
-    CheckSpec, CreateJobSpec, JobSpecFilter, PageParams, Put, RerunParams, RunCancelled,
-    RunCreated, RunPage, RunSpec, SpecChecked, SpecRevisionList, SpecRunList,
+    CheckSpec, CreateJobSpec, Form, JobSpecFilter, PageParams, Preview, Put, RerunParams,
+    RunCancelled, RunCreated, RunPage, RunSpec, SpecChecked, SpecRevisionList, SpecRunList,
 };
 use metor_ci_types::codes::Code;
 use metor_ci_types::spec::{JobSpec, RunTrigger, SpecRun};
@@ -68,7 +68,8 @@ pub async fn create_spec(
         },
     )?;
     too_big(&req.program)?;
-    let described = model::spec::describe(&req.program).await?;
+    let described =
+        model::gate::describe_spec(&mut *s.pool.acquire().await?, project, &req.program).await?;
     let spec = model::spec::create(
         Tx::begin(&s.pool).await?,
         project,
@@ -113,7 +114,11 @@ pub async fn put_spec(
     )?;
     too_big(&put.spec.program)?;
     let described = if put.spec.program != current.spec.program {
-        Some(model::spec::describe(&put.spec.program).await?)
+        let project = current
+            .project
+            .ok_or_else(|| ServerError::api(Code::Internal, "spec has no project"))?;
+        let mut conn = s.pool.acquire().await?;
+        Some(model::gate::describe_spec(&mut conn, project, &put.spec.program).await?)
     } else {
         None
     };
@@ -177,6 +182,38 @@ pub async fn run_spec(
     })
     .await?;
     Ok((StatusCode::CREATED, Json(created)))
+}
+
+/// `POST /job_specs/{ref}/preview`: the jobs a run would create and where each would stand in
+/// line (D295). Needs the `run` right, as running does.
+pub async fn preview_spec(
+    State(s): State<AppState>,
+    authed: Authed,
+    scope: Scope,
+    Path(Item { id: r }): Path<Item>,
+    ApiJson(body): ApiJson<RunSpec>,
+) -> Result<Json<Preview>> {
+    let spec = spec(&s, &scope, &r).await?;
+    authed.authorize(Operation::Run, ResourceKind::JobSpec, Target::named(&spec))?;
+    let origin = origin(&authed)?;
+    let stale = s.cfg.stale_after();
+    Ok(Json(
+        model::spec::preview(&s.pool, spec.id, body.args, &origin, stale).await?,
+    ))
+}
+
+/// `POST /job_specs/{ref}/form`: what the spec asks for with the arguments so far (D300). Needs
+/// the `run` right, as running does.
+pub async fn form_spec(
+    State(s): State<AppState>,
+    authed: Authed,
+    scope: Scope,
+    Path(Item { id: r }): Path<Item>,
+    ApiJson(body): ApiJson<RunSpec>,
+) -> Result<Json<Form>> {
+    let spec = spec(&s, &scope, &r).await?;
+    authed.authorize(Operation::Run, ResourceKind::JobSpec, Target::named(&spec))?;
+    Ok(Json(model::spec::form(&s.pool, spec.id, body.args).await?))
 }
 
 /// `POST /job_specs/{ref}/runs/{n}/rerun[?latest=true]`.

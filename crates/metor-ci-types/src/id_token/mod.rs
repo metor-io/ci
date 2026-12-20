@@ -88,8 +88,8 @@ pub enum RootTrigger {
     Manual,
     /// A verified webhook delivery.
     Webhook,
-    /// Someone ran an action (D188).
-    Action,
+    /// Someone submitted an optional gate (D299).
+    Gate,
 }
 
 impl RootTrigger {
@@ -98,7 +98,7 @@ impl RootTrigger {
         match self {
             RootTrigger::Manual => "manual",
             RootTrigger::Webhook => "webhook",
-            RootTrigger::Action => "action",
+            RootTrigger::Gate => "gate",
         }
     }
 }
@@ -166,13 +166,14 @@ pub struct IdTokenClaims {
     pub parent_job_id: Option<JobId>,
     pub root_job_id: JobId,
     pub trigger: RootTrigger,
-    /// The webhook's name or the action's label.
+    /// The webhook's or the gate's name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger_name: Option<String>,
-    /// The webhook's or the action artifact's id.
+    /// The webhook's or the gate's id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger_id: Option<i64>,
-    /// The root's creator, as [`Principal::claim`](crate::Principal::claim) renders it.
+    /// The root's creator, or whoever submitted it when it is a gate, as
+    /// [`Principal::claim`](crate::Principal::claim) renders it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_by: Option<String>,
     #[serde(flatten, default, skip_serializing_if = "Option::is_none")]

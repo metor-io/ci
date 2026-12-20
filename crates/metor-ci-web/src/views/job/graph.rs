@@ -155,6 +155,7 @@ mod tests {
 
     fn job() -> Job {
         Job {
+            gate: None,
             metadata: Default::default(),
             subtree: None,
             tasks: vec![

@@ -33,11 +33,13 @@ use crate::views::common::{error_message, message, selector};
 use crate::views::input::{Input, InputEvent};
 use crate::views::items::Items;
 use crate::views::job::family::{FamilyEvent, FamilyGraph, Members};
+use crate::views::job::gate::Side;
 use crate::views::job::graph::gantt_model;
 use crate::views::job::job_list::ListLayout;
 use crate::views::job::log_view::{LogEvent, LogView};
 use crate::views::job::outputs::Cases;
 use crate::views::job::tests_tab::CaseRows;
+use crate::views::side_panel::SidePanel;
 
 /// The narrowest the tab content gets beside the job list before the list stacks under the
 /// header instead.
@@ -51,6 +53,13 @@ const TABS: [(&str, JobTab); 5] = [
     ("Graph", JobTab::Graph),
     ("Tasks", JobTab::Tasks),
     ("Timeline", JobTab::Timeline),
+    ("Artifacts", JobTab::Artifacts),
+    ("Tests", JobTab::Tests),
+];
+
+/// The tab switch's choices for a gate, which has no tasks to show.
+const GATE_TABS: [(&str, JobTab); 3] = [
+    ("Graph", JobTab::Graph),
     ("Artifacts", JobTab::Artifacts),
     ("Tests", JobTab::Tests),
 ];
@@ -183,13 +192,12 @@ pub struct JobPage {
     pub(super) cards: Vec<(Object<Artifact>, metor_gpui::Markdown)>,
     /// Whether every card shows, when there are more than fit collapsed.
     pub(super) cards_expanded: bool,
-    /// The jobs each held action's runs made, newest first, by action.
-    pub(super) action_jobs: HashMap<ArtifactId, Entity<Store<Job>>>,
-    /// The action that made the subject, when an action did, for its header.
-    pub(super) made_by: Option<Entity<Store<Artifact>>>,
-    /// The Run dialog of an action, while open.
-    pub(super) run_dialog: Option<Entity<crate::views::specs::run_dialog::RunDialog>>,
-    pub(super) run_dialog_sub: Option<Subscription>,
+    /// The panel for a planned stage or a gate, beside the graph or the list.
+    pub(super) side_panel: SidePanel,
+    /// What it shows, kept while it slides out.
+    pub(super) side: Option<Side>,
+    /// The open gates whose rows the Jobs tab has expanded, which it does once.
+    pub(super) expanded_gates: HashSet<JobId>,
     /// What the case table was last filled from, so it is only refilled when that changes.
     pub(super) case_rows_key: Option<String>,
     pub(super) show_links: bool,
@@ -244,6 +252,12 @@ impl JobPage {
             cx.observe(&family, |this, _, cx| this.family_changed(cx)),
             cx.subscribe(&case_search, |_, _, _: &InputEvent, cx| cx.notify()),
             cx.subscribe(&family, |this, _, event: &FamilyEvent, cx| {
+                if *event == FamilyEvent::StageSelected {
+                    if let Some(route) = this.route().filter(|r| r.task.is_some()) {
+                        navigate(Route::Job(route.clone().with_open(None)), cx);
+                    }
+                    return;
+                }
                 // From the run, a job opens on its graph; from a job, on the same tab.
                 let base = |id| match &this.subject {
                     Subject::Job(route) => JobRoute {
@@ -255,6 +269,7 @@ impl JobPage {
                 let route = match event {
                     FamilyEvent::TaskClicked(job, task) => base(*job).with_open(Some(task.clone())),
                     FamilyEvent::JobClicked(job) => base(*job).with_open(None),
+                    FamilyEvent::StageSelected => return,
                 };
                 navigate(Route::Job(route), cx);
             }),
@@ -309,10 +324,9 @@ impl JobPage {
             case_rows_key: None,
             cards: Vec::new(),
             cards_expanded: false,
-            action_jobs: HashMap::new(),
-            made_by: None,
-            run_dialog: None,
-            run_dialog_sub: None,
+            side_panel: SidePanel::default(),
+            side: None,
+            expanded_gates: HashSet::new(),
             show_links: true,
             confirm_cancel: false,
             auto_opened: false,
@@ -330,7 +344,7 @@ impl JobPage {
     }
 
     /// The job subject's route, while a job is the subject.
-    pub(super) fn route(&self) -> Option<&JobRoute> {
+    pub fn route(&self) -> Option<&JobRoute> {
         match &self.subject {
             Subject::Job(route) => Some(route),
             Subject::Run => None,
@@ -514,6 +528,7 @@ impl JobPage {
             self.gantt = None;
             self.gantt_sub = None;
         }
+        self.leave_tasks(cx);
         self.ensure_tab(cx);
         self.auto_open(cx);
         cx.notify();
@@ -673,7 +688,7 @@ impl JobPage {
         follow_project(job.project, cx);
         self.fetch_id_tokens(&job, cx);
         self.hold(&job, cx);
-        self.follow_made_by(&job, cx);
+        self.leave_tasks(cx);
         self.ensure_tab(cx);
         let spec = &job.spec;
         if let Some(gantt) = &self.gantt {
@@ -772,6 +787,13 @@ impl JobPage {
                 if self.run.is_some() {
                     self.fetch_run(cx);
                 }
+                self.sync_run_list(cx);
+            } else if self
+                .top_level(cx)
+                .iter()
+                .any(|j| self.family.read(cx).gate(j.id).is_some())
+            {
+                // A gate's row follows its plan.
                 self.sync_run_list(cx);
             }
         }
@@ -1020,7 +1042,7 @@ impl JobPage {
                     cx.notify();
                 } else if let (Some(_), Some(route)) = (&self.panel, self.route()) {
                     navigate(Route::Job(route.clone().with_open(None)), cx);
-                } else {
+                } else if !self.family.update(cx, |f, cx| f.close_side(cx)) {
                     return false;
                 }
                 true
@@ -1056,7 +1078,11 @@ impl JobPage {
             .child(match self.route().cloned() {
                 Some(route) => selector(
                     "job-tab",
-                    &TABS,
+                    if self.job(cx).is_some_and(|j| j.spec.gate.is_some()) {
+                        &GATE_TABS[..]
+                    } else {
+                        &TABS[..]
+                    },
                     route.tab,
                     move |tab, cx| navigate(Route::Job(route.clone().with_tab(tab)), cx),
                     cx,
@@ -1183,8 +1209,14 @@ impl JobPage {
     fn render_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(tab) = self.route().map(|r| r.tab) else {
             return match self.run_tab {
-                RunTab::Graph => self.family.clone().into_any_element(),
-                RunTab::Jobs => self.run_list.clone().into_any_element(),
+                RunTab::Graph => {
+                    let family = self.family.clone().into_any_element();
+                    self.with_side(family, window, cx)
+                }
+                RunTab::Jobs => {
+                    let list = self.run_list.clone().into_any_element();
+                    self.with_side(list, window, cx)
+                }
                 RunTab::Artifacts => self.render_artifacts(cx).into_any_element(),
                 RunTab::Tests => self.render_tests(cx).into_any_element(),
             };
@@ -1193,7 +1225,8 @@ impl JobPage {
             JobTab::Tasks => self.render_tasks(window, cx).into_any_element(),
             JobTab::Graph => {
                 let family = self.family.clone().into_any_element();
-                self.with_panel(family, window, cx)
+                let family = self.with_panel(family, window, cx);
+                self.with_side(family, window, cx)
             }
             JobTab::Artifacts => {
                 let content = self.render_artifacts(cx).into_any_element();
@@ -1399,9 +1432,6 @@ impl Render for JobPage {
                     })
                     .child(div().flex_1().min_w_0().h_full().child(content)),
             );
-        if let Some(dialog) = self.run_dialog.clone() {
-            page = page.child(dialog);
-        }
         if self.confirm_cancel {
             let (title, effect, action) = match (self.id(), &self.run) {
                 (Some(id), _) => (

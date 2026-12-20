@@ -94,7 +94,7 @@ pub const QUEUES_WITH_CHILD_ENTRY: &str = "SELECT id FROM objects WHERE type = '
 pub const CANCELLABLE_RUN_JOBS: &str = "SELECT id FROM objects WHERE type = 'job' \
      AND (payload->'spec_run'->>'spec')::bigint = $1 \
      AND (payload->'spec_run'->>'number')::bigint = $2 \
-     AND payload->'state'->>'state' IN ('blocked', 'pending', 'claimed', 'running', 'waiting') \
+     AND payload->'state'->>'state' IN ('blocked', 'pending', 'awaiting_input', 'claimed', 'running', 'waiting') \
      ORDER BY id";
 
 /// The queues holding an entry of run `$2` of spec `$1`.
@@ -215,8 +215,8 @@ pub const REAPER_KEY: i64 = 0x6d63_695f_7265_6170; // "mci_reap"
 pub const PRUNE_KEY: i64 = 0x6d63_695f_7072_756e; // "mci_prun"
 pub const ARTIFACT_SWEEP_KEY: i64 = 0x6d63_695f_6172_7466; // "mci_artf"
 
-/// The id of a job's artifact of kind `$3` named `$2`: an annotation's context or an action's
-/// label, which are unique per job.
+/// The id of a job's artifact of kind `$3` named `$2`: an annotation's context, which
+/// is unique per job.
 pub const FIND_NAMED_ARTIFACT: &str = "SELECT id FROM objects WHERE type = 'artifact' \
      AND (payload->>'job')::bigint = $1 AND name = $2 AND payload->>'kind' = $3";
 /// The ids of a job's artifacts, ascending.
@@ -240,6 +240,22 @@ pub const REAPER_VICTIMS: &str = "SELECT j.id FROM objects j LEFT JOIN objects r
      WHERE j.type = 'job' AND j.payload->'state'->>'state' IN ('claimed', 'running', 'cancelling') \
      AND (r.id IS NULL OR coalesce((r.payload->>'last_seen')::timestamptz, '-infinity') \
      <= now() - make_interval(secs => $1::double precision)) ORDER BY j.id";
+
+/// Open gates whose timeout has passed. Uses `objects_job_state`.
+pub const EXPIRED_GATES: &str = "SELECT id FROM objects WHERE type = 'job' \
+     AND payload->'state'->>'state' = 'awaiting_input' \
+     AND extract(epoch FROM now() - (payload->'state'->>'since')::timestamptz) \
+     >= (payload->'gate'->>'timeout_secs')::double precision ORDER BY id";
+
+/// Every runner, for previews.
+pub const ALL_RUNNERS: &str = "SELECT id, payload FROM objects WHERE type = 'runner'";
+/// How many jobs each runner owns, as `(runner, count)`.
+pub const JOBS_PER_RUNNER: &str = "SELECT (payload->'state'->>'runner_id')::bigint, count(*) \
+     FROM objects WHERE type = 'job' \
+     AND payload->'state'->>'state' IN ('claimed', 'running', 'cancelling') GROUP BY 1";
+/// How many pending jobs have each runner selector, as `(selector, count)`.
+pub const PENDING_BY_SELECTOR: &str = "SELECT payload->'runner_selector', count(*) FROM objects \
+     WHERE type = 'job' AND payload->'state'->>'state' = 'pending' GROUP BY 1";
 
 /// One prune batch: deletes up to 10000 events older than `$1` seconds and advances the
 /// watermark in the same statement. Returns the number of events deleted. Writes nothing (and takes
@@ -392,6 +408,8 @@ pub const SET_SPEC_RUN_METADATA: &str =
     "UPDATE job_spec_runs SET metadata = $3, updated_at = now() WHERE spec_id = $1 AND number = $2";
 pub const INSERT_SPEC_REVISION: &str = "INSERT INTO job_spec_revisions (spec_id, revision, program, saved_by) \
      VALUES ($1, $2, $3, $4)";
+pub const SPEC_REVISION_PROGRAM: &str =
+    "SELECT program FROM job_spec_revisions WHERE spec_id = $1 AND revision = $2";
 pub const SPEC_REVISIONS: &str = "SELECT revision, program, saved_at, saved_by FROM job_spec_revisions \
      WHERE spec_id = $1 ORDER BY revision DESC";
 
@@ -402,7 +420,8 @@ pub const LAST_SPEC_RUN: &str = "SELECT number, created_at, jobs FROM job_spec_r
 /// The state and `allow_failure` of each job among ids `$1`.
 pub const JOB_STATES: &str = "SELECT payload->'state'->>'state', \
      coalesce((payload->>'allow_failure')::boolean, false) FROM objects \
-     WHERE type = 'job' AND id = ANY($1)";
+     WHERE type = 'job' AND id = ANY($1) \
+     AND NOT coalesce((payload->'gate'->>'optional')::boolean, false)";
 
 /// Records an issued ID token: `$1` jti, `$2` job, `$3` task or NULL, `$4` audience, `$5` sub,
 /// `$6` issued at, `$7` expires at.

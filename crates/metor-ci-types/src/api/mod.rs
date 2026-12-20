@@ -6,6 +6,7 @@ pub mod artifact;
 pub mod error;
 #[cfg(feature = "fixtures")]
 pub mod fixtures;
+pub mod gate;
 pub mod headers;
 pub mod id_token;
 pub mod info;
@@ -24,10 +25,9 @@ pub use access::{
     LoginAttemptList, LoginOutcome, ProviderButton, RoleBindingFilter, Session, SessionFilter,
     SessionList,
 };
-pub use artifact::{
-    ActionRun, ArtifactFilter, CreateArtifact, DownloadLink, NewArtifact, RunAction, UploadUrl,
-};
+pub use artifact::{ArtifactFilter, CreateArtifact, DownloadLink, NewArtifact, UploadUrl};
 pub use error::ApiError;
+pub use gate::{Form, GateSubmitted, Place, Preview, PreviewJob, SubmitGate};
 pub use id_token::{CreateIdToken, IdTokenList, IdTokenRecord, IssuedIdToken};
 pub use info::{CallerInfo, ServerInfo};
 pub use list::{
@@ -46,7 +46,7 @@ pub use webhook::{
     BodyEncoding, CreateWebhook, Delivery, DeliveryList, DeliveryOutcome, HookResponse, SetSecret,
     WebhookFilter,
 };
-pub use write::{CreateJob, CreateQueue, CreateRunner, CreateTask, Enqueued, Put};
+pub use write::{CreateGate, CreateJob, CreateQueue, CreateRunner, CreateTask, Enqueued, Put};
 
 /// The API version in the path prefix and in [`ServerInfo`].
 pub const API_VERSION: u32 = 1;

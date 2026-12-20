@@ -28,8 +28,8 @@ def cargo(id, script, **kw):
 # server-<short sha> and runner-<short sha>. DOCKERHUB_USERNAME and DOCKERHUB_TOKEN come from
 # the runner's environment (example/k8s/github/setup.sh); without them the task says so and
 # succeeds, so the pipeline still runs elsewhere. skopeo comes from the flake's own nixpkgs
-# and logs in through a job-local auth file, so the token stays off argv. Then it publishes
-# .ci/deploy.star for this commit as the job's Deploy action.
+# and logs in through a job-local auth file, so the token stays off argv. Then it offers
+# .ci/deploy.star for this commit as an optional Deploy gate, which opens when the job succeeds.
 DOCKERHUB_REPOSITORY = "sphw/metor-ci"
 PUBLISH = """\
 if [ -z "${DOCKERHUB_TOKEN:-}" ]; then
@@ -56,9 +56,7 @@ for image in server runner; do
     skopeo copy --authfile "$auth" --policy "$policy" "docker-archive:$image" "$dest"
     echo "pushed ${dest#docker://}"
 done
-sed "s/@SHA@/$GITHUB_SHA/" .ci/deploy.star |
-    metor-ci action add --label Deploy -f - \\
-        --description "Roll the cluster's server and runners to $DOCKERHUB_REPOSITORY:*-$tag"
+metor-ci gate create --name Deploy --optional --value sha="$GITHUB_SHA" -f .ci/deploy.star
 """
 
 # Applies example/k8s/github/terraform/ (the `github` spec and webhook, sign-in, role bindings)

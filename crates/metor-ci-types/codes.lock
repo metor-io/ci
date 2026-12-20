@@ -36,10 +36,11 @@
 1035 bad_metadata
 1036 cross_project
 1037 bad_artifact
-1038 bad_action
+1038 bad_action retired
 1039 bad_audience
 1040 bad_lifetime
 1041 bad_sub_template
+1042 bad_gate
 1100 immutable_field
 1101 illegal_transition
 1102 server_only_transition
@@ -104,6 +105,7 @@
 3034 artifacts_disabled
 3035 id_tokens_disabled
 3036 id_token_job_inactive
+3037 gate_not_open
 3090 internal
 3091 unavailable
 3095 db_wrong_object_type

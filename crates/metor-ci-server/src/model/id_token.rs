@@ -4,14 +4,13 @@
 use chrono::{DateTime, TimeDelta, Utc};
 use metor_ci_auth::OidcKeys;
 use metor_ci_types::api::{CreateIdToken, IdTokenList, IdTokenRecord, IssuedIdToken};
-use metor_ci_types::artifact::ArtifactKind;
 use metor_ci_types::codes::Code;
 use metor_ci_types::id_token::{
     DEFAULT_LIFETIME_SECS, IdTokenClaims, RootTrigger, RunClaims, RunnerScope,
 };
 use metor_ci_types::spec::JobSpec;
 use metor_ci_types::validate::validate_id_token_request;
-use metor_ci_types::{Artifact, Job, JobId, Object, Project, Runner, TaskKey, Trigger, Webhook};
+use metor_ci_types::{Job, JobId, Object, Principal, Project, Runner, TaskKey, Trigger, Webhook};
 use sqlx::PgPool;
 
 use crate::db::{ObjectQueries, sql};
@@ -96,7 +95,7 @@ pub async fn issue(
         trigger,
         trigger_name,
         trigger_id,
-        created_by: root.spec.created_by.as_ref().map(|p| p.claim()),
+        created_by: responsible(&root).map(|p| p.claim()),
         run,
         runner_name: runner.name,
         runner_id,
@@ -143,27 +142,30 @@ async fn root_of(pool: &PgPool, job: &Object<Job>) -> Result<Object<Job>> {
     ))
 }
 
-/// How the root started, with the webhook's name and id or the action's label and id. A webhook
+/// Who `root`'s jobs run for: whoever submitted an optional gate (D299), or else its creator.
+fn responsible(root: &Object<Job>) -> Option<&Principal> {
+    let gate = root.spec.gate.as_ref().filter(|g| g.optional);
+    match gate.and_then(|g| g.submission.as_ref()) {
+        Some(submission) => Some(&submission.submitted_by),
+        None => root.spec.created_by.as_ref(),
+    }
+}
+
+/// How the root started, with the webhook's or the gate's name and id. An optional gate is a root
+/// that someone submitted (D299), whatever run it came from. A webhook
 /// run's jobs carry its delivery as their trigger, so a root from such a run is a webhook root.
 async fn root_trigger(
     pool: &PgPool,
     root: &Object<Job>,
 ) -> Result<(RootTrigger, Option<String>, Option<i64>)> {
+    if root.spec.is_optional_gate() {
+        return Ok((RootTrigger::Gate, Some(root.name.clone()), Some(root.id.0)));
+    }
     Ok(match root.spec.trigger {
         None => (RootTrigger::Manual, None, None),
         Some(Trigger::Webhook { webhook_id, .. }) => {
             let name = pool.find::<Webhook>(webhook_id).await?.map(|w| w.name);
             (RootTrigger::Webhook, name, Some(webhook_id.0))
-        }
-        Some(Trigger::Action { artifact_id }) => {
-            let label = pool
-                .find::<Artifact>(artifact_id)
-                .await?
-                .and_then(|a| match a.spec.kind {
-                    ArtifactKind::Action { label, .. } => Some(label),
-                    _ => None,
-                });
-            (RootTrigger::Action, label, Some(artifact_id.0))
         }
     })
 }

@@ -1,5 +1,5 @@
-# The deployer: a runner of its own, tagged `deploy`, that runs the Deploy actions the `images`
-# job publishes (.ci/deploy.star). Its ServiceAccount may patch the server Deployment and the
+# The deployer: a runner of its own, tagged `deploy`, that runs what the `images` job's
+# Deploy gates make (.ci/deploy.star). Its ServiceAccount may patch the server Deployment and the
 # runner StatefulSet and watch their rollouts, and keep Terraform's state in metor-ci-terraform
 # (../terraform/state.yaml), nothing else, so build tasks on the other runners never hold cluster
 # rights. It also holds the admin token the pipeline's `terraform` job applies terraform/ with, and

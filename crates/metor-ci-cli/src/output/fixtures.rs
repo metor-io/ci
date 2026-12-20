@@ -34,6 +34,7 @@ fn task(id: &str, state: TaskState, deps: &[&str]) -> Task {
 
 fn job(id: i64, name: &str, state: JobState, tasks: Vec<Task>) -> Object<Job> {
     let spec = Job {
+        gate: None,
         metadata: Default::default(),
         subtree: None,
         tasks,

@@ -144,10 +144,20 @@ async fn create(ctx: &Ctx, a: JobCreateArgs) -> Result<u8> {
 }
 
 /// Validates locally, POSTs, prints, then follows or waits if asked.
-async fn submit(ctx: &Ctx, mut spec: CreateJob, no_parent: bool, f: FollowOpts) -> Result<u8> {
+pub(super) async fn submit(
+    ctx: &Ctx,
+    mut spec: CreateJob,
+    no_parent: bool,
+    f: FollowOpts,
+) -> Result<u8> {
     if let Some(parent) = input::auto_parent(&mut spec, no_parent, ctx.ambient_job()) {
+        let how = if spec.parent.is_some() {
+            "child of"
+        } else {
+            "opens after"
+        };
         ctx.p
-            .status(ctx.p.paint_err(DIM, format!("↳ child of #{parent}")));
+            .status(ctx.p.paint_err(DIM, format!("↳ {how} #{parent}")));
     }
     input::validate_local(&spec)?;
     let client = ctx.client()?;
@@ -175,13 +185,26 @@ async fn submit(ctx: &Ctx, mut spec: CreateJob, no_parent: bool, f: FollowOpts) 
             }
         }
     };
+    follow_created(ctx, &client, job, f).await
+}
+
+/// Follows or waits for `job` if `f` asks to, and returns the exit code.
+pub(super) async fn follow_created(
+    ctx: &Ctx,
+    client: &Client,
+    job: Object<Job>,
+    f: FollowOpts,
+) -> Result<u8> {
+    if !f.follow && !f.wait {
+        return Ok(0);
+    }
     let id = job.id;
     let mode = Mode {
         logs: f.follow,
         transitions: ctx.p.is_pretty(),
     };
-    let fut = follow::follow(ctx, &client, job, mode);
-    let (outcome, _) = follow::interruptible(&client, &[id], f.cancel_on_interrupt, fut).await?;
+    let fut = follow::follow(ctx, client, job, mode);
+    let (outcome, _) = follow::interruptible(client, &[id], f.cancel_on_interrupt, fut).await?;
     Ok(outcome.exit_code())
 }
 

@@ -3,9 +3,10 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use super::Ref;
+use crate::gate::Gate;
 use crate::ids::{JobId, QueueEntryId, QueueId, TaskKey};
 use crate::job::{Job, JobState};
 use crate::object::{Object, Spec};
@@ -21,7 +22,12 @@ pub struct CreateJob {
     /// Defaults to `"job"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Required unless `gate` is set.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tasks: Vec<CreateTask>,
+    /// Makes the job a gate instead of a set of tasks (D279).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate: Option<CreateGate>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub depends_on: Vec<JobId>,
     /// Filled from a job token by the server when omitted.
@@ -42,6 +48,56 @@ pub struct CreateJob {
     /// Labels such as a commit or a link (plan 16, D150).
     #[serde(default, skip_serializing_if = "crate::metadata::Metadata::is_empty")]
     pub metadata: crate::metadata::Metadata,
+}
+
+/// The gate of a [`CreateJob`].
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CreateGate {
+    pub program: String,
+    /// The program's function to call with the submission. Defaults to `main`.
+    #[serde(default = "default_entry")]
+    pub entry: String,
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub values: Map<String, Value>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_secs: Option<u64>,
+}
+
+fn default_entry() -> String {
+    "main".into()
+}
+
+/// The server fills in `inputs`, which it reads from the program.
+impl From<CreateGate> for Gate {
+    fn from(g: CreateGate) -> Self {
+        Gate {
+            program: g.program,
+            entry: g.entry,
+            inputs: Vec::new(),
+            dynamic: false,
+            values: g.values,
+            optional: g.optional,
+            timeout_secs: g.timeout_secs,
+            prefill: None,
+            submission: None,
+        }
+    }
+}
+
+/// The request that asks the same question again.
+impl From<&Gate> for CreateGate {
+    fn from(g: &Gate) -> Self {
+        CreateGate {
+            program: g.program.clone(),
+            entry: g.entry.clone(),
+            values: g.values.clone(),
+            optional: g.optional,
+            timeout_secs: g.timeout_secs,
+        }
+    }
 }
 
 /// One task of a [`CreateJob`].
@@ -97,6 +153,7 @@ impl CreateJob {
         let name = self.name.unwrap_or_else(|| DEFAULT_JOB_NAME.to_string());
         let job = Job {
             tasks: self.tasks.into_iter().map(Task::from).collect(),
+            gate: self.gate.map(Gate::from),
             state: self.state.unwrap_or_default(),
             depends_on: self.depends_on,
             parent: self.parent,

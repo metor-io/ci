@@ -12,8 +12,7 @@ use metor_ci_types::id_token::{
 };
 use metor_ci_types::validate::validate_sub_template;
 use metor_ci_types::{JobId, JobSpecId, Object, Project, RunnerId};
-use metor_gpui::Pill;
-use metor_gpui::menu::{floating, menu_card, menu_heading, menu_item, menu_separator};
+use metor_gpui::menu::{floating, menu_card, menu_heading, menu_item, menu_separator, menu_switch};
 use metor_gpui::{CONTROL_HEIGHT, CONTROL_RADIUS, DialogButton, Icon, Modal, StateTone, theme};
 
 use crate::app::{current, navigate, navigate_in};
@@ -21,7 +20,10 @@ use crate::project::{Here, Projects, here};
 use crate::route::{Route, Within};
 use crate::session::{Session, session};
 use crate::settings::settings;
-use crate::views::common::{TEXT, button, card, error_message, field, heading, muted, primary_button};
+use crate::views::common::{
+    TEXT, button, card, error_message, field, heading, menu_button, muted, primary_button,
+};
+use crate::views::dropdown::OpenMenu;
 use crate::views::input::{Input, InputEvent};
 use crate::views::metadata;
 
@@ -328,6 +330,8 @@ pub struct ProjectPage {
     error: Option<SharedString>,
     /// The ID token subject template, as comma-separated claim keys.
     sub: Entity<Input>,
+    /// The menu of claims to put in it.
+    claims: OpenMenu<()>,
     sub_saving: bool,
     sub_error: Option<SharedString>,
     issuer: Issuer,
@@ -438,6 +442,7 @@ impl ProjectPage {
             saving: false,
             error: None,
             sub: sub_input,
+            claims: OpenMenu::default(),
             sub_saving: false,
             sub_error: None,
             issuer: Issuer::Loading,
@@ -566,15 +571,20 @@ impl ProjectPage {
         };
         let saved = project.spec.id_token_sub.clone().unwrap_or_default();
         let editor = if admin {
-            let pills = SUB_CLAIM_KEYS.iter().enumerate().fold(
-                div().flex().flex_row().flex_wrap().gap(px(4.0)),
-                |row, (ix, key)| {
-                    row.child(
-                        Pill::toggle(keys.iter().any(|k| k == key), *key)
-                            .render(("sub-key", ix), &theme)
-                            .on_click(cx.listener(move |this, _, _, cx| this.toggle_key(key, cx))),
-                    )
+            let claims = self.claims.dropdown(
+                (),
+                |page: &mut Self| &mut page.claims,
+                menu_button("sub-claims", None, "Claims", cx),
+                |cx| {
+                    let row = |(ix, key): (usize, &&'static str)| {
+                        let key = *key;
+                        menu_switch(ix, key, keys.iter().any(|k| k == key), cx)
+                            .on_click(cx.listener(move |this, _, _, cx| this.toggle_key(key, cx)))
+                            .into_any_element()
+                    };
+                    SUB_CLAIM_KEYS.iter().enumerate().map(row).collect()
                 },
+                cx,
             );
             let dirty = keys != saved;
             div()
@@ -587,6 +597,7 @@ impl ProjectPage {
                         .flex_row()
                         .gap(px(8.0))
                         .child(div().flex_1().child(self.sub.clone()))
+                        .child(claims)
                         .child(if self.sub_saving {
                             button("sub-save", "Saving…", cx)
                         } else if dirty && problem.is_none() {
@@ -596,9 +607,8 @@ impl ProjectPage {
                             crate::views::common::disabled_button("sub-save", "Save", cx)
                         }),
                 )
-                .child(pills)
                 .child(div().text_color(muted(cx)).child(format!(
-                    "Click claims to add them in order, or type {RUN_ARGS_PREFIX}<name> for a \
+                    "Pick claims to add them in order, or type {RUN_ARGS_PREFIX}<name> for a \
                      run argument. Leave it empty for the default."
                 )))
         } else {

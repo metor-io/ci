@@ -8,11 +8,6 @@ use crate::codes::Code;
 /// The longest artifact path, in bytes.
 pub const MAX_ARTIFACT_PATH: usize = 1024;
 
-/// The longest action label, in characters.
-pub const MAX_ACTION_LABEL: usize = 64;
-/// The longest action description, in characters.
-pub const MAX_ACTION_DESCRIPTION: usize = 1000;
-
 const MAX_CONTENT_TYPE: usize = 255;
 const MAX_CONTEXT: usize = 64;
 
@@ -41,37 +36,6 @@ pub fn validate_artifact_create(req: &CreateArtifact) -> Result<(), ValidationEr
                 v.extend(check_context(c));
             }
             v.extend(check_body(body));
-        }
-        NewArtifact::Action {
-            label,
-            description,
-            program,
-        } => {
-            let bad = |at: &str, why: String| Violation::new(at, Code::BadAction, why);
-            let chars = label.chars().count();
-            if label.trim().is_empty() || chars > MAX_ACTION_LABEL {
-                v.push(bad(
-                    "/label",
-                    format!("labels are 1-{MAX_ACTION_LABEL} characters"),
-                ));
-            } else if label.chars().any(char::is_control) {
-                v.push(bad("/label", "labels have no control characters".into()));
-            }
-            if description
-                .as_ref()
-                .is_some_and(|d| d.chars().count() > MAX_ACTION_DESCRIPTION)
-            {
-                v.push(bad(
-                    "/description",
-                    format!("descriptions are at most {MAX_ACTION_DESCRIPTION} characters"),
-                ));
-            }
-            if program.trim().is_empty() || program.len() > super::MAX_PROGRAM {
-                v.push(bad(
-                    "/program",
-                    format!("programs are 1 byte to {} KiB", super::MAX_PROGRAM >> 10),
-                ));
-            }
         }
     }
     ValidationError::check(v)
@@ -112,7 +76,7 @@ pub fn validate_artifact_update(old: &Artifact, new: &Artifact) -> Result<(), Va
         _ => v.push(Violation::new(
             "",
             Code::BadArtifact,
-            "only annotations can be changed; files, test reports and actions are immutable",
+            "only annotations can be changed; files and test reports are immutable",
         )),
     }
     ValidationError::check(v)

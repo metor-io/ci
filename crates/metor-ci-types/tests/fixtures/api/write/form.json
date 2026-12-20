@@ -1,0 +1,39 @@
+{
+  "inputs": [
+    {
+      "name": "env",
+      "kind": "choice",
+      "options": ["staging", "prod"],
+      "default": "staging"
+    },
+    {
+      "name": "plan",
+      "kind": "stages",
+      "blocks": [
+        {
+          "name": "Flash",
+          "inputs": [],
+          "dynamic": true
+        }
+      ]
+    }
+  ],
+  "stages": {
+    "plan": {
+      "s1": [
+        {
+          "name": "bench",
+          "kind": "choice",
+          "options": ["bench-a", "bench-b"],
+          "default": "bench-a"
+        },
+        {
+          "name": "voltage",
+          "kind": "number",
+          "max": 5.0,
+          "default": 3.3
+        }
+      ]
+    }
+  }
+}

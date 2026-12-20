@@ -214,7 +214,7 @@ pub fn session(cx: &App) -> &Session {
 
 impl Health {
     /// Fetches `/healthz` in the background and records it in the session. Failures leave the
-    /// last answer in place.
+    /// last submission in place.
     pub fn check(cx: &mut App) {
         let s = session(cx);
         let generation = s.generation();

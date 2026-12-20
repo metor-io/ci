@@ -10,8 +10,11 @@ use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
 use metor_ci_starlark as starlark;
-use metor_ci_types::api::{CreateJobSpec, Put, RunCancelled, RunCreated, SpecChecked};
+use metor_ci_types::api::{
+    CreateJobSpec, Form, Preview, Put, RunCancelled, RunCreated, SpecChecked,
+};
 use metor_ci_types::codes::Code;
+use metor_ci_types::gate::Prefill;
 use metor_ci_types::spec::{
     JobSpec, RunTrigger, SpecJob, SpecOutput, SpecRevision, SpecRun, SpecRunRef,
 };
@@ -20,10 +23,10 @@ use metor_ci_types::validate::{
 };
 use metor_ci_types::{Actor, JobId, JobSpecId, Metadata, Object, Principal, ProjectId, Trigger};
 use serde_json::{Map, Value as Json, json};
-use sqlx::{PgExecutor, PgPool, Row, postgres::PgRow};
+use sqlx::{PgConnection, PgExecutor, PgPool, Row, postgres::PgRow};
 
 use super::job::{self, Created, Origin};
-use crate::db::{LockMode, Tx, sql};
+use crate::db::{LockMode, ObjectQueries, Tx, sql};
 use crate::error::{Result, ServerError};
 
 /// A starlark failure as an API error.
@@ -61,13 +64,6 @@ pub(crate) async fn blocking<R: Send + 'static>(
         .map_err(starlark_error)
 }
 
-/// Reads what saving a program records: its inputs and its `METADATA` (D141, D153). Fails
-/// unless it parses, defines `main`, and every parameter is an input.
-pub async fn describe(program: &str) -> Result<starlark::Described> {
-    let program = program.to_owned();
-    blocking(move || starlark::describe(&program)).await
-}
-
 /// `POST /projects/{p}/job_specs`, with the program already described.
 pub async fn create(
     mut tx: Tx,
@@ -79,6 +75,7 @@ pub async fn create(
     let (name, mut spec) = req.into_parts();
     validate_job_spec_create(&name, &spec)?;
     spec.inputs = described.inputs;
+    spec.dynamic = described.dynamic;
     spec.metadata = described.metadata;
     spec.revision = 1;
     let obj = super::insert_named_in(&mut tx, Some(project), "spec", name, &spec).await?;
@@ -122,14 +119,18 @@ pub async fn update(
         return Ok(old);
     }
     let changed = spec.program != old.spec.program;
-    (spec.inputs, spec.metadata) = match (changed, described) {
-        (true, Some(d)) => (d.inputs, d.metadata),
+    let read = match (changed, described) {
+        (true, Some(d)) => d,
         (true, None) => {
-            let d = describe(&spec.program).await?;
-            (d.inputs, d.metadata)
+            super::gate::describe_spec(tx.conn(), project_of(&old)?, &spec.program).await?
         }
-        (false, _) => (old.spec.inputs.clone(), old.spec.metadata.clone()),
+        (false, _) => starlark::Described {
+            inputs: old.spec.inputs.clone(),
+            dynamic: old.spec.dynamic,
+            metadata: old.spec.metadata.clone(),
+        },
     };
+    (spec.inputs, spec.dynamic, spec.metadata) = (read.inputs, read.dynamic, read.metadata);
     spec.revision = old.spec.revision + u32::from(changed);
     spec.last_run = old.spec.last_run;
     let new = tx.update(&old, name, &spec).await?;
@@ -191,6 +192,17 @@ impl RunOrigin {
     }
 }
 
+/// A spec's current program, with the specs its blocks were pinned to when it was saved.
+async fn program(conn: &mut PgConnection, spec: &Object<JobSpec>) -> Result<starlark::Program> {
+    let specs = super::gate::pinned(conn, &spec.spec.inputs).await?;
+    Ok(starlark::Program::new(&spec.spec.program).with_specs(specs))
+}
+
+fn project_of(spec: &Object<JobSpec>) -> Result<ProjectId> {
+    spec.project
+        .ok_or_else(|| ServerError::api(Code::Internal, "spec has no project"))
+}
+
 /// The context a program's `main` may take as `ctx`.
 fn context(spec: &Object<JobSpec>, number: u64, origin: &RunOrigin) -> Json {
     json!({
@@ -209,8 +221,8 @@ pub async fn run(
 ) -> Result<RunCreated> {
     let (spec, number) = begin_run(&mut tx, spec_id).await?;
     let ctx = context(&spec, number, &origin);
-    let program = spec.spec.program.clone();
-    let evaluated = blocking(move || starlark::run(&program, &args, &ctx)).await?;
+    let program = program(tx.conn(), &spec).await?;
+    let evaluated = blocking(move || program.run(&args, &ctx)).await?;
     finish_run(
         tx,
         &spec,
@@ -221,6 +233,7 @@ pub async fn run(
         evaluated.printed,
         origin,
         None,
+        HashMap::new(),
     )
     .await
 }
@@ -239,6 +252,7 @@ pub async fn rerun(
         .await?
         .ok_or_else(|| ServerError::not_found(format!("run {of} of spec {}", spec.name)))?;
     if !latest {
+        let prefills = super::gate::replayed_prefills(tx.conn(), &old.jobs, &output).await?;
         return finish_run(
             tx,
             &spec,
@@ -249,13 +263,15 @@ pub async fn rerun(
             Vec::new(),
             origin,
             Some(of),
+            prefills,
         )
         .await;
     }
     let ctx = context(&spec, number, &origin);
-    let program = spec.spec.program.clone();
+    let program = program(tx.conn(), &spec).await?;
     let args = old.args.clone();
-    let evaluated = blocking(move || starlark::run(&program, &args, &ctx)).await?;
+    let evaluated = blocking(move || program.run(&args, &ctx)).await?;
+    let prefills = super::gate::replayed_prefills(tx.conn(), &old.jobs, &evaluated.output).await?;
     finish_run(
         tx,
         &spec,
@@ -266,8 +282,42 @@ pub async fn rerun(
         evaluated.printed,
         origin,
         Some(of),
+        prefills,
     )
     .await
+}
+
+/// `POST /job_specs/{ref}/preview`: the jobs a run with `args` would create (D295).
+pub async fn preview(
+    pool: &PgPool,
+    spec_id: JobSpecId,
+    args: Map<String, Json>,
+    origin: &RunOrigin,
+    stale_after: chrono::TimeDelta,
+) -> Result<Preview> {
+    let mut conn = pool.acquire().await?;
+    let spec = conn.get::<JobSpec>(spec_id).await?;
+    let number: i64 = sqlx::query_scalar(sql::NEXT_SPEC_RUN)
+        .bind(spec_id.0)
+        .fetch_optional(&mut *conn)
+        .await?
+        .unwrap_or(1);
+    let ctx = context(&spec, u64::try_from(number).unwrap_or(1), origin);
+    let program = program(&mut conn, &spec).await?;
+    let ran = blocking(move || program.run(&args, &ctx)).await?;
+    let project = project_of(&spec)?;
+    Ok(Preview {
+        jobs: super::preview::places(&mut conn, project, &ran.output, stale_after).await?,
+        printed: ran.printed,
+    })
+}
+
+/// `POST /job_specs/{ref}/form`: what the spec asks for with `args` so far (D300).
+pub async fn form(pool: &PgPool, spec_id: JobSpecId, args: Map<String, Json>) -> Result<Form> {
+    let mut conn = pool.acquire().await?;
+    let spec = conn.get::<JobSpec>(spec_id).await?;
+    let program = program(&mut conn, &spec).await?;
+    blocking(move || program.form(&args)).await
 }
 
 /// Takes the spec's run lock, shares a row lock on the spec, and reads its next run number.
@@ -296,6 +346,7 @@ async fn finish_run(
     printed: Vec<String>,
     origin: RunOrigin,
     rerun_of: Option<u64>,
+    prefills: HashMap<u32, Prefill>,
 ) -> Result<RunCreated> {
     let job_origin = Origin {
         trigger: origin.job_trigger(),
@@ -305,11 +356,11 @@ async fn finish_run(
             revision,
             number,
         }),
+        gate: None,
     };
-    let project = spec
-        .project
-        .ok_or_else(|| ServerError::api(Code::Internal, "spec has no project"))?;
-    let jobs = create_tree(&mut tx, project, output, origin.parent(), &job_origin).await?;
+    let project = project_of(spec)?;
+    let parent = origin.parent();
+    let jobs = create_tree(&mut tx, project, output, parent, &job_origin, prefills).await?;
     let created_at: DateTime<Utc> = sqlx::query_scalar(sql::INSERT_SPEC_RUN)
         .bind(spec.id.0)
         .bind(i64::try_from(number).unwrap_or(i64::MAX))
@@ -352,12 +403,16 @@ fn to_json<T: serde::Serialize>(v: &T) -> Json {
 ///
 /// A job with a queue may wait as a queue entry, which has no id yet, so it may have no
 /// children or dependents in the run.
+///
+/// An optional gate is a root job even under `parent`. `prefills` has the submissions gates open on,
+/// by key.
 pub(crate) async fn create_tree(
     tx: &mut Tx,
     project: ProjectId,
     output: &SpecOutput,
     parent: Option<JobId>,
     origin: &Origin,
+    prefills: HashMap<u32, Prefill>,
 ) -> Result<Vec<JobId>> {
     let mut parent_of: HashMap<u32, u32> = HashMap::new();
     fn parents(jobs: &[SpecJob], above: Option<u32>, out: &mut HashMap<u32, u32>) {
@@ -387,6 +442,7 @@ pub(crate) async fn create_tree(
             ));
         }
     }
+    let mut gates = super::gate::setups(tx.conn(), project, output, prefills).await?;
     // Kahn's algorithm over parent and `after` edges, in tree order.
     let mut created: HashMap<u32, Option<JobId>> = HashMap::new();
     let mut pending: Vec<&SpecJob> = all.clone();
@@ -410,11 +466,18 @@ pub(crate) async fn create_tree(
             Some(p) => id_of(p),
             None => parent,
         };
+        let creator = req.parent.map_or(Actor::Server, Actor::Job);
+        if req.gate.as_ref().is_some_and(|g| g.optional) {
+            req.parent = None;
+        }
         req.depends_on.extend(j.after.iter().filter_map(id_of));
         // The parent and dependencies are usually jobs this loop just inserted.
         tx.restart_lock_order();
-        let creator = req.parent.map_or(Actor::Server, Actor::Job);
-        let id = match job::create_in(tx, project, &creator, req, origin.clone()).await? {
+        let origin = Origin {
+            gate: gates.remove(&j.key),
+            ..origin.clone()
+        };
+        let id = match job::create_in(tx, project, &creator, req, origin).await? {
             Created::Job(job) => Some(job.id),
             Created::Enqueued(_) => None,
         };
@@ -602,10 +665,12 @@ pub async fn revisions(pool: &PgPool, spec: JobSpecId) -> Result<Vec<SpecRevisio
 /// `POST /job_specs/check`: what a program declares and, with `args`, what it would create.
 pub async fn check(program: String, args: Map<String, Json>) -> Result<SpecChecked> {
     blocking(move || {
-        let inputs = starlark::describe(&program)?.inputs;
+        let program = starlark::Program::new(program);
+        program.describe()?;
+        let inputs = program.form(&args)?.inputs;
         let ctx = json!({"spec": {"name": "check", "revision": 0}, "run": {"number": 0},
                          "trigger": {"kind": "manual"}});
-        let run = starlark::run(&program, &args, &ctx)?;
+        let run = program.run(&args, &ctx)?;
         Ok(SpecChecked {
             inputs,
             output: run.output,

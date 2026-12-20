@@ -128,6 +128,7 @@ impl Harness {
 /// A one-task job named `name`.
 fn spec(name: &str, depends_on: &[JobId], parent: Option<JobId>) -> CreateJob {
     CreateJob {
+        gate: None,
         metadata: Default::default(),
         name: Some(name.to_string()),
         tasks: vec![CreateTask {
@@ -486,7 +487,9 @@ async fn specs_run_from_a_dialog_built_from_their_inputs(pool: PgPool) {
             .update(&mut h.cx, |root, _, cx| {
                 let page = root.spec_page().unwrap().clone();
                 page.update(cx, |p, cx| p.open_run(cx));
-                page.read(cx).dialog().cloned()
+                page.read(cx)
+                    .dialog()
+                    .map(|d| d.read(cx).run_form().clone())
             })
             .unwrap()
             .expect("the dialog opens");
@@ -497,7 +500,7 @@ async fn specs_run_from_a_dialog_built_from_their_inputs(pool: PgPool) {
                 d.run(cx);
             })
         });
-        let problems = h.cx.read(|cx| dialog.read(cx).problems());
+        let problems = h.cx.read(|cx| dialog.read(cx).problems(cx));
         let names: Vec<&str> = problems.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names, ["shards", "ref"], "{problems:?}");
         h.cx.update(|cx| {
@@ -712,12 +715,16 @@ async fn list_rows_expand_and_collapse_from_their_chevron(pool: PgPool) {
             .flatten()
         };
         chevron(&root, &mut h.cx);
-        h.wait("the parent expanded", |cx| expanded(&root, cx) == Some(true));
+        h.wait("the parent expanded", |cx| {
+            expanded(&root, cx) == Some(true)
+        });
         h.wait("the child under its parent", |cx| {
             tree(&root, cx) == [(parent, 0), (child, 1)]
         });
         chevron(&root, &mut h.cx);
-        h.wait("the parent collapsed", |cx| expanded(&root, cx) == Some(false));
+        h.wait("the parent collapsed", |cx| {
+            expanded(&root, cx) == Some(false)
+        });
     })
     .await;
 }
@@ -1533,64 +1540,6 @@ async fn annotation_cards_follow_the_job_and_its_children(pool: PgPool) {
     .await;
 }
 
-/// Actions (D188): the job shows its action, the Run dialog runs it with an input, and the app
-/// goes to the job it made, whose header names the action.
-#[sqlx::test]
-async fn actions_run_from_the_job_page(pool: PgPool) {
-    use metor_ci_types::api::{CreateArtifact, NewArtifact};
-
-    Harness::run(pool, None, |h| {
-        let id = h.create_job("build");
-        let program = "def main(target = choice(['staging', 'prod'], default = 'staging'), ctx = None):\n    \
-            return job('deploy-' + target, [task('t', 'echo %d' % ctx.action.job)])";
-        h.block(h.client.artifacts().create(&CreateArtifact {
-            job: id,
-            task: None,
-            kind: NewArtifact::Action {
-                label: "Deploy".into(),
-                description: Some("Ship it".into()),
-                program: program.into(),
-            },
-        }))
-        .unwrap();
-
-        let root = h.open();
-        go(&mut h.cx, &format!("/projects/default/jobs/{id}"));
-        h.wait("the action", |cx| {
-            root.update(cx, |root, _, cx| {
-                root.job_page()
-                    .is_some_and(|p| p.read(cx).actions_of(id, cx).len() == 1)
-            })
-            .unwrap()
-        });
-        root.update(&mut h.cx, |root, _, cx| {
-            let page = root.job_page().unwrap().clone();
-            let action = page.read(cx).actions_of(id, cx)[0].clone();
-            page.update(cx, |p, cx| p.open_action(&action, cx));
-            let dialog = page.read(cx).run_dialog().unwrap().clone();
-            dialog.update(cx, |d, cx| {
-                d.pick("target", "prod", cx);
-                d.run(cx);
-            });
-        })
-        .unwrap();
-        h.wait("the job the action made", |cx| {
-            root.update(cx, |root, _, cx| {
-                let at = root.location();
-                at.starts_with("/projects/default/jobs/")
-                    && at != format!("/projects/default/jobs/{id}")
-                    && root.job_page().is_some_and(|p| {
-                        p.read(cx)
-                            .job(cx)
-                            .is_some_and(|j| j.name == "deploy-prod")
-                    })
-            })
-            .unwrap()
-        });
-    })
-    .await;
-}
-
 /// ID tokens in the GUI (plan 23 §7): the job page lists the subject's tokens as a task mints
 /// them, and the project settings page edits the subject template with a live preview.
 #[sqlx::test]
@@ -1685,4 +1634,515 @@ async fn id_tokens_show_on_the_job_and_project_pages(pool: PgPool) {
     )
     .await;
     std::fs::remove_dir_all(&keys).ok();
+}
+
+/// Builds, then asks which benches to test on, then releases and offers a deploy.
+const HIL: &str = r#"
+def flash(bench = choice(["a", "b"], default = "a"), ctx = None):
+    return job("flash " + bench, [task("t", "true")])
+
+def hil(plan = stages([block("Flash", flash)], presets = {"Both": [
+        stage("Flash", id = "one", bench = "a"), stage("Flash", after = ["one"], bench = "b")]})):
+    if len(plan.stages) > 2:
+        fail("at most two stages")
+    return plan.jobs()
+
+def deploy(env = choice(["staging", "prod"])):
+    return job("deploy " + env, [task("t", "true")])
+
+def main():
+    build = job("build", [task("t", "true")])
+    tests = gate("HIL", hil, depends_on = [build])
+    release = job("release", [task("t", "true")], depends_on = [tests])
+    return [build, tests, release, gate("Deploy", deploy, depends_on = [release], optional = True)]
+"#;
+
+/// Gates in the GUI (plan 26 §8, D301): the run offers its open gate, whose box in the graph and row
+/// in the list hold the planned stages, with a live preview, and submitting puts its jobs in their
+/// place. The optional gate is a button outside the run's state.
+#[sqlx::test]
+async fn gates_are_submitted_from_the_graph(pool: PgPool) {
+    use metor_ci_types::api::CreateJobSpec;
+
+    Harness::run(pool, None, |h| {
+        let project = h.client.project("default");
+        h.block(project.job_specs().create(&CreateJobSpec {
+            name: "pipeline".into(),
+            description: None,
+            program: HIL.into(),
+        }))
+        .expect("create spec");
+        let spec = metor_ci_types::api::Ref::<metor_ci_types::spec::JobSpec>::parse("pipeline");
+        let run = h
+            .block(project.job_specs().run(spec, Default::default()))
+            .expect("run");
+        let [build, hil, release, deploy] = run.run.jobs[..] else {
+            panic!("four jobs")
+        };
+        let finish = |h: &Harness, id: JobId| {
+            h.start(id);
+            h.succeed(id);
+        };
+        let root = h.open();
+        go(&mut h.cx, "/projects/default/specs/pipeline/runs/1");
+        // The optional gate is in the graph, though it isn't one of the run's jobs.
+        let on_page =
+            |root: &WindowHandle<Root>,
+             cx: &mut TestAppContext,
+             f: &mut dyn FnMut(&crate::views::job::JobPage, &gpui::App) -> bool| {
+                root.update(cx, |root, _, cx| {
+                    root.job_page().is_some_and(|p| f(p.read(cx), cx))
+                })
+                .unwrap_or(false)
+            };
+        h.wait("every job in the graph", |cx| {
+            on_page(&root, cx, &mut |p, cx| p.holds(deploy, cx))
+        });
+        assert!(!on_page(&root, &mut h.cx, &mut |p, cx| {
+            !p.open_gates(cx).is_empty()
+        }));
+        finish(h, build);
+        h.wait("the gate to open", |cx| {
+            on_page(&root, cx, &mut |p, cx| {
+                p.open_gates(cx).iter().map(|g| g.id).collect::<Vec<_>>() == [hil]
+            })
+        });
+
+        // The gate has no page of its own: its old link leads to its box in the graph.
+        go(&mut h.cx, &format!("/projects/default/jobs/{hil}/tasks"));
+        h.wait("the form", |cx| {
+            on_page(&root, cx, &mut |p, cx| p.gate_form(cx).is_some())
+        });
+        let route = crate::route::JobRoute::new(hil);
+        assert!(on_page(&root, &mut h.cx, &mut |p, _| p.route() == Some(&route)));
+        let (form, family) = root
+            .update(&mut h.cx, |root, _, cx| {
+                let page = root.job_page().unwrap().read(cx);
+                (page.gate_form(cx).cloned().unwrap(), page.family().clone())
+            })
+            .unwrap();
+        let list =
+            h.cx.read(|cx| form.read(cx).form().read(cx).stages("plan").cloned())
+                .expect("the stage list");
+        let gate_box = crate::views::job::family::box_id(hil);
+        let in_box = |cx: &mut TestAppContext| {
+            cx.read(|cx| {
+                let graph = family.read(cx).graph().unwrap().read(cx);
+                let group = graph.model().groups.iter().find(|g| g.id == gate_box);
+                group.cloned().expect("the gate's box")
+            })
+        };
+        let buttons = |cx: &mut TestAppContext| {
+            let footer = in_box(cx).footer.expect("its buttons");
+            (footer.start.len(), footer.end[0].label.clone().unwrap())
+        };
+        assert_eq!(
+            buttons(&mut h.cx),
+            (2, "Submit".into()),
+            "a plus and Presets"
+        );
+        h.cx.update(|cx| {
+            list.update(cx, |l, cx| {
+                for _ in 0..3 {
+                    l.update_plan(|e| drop(e.add("Flash")), cx);
+                }
+            })
+        });
+        h.wait("the stages in the box", |cx| {
+            let group = in_box(cx);
+            group.editable && (group.nodes.len(), group.edges.len()) == (3, 2)
+        });
+        // Edits drawn in the graph reach the plan, and what is selected has a side panel.
+        let nodes: Vec<u64> = in_box(&mut h.cx).nodes.iter().map(|n| n.id).collect();
+        let emit = |cx: &mut TestAppContext, event: metor_gpui::graph::GraphEvent| {
+            let graph = cx.read(|cx| family.read(cx).graph().unwrap().clone());
+            cx.update(|cx| graph.update(cx, |_, cx| cx.emit(event)));
+            cx.run_until_parked();
+        };
+        use crate::views::job::gate::Side;
+        use metor_gpui::graph::{GraphEvent, GraphItem};
+        let side = |cx: &mut TestAppContext| cx.read(|cx| family.read(cx).side(cx));
+        emit(&mut h.cx, GraphEvent::Selected(None));
+        assert_eq!(side(&mut h.cx), None);
+        emit(
+            &mut h.cx,
+            GraphEvent::Connect {
+                from: nodes[0],
+                to: nodes[2],
+            },
+        );
+        assert_eq!(in_box(&mut h.cx).edges.len(), 3);
+        emit(
+            &mut h.cx,
+            GraphEvent::Selected(Some(GraphItem::Node(nodes[2]))),
+        );
+        assert_eq!(side(&mut h.cx), Some(Side::Stage(list.clone())));
+        let selected = |cx: &mut TestAppContext| {
+            cx.read(|cx| list.read(cx).edit().selected().map(str::to_owned))
+        };
+        assert_eq!(selected(&mut h.cx).as_deref(), Some("s3"));
+        // The author's own rule shows in the preview.
+        h.wait("the author's rule", |cx| {
+            // The preview waits for the edits to settle, on the app's clock.
+            cx.executor().advance_clock(Duration::from_millis(400));
+            cx.read(|cx| {
+                let pane = form.read(cx).preview().read(cx);
+                matches!(pane.shown(), Some(Err(e)) if e.contains("at most two"))
+            })
+        });
+        let note = in_box(&mut h.cx).footer.unwrap().note.unwrap().1;
+        assert!(note.contains("at most two"), "{note}");
+        emit(&mut h.cx, GraphEvent::Delete(GraphItem::Node(nodes[2])));
+        assert_eq!(side(&mut h.cx), None, "the panel goes with its stage");
+        h.cx.update(|cx| {
+            list.update(cx, |l, cx| {
+                l.update_plan(|e| e.select(Some("s2")), cx);
+                let settings = l.settings().cloned().unwrap();
+                settings.update(cx, |s, cx| s.pick("bench", "b", cx));
+            })
+        });
+        h.wait("the preview", |cx| {
+            // The preview waits for the edits to settle, on the app's clock.
+            cx.executor().advance_clock(Duration::from_millis(400));
+            cx.read(|cx| {
+                let pane = form.read(cx).preview().read(cx);
+                match pane.shown() {
+                    Some(Ok(p)) => {
+                        let names: Vec<&str> = p.jobs.iter().map(|j| j.name.as_str()).collect();
+                        names == ["flash a", "flash b"]
+                            && pane.stage_places().get("s1").is_some_and(|p| {
+                                matches!(p, metor_ci_types::api::Place::Runner { position: 1, .. })
+                            })
+                    }
+                    _ => false,
+                }
+            })
+        });
+        // The run's list has the same plan.
+        go(&mut h.cx, "/projects/default/specs/pipeline/runs/1");
+        h.cx.run_until_parked();
+        let lines = h.cx.read(|cx| {
+            let page = root.read(cx).unwrap().job_page().unwrap().read(cx);
+            let items = page.run_list().read(cx).delegate().items();
+            let gate = items.iter().find(|i| i.key == format!("job-{hil}"));
+            let lines = gate.expect("the gate's row").lines.iter();
+            lines
+                .map(|l| (l.text.to_string(), l.note.clone().unwrap_or_default()))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            lines,
+            [
+                ("s1 Flash".to_owned(), "a".into()),
+                ("s2 Flash".to_owned(), "b · depends on s1".into()),
+                ("Add a stage".to_owned(), "".into()),
+                ("Presets".to_owned(), "".into()),
+                ("Submit".to_owned(), "".into()),
+            ]
+        );
+        go(&mut h.cx, &format!("/projects/default/jobs/{hil}"));
+        // Submitting from the box puts the jobs in its place.
+        emit(
+            &mut h.cx,
+            GraphEvent::GroupAction {
+                group: gate_box,
+                action: 0,
+                at: Default::default(),
+            },
+        );
+        h.wait("the submission's jobs in the graph", |cx| {
+            on_page(&root, cx, &mut |p, cx| {
+                let family = p.family().read(cx).family();
+                p.gate_form(cx).is_none() && family.is_some_and(|f| f.children(hil).count() == 2)
+            })
+        });
+        let children: Vec<JobId> = h
+            .block(project.jobs().list(
+                &metor_ci_types::api::JobFilter {
+                    parent: Some(hil),
+                    ..Default::default()
+                },
+                &Default::default(),
+            ))
+            .unwrap()
+            .items
+            .iter()
+            .map(|j| j.id)
+            .collect();
+        let mut children = children;
+        children.sort();
+        for id in children {
+            finish(h, id);
+        }
+        finish(h, release);
+
+        let submitted = in_box(&mut h.cx);
+        assert!(submitted.collapsed && !submitted.editable);
+
+        // The run is over. The deploy is offered from it, and its side panel asks for the rest.
+        go(&mut h.cx, "/projects/default/specs/pipeline/runs/1");
+        h.wait("the deploy offered", |cx| {
+            on_page(&root, cx, &mut |p, cx| {
+                p.shows_run() && p.open_gates(cx).iter().map(|g| g.id).eq([deploy])
+            })
+        });
+        go(&mut h.cx, &format!("/projects/default/jobs/{deploy}"));
+        h.wait("the deploy's form", |cx| {
+            on_page(&root, cx, &mut |p, cx| p.gate_form(cx).is_some())
+        });
+        assert_eq!(side(&mut h.cx), Some(Side::Gate(deploy)));
+        emit(&mut h.cx, GraphEvent::Selected(None));
+        assert_eq!(side(&mut h.cx), None);
+        emit(
+            &mut h.cx,
+            GraphEvent::GroupAction {
+                group: crate::views::job::family::box_id(deploy),
+                action: 0,
+                at: Default::default(),
+            },
+        );
+        assert_eq!(side(&mut h.cx), Some(Side::Gate(deploy)), "it asks first");
+        let form =
+            h.cx.read(|cx| family.read(cx).gate(deploy).unwrap().form.clone());
+        h.cx.update(|cx| {
+            form.update(cx, |d, cx| {
+                d.run(cx);
+                assert_eq!(
+                    d.problems(cx).len(),
+                    1,
+                    "a choice without a default is required"
+                );
+                d.pick("env", "prod", cx);
+                d.run(cx);
+            })
+        });
+        h.wait("the deploy's page", |cx| {
+            on_page(&root, cx, &mut |p, cx| {
+                p.id() == Some(deploy)
+                    && p.family()
+                        .read(cx)
+                        .family()
+                        .is_some_and(|f| f.children(deploy).any(|j| j.name == "deploy prod"))
+            })
+        });
+    })
+    .await;
+}
+
+/// A bench picks which other settings a flash needs (D300).
+const FORMS: &str = r#"
+def flash_form(v):
+    fields = {"bench": choice(["a", "b"], default = "a")}
+    if v.bench == "a":
+        fields["voltage"] = number(3.3, max = 5)
+    else:
+        fields["slot"] = choice(["left", "right"])
+    return fields
+
+def flash(v = form(flash_form)):
+    return job("flash %s %s" % (v.bench, v.voltage if v.bench == "a" else v.slot),
+               [task("t", "true")])
+
+def main(v = form(flash_form)):
+    return flash(v)
+
+def hil(plan = stages([block("Flash", flash)])):
+    return plan.jobs()
+"#;
+
+/// A form asks the server for its fields as the values change: in the Run dialog and in each
+/// stage of a plan. A field that goes away keeps its value for when it comes back, and only the
+/// fields that show are sent.
+#[sqlx::test]
+async fn fields_follow_from_what_is_chosen(pool: PgPool) {
+    use crate::views::form::InputForm;
+    use crate::views::run_form::RunForm;
+    use gpui::{AppContext, Entity};
+    use serde_json::{Value, json};
+
+    fn values(form: &Entity<InputForm>, cx: &gpui::App) -> Value {
+        Value::Object(form.read(cx).values(cx))
+    }
+
+    Harness::run(pool, None, |h| {
+        let project = h.client.project("default");
+        let flash = h
+            .block(
+                project
+                    .job_specs()
+                    .create(&metor_ci_types::api::CreateJobSpec {
+                        name: "flash".into(),
+                        description: None,
+                        program: FORMS.into(),
+                    }),
+            )
+            .expect("create spec");
+        assert!(flash.spec.dynamic);
+        let gate = CreateJob {
+            tasks: Vec::new(),
+            gate: Some(metor_ci_types::api::CreateGate {
+                program: FORMS.into(),
+                entry: "hil".into(),
+                values: Default::default(),
+                optional: false,
+                timeout_secs: None,
+            }),
+            ..spec("HIL", &[], None)
+        };
+        let gate = h.block(project.jobs().create(&gate)).expect("create gate");
+        let _root = h.open();
+        h.wait("the session", |cx| {
+            cx.read(|cx| crate::session::session(cx).client().is_some())
+        });
+
+        let dialog =
+            h.cx.update(|cx| cx.new(|cx| RunForm::for_spec(flash.clone(), cx)));
+        let form = h.cx.read(|cx| dialog.read(cx).form().clone());
+        let settled = |form: &Entity<InputForm>, cx: &mut TestAppContext| {
+            cx.executor().advance_clock(Duration::from_millis(400));
+            cx.read(|cx| !form.read(cx).is_waiting())
+        };
+        h.wait("the first fields", |cx| settled(&form, cx));
+        h.cx.read(|cx| assert_eq!(values(&form, cx), json!({"bench": "a", "voltage": "3.3"})));
+        h.cx.update(|cx| {
+            form.update(cx, |f, cx| {
+                f.set_text("voltage", "4", cx);
+                f.pick("bench", "b", cx);
+                assert!(!f.passes(cx), "other fields may follow");
+            })
+        });
+        h.wait("bench b's fields", |cx| settled(&form, cx));
+        h.cx.update(|cx| {
+            assert_eq!(values(&form, cx), json!({"bench": "b"}));
+            form.update(cx, |f, cx| {
+                assert_eq!(f.submit(cx), None);
+                assert_eq!(f.problems(), [("slot".into(), "is required".into())]);
+                f.pick("slot", "left", cx);
+                f.pick("bench", "a", cx);
+            })
+        });
+        h.wait("bench a's fields again", |cx| settled(&form, cx));
+        h.cx.read(|cx| {
+            assert_eq!(
+                values(&form, cx),
+                json!({"bench": "a", "voltage": "4"}),
+                "what was typed is still there"
+            )
+        });
+        // Running while the server is asked waits for its reply.
+        let runtime = h.runtime.clone();
+        h.cx.update(|cx| dialog.update(cx, |d, cx| d.set_text("voltage", "4.5", cx)));
+        h.cx.update(|cx| {
+            assert!(form.read(cx).is_waiting());
+            dialog.update(cx, |d, cx| d.run(cx))
+        });
+        h.wait("the run", |cx| {
+            settled(&form, cx);
+            let runs = runtime
+                .block_on(project.job_specs().runs(flash.id, &Default::default()))
+                .unwrap()
+                .items;
+            runs.len() == 1 && runs[0].args["voltage"] == 4.5
+        });
+
+        // Each stage of a plan asks for its own settings.
+        let dialog = h.cx.update(|cx| {
+            let asks = gate.spec.gate.clone().unwrap();
+            cx.new(|cx| RunForm::for_gate(&gate, &asks, cx))
+        });
+        let form = h.cx.read(|cx| dialog.read(cx).form().clone());
+        let list =
+            h.cx.read(|cx| form.read(cx).stages("plan").cloned())
+                .expect("the stage list");
+        h.cx.update(|cx| {
+            list.update(cx, |l, cx| {
+                l.add_block("Flash", cx);
+                assert!(l.plan().stages.is_empty(), "the server is asked first");
+            })
+        });
+        h.wait("the first stage, which needs nothing filled in", |cx| {
+            settled(&form, cx) && cx.read(|cx| list.read(cx).plan().stages.len() == 1)
+        });
+        h.cx.update(|cx| list.update(cx, |l, cx| l.add_block("Flash", cx)));
+        h.wait("the second stage", |cx| {
+            settled(&form, cx) && cx.read(|cx| list.read(cx).plan().stages.len() == 2)
+        });
+        h.wait("the stages' settings", |cx| settled(&form, cx));
+        let open = h.cx.read(|cx| list.read(cx).settings().cloned().unwrap());
+        h.cx.update(|cx| {
+            assert_eq!(values(&open, cx), json!({"bench": "a", "voltage": "3.3"}));
+            open.update(cx, |f, cx| {
+                f.set_text("voltage", "9", cx);
+            })
+        });
+        h.wait("the voltage to be checked", |cx| settled(&form, cx));
+        h.cx.update(|cx| {
+            assert!(!form.read(cx).passes(cx));
+            open.update(cx, |f, cx| f.pick("bench", "b", cx))
+        });
+        h.wait("bench b's settings", |cx| settled(&form, cx));
+        h.cx.update(|cx| {
+            let plan = list.read(cx).plan();
+            assert_eq!(
+                Value::Object(plan.stages[1].args.clone()),
+                json!({"bench": "b"}),
+                "the voltage went with its field"
+            );
+            assert!(!form.read(cx).passes(cx), "the slot is required");
+            open.update(cx, |f, cx| f.pick("slot", "right", cx))
+        });
+        h.wait("the preview", |cx| {
+            cx.executor().advance_clock(Duration::from_millis(400));
+            cx.read(|cx| match dialog.read(cx).preview().read(cx).shown() {
+                Some(Ok(p)) => p
+                    .jobs
+                    .iter()
+                    .map(|j| j.name.as_str())
+                    .eq(["flash a 3.3", "flash b right"]),
+                _ => false,
+            })
+        });
+    })
+    .await;
+}
+
+/// Home lists what waits for a submission first, and leaves out optional gates nobody submitted.
+#[sqlx::test]
+async fn home_puts_waiting_gates_first(pool: PgPool) {
+    Harness::run(pool, None, |h| {
+        let gate = |name: &str, parent: Option<JobId>, optional: bool| CreateJob {
+            tasks: Vec::new(),
+            gate: Some(metor_ci_types::api::CreateGate {
+                program: "def main():\n    return []".into(),
+                entry: "main".into(),
+                values: Default::default(),
+                optional,
+                timeout_secs: None,
+            }),
+            ..spec(name, &[], parent)
+        };
+        let root = h.open();
+        let script = h.create_job("script");
+        h.create(gate("Approve", Some(script), false));
+        h.create(gate("Deploy", None, true));
+        h.create_job("newer");
+        go(&mut h.cx, "/projects/default");
+        h.wait("home's rows", |cx| {
+            root.update(cx, |root, _, cx| {
+                let Some(home) = root.home_page() else {
+                    return false;
+                };
+                let list = home.read(cx).list().read(cx);
+                let rows: Vec<String> = list
+                    .delegate()
+                    .items()
+                    .iter()
+                    .map(|i| i.row.title.to_string())
+                    .collect();
+                rows == ["Approve", "newer", "script"]
+            })
+            .unwrap_or(false)
+        });
+    })
+    .await;
 }

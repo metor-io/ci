@@ -116,8 +116,8 @@ list never includes the tokens themselves.
 | --- | --- |
 | `project`, `project_id` | The job's project. |
 | `job_id`, `job_name`, `parent_job_id`, `root_job_id` | The job and its tree. `job_name` is a label anyone can choose. |
-| `trigger`, `trigger_name`, `trigger_id` | How the **root** of the job's tree started: `manual` (the API, CLI or GUI), `webhook` (a verified delivery, with the webhook's name) or `action` (with the action's label). A child job's code comes from its root's, so it has its root's trigger. |
-| `created_by` | Who created the root: `token:<role>`, `session:<provider>:<subject>`, `webhook:<id>`, `runner:<id>` or `job:<id>`. |
+| `trigger`, `trigger_name`, `trigger_id` | How the **root** of the job's tree started: `manual` (the API, CLI or GUI), `webhook` (a verified delivery, with the webhook's name) or `gate` (someone submitted an optional gate, with the gate's name). A child job's code comes from its root's, so it has its root's trigger. A required gate's jobs keep their run's, so a policy that needs an approval should match an optional gate. |
+| `created_by` | Who created the root, or submitted it when `trigger` is `gate`: `token:<role>`, `session:<provider>:<subject>`, `webhook:<id>`, `runner:<id>` or `job:<id>`. |
 | `spec`, `spec_id`, `spec_revision`, `run_number` | The spec run the job belongs to, if any. |
 | `run_trigger`, `run_args` | Who started the run and its arguments. A webhook's `args` program computes them from a verified delivery; in a `manual` run a person typed them. |
 | `runner_name`, `runner_id`, `runner_scope` | The runner that owns the job. `runner_scope` is `global` until runners can belong to a project. |

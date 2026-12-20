@@ -119,7 +119,8 @@ pub async fn drop_run_entries(tx: &mut Tx, spec_id: JobSpecId, number: u64) -> R
         let mut spec = q.spec.clone();
         let before = spec.entries.len();
         let of_run = |e: &metor_ci_types::QueueEntry| {
-            e.spec_run.is_some_and(|r| r.spec == spec_id && r.number == number)
+            e.spec_run
+                .is_some_and(|r| r.spec == spec_id && r.number == number)
         };
         spec.entries.retain(|e| !of_run(e));
         removed += (before - spec.entries.len()) as u32;
@@ -213,7 +214,10 @@ async fn cancel_trees(tx: &mut Tx, roots: &[JobId], cancel: &[JobId]) -> Result<
 /// The state that cancels a job in `state`, or `None` if it is finished or already cancelling.
 fn cancelled(state: &JobState, now: chrono::DateTime<chrono::Utc>) -> Option<JobState> {
     match state {
-        JobState::Blocked | JobState::Pending | JobState::Waiting { .. } => {
+        JobState::Blocked
+        | JobState::Pending
+        | JobState::AwaitingInput { .. }
+        | JobState::Waiting { .. } => {
             let mut s = JobState::Cancelled {
                 runner_id: None,
                 started_at: None,

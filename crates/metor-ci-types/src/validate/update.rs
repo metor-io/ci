@@ -242,6 +242,7 @@ fn immutable_violations(old: &Object<Job>, new_name: &str, new: &Job) -> Vec<Vio
     }
     let Job {
         tasks: old_tasks,
+        gate: old_gate,
         state: _,
         depends_on: old_depends_on,
         parent: old_parent,
@@ -258,6 +259,7 @@ fn immutable_violations(old: &Object<Job>, new_name: &str, new: &Job) -> Vec<Vio
     } = &old.spec;
     let Job {
         tasks: new_tasks,
+        gate: new_gate,
         state: _,
         depends_on: new_depends_on,
         parent: new_parent,
@@ -305,6 +307,7 @@ fn immutable_violations(old: &Object<Job>, new_name: &str, new: &Job) -> Vec<Vio
             ));
         }
     };
+    check(old_gate == new_gate, "gate");
     check(old_depends_on == new_depends_on, "depends_on");
     check(old_parent == new_parent, "parent");
     check(old_queue == new_queue, "queue");
@@ -365,7 +368,10 @@ fn server_row(o: &JobState, n: &JobState) -> bool {
     use JobState as S;
     matches!(
         (o, n),
-        (S::Blocked, S::Pending | S::Skipped { .. })
+        (
+            S::Blocked,
+            S::Pending | S::AwaitingInput { .. } | S::Skipped { .. }
+        )
             | (
                 S::Running { .. } | S::Cancelling { .. },
                 S::Succeeded { .. }
@@ -386,6 +392,11 @@ fn server_row(o: &JobState, n: &JobState) -> bool {
             | (
                 S::Claimed { .. } | S::Running { .. } | S::Cancelling { .. },
                 S::Waiting { .. }
+            )
+            // A gate submitted, with and without jobs to wait for, or timed out.
+            | (
+                S::AwaitingInput { .. },
+                S::Waiting { .. } | S::Succeeded { .. } | S::Cancelled { .. }
             )
             | (S::Waiting { .. }, S::Succeeded { .. } | S::Failed { .. })
     )
@@ -447,7 +458,10 @@ fn job_transition(old: &Object<Job>, n: &JobState, actor: &Actor) -> Option<Viol
             _ => illegal(),
         },
         Actor::Admin | Actor::User | Actor::Job(_) => match (o, n) {
-            (S::Blocked | S::Pending | S::Waiting { .. }, S::Cancelled { .. }) => None,
+            (
+                S::Blocked | S::Pending | S::AwaitingInput { .. } | S::Waiting { .. },
+                S::Cancelled { .. },
+            ) => None,
             (
                 S::Claimed { runner_id: a, .. } | S::Running { runner_id: a, .. },
                 S::Cancelling { runner_id: b, .. },
@@ -459,7 +473,10 @@ fn job_transition(old: &Object<Job>, n: &JobState, actor: &Actor) -> Option<Viol
                     )
                 })
                 .flatten(),
-            (S::Blocked | S::Pending | S::Waiting { .. }, S::Cancelling { .. })
+            (
+                S::Blocked | S::Pending | S::AwaitingInput { .. } | S::Waiting { .. },
+                S::Cancelling { .. },
+            )
             | (S::Claimed { .. } | S::Running { .. }, S::Cancelled { .. }) => at(
                 Code::WrongCancelForm,
                 format!("a {} job is cancelled with {}", o.kind(), cancel_form(o)),
@@ -478,7 +495,7 @@ fn user_row(o: &JobState, n: &JobState) -> bool {
     matches!(
         (o, n),
         (
-            S::Blocked | S::Pending | S::Waiting { .. },
+            S::Blocked | S::Pending | S::AwaitingInput { .. } | S::Waiting { .. },
             S::Cancelled { .. }
         ) | (S::Claimed { .. } | S::Running { .. }, S::Cancelling { .. })
     )
@@ -486,7 +503,10 @@ fn user_row(o: &JobState, n: &JobState) -> bool {
 
 fn cancel_form(o: &JobState) -> &'static str {
     match o {
-        JobState::Blocked | JobState::Pending | JobState::Waiting { .. } => "state=cancelled",
+        JobState::Blocked
+        | JobState::Pending
+        | JobState::AwaitingInput { .. }
+        | JobState::Waiting { .. } => "state=cancelled",
         _ => "state=cancelling with the current runner_id",
     }
 }

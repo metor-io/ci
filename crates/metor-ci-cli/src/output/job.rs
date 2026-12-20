@@ -79,6 +79,7 @@ impl JobList {
         );
         for k in [
             JobStateKind::Running,
+            JobStateKind::AwaitingInput,
             JobStateKind::Waiting,
             JobStateKind::Failed,
         ] {
@@ -220,6 +221,9 @@ impl Render for JobView {
         // Metadata, each entry as renderers read it: `git.commit  53ccffd`.
         for (key, entry) in j.spec.metadata.entries() {
             p.field(w, 13, key, entry.text())?;
+        }
+        if let Some(gate) = &j.spec.gate {
+            return super::gate::write_gate(p, w, gate);
         }
         writeln!(w)?;
         let mut t = p.table(&["TASK", "STATE", "DURATION", "DEPENDS"]);

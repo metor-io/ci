@@ -18,6 +18,7 @@ mod m20261206_000013_artifact_type;
 mod m20261206_000014_artifacts;
 mod m20261206_000015_actions;
 mod m20261207_000016_id_tokens;
+mod m20261220_000017_drop_actions;
 
 pub struct Migrator;
 
@@ -41,6 +42,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261206_000014_artifacts::Migration),
             Box::new(m20261206_000015_actions::Migration),
             Box::new(m20261207_000016_id_tokens::Migration),
+            Box::new(m20261220_000017_drop_actions::Migration),
         ]
     }
 }

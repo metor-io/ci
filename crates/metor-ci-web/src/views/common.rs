@@ -6,7 +6,7 @@ use std::rc::Rc;
 use chrono::{DateTime, FixedOffset, TimeDelta, Utc};
 use gpui::{App, Div, ElementId, Hsla, IntoElement, SharedString, Stateful, div, prelude::*, px};
 use metor_ci_types::{Job, JobState};
-use metor_gpui::{CONTROL_HEIGHT, CONTROL_RADIUS, StateTone, Switch, Theme, theme};
+use metor_gpui::{CONTROL_HEIGHT, CONTROL_RADIUS, Icon, StateTone, Switch, Theme, theme};
 
 use crate::app::navigate;
 use crate::platform;
@@ -129,6 +129,35 @@ pub fn glyph_button(
                 .child(glyph),
         )
         .child(label.into())
+}
+
+/// A square [`button`] with only an icon. `tooltip` says what it does.
+pub fn icon_only_button(
+    id: impl Into<ElementId>,
+    icon: Icon,
+    tooltip: &'static str,
+    cx: &App,
+) -> Stateful<Div> {
+    button_frame(id, cx)
+        .w(px(CONTROL_HEIGHT - 4.0))
+        .px(px(0.0))
+        .child(icon.svg(12.0, theme(cx).text_secondary))
+        .tooltip(move |_, cx| metor_gpui::TooltipText::build(tooltip.into(), cx))
+}
+
+/// A [`button`] that opens a menu: `label`, led by `icon` if there is one, then a chevron.
+pub fn menu_button(
+    id: impl Into<ElementId>,
+    icon: Option<Icon>,
+    label: impl IntoElement,
+    cx: &App,
+) -> Stateful<Div> {
+    let theme = theme(cx);
+    button_frame(id, cx)
+        .gap(px(8.0))
+        .children(icon.map(|i| i.svg(12.0, theme.text_secondary)))
+        .child(label)
+        .child(Icon::ChevronDown.svg(10.0, theme.text_tertiary))
 }
 
 fn button_frame(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {

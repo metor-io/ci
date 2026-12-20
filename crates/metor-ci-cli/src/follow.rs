@@ -160,23 +160,32 @@ impl Follower {
             )));
         }
         if self.job.spec.state.kind() != new.spec.state.kind() {
-            let on = match new.spec.state.owner() {
-                Some(r) => format!(
-                    " on {}",
-                    self.runners
-                        .get(&r)
-                        .cloned()
-                        .unwrap_or_else(|| format!("runner #{r}"))
-                ),
-                None => String::new(),
-            };
-            out.push(Action::Status(format!(
-                "{} {}{on}",
-                style::paint(c, ACCENT, format!("#{}", new.id)),
-                style::job_state(c, &new.spec.state, new.spec.allow_failure),
-            )));
+            out.push(Action::Status(self.job_line(new)));
         }
         out
+    }
+
+    /// A line with `job`'s state, its runner, and for an open gate how to submit it.
+    fn job_line(&self, job: &Object<Job>) -> String {
+        let on = match (&job.spec.state, job.spec.state.owner()) {
+            (_, Some(r)) => format!(
+                " on {}",
+                self.runners
+                    .get(&r)
+                    .cloned()
+                    .unwrap_or_else(|| format!("runner #{r}"))
+            ),
+            (JobState::AwaitingInput { .. }, _) => {
+                format!(" · metor-ci gate submit {}", job.id)
+            }
+            _ => String::new(),
+        };
+        let c = self.color;
+        format!(
+            "{} {}{on}",
+            style::paint(c, ACCENT, format!("#{}", job.id)),
+            style::job_state(c, &job.spec.state, job.spec.allow_failure),
+        )
     }
 }
 
@@ -226,6 +235,9 @@ pub async fn follow(
     let mut printer = LogPrinter::new(p, &keys, None, Vec::new());
     let mut f = Follower::new(job, if mode.logs { keys } else { Vec::new() }, p.color_err);
     let mut watch = client.jobs().watch_one(f.job().id, Some(f.job().version));
+    if mode.transitions && matches!(f.job().spec.state, JobState::AwaitingInput { .. }) {
+        eprintln!("{}", f.job_line(f.job()));
+    }
     let mut stdout = std::io::stdout();
     loop {
         if let Some(o) = f.outcome() {
@@ -436,6 +448,24 @@ mod tests {
         );
         f.feed(Input::Eof(key));
         assert_eq!(f.outcome(), Some(JobOutcome::Failed));
+    }
+
+    #[test]
+    fn an_open_gate_says_how_to_submit_it() {
+        let mut job = fixtures::one_task_job();
+        let mut f = Follower::new(job.clone(), [], false);
+        let got = f.feed(step(
+            &mut job,
+            JobState::AwaitingInput { since: at(0) },
+            None,
+        ));
+        let [Action::Status(line)] = &got[..] else {
+            panic!("{got:?}")
+        };
+        assert!(
+            line.ends_with("awaiting input · metor-ci gate submit 7"),
+            "{line}"
+        );
     }
 
     #[test]

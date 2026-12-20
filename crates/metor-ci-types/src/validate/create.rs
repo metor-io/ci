@@ -1,9 +1,11 @@
 use std::collections::BTreeSet;
 
 use super::names::{validate_addressable_name, validate_job_name};
+use super::spec::MAX_PROGRAM;
 use super::{ValidationError, Violation, validate_task_graph};
 use crate::actor::{Actor, RunnerCreator};
 use crate::codes::Code;
+use crate::gate::Gate;
 use crate::job::{Job, JobState};
 use crate::queue::{DEFAULT_CONCURRENCY, MAX_CONCURRENCY, Queue};
 use crate::runner::Runner;
@@ -16,6 +18,7 @@ pub const DEFAULT_JOB_NAME: &str = "job";
 const MAX_TASKS: usize = 500;
 const MAX_CMDS: usize = 1000;
 const MAX_TASK_NAME: usize = 256;
+const MAX_GATE_VALUES: usize = 64 << 10;
 const MAX_JOB_DEPS: usize = 500;
 const MAX_SELECTOR_DEPTH: usize = 16;
 const MAX_SELECTOR_NODES: usize = 256;
@@ -42,6 +45,9 @@ pub fn validate_job_create(name: &str, job: &Job, actor: &Actor) -> Result<(), V
             "webhook jobs are root jobs",
         )),
         Actor::Job(n) if job.parent == Some(*n) => {}
+        // An optional gate runs nothing until a person submits it, so a job may leave one behind
+        // as a root (D291).
+        Actor::Job(_) if job.is_optional_gate() && job.parent.is_none() => {}
         Actor::Job(n) => v.push(Violation::new(
             "/parent",
             Code::OutOfScope,
@@ -151,7 +157,11 @@ fn job_spec_violations(name: &str, job: &Job) -> Vec<Violation> {
             "a job in a queue can't have depends_on",
         ));
     }
+    if let Some(gate) = &job.gate {
+        gate_violations(job, gate, &mut v);
+    }
     match job.tasks.len() {
+        0 if job.gate.is_some() => {}
         0 => v.push(Violation::new(
             "/tasks",
             Code::NoTasks,
@@ -190,6 +200,51 @@ fn job_spec_violations(name: &str, job: &Job) -> Vec<Violation> {
     }
     v.extend(selector_violation(&job.runner_selector));
     v
+}
+
+/// A gate only asks: what its submission runs is for the jobs it creates to say.
+fn gate_violations(job: &Job, gate: &Gate, v: &mut Vec<Violation>) {
+    let mut bad = |path: &str, msg: String| v.push(Violation::new(path, Code::BadGate, msg));
+    if !job.tasks.is_empty() {
+        bad("/tasks", "a job has either tasks or a gate".into());
+    }
+    if job.queue.is_some() {
+        bad("/queue", "a gate can't join a queue".into());
+    }
+    if job.runner_selector != RunnerSelector::default() {
+        bad("/runner_selector", "no runner runs a gate".into());
+    }
+    if job.allow_failure {
+        bad(
+            "/allow_failure",
+            "a gate can't allow failure; make it optional".into(),
+        );
+    }
+    if gate.optional && job.parent.is_some() {
+        bad("/parent", "an optional gate is a root job".into());
+    }
+    if gate.program.trim().is_empty() || gate.program.len() > MAX_PROGRAM {
+        bad(
+            "/gate/program",
+            format!("programs are 1 byte to {} KiB", MAX_PROGRAM >> 10),
+        );
+    }
+    if gate.entry.is_empty() {
+        bad("/gate/entry", "name the function to call".into());
+    }
+    if serde_json::to_string(&gate.values).map_or(true, |s| s.len() > MAX_GATE_VALUES) {
+        bad(
+            "/gate/values",
+            format!("values are at most {} KiB", MAX_GATE_VALUES >> 10),
+        );
+    }
+    if gate.timeout_secs == Some(0) {
+        v.push(Violation::new(
+            "/gate/timeout_secs",
+            Code::ZeroTimeout,
+            "timeout_secs must be positive",
+        ));
+    }
 }
 
 fn task_violations(i: usize, t: &Task, v: &mut Vec<Violation>) {

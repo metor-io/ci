@@ -7,7 +7,7 @@ for the idea and `plans/` for how it is built.
 ## Working with the user
 
 - **The user makes the consequential design decisions.** `plans/00-overview.md` holds the
-  binding decision log (D1–D229). Check it before proposing anything. When a choice it doesn't
+  binding decision log (D1–D300). Check it before proposing anything. When a choice it doesn't
   settle has real consequences (wire formats, schema, config keys, UX direction, durability),
   ask, offering a recommended option, rather than deciding inline. They often pick the option
   you didn't recommend, so the question is worth asking. Record small choices you make yourself
@@ -29,7 +29,7 @@ for the idea and `plans/` for how it is built.
 | `metor-ci` | The single binary: `serve`, `runner start`, and the CLI. |
 | `metor-ci-web` | The web GUI: a gpui app built for the browser with gpui_platform_web. |
 
-`plans/01`–`23` describe each piece. Each ends with implementation notes on what was built and
+`plans/01`–`26` describe each piece. Each ends with implementation notes on what was built and
 where it deviated from the plan.
 
 ## Commands
@@ -96,7 +96,7 @@ it as a metor-ci job.
 - The GUI's shared building blocks (theme, `TextField`, tables, the graph and Gantt views,
   motion, selectable text, menus, Markdown) live in **`metor-gpui`**, a crate in the metor repo
   (`libs/metor-gpui` of github.com/metor-io/metor, on main since #82). This workspace pins it by
-  git `rev` in the root `Cargo.toml`, now on branch `sphw/official-gpui`: main plus the
+  git `rev` in the root `Cargo.toml`, now on branch `sphw/graph-editor`: main plus the
   Markdown element, plan 22's primitives, plan 24's edge routing and the official gpui. To change both at once, branch off metor's main, switch this to a `path`
   dependency on that checkout, then push the metor branch and bump the rev before committing
   here.

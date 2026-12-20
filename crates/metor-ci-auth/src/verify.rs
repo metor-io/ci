@@ -24,8 +24,8 @@ allow if role("user"), resource("job"), operation($op), ["create", "update"].con
 // validator: users may only remove queue entries
 allow if role("user"), resource("queue"), operation("update");
 allow if role("user"), resource("job_spec"), operation("run");
-// actions are artifacts run by label (D189); job tokens can't run them
-allow if role("user"), resource("artifact"), operation("run");
+// gates are jobs submitted by name (D287); job tokens can't submit them
+allow if role("user"), resource("job"), operation("submit");
 // runners: read, claim/advance/abandon jobs, append logs (ownership enforced elsewhere)
 allow if role("runner"), operation($op), ["read", "watch", "logs_read"].contains($op);
 allow if role("runner"), resource("job"), operation($op), ["update", "logs_append"].contains($op);
@@ -271,8 +271,9 @@ impl VerifiedToken {
 }
 
 /// Reads `session` and `identity` from a session token's authority block, and refuses rights that
-/// no session grant may hold (access objects, `logs_append`, or `run` on anything but specs and
-/// artifacts).
+/// no session grant may hold (access objects, `logs_append`, or `run` on anything but
+/// specs). `run` on an artifact once ran an action (D291). It is let through, where it allows
+/// nothing, because refusing it would lock out everyone whose binding still has it.
 fn session_claims(authorizer: &mut biscuit_auth::Authorizer) -> Result<SessionClaims, AuthError> {
     let ids: Vec<(i64,)> = authorizer
         .query("data($i) <- session($i)")
@@ -303,9 +304,14 @@ fn session_claims(authorizer: &mut biscuit_auth::Authorizer) -> Result<SessionCl
                 "no session may hold logs_append rights".into(),
             ));
         }
+        if op == Operation::Submit && kind != Kind::Job {
+            return Err(AuthError::GrantExceedsDelegation(format!(
+                "submit rights apply only to job, not {r}"
+            )));
+        }
         if op == Operation::Run && !matches!(kind, Kind::JobSpec | Kind::Artifact) {
             return Err(AuthError::GrantExceedsDelegation(format!(
-                "run rights apply only to job_spec and artifact, not {r}"
+                "run rights apply only to job_spec, not {r}"
             )));
         }
     }

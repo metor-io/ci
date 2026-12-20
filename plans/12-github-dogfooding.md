@@ -422,6 +422,8 @@ pushes to this repository, so a credential every task can read was judged accept
 
 ### Deploying a build from its Deploy action
 
+*Replaced by an optional gate in plan 26 (D291).*
+
 The user wanted to deploy an image build to the cluster through an action (plan 20 §8), and
 chose a dedicated deployer runner over giving the existing runners cluster rights, and rolling
 both the server and the runners over the server alone.

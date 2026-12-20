@@ -9,6 +9,7 @@
 pub mod actions;
 pub mod app;
 pub mod log;
+pub mod plan_edit;
 pub mod platform;
 pub mod project;
 pub mod route;

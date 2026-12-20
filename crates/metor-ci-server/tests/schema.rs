@@ -623,3 +623,73 @@ async fn db_notify_delivered_on_commit(pool: PgPool) -> R {
     assert_eq!(n.payload(), "42");
     Ok(())
 }
+
+/// Dropping actions (D291) removes them and leaves their jobs readable, along with the queue
+/// entries and the events watchers replay.
+#[sqlx::test(migrations = false)]
+async fn db_dropping_actions_keeps_their_jobs(pool: PgPool) -> R {
+    let db = SqlxPostgresConnector::from_sqlx_postgres_pool(pool.clone());
+    Migrator::up(&db, Some(16)).await?;
+    let trigger = json!({"kind": "action", "artifact_id": 5});
+    let mut job = job_payload(json!({"state": "pending"}), &[]);
+    job["trigger"] = trigger.clone();
+    // A command that spells out the trigger isn't one.
+    let cmd = r#"echo '{"trigger": {"kind": "action", "artifact_id": 5}}'"#;
+    job["tasks"][0]["cmds"] = json!([cmd]);
+    let queue = json!({"entries": [{"id": 1, "job": {"tasks": []}, "trigger": trigger}]});
+    let action = json!({"job": 1, "kind": "action", "label": "Deploy", "program": ""});
+    let note = json!({"job": 1, "kind": "annotation", "context": "c", "body": "b"});
+    let mut ids = Vec::new();
+    for (ty, name, payload) in [
+        (ObjectType::Job, "deploy", job),
+        (ObjectType::Queue, "q", queue),
+        (ObjectType::Artifact, "Deploy", action),
+        (ObjectType::Artifact, "c", note),
+    ] {
+        let row = insert_object(&pool, ty, name, payload).await?;
+        sqlx::query(sql::INSERT_EVENT)
+            .bind(row.version)
+            .bind(ty.as_str())
+            .bind(row.id)
+            .bind("create")
+            .bind(Some(event_payload(&row)))
+            .bind(None::<Value>)
+            .execute(&pool)
+            .await?;
+        ids.push(row.id);
+    }
+    migrate(&pool).await?;
+
+    let payload = |id: i64| {
+        sqlx::query_scalar::<_, Value>("SELECT payload FROM objects WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&pool)
+    };
+    let job: Job = serde_json::from_value(payload(ids[0]).await?.unwrap())?;
+    assert_eq!(job.trigger, None);
+    assert_eq!(job.tasks[0].cmds, [cmd]);
+    let queue = payload(ids[1]).await?.unwrap();
+    assert_eq!(queue["entries"][0]["trigger"], Value::Null);
+    assert!(payload(ids[2]).await?.is_none());
+    assert!(payload(ids[3]).await?.is_some());
+
+    let events: Vec<(i64, String, Option<Value>)> =
+        sqlx::query_as("SELECT object_id, op, payload FROM events ORDER BY seq")
+            .fetch_all(&pool)
+            .await?;
+    let ops: Vec<(i64, &str)> = events
+        .iter()
+        .map(|(id, op, _)| (*id, op.as_str()))
+        .collect();
+    assert_eq!(
+        ops,
+        [
+            (ids[0], "create"),
+            (ids[1], "create"),
+            (ids[3], "create"),
+            (ids[2], "delete"),
+        ]
+    );
+    assert_eq!(events[0].2.as_ref().unwrap()["trigger"], Value::Null);
+    Ok(())
+}

@@ -32,7 +32,7 @@
 | MCI-1024 | `template_syntax` | 422 | a Starlark `when` or `args` expression doesn't parse; see the path |
 | MCI-1025 | `webhook_parent` | 422 | webhook jobs are root jobs; remove `parent` from the template |
 | MCI-1026 | `bad_header_name` | 422 | verify headers are 1-64 characters of [A-Za-z0-9-] |
-| MCI-1027 | `bad_right` | 422 | rights take an operation, a resource and an optional name glob of [A-Za-z0-9._*?-]; jobs and access objects take no name |
+| MCI-1027 | `bad_right` | 422 | rights take an operation, a resource and an optional name glob of [A-Za-z0-9._*?-]; jobs (except for submit) and access objects take no name |
 | MCI-1028 | `bad_subject` | 422 | subjects name a user id, a verified email or a group id of 1-256 characters |
 | MCI-1029 | `bad_provider` | 422 | check the provider's URLs (https, or http on localhost), tenant, client id and scopes |
 | MCI-1030 | `depends_on_ancestor` | 422 | a job cannot depend on its parent or another ancestor, which waits for it; depend on a sibling instead |
@@ -43,10 +43,10 @@
 | MCI-1035 | `bad_metadata` | 422 | metadata keys are 1-64 characters of [a-z0-9_.-]; at most 64 keys and 16 KiB per object |
 | MCI-1036 | `cross_project` | 422 | references stay within one project: children, dependencies, queues and specs must be in the job's, run's or webhook's project |
 | MCI-1037 | `bad_artifact` | 422 | artifact paths are relative with no `.` or `..` parts, digests are lowercase hex SHA-256, contexts are [a-z0-9_.-], and annotation bodies are at most 64 KiB |
-| MCI-1038 | `bad_action` | 422 | actions need a label of 1-64 characters, a description of at most 1000, and a spec program that defines main |
 | MCI-1039 | `bad_audience` | 422 | audiences are 1-256 printable characters with no spaces; omit it for the project's default |
 | MCI-1040 | `bad_lifetime` | 422 | ID token lifetimes are from 60 seconds up to the server's max_lifetime_secs (3600 by default) |
 | MCI-1041 | `bad_sub_template` | 422 | id_token_sub lists 1-16 distinct claim keys, such as project_id, spec_id, run_trigger or run_args.branch |
+| MCI-1042 | `bad_gate` | 422 | a gate has no tasks, queue, runner_selector or allow_failure, its values are at most 64 KiB, and an optional gate is a root job |
 
 ## Update and transition validation (1100–1999)
 
@@ -126,6 +126,7 @@
 | MCI-3034 | `artifacts_disabled` | 501 | files and test reports need an S3 store: configure [server.artifacts] |
 | MCI-3035 | `id_tokens_disabled` | 501 | ID tokens need a signing key and public_url: configure [server.oidc] |
 | MCI-3036 | `id_token_job_inactive` | 409 | ID tokens are issued only while the job is claimed, running or cancelling |
+| MCI-3037 | `gate_not_open` | 409 | only an open gate can be submitted, once; run it again to submit something else |
 
 ## Internal and database (3090–3099)
 

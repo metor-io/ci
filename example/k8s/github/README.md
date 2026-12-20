@@ -22,9 +22,9 @@ An overlay on [`example/k8s/base`](../README.md) that runs this repository's CI 
 - The pipeline's **`images` job** runs once `build` passes. It builds the server and runner
   images with Nix and pushes them to Docker Hub as `sphw/metor-ci:server-<short sha>` and
   `sphw/metor-ci:runner-<short sha>`, using a Docker Hub token in the runner's environment.
-  Then it publishes a **Deploy** action for the commit ([`.ci/deploy.star`](../../../.ci/deploy.star)).
+  Then it offers an optional **Deploy** gate for the commit ([`.ci/deploy.star`](../../../.ci/deploy.star)).
 - The **deployer** ([`deployer/`](deployer/deployer.yaml)) is a runner of its own, tagged `deploy`,
-  that runs those actions. Pressing Deploy on an `images` job's page points the server
+  that runs the job a Deploy gate makes. Pressing Deploy on an `images` job or its run points the server
   Deployment and the runner StatefulSet at that commit's Docker Hub images and waits for both
   rollouts. Its ServiceAccount may patch and watch those two workloads and nothing else; the
   other runners hold no cluster rights.
@@ -106,8 +106,8 @@ passes.
 `secrets/deployer.env`. To deploy a commit, open its `images` job and press **Deploy**, or:
 
 ```sh
-metor-ci action list --job <images job id>
-metor-ci action run <action id>
+metor-ci gate list
+metor-ci gate answer <gate id>
 ```
 
 Check the tunnel: `curl -i https://ci.metor.io/healthz` answers 200, and

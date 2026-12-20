@@ -1,6 +1,7 @@
 //! The job page and its tabs.
 
 pub mod family;
+pub mod gate;
 pub mod graph;
 pub mod header;
 mod job_list;

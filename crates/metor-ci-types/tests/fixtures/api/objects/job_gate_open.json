@@ -1,0 +1,133 @@
+{
+  "id": 61,
+  "name": "HIL tests",
+  "version": 1210,
+  "created_at": "2026-11-26T22:00:00Z",
+  "updated_at": "2026-11-26T22:03:10Z",
+  "derived": {
+    "task_counts": {
+      "pending": 0,
+      "running": 0,
+      "succeeded": 0,
+      "failed": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "allowed": 0
+    }
+  },
+  "tasks": [],
+  "gate": {
+    "program": "def flash(bench = choice([\"bench-a\", \"bench-b\"]), ctx = None):\n    return job(\"flash\", [task(\"flash\", \"./flash.sh\")])\n\ndef hil(plan = stages(blocks = [block(\"Flash\", flash), block(\"Soak\", spec = \"hil-soak\")])):\n    return plan.jobs()\n",
+    "entry": "hil",
+    "inputs": [
+      {
+        "name": "plan",
+        "kind": "stages",
+        "blocks": [
+          {
+            "name": "Flash",
+            "description": "Flash the build onto a bench",
+            "inputs": [
+              {
+                "name": "bench",
+                "kind": "choice",
+                "options": [
+                  "bench-a",
+                  "bench-b"
+                ]
+              }
+            ]
+          },
+          {
+            "name": "Soak",
+            "inputs": [
+              {
+                "name": "hours",
+                "kind": "integer",
+                "min": 1,
+                "max": 72,
+                "default": 4
+              }
+            ],
+            "spec": {
+              "name": "hil-soak",
+              "pin": {
+                "spec": 19,
+                "revision": 7
+              }
+            }
+          }
+        ],
+        "presets": [
+          {
+            "name": "Nightly",
+            "plan": {
+              "stages": [
+                {
+                  "id": "flash",
+                  "block": "Flash",
+                  "args": {
+                    "bench": "bench-b"
+                  }
+                },
+                {
+                  "id": "soak",
+                  "block": "Soak",
+                  "args": {
+                    "hours": 8
+                  },
+                  "after": [
+                    "flash"
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      }
+    ],
+    "values": {
+      "sha": "53ccffd9a1"
+    },
+    "optional": false,
+    "timeout_secs": 86400,
+    "prefill": {
+      "from": 41,
+      "args": {
+        "plan": {
+          "stages": [
+            {
+              "id": "flash",
+              "block": "Flash",
+              "args": {
+                "bench": "bench-a"
+              }
+            }
+          ]
+        }
+      }
+    },
+    "submission": null
+  },
+  "state": {
+    "state": "awaiting_input",
+    "since": "2026-11-26T22:03:10Z"
+  },
+  "depends_on": [
+    60
+  ],
+  "parent": 59,
+  "queue": null,
+  "queue_entry": null,
+  "enqueued_at": null,
+  "trigger": null,
+  "created_by": {
+    "kind": "job",
+    "id": 59
+  },
+  "runner_selector": {
+    "kind": "all",
+    "selectors": []
+  },
+  "allow_failure": false
+}

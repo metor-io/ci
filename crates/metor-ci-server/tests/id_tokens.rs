@@ -377,3 +377,64 @@ async fn db_an_issuer_override_names_the_tokens(pool: PgPool) {
     assert_eq!(c.iss, issuer);
     assert_eq!(c.aud, format!("{issuer}/projects/default"));
 }
+
+/// An optional gate is its jobs' root: their tokens name the gate and who submitted it, while a
+/// required gate's jobs keep the run's claims (D299).
+#[sqlx::test]
+async fn db_gates_name_themselves_and_who_submitted(pool: PgPool) {
+    let (_, key_path) = key_file();
+    let server = spawn_test_server_with(pool, |c| {
+        c.oidc = Some(IdTokenConfig::new(key_path));
+    })
+    .await;
+    let admin = server.admin_token.clone();
+    let user = server.mint(Role::User, None);
+    let program = "def ship():\n    return job('ship', [task('t', 'true')])\n\
+                   def main():\n    return [gate('Check', ship), gate('Deploy', ship, optional = True)]";
+    let r = post(
+        &server,
+        "/api/v1/projects/default/job_specs",
+        &admin,
+        json!({"name": "release", "program": program}),
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", r.body);
+    let run = post(
+        &server,
+        "/api/v1/projects/default/job_specs/release/runs",
+        &admin,
+        json!({"args": {}}),
+    )
+    .await;
+    assert_eq!(run.status, 201, "{}", run.body);
+    let gates: Vec<i64> = serde_json::from_value(run.body["run"]["jobs"].clone()).unwrap();
+    let runner_token = server.mint(Role::Runner, Some("r"));
+    let jwks = client(&server, &admin).jwks().await.unwrap();
+
+    let mut claims = Vec::new();
+    for gate in &gates {
+        let made = client(&server, &user)
+            .jobs()
+            .submit_gate(JobId(*gate), Default::default())
+            .await
+            .unwrap();
+        let token = claim(&server, &runner_token, made.jobs[0]).await;
+        let jwt = mint(&server, &token, made.jobs[0], &CreateIdToken::default()).await;
+        claims.push(verify_id_token(&jwks, &jwt, SystemTime::now()).unwrap());
+    }
+    let [check, deploy] = &claims[..] else {
+        panic!("two gates")
+    };
+    assert_eq!(check.trigger, RootTrigger::Manual);
+    assert_eq!(check.created_by.as_deref(), Some("token:admin"));
+    assert_eq!(check.run.as_ref().unwrap().spec, "release");
+    assert_eq!(check.sub, "project:default:spec:release:trigger:manual");
+
+    assert_eq!(deploy.trigger, RootTrigger::Gate);
+    assert_eq!(deploy.trigger_name.as_deref(), Some("Deploy"));
+    assert_eq!(deploy.trigger_id, Some(gates[1]));
+    assert_eq!(deploy.root_job_id, JobId(gates[1]));
+    assert_eq!(deploy.created_by.as_deref(), Some("token:user"));
+    assert_eq!(deploy.run, None);
+    assert_eq!(deploy.sub, "project:default:spec:none:trigger:gate:Deploy");
+}

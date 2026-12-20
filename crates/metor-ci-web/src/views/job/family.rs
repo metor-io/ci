@@ -1,26 +1,32 @@
 //! The Graph tab: the job's whole family, each job a collapsible box with its
 //! task graph inside. Job boxes are linked solid for `depends_on` and dashed from parent to
-//! child.
+//! child. The box of a gate that waits for someone holds the stages they plan (D301).
 
-use std::collections::HashMap;
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use gpui::{
-    Context, Entity, EventEmitter, IntoElement, Render, SharedString, Subscription, Task, Window,
-    div, prelude::*, px,
+    App, Context, Entity, EventEmitter, IntoElement, KeyDownEvent, Pixels, Point, Render,
+    SharedString, Subscription, Task, Window, div, prelude::*, px,
 };
-use metor_ci_types::api::{JobFilter, MAX_FAMILY};
+use metor_ci_types::api::{JobFilter, MAX_FAMILY, MAX_FILTER_IDS};
 use metor_ci_types::spec::SpecRunRef;
 use metor_ci_types::{Job, JobId, JobStateKind, Object, TaskKey, TaskStateKind};
-use metor_gpui::graph::{EdgeStyle, GraphEdge, GraphEvent, GraphGroup, GraphModel, GraphView};
+use metor_gpui::graph::{
+    EdgeStyle, GraphEdge, GraphEvent, GraphGroup, GraphItem, GraphModel, GraphView,
+};
 use metor_gpui::theme;
 
 use crate::session::{Session, session};
 use crate::store::family::{Family, Link};
 use crate::store::{Scope, Store, Stores};
 use crate::views::common::{button, error_message, format_duration, job_duration, message, muted};
+use crate::views::form::StageBuilder;
+use crate::views::job::gate::{GateAction, OpenGate, Side};
 use crate::views::job::graph::task_graph;
+use crate::views::run_form::RunForm;
 
 /// Low bits of a graph id that hold a task's index. A job is capped at 500 tasks, so the all-ones
 /// value never names a task and marks the job's box instead.
@@ -62,6 +68,18 @@ fn expanded_at_first(job: &Object<Job>, anchor: Option<JobId>) -> bool {
         || job.spec.state.kind() == JobStateKind::Failed
 }
 
+/// What a gate's box says in place of a task count.
+fn gate_badge(job: &Job) -> Option<&'static str> {
+    let gate = job.gate.as_ref()?;
+    Some(match (&gate.submission, job.state.kind()) {
+        (Some(_), _) if gate.inputs.is_empty() => "approved",
+        (Some(_), _) => "submitted",
+        (None, JobStateKind::AwaitingInput) if gate.optional => "optional",
+        (None, JobStateKind::AwaitingInput) => "awaiting input",
+        (None, _) => "gate",
+    })
+}
+
 /// The family as a graph: a box per job holding its tasks, and the links between jobs.
 pub fn family_model(
     family: &Family,
@@ -90,9 +108,13 @@ pub fn family_model(
             };
             GraphGroup {
                 state: Some(crate::tone::job_tone(&job.spec)),
-                badge: Some(format!("{done}/{}", job.spec.tasks.len()).into()),
+                badge: Some(match gate_badge(&job.spec) {
+                    Some(badge) => badge.into(),
+                    None => format!("{done}/{}", job.spec.tasks.len()).into(),
+                }),
                 detail: job_duration(&job.spec, now).map(|d| format_duration(d).into()),
-                collapsed: !expanded,
+                // A gate has no tasks to show. An open one gets its stages after.
+                collapsed: !expanded || job.spec.gate.is_some(),
                 nodes,
                 edges,
                 ..GraphGroup::new(box_id(job.id), label)
@@ -125,6 +147,8 @@ pub enum FamilyEvent {
     TaskClicked(JobId, TaskKey),
     /// A job's box header was clicked: make it the subject (D173).
     JobClicked(JobId),
+    /// A planned stage was selected, whose settings take the place of an open log.
+    StageSelected,
 }
 
 /// Which jobs a [`FamilyGraph`] holds.
@@ -147,6 +171,14 @@ pub struct FamilyGraph {
     /// Boxes opened or closed by hand; the rest follow [`expanded_at_first`].
     toggled: HashMap<JobId, bool>,
     graph: Option<Entity<GraphView>>,
+    /// The gates that wait for someone, each with the form being filled in.
+    gates: BTreeMap<JobId, OpenGate>,
+    /// The gate whose side panel is open.
+    side_gate: Option<JobId>,
+    /// The stages edited last, which undo and redo go to.
+    edited: Option<Entity<StageBuilder>>,
+    /// A job to bring into view if it is an open gate, once it has loaded.
+    focus_next: Option<JobId>,
     /// Every member, and jobs linked to Down members, kept live.
     watches: Vec<Entity<Store<Job>>>,
     _watching: Vec<Subscription>,
@@ -167,6 +199,10 @@ impl FamilyGraph {
             error: None,
             toggled: HashMap::new(),
             graph: None,
+            gates: BTreeMap::new(),
+            side_gate: None,
+            edited: None,
+            focus_next: None,
             watches: Vec::new(),
             _watching: Vec::new(),
             _subscriptions: Vec::new(),
@@ -205,26 +241,64 @@ impl FamilyGraph {
             }),
             cx,
         );
-        self._watching = vec![cx.observe(&store, move |this, store, cx| {
-            let jobs: std::collections::BTreeMap<JobId, Object<Job>> = store
-                .read(cx)
-                .items
-                .iter()
-                .map(|j| (j.id, j.clone()))
-                .collect();
-            let Some(&root) = jobs.keys().next() else {
-                return;
-            };
-            this.family = Some(Family {
-                root,
-                down: jobs.keys().copied().collect(),
-                jobs,
-                truncated: false,
-                run: Some(run),
-            });
-            this.rebuild(cx);
-        })];
+        self._watching = vec![cx.observe(&store, move |this, _, cx| this.sync_run(run, cx))];
         self.watches = vec![store];
+    }
+
+    /// Rebuilds the run's graph from its jobs and the optional gates on them, which are outside
+    /// the run (D288), with the jobs those made.
+    fn sync_run(&mut self, run: SpecRunRef, cx: &mut Context<Self>) {
+        let mut jobs: BTreeMap<JobId, Object<Job>> = self.watches[0]
+            .read(cx)
+            .items
+            .iter()
+            .map(|j| (j.id, j.clone()))
+            .collect();
+        let Some(&root) = jobs.keys().next() else {
+            return;
+        };
+        // Kept from before, so a watch that was just reopened doesn't blank them.
+        if let Some(old) = &self.family {
+            let outside = old.jobs.values().filter(|j| !old.in_run(&j.spec));
+            jobs.extend(outside.map(|j| (j.id, j.clone())));
+        }
+        if let Some(linked) = self.watches.get(1) {
+            let mut linked: Vec<Object<Job>> = linked.read(cx).items.iter().cloned().collect();
+            // Oldest first, so a gate comes before its jobs.
+            linked.sort_by_key(|j| j.id);
+            for job in linked.into_iter().filter(|j| j.spec.spec_run.is_none()) {
+                let of_gate = job.spec.parent.is_some_and(|p| jobs.contains_key(&p));
+                let newer = jobs.get(&job.id).is_none_or(|j| j.version < job.version);
+                if (job.spec.is_optional_gate() || of_gate) && newer {
+                    jobs.insert(job.id, job);
+                }
+            }
+        }
+        let family = Family {
+            root,
+            down: jobs.keys().copied().collect(),
+            jobs,
+            truncated: false,
+            run: Some(run),
+        };
+        let filter = JobFilter {
+            linked_to: Some(family.down.iter().copied().take(MAX_FILTER_IDS).collect()),
+            ..JobFilter::default()
+        };
+        self.family = Some(family);
+        let current = self
+            .watches
+            .get(1)
+            .is_some_and(|s| matches!(s.read(cx).scope(), Scope::All(f) if *f == filter));
+        if !current {
+            let store = Stores::open(Scope::All(filter), cx);
+            self._watching.truncate(1);
+            self._watching
+                .push(cx.observe(&store, move |this, _, cx| this.sync_run(run, cx)));
+            self.watches.truncate(1);
+            self.watches.push(store);
+        }
+        self.rebuild(cx);
     }
 
     /// The job the page opened on, whose box starts expanded.
@@ -254,6 +328,10 @@ impl FamilyGraph {
     /// run is the subject. The other boxes keep their state, since expansion follows the job
     /// the page opened on.
     pub fn set_subject(&mut self, job: Option<JobId>, cx: &mut Context<Self>) {
+        if job != self.subject {
+            self.side_gate = job;
+            self.focus_next = job;
+        }
         self.subject = job;
         if let Some(job) = job
             && !self.expanded(job)
@@ -365,9 +443,33 @@ impl FamilyGraph {
         let Some(family) = &self.family else {
             return;
         };
-        let model = family_model(family, self.anchor(), &self.toggled, session(cx).now());
-        match &self.graph {
-            Some(graph) => graph.update(cx, |g, cx| g.set_model(model, cx)),
+        let mut model = family_model(family, self.anchor(), &self.toggled, session(cx).now());
+        let open: Vec<Object<Job>> = family.open_gates().into_iter().cloned().collect();
+        self.sync_gates(&open, cx);
+        for group in &mut model.groups {
+            if let Node::Box(job) = Node::from(group.id)
+                && let Some(gate) = self.gates.get(&job)
+            {
+                group.collapsed = !self.expanded(job);
+                gate.fill(group, |n| task_id(job, n), cx);
+            }
+        }
+        match self.graph.clone() {
+            Some(graph) => {
+                graph.update(cx, |g, cx| {
+                    // Stages are numbered by their place in the plan, so a selected connection
+                    // may be another one once there are more or fewer.
+                    let nodes = |m: &GraphModel| m.groups.iter().map(|g| g.nodes.len()).sum();
+                    let (old, new): (usize, usize) = (nodes(g.model()), nodes(&model));
+                    if old != new && matches!(g.selection(), Some(GraphItem::Edge { .. })) {
+                        g.select_item(None, cx);
+                    }
+                    if *g.model() != model {
+                        g.set_model(model, cx);
+                    }
+                });
+                self.sync_selection(&graph, cx);
+            }
             None => {
                 let subject = self.subject.map(box_id);
                 let graph = cx.new(|cx| {
@@ -380,7 +482,205 @@ impl FamilyGraph {
                 self.graph = Some(graph);
             }
         }
+        if let (Some(id), Some(graph)) = (self.focus_next, &self.graph)
+            && self.job(id).is_some()
+        {
+            if self.gates.contains_key(&id) {
+                graph.update(cx, |g, cx| g.focus_on(box_id(id), cx));
+            }
+            self.focus_next = None;
+        }
         cx.notify();
+    }
+
+    /// Opens a form for each gate of `open` that has none, and drops those of the others.
+    fn sync_gates(&mut self, open: &[Object<Job>], cx: &mut Context<Self>) {
+        self.gates.retain(|id, _| open.iter().any(|j| j.id == *id));
+        for job in open {
+            if let (Entry::Vacant(entry), Some(gate)) = (self.gates.entry(job.id), &job.spec.gate) {
+                let form = cx.new(|cx| RunForm::for_gate(job, gate, cx));
+                let subscription = cx.observe(&form, |this, _, cx| this.rebuild(cx));
+                entry.insert(OpenGate {
+                    form,
+                    _subscription: subscription,
+                });
+            }
+        }
+    }
+
+    /// Selects in the graph the stage that its plan has selected.
+    fn sync_selection(&self, graph: &Entity<GraphView>, cx: &mut Context<Self>) {
+        let selected = self.gates.iter().find_map(|(job, gate)| {
+            let mut first = 0;
+            for stages in gate.stages(cx) {
+                let stages = stages.read(cx);
+                if let Some(GraphItem::Node(node)) = stages.selected_item() {
+                    return Some(GraphItem::Node(task_id(*job, first + node as usize)));
+                }
+                first += stages.plan().stages.len();
+            }
+            None
+        });
+        let shown = graph.read(cx).selection();
+        let was_stage =
+            matches!(shown, Some(GraphItem::Node(id)) if self.stage_at(id, cx).is_some());
+        if selected != shown && (selected.is_some() || was_stage) {
+            graph.update(cx, |g, cx| g.select_item(selected, cx));
+        }
+    }
+
+    /// Open gate `id`.
+    pub fn gate(&self, id: JobId) -> Option<&OpenGate> {
+        self.gates.get(&id)
+    }
+
+    /// The stage lists of every open gate.
+    pub fn all_stages(&self, cx: &App) -> Vec<Entity<StageBuilder>> {
+        self.gates.values().flat_map(|g| g.stages(cx)).collect()
+    }
+
+    /// The list that the stage drawn as node `id` is in, and its place there.
+    fn stage_at(&self, id: u64, cx: &App) -> Option<(Entity<StageBuilder>, u64)> {
+        let Node::Task(job, mut index) = Node::from(id) else {
+            return None;
+        };
+        for stages in self.gates.get(&job)?.stages(cx) {
+            let count = stages.read(cx).plan().stages.len();
+            if index < count {
+                return Some((stages, index as u64));
+            }
+            index -= count;
+        }
+        None
+    }
+
+    /// The list that a stage or connection is in, and the item as that list knows it.
+    fn item_at(&self, item: GraphItem, cx: &App) -> Option<(Entity<StageBuilder>, GraphItem)> {
+        match item {
+            GraphItem::Node(id) => {
+                let (stages, node) = self.stage_at(id, cx)?;
+                Some((stages, GraphItem::Node(node)))
+            }
+            GraphItem::Edge { from, to } => {
+                let (stages, from) = self.stage_at(from, cx)?;
+                let (other, to) = self.stage_at(to, cx)?;
+                (stages == other).then_some((stages, GraphItem::Edge { from, to }))
+            }
+        }
+    }
+
+    /// Passes an edit of a gate's stages to their list.
+    fn edit_stages(&mut self, item: GraphItem, event: &GraphEvent, cx: &mut Context<Self>) {
+        let Some((stages, item)) = self.item_at(item, cx) else {
+            return;
+        };
+        let event = match (*event, item) {
+            (GraphEvent::Connect { .. }, GraphItem::Edge { from, to }) => {
+                GraphEvent::Connect { from, to }
+            }
+            (GraphEvent::ItemMenu(_, at), item) => GraphEvent::ItemMenu(item, at),
+            (GraphEvent::Delete(_), item) => GraphEvent::Delete(item),
+            _ => return,
+        };
+        self.edited = Some(stages.clone());
+        stages.update(cx, |s, cx| s.apply(&event, cx));
+    }
+
+    /// Selects `item` in the list it belongs to, and nothing in the others.
+    fn select(&mut self, item: Option<GraphItem>, cx: &mut Context<Self>) {
+        let target = item.and_then(|i| self.item_at(i, cx));
+        for stages in self.all_stages(cx) {
+            let item = target
+                .as_ref()
+                .filter(|(list, _)| *list == stages)
+                .map(|(_, item)| *item);
+            if item.is_some() || stages.read(cx).edit().selected().is_some() {
+                stages.update(cx, |s, cx| s.select(item, cx));
+            }
+        }
+        // A click on its own box opens it again.
+        self.side_gate = None;
+        if let Some((stages, GraphItem::Node(_))) = target {
+            self.edited = Some(stages);
+            cx.emit(FamilyEvent::StageSelected);
+        }
+        cx.notify();
+    }
+
+    /// Does what a button of open gate `id` says, pressed at `at`.
+    pub(super) fn gate_action(
+        &mut self,
+        id: JobId,
+        action: GateAction,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(gate) = self.gates.get(&id) else {
+            return;
+        };
+        let stages = |n: usize| gate.stages(cx).get(n).cloned();
+        match action {
+            GateAction::Submit if gate.has_panel(cx) => {
+                // What there is to fill in or read comes first.
+                self.select(None, cx);
+                self.side_gate = Some(id);
+                cx.notify();
+            }
+            GateAction::Submit => {
+                let form = gate.form.clone();
+                self.side_gate = None;
+                form.update(cx, |f, cx| f.run(cx));
+            }
+            GateAction::Add(n) => {
+                let Some(stages) = stages(n) else { return };
+                stages.update(cx, |s, cx| s.open_add(at, cx));
+                self.edited = Some(stages);
+            }
+            GateAction::Presets(n) => {
+                let Some(stages) = stages(n) else { return };
+                stages.update(cx, |s, cx| s.open_presets(at, cx));
+                self.edited = Some(stages);
+            }
+        }
+    }
+
+    /// What the side panel shows, if anything.
+    pub fn side(&self, cx: &App) -> Option<Side> {
+        let selected = self
+            .all_stages(cx)
+            .into_iter()
+            .find(|s| s.read(cx).edit().selected().is_some());
+        selected.map(Side::Stage).or_else(|| {
+            let id = self.side_gate?;
+            let shows = match (self.gates.get(&id), self.job(id)) {
+                (Some(gate), _) => gate.has_panel(cx),
+                (None, Some(job)) => {
+                    let gate = job.spec.gate.as_ref();
+                    gate.is_some_and(|g| g.submission.is_some())
+                }
+                (None, None) => false,
+            };
+            shows.then_some(Side::Gate(id))
+        })
+    }
+
+    /// Closes the side panel. Returns whether it was open.
+    pub fn close_side(&mut self, cx: &mut Context<Self>) -> bool {
+        let open = self.side(cx).is_some();
+        if open {
+            self.select(None, cx);
+        }
+        open
+    }
+
+    /// Handles a key pressed beside the stages. Returns whether it did something.
+    pub(super) fn stages_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let lists = self.all_stages(cx);
+        let edited = self.edited.clone().filter(|s| lists.contains(s));
+        let Some(stages) = edited.or_else(|| lists.into_iter().next()) else {
+            return false;
+        };
+        stages.update(cx, |s, cx| s.key(event, cx))
     }
 
     fn on_graph(&mut self, _: Entity<GraphView>, event: &GraphEvent, cx: &mut Context<Self>) {
@@ -393,10 +693,13 @@ impl FamilyGraph {
                 }
             }
             GraphEvent::GroupClicked(id) => {
-                if let Node::Box(job) = Node::from(id)
-                    && Some(job) != self.subject
-                {
-                    cx.emit(FamilyEvent::JobClicked(job));
+                if let Node::Box(job) = Node::from(id) {
+                    if Some(job) != self.subject {
+                        cx.emit(FamilyEvent::JobClicked(job));
+                    } else {
+                        self.side_gate = Some(job);
+                        cx.notify();
+                    }
                 }
             }
             GraphEvent::GroupToggled(id) => {
@@ -411,6 +714,18 @@ impl FamilyGraph {
                     let target = crate::views::menus::Target::job(job);
                     crate::views::menus::open(target, at, cx);
                 }
+            }
+            GraphEvent::GroupAction { group, action, at } => {
+                if let Node::Box(job) = Node::from(group) {
+                    self.gate_action(job, action.into(), at, cx);
+                }
+            }
+            GraphEvent::Selected(item) => self.select(item, cx),
+            GraphEvent::Connect { from, to } => {
+                self.edit_stages(GraphItem::Edge { from, to }, event, cx);
+            }
+            GraphEvent::ItemMenu(item, _) | GraphEvent::Delete(item) => {
+                self.edit_stages(item, event, cx);
             }
             GraphEvent::NodeHovered(_) => {}
         }

@@ -48,7 +48,7 @@ pub struct SpecCheckOut {
 }
 
 /// An input's kind and rules, such as `choice: staging|prod` or `integer 1..16`.
-fn kind_label(i: &Input) -> String {
+pub(super) fn kind_label(i: &Input) -> String {
     match &i.kind {
         InputKind::String { multiline, pattern } => {
             let mut s = if *multiline { "text" } else { "string" }.to_string();
@@ -62,6 +62,10 @@ fn kind_label(i: &Input) -> String {
         InputKind::Boolean => "boolean".into(),
         InputKind::Choice { options } => format!("choice: {}", options.join("|")),
         InputKind::Choices { options } => format!("choices: {}", options.join(",")),
+        InputKind::Stages { blocks, .. } => {
+            let names: Vec<&str> = blocks.iter().map(|b| b.name.as_str()).collect();
+            format!("stages: {}", names.join(","))
+        }
     }
 }
 
@@ -76,7 +80,16 @@ fn bounded<T: std::fmt::Display>(kind: &str, min: &Option<T>, max: &Option<T>) -
     }
 }
 
-fn default_label(i: &Input) -> String {
+/// Says that a form asks for more than the inputs listed, if it is `dynamic` (D300).
+pub(super) fn write_dynamic(p: &Printer, w: &mut dyn Write, dynamic: bool) -> io::Result<()> {
+    if dynamic {
+        let note = "other inputs may follow from what you choose";
+        writeln!(w, "  {}", p.paint_out(DIM, note))?;
+    }
+    Ok(())
+}
+
+pub(super) fn default_label(i: &Input) -> String {
     match &i.default {
         _ if i.required() => "required".into(),
         Some(v) => v.to_string(),
@@ -155,6 +168,7 @@ impl Render for SpecView {
                 ]);
             }
             write_table(w, &t)?;
+            write_dynamic(p, w, s.spec.dynamic)?;
         }
         if self.program {
             writeln!(w, "\n  {}", p.paint_out(MUTED, "program"))?;
@@ -287,7 +301,12 @@ pub(super) fn write_spec_tree(
     for j in jobs {
         let indent = "  ".repeat(depth);
         let name = j.job.name.as_deref().unwrap_or("job");
-        let tasks = p.paint_out(DIM, format!("({} tasks)", j.job.tasks.len()));
+        let holds = match &j.job.gate {
+            Some(g) if g.optional => "optional gate".to_owned(),
+            Some(_) => "gate".to_owned(),
+            None => format!("{} tasks", j.job.tasks.len()),
+        };
+        let tasks = p.paint_out(DIM, format!("({holds})"));
         if show_keys {
             let after = if j.after.is_empty() {
                 String::new()

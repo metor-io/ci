@@ -22,6 +22,10 @@ pub struct JobSpec {
     /// Server-owned: read from `main`'s defaults whenever the program is saved.
     #[serde(default)]
     pub inputs: Vec<Input>,
+    /// Server-owned: `main` takes a `form()`, so `inputs` are only what it asks for first and
+    /// `POST /job_specs/{ref}/form` says what it asks for next (D300).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dynamic: bool,
     /// Server-owned: the number of the saved program, from 1.
     #[serde(default)]
     pub revision: u32,
@@ -57,13 +61,14 @@ impl LastRun {
             K::Running => 0,
             K::Cancelling => 1,
             K::Claimed => 2,
-            K::Waiting => 3,
-            K::Pending => 4,
-            K::Blocked => 5,
-            K::Failed if !allowed => 6,
-            K::Cancelled => 7,
-            K::Succeeded | K::Failed => 8,
-            K::Skipped => 9,
+            K::AwaitingInput => 3,
+            K::Waiting => 4,
+            K::Pending => 5,
+            K::Blocked => 6,
+            K::Failed if !allowed => 7,
+            K::Cancelled => 8,
+            K::Succeeded | K::Failed => 9,
+            K::Skipped => 10,
         };
         states
             .into_iter()
@@ -173,9 +178,17 @@ pub enum InputKind {
         max: Option<i64>,
     },
     Number {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            deserialize_with = "bound",
+            skip_serializing_if = "Option::is_none"
+        )]
         min: Option<f64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            deserialize_with = "bound",
+            skip_serializing_if = "Option::is_none"
+        )]
         max: Option<f64>,
     },
     Boolean,
@@ -187,6 +200,21 @@ pub enum InputKind {
     Choices {
         options: Vec<String>,
     },
+    /// A graph of stages built from `blocks`, shown as the stage builder (D281).
+    Stages {
+        blocks: Vec<crate::plan::Block>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        presets: Vec<crate::plan::Preset>,
+    },
+}
+
+/// Reads a number's bound.
+///
+/// With serde_json's `arbitrary_precision`, which starlark turns on, a decimal in an internally
+/// tagged enum only reads as a [`Number`](serde_json::Number), not as an `f64`.
+fn bound<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+    let n = Option::<serde_json::Number>::deserialize(d)?;
+    Ok(n.and_then(|n| n.as_f64()))
 }
 
 impl InputKind {
@@ -199,11 +227,18 @@ impl InputKind {
             Self::Boolean => "boolean",
             Self::Choice { .. } => "choice",
             Self::Choices { .. } => "choices",
+            Self::Stages { .. } => "stages",
         }
     }
 }
 
 impl Input {
+    /// Whether this is a plan with a block whose settings depend on each other, which only the
+    /// server can work out (D300).
+    pub fn has_dynamic_blocks(&self) -> bool {
+        matches!(&self.kind, InputKind::Stages { blocks, .. } if blocks.iter().any(|b| b.dynamic))
+    }
+
     /// Whether a run must give this input.
     pub fn required(&self) -> bool {
         self.default.is_none() && self.kind != InputKind::Boolean
@@ -301,6 +336,9 @@ impl Input {
                     .collect();
                 Ok(Value::Array(ordered))
             }
+            InputKind::Stages { blocks, presets } => {
+                crate::plan::check_value(value, blocks, presets)
+            }
         }
     }
 }
@@ -377,6 +415,9 @@ pub struct SpecJob {
     /// Jobs of the same output this one depends on, by key.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub after: Vec<u32>,
+    /// The stage of a plan that made it (plan 26).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
     /// Jobs created as this job's children.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<SpecJob>,

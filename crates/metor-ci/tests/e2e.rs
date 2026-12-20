@@ -106,6 +106,7 @@ impl Out {
 
 fn spec(tasks: &[&str]) -> CreateJob {
     CreateJob {
+        gate: None,
         metadata: Default::default(),
         name: Some("e2e".into()),
         tasks: tasks
@@ -1414,4 +1415,165 @@ def main(
 
     let deleted = env.admin(&["spec", "delete", "release", "--yes"]).await;
     assert_eq!(deleted.code(), 0, "{}", deleted.stderr());
+}
+
+#[sqlx::test]
+async fn db_gate_commands(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let dir = env.home.path();
+    let write = |name: &str, text: &str| {
+        let path = dir.join(name);
+        std::fs::write(&path, text).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let hil = write(
+        "hil.star",
+        r#"
+def flash(bench = choice(["a", "b"]), ctx = None):
+    return job("flash " + bench, [task("t", "echo " + ctx.values["sha"])])
+
+def hil(plan = stages([block("Flash", flash)], presets = {"Smoke": [stage("Flash", bench = "a")]})):
+    return plan.jobs()
+"#,
+    );
+    let create = [
+        "-o",
+        "raw",
+        "gate",
+        "create",
+        "--name",
+        "HIL",
+        "-f",
+        &hil,
+        "--entry",
+        "hil",
+        "--value",
+        "sha=abc",
+        "--timeout",
+        "2h",
+    ];
+    let gate = env.admin(&create).await.ok().trim().to_owned();
+    let listed = env.admin(&["-o", "raw", "gate", "list"]).await.ok();
+    assert!(listed.starts_with(&format!("{gate}\t")), "{listed}");
+    let shown = env.admin(&["-o", "pretty", "job", "get", &gate]).await.ok();
+    for want in ["awaiting input", "required", "2h", "stages: Flash"] {
+        assert!(shown.contains(want), "{want}: {shown}");
+    }
+
+    // The error says which argument is wrong.
+    let bad = env
+        .admin(&["gate", "submit", &gate, "-a", "plan=preset:Nope"])
+        .await;
+    bad.fails(7, "MCI-1032");
+    assert!(
+        bad.stderr().contains("plan has no preset \"Nope\""),
+        "{}",
+        bad.stderr()
+    );
+    let plan = write(
+        "plan.json",
+        r#"{"stages": [{"id": "x", "block": "Flash", "args": {"bench": "b"}}]}"#,
+    );
+    let plan = format!("plan=@{plan}");
+    let submit = |extra: &[&str]| {
+        let mut args = vec!["-o", "raw", "gate", "submit", &gate, "-a", &plan];
+        args.extend(extra);
+        args.into_iter().map(str::to_owned).collect::<Vec<_>>()
+    };
+    let preview = submit(&["--preview"]);
+    let preview: Vec<&str> = preview.iter().map(String::as_str).collect();
+    let got = env.admin(&preview).await.ok();
+    assert_eq!(got.trim(), "0\tflash b\tno online runner fits");
+    let args = submit(&[]);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let made = env.admin(&args).await.ok();
+    let made = env
+        .admin(&["-o", "json", "job", "get", made.trim()])
+        .await
+        .json();
+    assert_eq!(made["parent"].as_i64().unwrap().to_string(), gate);
+    env.admin(&args).await.fails(4, "MCI-3037");
+
+    // Asked again, it starts from the old submission. Declining is cancelling.
+    let rerun = ["-o", "raw", "gate", "rerun", &gate];
+    let again = env.admin(&rerun).await.ok().trim().to_owned();
+    let prefilled = [
+        "-o",
+        "raw",
+        "gate",
+        "submit",
+        &again,
+        "--prefilled",
+        "--preview",
+    ];
+    let got = env.admin(&prefilled).await.ok();
+    assert!(got.contains("flash b"), "{got}");
+    assert_eq!(env.admin(&["job", "cancel", &again]).await.code(), 0);
+    assert_eq!(env.admin(&["-o", "raw", "gate", "list"]).await.ok(), "");
+
+    // A form's other inputs follow from the ones given (D300).
+    let forms = write(
+        "forms.star",
+        "def ask(v):\n    \
+         return {'bench': choice(['a', 'b'], default = 'a'), \
+                 ('volts' if v.bench == 'a' else 'slot'): integer(3)}\n\
+         def main(v = form(ask)):\n    \
+         return job('%s%d' % (v.bench, v.volts if v.bench == 'a' else v.slot), [task('t', 'true')])\n",
+    );
+    let create = ["-o", "raw", "gate", "create", "--name", "F", "-f", &forms];
+    let gate = env.admin(&create).await.ok().trim().to_owned();
+    let submit = async |id: &str, extra: &[&str]| {
+        let args = [&["-o", "raw", "gate", "submit", id], extra].concat();
+        env.admin(&args).await
+    };
+    submit(&gate, &["-a", "bench=b", "-a", "volts=1"])
+        .await
+        .fails(7, "MCI-1032");
+    submit(&gate, &["-a", "volts=5"]).await.ok();
+    let again = env
+        .admin(&["-o", "raw", "gate", "rerun", &gate])
+        .await
+        .ok()
+        .trim()
+        .to_owned();
+    let got = submit(&again, &["--prefilled", "-a", "bench=b", "--preview"])
+        .await
+        .ok();
+    assert!(got.contains("b3"), "the old volts don't apply: {got}");
+    assert_eq!(env.admin(&["job", "cancel", &again]).await.code(), 0);
+    env.admin(&[
+        "spec", "check", "-f", &forms, "-a", "bench=b", "-a", "slot=2",
+    ])
+    .await
+    .ok();
+
+    // Waiting for a run doesn't wait for its optional gate, which nobody has submitted.
+    let star = write(
+        "offer.star",
+        "def ship():\n    return []\n\ndef main():\n    \
+         return [gate('now', ship), gate('Ship', ship, optional = True)]\n",
+    );
+    env.admin(&["spec", "apply", "-f", &star]).await.ok();
+    let preview = env
+        .admin(&["-o", "raw", "spec", "run", "offer", "--preview"])
+        .await
+        .ok();
+    assert_eq!(preview, "0\tnow\t\n1\tShip\t\n");
+    let wait = ["spec", "run", "offer", "--wait"];
+    let (waited, ()) = tokio::join!(env.admin(&wait), async {
+        let jobs = env.client().project("default").jobs();
+        let filter = metor_ci_types::api::JobFilter {
+            name: Some("now".into()),
+            ..Default::default()
+        };
+        loop {
+            let found = jobs.list(&filter, &Default::default()).await.unwrap().items;
+            if let Some(gate) = found.first() {
+                jobs.submit_gate(gate.id, Default::default()).await.unwrap();
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    });
+    assert_eq!(waited.code(), 0, "{}", waited.stderr());
 }

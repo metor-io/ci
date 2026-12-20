@@ -1,13 +1,11 @@
-# The Deploy action (plan 20 §8) that the `images` job publishes once it has pushed a commit's
-# images. Running it rolls the cluster's server and runners to that commit's Docker Hub tags.
-# `images` fills in SHA before publishing, so each action deploys its own commit.
+# The Deploy gate (plan 26) that the `images` job offers once it has pushed a commit's images.
+# Pressing it rolls the cluster's server and runners to that commit's Docker Hub tags. `images`
+# passes the commit as a value, so each gate deploys its own, and the gate records who did.
 #
 # The job runs on the deployer (example/k8s/github/deployer/deployer.yaml), the only runner tagged
 # `deploy`, whose ServiceAccount may patch those two workloads and nothing else. kubectl comes
 # from the commit's own flake inputs. The env name isn't GITHUB_SHA: the reporter would post the
 # deploy as the commit's status.
-
-SHA = "@SHA@"
 
 DEPLOY = """
 set -euo pipefail
@@ -33,6 +31,6 @@ SH
 def main(ctx = None):
     return job(
         "deploy",
-        [task("deploy", [DEPLOY], env = {"DEPLOY_SHA": SHA}, timeout = 80 * 60)],
+        [task("deploy", [DEPLOY], env = {"DEPLOY_SHA": ctx.values["sha"]}, timeout = 80 * 60)],
         runner = runner.contains("tags", "deploy"),
     )

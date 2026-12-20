@@ -64,6 +64,40 @@ Run dialog, `spec run`'s prompts and the checks on every run's arguments all com
 A `default` of `None` makes an input required, except for a boolean. On the command line,
 pass every value as text with `-a NAME=VALUE`, and choices as `a,b`.
 
+### Inputs that depend on each other
+
+Give `main` one parameter, `form(function)`, when what you need to ask depends on what was chosen:
+
+```python
+def flash_form(v):
+    fields = {"bench": choice(["bench-a", "bench-b"], default = "bench-a")}
+    if v.bench == "bench-a":
+        fields["voltage"] = number(3.3, max = 5)
+    else:
+        fields["slot"] = choice(["left", "right"])
+    return fields
+
+def main(v = form(flash_form), ctx = None):
+    ...  # v.bench, then v.voltage or v.slot
+```
+
+- **The function runs again after every change** and returns the fields to show, as a dict of names to
+  inputs. A choice can add fields, or change another field's options, limits or default.
+- **`v` in the form function** has the current values, with defaults filled in. A field with no valid
+  value yet, or that the form doesn't show, is `None`. Every field is `None` the first time, so write
+  `(v.hours or 0) > 8`, not `v.hours > 8`.
+- **`v` in `main`** has the checked values of exactly the fields that show. Reading another one is an
+  error.
+- **The form function sees nothing else:** no `ctx`, and what it prints is dropped. It must settle: one
+  that hides a field because of that field's own value is refused.
+- **Hidden fields aren't sent.** The GUI remembers what was typed in them. On the command line,
+  `-a` for a field that doesn't show is an error.
+- **`form()` must be the only parameter** besides `ctx`. The form can return every kind of input,
+  `stages()` included.
+- It works the same for a gate's function and a block's. Each stage then has its own form.
+- **Spec blocks** in a form's `stages()` must be offered from the start: only the ones in the form's
+  first fields are pinned, and a stage that uses another fails.
+
 ### Context
 
 When `main` has a `ctx` parameter, it receives:
@@ -72,15 +106,6 @@ When `main` has a `ctx` parameter, it receives:
 - `ctx.run.number`, the run's number;
 - `ctx.trigger`: `{kind: "manual"}`, `{kind: "webhook", webhook_id, delivery_id}` or
   `{kind: "job", job_id}`.
-
-An action's program (`metor-ci action add`, plan 20) runs without a spec or a run number. Its
-`ctx` has instead:
-
-- `ctx.action.id`, `ctx.action.label`, and `ctx.action.job`, the job that published it;
-- `ctx.trigger`: `{kind: "action", artifact_id}`.
-
-Its jobs are plain root jobs in the publishing job's project, and `run(..., metadata = ...)`'s
-metadata has no run to go on, so it is dropped.
 
 ### Jobs
 
@@ -103,6 +128,85 @@ metadata has no run to go on, so it is dropped.
 
 `main` returns a job, a list of jobs, or `run(jobs, metadata = {...})`. Each job may appear
 once. The server creates them all in one transaction, numbered as one run (D130, D136).
+
+### Gates
+
+A gate pauses a run until a person submits it, then runs the jobs its function returns (plan 26).
+`spec check` shows the jobs a spec makes, gates included.
+
+```python
+def deploy(env = choice(["staging", "prod"]), ctx = None):
+    return job("deploy " + env, [task("d", "./deploy.sh", env = {"SHA": ctx.values["sha"]})])
+
+def main(sha = string(None)):
+    release = job("release", [task("r", "./release.sh")])
+    return [release,
+            gate("Deploy", deploy, depends_on = [release], values = {"sha": sha}, optional = True)]
+```
+
+- `gate(name, function, depends_on = [], values = {}, optional = False, timeout = None)` builds a
+  job that waits for a person.
+  - `function` is defined at the top level, and its parameters are inputs, like `main`'s. They are
+    the form people fill in. A function with no inputs that returns `[]` makes an approval.
+  - `values` is a dict the function reads as `ctx.values`. The program is evaluated again for the
+    submission, so nothing else in `main` reaches the function.
+  - An `optional` gate is outside the run: the run doesn't wait for it. Nothing can depend on it,
+    and it can't be a child job.
+  - `timeout` cancels the gate that many seconds after it opens.
+
+The jobs the function returns become the gate's children, so whatever depends on the gate waits for
+them too. If it returns none, the gate succeeds. If it fails, such as with `fail("...")`, the person
+sees why and the gate stays open.
+
+A submission is final. Cancelling a gate declines it, which skips the jobs after it. Re-running a
+submitted or finished gate asks again in a new optional gate that opens on the old submission, and
+re-running a spec's run prefills its gates from the submissions given then.
+
+A gate's `ctx` has `values`, `gate` (`id`, `name` and the ids in `depends_on`) and, unless it is
+optional, the run's `run.number` and `spec`.
+
+```sh
+metor-ci gate list                                        # the gates waiting for someone
+metor-ci gate submit 42 -a env=prod --preview             # the jobs, and each one's place in line
+metor-ci gate submit 42 -a env=prod
+metor-ci job cancel 42                                    # decline
+metor-ci gate create --name Deploy -f deploy.star --optional --value sha=$SHA   # from a task
+```
+
+Users and admins can submit gates. A role binding can allow only some, with the right
+`{op = "submit", resource = "job", name = "Deploy*"}`, which matches the gate's name. Job tokens
+can create gates but never submit them.
+
+### Stages
+
+`stages()` is an input whose value is a graph of stages, composed from blocks the author offers:
+
+```python
+def hil(plan = stages(
+        blocks = [block("Flash", flash), block("Soak", spec = "hil-soak")],
+        presets = {"Nightly": [
+            stage("Flash", id = "flash", bench = "bench-b"),
+            stage("Soak", after = ["flash"], hours = 8),
+        ]})):
+    return plan.jobs()
+```
+
+- `stages(blocks, presets = {}, default = None, description = None)`: `default` is a preset's name
+  or a list of `stage()`.
+- `block(name, function, description = None)` runs a top-level function, whose inputs are the
+  settings of each stage. `block(name, spec = "name")` runs a saved spec, with itself as
+  `ctx.spec` and the rest of `ctx` as the gate has it.
+- `stage(block, id = None, after = [], **settings)` is one stage of a preset. Stages without an `id`
+  are numbered `s1`, `s2` and so on.
+- `plan.jobs(after = [])` gives the jobs. Each stage's run after all the top-level jobs of the
+  stages it follows, and the first stages' run after `after`. A stage that makes no jobs, or only
+  optional gates, passes its order on.
+- `plan.stages` lists the stages, with `id`, `block`, `args` and `after`, for rules of your own:
+  `fail("...")` shows its message to the person.
+- On the command line, give a plan as `preset:NAME`, as JSON, or as `@plan.json`.
+- A block's spec is pinned to its current revision when the gate is created or the spec with the
+  input is saved. Save or re-run to pick up a newer one.
+- A job in a `queue` can't have dependents, so it can only go in a last stage.
 
 ### Metadata
 
