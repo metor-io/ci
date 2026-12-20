@@ -409,7 +409,7 @@ pub fn builtins(builder: &mut GlobalsBuilder) {
 
     /// A job that waits for a person, then calls `function` with what they chose and runs the jobs it
     /// returns as its child jobs. `function` is a top-level function whose parameters are inputs, like
-    /// `main`'s. The program is evaluated again for the answer, so it reads what it needs from
+    /// `main`'s. The program is evaluated again for the submission, so it reads what it needs from
     /// this run as `ctx.values`. An `optional` gate is a job outside the run, which neither waits
     /// for it nor fails with it. `timeout` cancels the gate that many seconds after it opens.
     fn gate<'v>(

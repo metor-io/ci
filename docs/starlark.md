@@ -97,7 +97,7 @@ once. The server creates them all in one transaction, numbered as one run (D130,
 
 ### Gates
 
-A gate pauses a run until a person answers it, then runs the jobs its function returns (plan 26).
+A gate pauses a run until a person submits it, then runs the jobs its function returns (plan 26).
 `spec check` shows the jobs a spec makes, gates included.
 
 ```python
@@ -115,7 +115,7 @@ def main(sha = string(None)):
   - `function` is defined at the top level, and its parameters are inputs, like `main`'s. They are
     the form people fill in. A function with no inputs that returns `[]` makes an approval.
   - `values` is a dict the function reads as `ctx.values`. The program is evaluated again for the
-    answer, so nothing else in `main` reaches the function.
+    submission, so nothing else in `main` reaches the function.
   - An `optional` gate is outside the run: the run doesn't wait for it. Nothing can depend on it,
     and it can't be a child job.
   - `timeout` cancels the gate that many seconds after it opens.
@@ -124,24 +124,24 @@ The jobs the function returns become the gate's children, so whatever depends on
 them too. If it returns none, the gate succeeds. If it fails, such as with `fail("...")`, the person
 sees why and the gate stays open.
 
-An answer is final. Cancelling a gate declines it, which skips the jobs after it. Re-running an
-answered or finished gate asks again in a new optional gate that opens on the old answer, and
-re-running a spec's run prefills its gates from the answers given then.
+A submission is final. Cancelling a gate declines it, which skips the jobs after it. Re-running an
+submitted or finished gate asks again in a new optional gate that opens on the old submission, and
+re-running a spec's run prefills its gates from the submissions given then.
 
 A gate's `ctx` has `values`, `gate` (`id`, `name` and the ids in `depends_on`) and, unless it is
 optional, the run's `run.number` and `spec`.
 
 ```sh
 metor-ci gate list                                        # the gates waiting for someone
-metor-ci gate answer 42 -a env=prod --preview             # the jobs, and each one's place in line
-metor-ci gate answer 42 -a env=prod
+metor-ci gate submit 42 -a env=prod --preview             # the jobs, and each one's place in line
+metor-ci gate submit 42 -a env=prod
 metor-ci job cancel 42                                    # decline
 metor-ci gate create --name Deploy -f deploy.star --optional --value sha=$SHA   # from a task
 ```
 
-Users and admins can answer gates. A role binding can allow only some, with the right
-`{op = "answer", resource = "job", name = "Deploy*"}`, which matches the gate's name. Job tokens
-can create gates but never answer them.
+Users and admins can submit gates. A role binding can allow only some, with the right
+`{op = "submit", resource = "job", name = "Deploy*"}`, which matches the gate's name. Job tokens
+can create gates but never submit them.
 
 ### Stages
 

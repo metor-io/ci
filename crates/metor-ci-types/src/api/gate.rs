@@ -1,22 +1,22 @@
-//! Answering gates, and previews of what an answer or a run would create (plan 26).
+//! Submitting gates, and previews of what a submission or a run would create (plan 26).
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::ids::{JobId, QueueId};
 
-/// `POST /jobs/{id}/answer` and `POST /jobs/{id}/preview`: the arguments for the gate's function,
+/// `POST /jobs/{id}/submit` and `POST /jobs/{id}/preview`: the arguments for the gate's function,
 /// checked against its inputs.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(deny_unknown_fields)]
-pub struct AnswerGate {
+pub struct SubmitGate {
     #[serde(default)]
     pub args: Map<String, Value>,
 }
 
-/// What answering a gate created.
+/// What submitting a gate created.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
-pub struct GateAnswered {
+pub struct GateSubmitted {
     /// The jobs created, top-level first. A job that waits in a queue has no id yet.
     pub jobs: Vec<JobId>,
     /// What the program printed.
@@ -24,7 +24,7 @@ pub struct GateAnswered {
     pub printed: Vec<String>,
 }
 
-/// The jobs an answer or a spec run would create, without creating them (D295).
+/// The jobs a submission or a spec run would create, without creating them (D295).
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct Preview {
     /// In tree order: parents before their children.

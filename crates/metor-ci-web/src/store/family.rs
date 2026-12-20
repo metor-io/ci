@@ -96,7 +96,7 @@ impl Family {
         self.run.is_none() || job.spec_run.is_some()
     }
 
-    /// The gates waiting for an answer, the required ones first.
+    /// The gates waiting for a submission, the required ones first.
     pub fn open_gates(&self) -> Vec<&Object<Job>> {
         let mut gates: Vec<&Object<Job>> = self
             .jobs

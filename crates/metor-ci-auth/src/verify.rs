@@ -24,8 +24,8 @@ allow if role("user"), resource("job"), operation($op), ["create", "update"].con
 // validator: users may only remove queue entries
 allow if role("user"), resource("queue"), operation("update");
 allow if role("user"), resource("job_spec"), operation("run");
-// gates are jobs answered by name (D287); job tokens can't answer them
-allow if role("user"), resource("job"), operation("answer");
+// gates are jobs submitted by name (D287); job tokens can't submit them
+allow if role("user"), resource("job"), operation("submit");
 // runners: read, claim/advance/abandon jobs, append logs (ownership enforced elsewhere)
 allow if role("runner"), operation($op), ["read", "watch", "logs_read"].contains($op);
 allow if role("runner"), resource("job"), operation($op), ["update", "logs_append"].contains($op);
@@ -304,9 +304,9 @@ fn session_claims(authorizer: &mut biscuit_auth::Authorizer) -> Result<SessionCl
                 "no session may hold logs_append rights".into(),
             ));
         }
-        if op == Operation::Answer && kind != Kind::Job {
+        if op == Operation::Submit && kind != Kind::Job {
             return Err(AuthError::GrantExceedsDelegation(format!(
-                "answer rights apply only to job, not {r}"
+                "submit rights apply only to job, not {r}"
             )));
         }
         if op == Operation::Run && !matches!(kind, Kind::JobSpec | Kind::Artifact) {

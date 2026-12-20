@@ -378,10 +378,10 @@ async fn db_an_issuer_override_names_the_tokens(pool: PgPool) {
     assert_eq!(c.aud, format!("{issuer}/projects/default"));
 }
 
-/// An optional gate is its jobs' root: their tokens name the gate and who answered it, while a
+/// An optional gate is its jobs' root: their tokens name the gate and who submitted it, while a
 /// required gate's jobs keep the run's claims (D299).
 #[sqlx::test]
-async fn db_gates_name_themselves_and_who_answered(pool: PgPool) {
+async fn db_gates_name_themselves_and_who_submitted(pool: PgPool) {
     let (_, key_path) = key_file();
     let server = spawn_test_server_with(pool, |c| {
         c.oidc = Some(IdTokenConfig::new(key_path));
@@ -415,7 +415,7 @@ async fn db_gates_name_themselves_and_who_answered(pool: PgPool) {
     for gate in &gates {
         let made = client(&server, &user)
             .jobs()
-            .answer(JobId(*gate), Default::default())
+            .submit_gate(JobId(*gate), Default::default())
             .await
             .unwrap();
         let token = claim(&server, &runner_token, made.jobs[0]).await;

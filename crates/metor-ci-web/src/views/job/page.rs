@@ -196,7 +196,7 @@ pub struct JobPage {
     /// Whether the subject has loaded since it became the subject, so an open gate moves the
     /// reader to its form only once.
     pub(super) landed: bool,
-    /// The dialog that answers a gate, while open.
+    /// The dialog that submits a gate, while open.
     pub(super) run_dialog: Option<Entity<crate::views::specs::run_dialog::RunDialog>>,
     pub(super) run_dialog_sub: Option<Subscription>,
     /// What the case table was last filled from, so it is only refilled when that changes.

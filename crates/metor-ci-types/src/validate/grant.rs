@@ -46,13 +46,13 @@ fn right_problem(r: &Right) -> Option<String> {
     if r.op == Operation::Run && r.resource != ResourceKind::JobSpec && !runs_actions {
         return Some("run applies to job_spec only".into());
     }
-    // Gates are jobs, answered by name (D287).
-    let answers = r.op == Operation::Answer;
-    if answers && r.resource != ResourceKind::Job {
-        return Some("answer applies to job (gates) only".into());
+    // Gates are jobs, submitted by name (D287).
+    let submits = r.op == Operation::Submit;
+    if submits && r.resource != ResourceKind::Job {
+        return Some("submit applies to job (gates) only".into());
     }
     let name = r.name.as_deref()?;
-    if !r.resource.is_named() && !runs_actions && !answers {
+    if !r.resource.is_named() && !runs_actions && !submits {
         return Some(format!("{} names are labels; drop `name`", r.resource));
     }
     if name.is_empty() || name.len() > MAX_GLOB || !name.chars().all(Right::glob_char_ok) {
@@ -109,8 +109,8 @@ mod tests {
                 r(Operation::Run, ResourceKind::Artifact, Some("Deploy*")),
                 r(Operation::Run, ResourceKind::Job, None),
                 r(Operation::Read, ResourceKind::Artifact, Some("x")),
-                r(Operation::Answer, ResourceKind::Job, Some("Deploy*")),
-                r(Operation::Answer, ResourceKind::Queue, None),
+                r(Operation::Submit, ResourceKind::Job, Some("Deploy*")),
+                r(Operation::Submit, ResourceKind::Queue, None),
             ],
         };
         let paths: Vec<_> = validate_grant("/grant", &grant)

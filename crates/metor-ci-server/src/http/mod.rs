@@ -53,7 +53,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/jobs/{id}/watch", get(watch::watch_job))
         .route("/jobs/{id}/family", get(objects::job_family))
-        .route("/jobs/{id}/answer", post(gates::answer))
+        .route("/jobs/{id}/submit", post(gates::submit))
         .route("/jobs/{id}/preview", post(gates::preview))
         .route("/jobs/{id}/rerun", post(gates::rerun))
         .route(ID_TOKENS, get(id_tokens::list).post(id_tokens::create))

@@ -51,7 +51,7 @@ enum Entry<'a> {
 }
 
 impl Entry<'_> {
-    /// Whether someone has to answer a gate before it goes on.
+    /// Whether someone has to submit a gate before it goes on.
     fn awaits(&self) -> bool {
         let jobs: &[&Object<Job>] = match self {
             Self::Run(_, jobs) => jobs,
@@ -100,14 +100,15 @@ pub struct HomeData<'a> {
 }
 
 impl HomeData<'_> {
-    /// Home's rows: Now, with what waits for an answer first and then the newest, then Recently
-    /// finished, newest first. An optional gate shows only once someone answers it.
+    /// Home's rows: Now, with what waits for a submission first and then the newest, then Recently
+    /// finished, newest first. An optional gate shows only once someone submits it.
     pub fn items(&self) -> Vec<Item> {
         // The newest copy of each root job, since one finishing sits in both stores for a moment.
         let mut jobs: BTreeMap<_, &Object<Job>> = BTreeMap::new();
         let held = self.active.iter().chain(self.finished).chain(self.gates);
         let unasked = |j: &&Object<Job>| {
-            j.spec.is_optional_gate() && j.spec.gate.as_ref().is_some_and(|g| g.answer.is_none())
+            j.spec.is_optional_gate()
+                && j.spec.gate.as_ref().is_some_and(|g| g.submission.is_none())
         };
         for job in held.filter(|j| !unasked(j)) {
             match jobs.get(&job.id) {

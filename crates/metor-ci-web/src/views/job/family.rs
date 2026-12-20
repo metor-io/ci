@@ -65,7 +65,7 @@ fn expanded_at_first(job: &Object<Job>, anchor: Option<JobId>) -> bool {
 /// What a gate's box says in place of a task count.
 fn gate_badge(job: &Job) -> Option<&'static str> {
     let gate = job.gate.as_ref()?;
-    Some(match (&gate.answer, job.state.kind()) {
+    Some(match (&gate.submission, job.state.kind()) {
         (Some(_), _) if gate.inputs.is_empty() => "approved",
         (Some(_), _) => "submitted",
         (None, JobStateKind::AwaitingInput) if gate.optional => "optional",

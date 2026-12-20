@@ -165,7 +165,7 @@ impl Follower {
         out
     }
 
-    /// A line with `job`'s state, its runner, and for an open gate how to answer it.
+    /// A line with `job`'s state, its runner, and for an open gate how to submit it.
     fn job_line(&self, job: &Object<Job>) -> String {
         let on = match (&job.spec.state, job.spec.state.owner()) {
             (_, Some(r)) => format!(
@@ -176,7 +176,7 @@ impl Follower {
                     .unwrap_or_else(|| format!("runner #{r}"))
             ),
             (JobState::AwaitingInput { .. }, _) => {
-                format!(" · metor-ci gate answer {}", job.id)
+                format!(" · metor-ci gate submit {}", job.id)
             }
             _ => String::new(),
         };
@@ -451,7 +451,7 @@ mod tests {
     }
 
     #[test]
-    fn an_open_gate_says_how_to_answer_it() {
+    fn an_open_gate_says_how_to_submit_it() {
         let mut job = fixtures::one_task_job();
         let mut f = Follower::new(job.clone(), [], false);
         let got = f.feed(step(
@@ -463,7 +463,7 @@ mod tests {
             panic!("{got:?}")
         };
         assert!(
-            line.ends_with("awaiting input · metor-ci gate answer 7"),
+            line.ends_with("awaiting input · metor-ci gate submit 7"),
             "{line}"
         );
     }

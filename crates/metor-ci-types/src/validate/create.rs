@@ -45,7 +45,7 @@ pub fn validate_job_create(name: &str, job: &Job, actor: &Actor) -> Result<(), V
             "webhook jobs are root jobs",
         )),
         Actor::Job(n) if job.parent == Some(*n) => {}
-        // An optional gate runs nothing until a person answers it, so a job may leave one behind
+        // An optional gate runs nothing until a person submits it, so a job may leave one behind
         // as a root (D291).
         Actor::Job(_) if job.is_optional_gate() && job.parent.is_none() => {}
         Actor::Job(n) => v.push(Violation::new(
@@ -202,7 +202,7 @@ fn job_spec_violations(name: &str, job: &Job) -> Vec<Violation> {
     v
 }
 
-/// A gate only asks: what its answer runs is for the jobs it creates to say.
+/// A gate only asks: what its submission runs is for the jobs it creates to say.
 fn gate_violations(job: &Job, gate: &Gate, v: &mut Vec<Violation>) {
     let mut bad = |path: &str, msg: String| v.push(Violation::new(path, Code::BadGate, msg));
     if !job.tasks.is_empty() {

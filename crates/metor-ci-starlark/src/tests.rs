@@ -476,7 +476,7 @@ fn specs() -> Specs {
     [("hil-soak".to_owned(), source)].into()
 }
 
-fn answer(program: &str, entry: &str, args: Json) -> Result<Run, Error> {
+fn submit(program: &str, entry: &str, args: Json) -> Result<Run, Error> {
     Program::new(program)
         .with_entry(entry)
         .with_specs(specs())
@@ -500,7 +500,7 @@ fn plan_edges(body: &str, stages: Json) -> Result<Vec<(String, Vec<String>)>, Er
          def opt():\n    return gate('opt', none, optional = True)\n\
          def f(plan = stages([block('a', a), block('none', none), block('opt', opt)])):\n    {body}"
     );
-    answer(&program, "f", json!({"plan": {"stages": stages}})).map(|r| edges(&r.output))
+    submit(&program, "f", json!({"plan": {"stages": stages}})).map(|r| edges(&r.output))
 }
 
 fn pairs(v: &[(&str, &[&str])]) -> Vec<(String, Vec<String>)> {
@@ -567,8 +567,8 @@ fn gate_functions_are_described_by_name() {
 }
 
 #[test]
-fn an_answer_runs_its_functions_and_specs() {
-    let got = answer(HIL, "hil", json!({"plan": "preset:Nightly"})).unwrap();
+fn a_submission_runs_its_functions_and_specs() {
+    let got = submit(HIL, "hil", json!({"plan": "preset:Nightly"})).unwrap();
     assert_eq!(
         edges(&got.output),
         pairs(&[
@@ -582,7 +582,7 @@ fn an_answer_runs_its_functions_and_specs() {
     assert_eq!(got.printed, ["soaking for 8"]);
     assert_eq!(got.args["plan"]["stages"][1]["args"]["hours"], 8);
 
-    let empty = answer(HIL, "hil", json!({"plan": {"stages": []}})).unwrap();
+    let empty = submit(HIL, "hil", json!({"plan": {"stages": []}})).unwrap();
     assert!(empty.output.jobs.is_empty());
 
     // Without the spec, only plans that use it fail.
@@ -663,7 +663,7 @@ fn a_failing_block_names_its_stage() {
     };
     let plan = json!({"plan": {"stages": [{"id": "soak", "block": "b"}]}});
     // "ticket" and "cancel" must not read as the evaluator's own limits.
-    match answer(
+    match submit(
         &program("fail('the ticket was cancelled')"),
         "f",
         plan.clone(),
@@ -671,12 +671,12 @@ fn a_failing_block_names_its_stage() {
         Err(Error::Failed(m)) => assert!(m.contains("\"soak\"") && m.contains("ticket"), "{m}"),
         other => panic!("{other:?}"),
     }
-    match answer(&program("return 3"), "f", plan.clone()) {
+    match submit(&program("return 3"), "f", plan.clone()) {
         Err(Error::Failed(m)) => assert!(m.contains("b must return a job()"), "{m}"),
         other => panic!("{other:?}"),
     }
     let endless = program("return [job('x', []) for i in range(1000000000) if i < 0]");
-    assert!(matches!(answer(&endless, "f", plan), Err(Error::Limit(_))));
+    assert!(matches!(submit(&endless, "f", plan), Err(Error::Limit(_))));
 }
 
 #[test]
@@ -753,7 +753,7 @@ fn a_default_plan_is_used_without_an_argument() {
             )
     };
     let names = |default: &str| {
-        let out = answer(&src(default), "hil", json!({})).unwrap().output;
+        let out = submit(&src(default), "hil", json!({})).unwrap().output;
         edges(&out).into_iter().map(|(n, _)| n).collect::<Vec<_>>()
     };
     assert_eq!(names("'Smoke'"), ["flash bench-a"]);

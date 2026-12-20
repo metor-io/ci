@@ -1,8 +1,8 @@
-//! A gate on the job page (plan 26 §8): its form while it waits, who answered it and with what
-//! after, and the buttons that answer the gates around another subject.
+//! A gate on the job page (plan 26 §8): its form while it waits, who submitted it and with what
+//! after, and the buttons that submit the gates around another subject.
 
 use gpui::{AnyElement, App, AppContext, Context, Div, Entity, IntoElement, div, prelude::*, px};
-use metor_ci_types::gate::{Answer, Gate};
+use metor_ci_types::gate::{Gate, Submission};
 use metor_ci_types::plan::Plan;
 use metor_ci_types::spec::InputKind;
 use metor_ci_types::{Job, JobId, JobStateKind, Object};
@@ -19,7 +19,7 @@ use crate::views::common::{
 use crate::views::job::JobPage;
 use crate::views::specs::run_dialog::{RunDialog, RunEvent};
 
-/// Height of an answered plan's graph.
+/// Height of a submitted plan's graph.
 const PLAN_HEIGHT: f32 = 260.0;
 
 /// A plan as a graph: a node per stage, named by its block, with its settings beside.
@@ -66,9 +66,9 @@ pub(super) struct GateView {
     pub job: JobId,
     /// The form, while the gate is open.
     pub form: Option<Entity<RunDialog>>,
-    /// Each plan of the answer, by input.
+    /// Each plan of the submission, by input.
     plans: Vec<(String, Entity<GraphView>)>,
-    answered: bool,
+    submitted: bool,
 }
 
 impl GateView {
@@ -76,7 +76,7 @@ impl GateView {
         let open = job.spec.state.kind() == JobStateKind::AwaitingInput;
         let form = open.then(|| cx.new(|cx| RunDialog::for_gate(job, gate, true, cx)));
         let plans = gate
-            .answer
+            .submission
             .iter()
             .flat_map(|a| plans(gate, a))
             .map(|(name, plan)| {
@@ -88,24 +88,26 @@ impl GateView {
             job: job.id,
             form,
             plans,
-            answered: gate.answer.is_some(),
+            submitted: gate.submission.is_some(),
         }
     }
 
     /// Whether this still shows `job` as it is now, so a form being filled in is kept.
     fn fits(&self, job: &Object<Job>, gate: &Gate) -> bool {
         let open = job.spec.state.kind() == JobStateKind::AwaitingInput;
-        self.job == job.id && self.form.is_some() == open && self.answered == gate.answer.is_some()
+        self.job == job.id
+            && self.form.is_some() == open
+            && self.submitted == gate.submission.is_some()
     }
 }
 
-/// The plans in `answer`, by input.
-fn plans(gate: &Gate, answer: &Answer) -> Vec<(String, Plan)> {
+/// The plans in `submission`, by input.
+fn plans(gate: &Gate, submission: &Submission) -> Vec<(String, Plan)> {
     gate.inputs
         .iter()
         .filter(|i| matches!(i.kind, InputKind::Stages { .. }))
         .filter_map(|i| {
-            let plan = answer.args.get(&i.name)?;
+            let plan = submission.args.get(&i.name)?;
             Some((i.name.clone(), serde_json::from_value(plan.clone()).ok()?))
         })
         .collect()
@@ -137,7 +139,7 @@ impl JobPage {
         self.gate.as_ref()?.form.as_ref()
     }
 
-    /// The gates to answer from the subject: all those open in a run, or those that wait on
+    /// The gates to submit from the subject: all those open in a run, or those that wait on
     /// or were made by a job.
     pub fn open_gates(&self, cx: &App) -> Vec<Object<Job>> {
         let Some(family) = self.family.read(cx).family() else {
@@ -200,7 +202,7 @@ impl JobPage {
         let Some(gate) = &job.spec.gate else {
             return div().into_any_element();
         };
-        let Some(answer) = &gate.answer else {
+        let Some(submission) = &gate.submission else {
             let note = match job.spec.state.kind() {
                 JobStateKind::Blocked => "It opens once the jobs it depends on succeed.",
                 JobStateKind::Skipped => {
@@ -210,15 +212,21 @@ impl JobPage {
             };
             return message(note, cx).size_full().into_any_element();
         };
-        self.render_answer(gate, answer, view, cx)
+        self.render_submission(gate, submission, view, cx)
     }
 
-    /// Who answered, when, and with what. A plan is drawn as a graph.
-    fn render_answer(&self, gate: &Gate, answer: &Answer, view: &GateView, cx: &App) -> AnyElement {
+    /// Who submitted, when, and with what. A plan is drawn as a graph.
+    fn render_submission(
+        &self,
+        gate: &Gate,
+        submission: &Submission,
+        view: &GateView,
+        cx: &App,
+    ) -> AnyElement {
         let theme = theme(cx);
         let time = TimeStyle::from_settings(cx);
-        let at = time.format(answer.answered_at, session(cx).now());
-        let plain: Map<_, _> = answer
+        let at = time.format(submission.submitted_at, session(cx).now());
+        let plain: Map<_, _> = submission
             .args
             .iter()
             .filter(|(name, _)| !view.plans.iter().any(|(plan, _)| plan == *name))
@@ -250,7 +258,7 @@ impl JobPage {
             "Submitted"
         };
         div()
-            .id("gate-answer")
+            .id("gate-submission")
             .size_full()
             .overflow_y_scroll()
             .flex()
@@ -260,7 +268,7 @@ impl JobPage {
             .py(px(14.0))
             .child(div().text_color(theme.text_primary).child(format!(
                 "{approved} by {}, {at}",
-                answer.answered_by.label()
+                submission.submitted_by.label()
             )))
             .children(
                 arg_pairs(&plain)

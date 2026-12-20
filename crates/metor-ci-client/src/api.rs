@@ -7,10 +7,10 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use futures_util::{Stream, StreamExt, TryStreamExt, pin_mut};
 use metor_ci_types::api::{
-    AnswerGate, CreateArtifact, CreateIdToken, CreateJob, CreateRunner, Delivery, DeliveryList,
-    DownloadLink, Enqueued, GateAnswered, HookResponse, IdTokenList, IssuedIdToken, JobFamily,
-    JobFilter, ListResponse, LoginAttemptList, Order, PageParams, Preview, Put, Ref, Resource,
-    SetSecret, UploadUrl, headers, list, routes,
+    CreateArtifact, CreateIdToken, CreateJob, CreateRunner, Delivery, DeliveryList, DownloadLink,
+    Enqueued, GateSubmitted, HookResponse, IdTokenList, IssuedIdToken, JobFamily, JobFilter,
+    ListResponse, LoginAttemptList, Order, PageParams, Preview, Put, Ref, Resource, SetSecret,
+    SubmitGate, UploadUrl, headers, list, routes,
 };
 use metor_ci_types::{
     Artifact, ArtifactId, Code, DeliveryId, Event, IdentityProvider, Job, JobId, JobState,
@@ -368,13 +368,13 @@ impl Api<Job> {
         Ok(None)
     }
 
-    /// `POST /jobs/{id}/answer`: answers an open gate with `args`, creating the jobs its function
-    /// returns. Only the first answer counts; a later one fails with `gate_not_open`.
-    pub async fn answer(&self, id: JobId, args: Map<String, Value>) -> Result<GateAnswered> {
-        self.gate_call(id, "answer", args).await
+    /// `POST /jobs/{id}/submit`: submits an open gate with `args`, creating the jobs its function
+    /// returns. Only the first submission counts; a later one fails with `gate_not_open`.
+    pub async fn submit_gate(&self, id: JobId, args: Map<String, Value>) -> Result<GateSubmitted> {
+        self.gate_call(id, "submit", args).await
     }
 
-    /// `POST /jobs/{id}/preview`: the jobs that answering an open gate with `args` would create,
+    /// `POST /jobs/{id}/preview`: the jobs that submitting an open gate with `args` would create,
     /// and where each would stand in line.
     pub async fn preview(&self, id: JobId, args: Map<String, Value>) -> Result<Preview> {
         self.gate_call(id, "preview", args).await
@@ -387,12 +387,12 @@ impl Api<Job> {
         args: Map<String, Value>,
     ) -> Result<T> {
         let path = format!("{}/{verb}", routes::item_path::<Job>(&Ref::Id(id)));
-        let req = self.req(Method::POST, &path).json(&AnswerGate { args });
+        let req = self.req(Method::POST, &path).json(&SubmitGate { args });
         self.client.send(req).await
     }
 
-    /// `POST /jobs/{id}/rerun`: asks a finished or answered gate's question again, in a new
-    /// optional gate that opens on the old answer.
+    /// `POST /jobs/{id}/rerun`: asks a finished or submitted gate's question again, in a new
+    /// optional gate that opens on the old submission.
     pub async fn rerun(&self, id: JobId) -> Result<Object<Job>> {
         let path = format!("{}/rerun", routes::item_path::<Job>(&Ref::Id(id)));
         self.client.send(self.req(Method::POST, &path)).await

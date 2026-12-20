@@ -88,7 +88,7 @@ pub enum RootTrigger {
     Manual,
     /// A verified webhook delivery.
     Webhook,
-    /// Someone answered an optional gate (D299).
+    /// Someone submitted an optional gate (D299).
     Gate,
 }
 
@@ -172,7 +172,7 @@ pub struct IdTokenClaims {
     /// The webhook's or the gate's id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger_id: Option<i64>,
-    /// The root's creator, or whoever answered it when it is a gate, as
+    /// The root's creator, or whoever submitted it when it is a gate, as
     /// [`Principal::claim`](crate::Principal::claim) renders it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_by: Option<String>,

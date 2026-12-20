@@ -1,11 +1,11 @@
-//! Gates: reading what they ask, answering them, asking again and timing out (plan 26).
+//! Gates: reading what they ask, submitting them, asking again and timing out (plan 26).
 
 use std::collections::{BTreeSet, HashMap};
 
 use metor_ci_starlark::{Described, MAIN, Program, SpecSource, Specs};
-use metor_ci_types::api::{CreateGate, CreateJob, GateAnswered, Preview, Ref};
+use metor_ci_types::api::{CreateGate, CreateJob, GateSubmitted, Preview, Ref};
 use metor_ci_types::codes::Code;
-use metor_ci_types::gate::{Answer, Gate, Prefill};
+use metor_ci_types::gate::{Gate, Prefill, Submission};
 use metor_ci_types::spec::{Input, InputKind, JobSpec, SpecOutput};
 use metor_ci_types::{Actor, Job, JobId, JobState, Object, Principal, ProjectId};
 use serde_json::{Map, Value as Json, json};
@@ -121,7 +121,7 @@ pub(super) async fn setups(
     Ok(out)
 }
 
-/// What the gates of a replayed run open on (D290): the answers given to the run's gates `jobs`,
+/// What the gates of a replayed run open on (D290): the submissions given to the run's gates `jobs`,
 /// matched by name and function, in order.
 pub(super) async fn replayed_prefills(
     conn: &mut PgConnection,
@@ -219,15 +219,15 @@ async fn evaluate(
     blocking(move || program.run(&args, &ctx)).await
 }
 
-/// `POST /jobs/{id}/answer`: calls the gate's function with `args` and creates the jobs it
+/// `POST /jobs/{id}/submit`: calls the gate's function with `args` and creates the jobs it
 /// returns as the gate's children, in one transaction. The gate is locked throughout, so only
-/// the first answer counts. An error leaves it open.
-pub async fn answer(
+/// the first submission counts. An error leaves it open.
+pub async fn submit(
     mut tx: Tx,
     id: JobId,
     args: Map<String, Json>,
     by: Principal,
-) -> Result<GateAnswered> {
+) -> Result<GateSubmitted> {
     let old = tx.lock::<Job>(id, LockMode::NoKeyUpdate, None).await?;
     let gate = open_gate(&old)?;
     let project = project_of(&old)?;
@@ -248,16 +248,16 @@ pub async fn answer(
     )
     .await?;
 
-    let answer = Answer {
+    let submission = Submission {
         args: ran.args,
-        answered_by: by,
-        answered_at: tx.now,
+        submitted_by: by,
+        submitted_at: tx.now,
     };
     // Optional gates are roots, so they aren't children to wait for.
     let has_children = ran.output.jobs.iter().any(|j| !is_optional(&j.job));
-    let mut answered = old.spec.clone();
-    answered.answer(answer, has_children);
-    let new = tx.update(&old, old.name.clone(), &answered).await?;
+    let mut submitted = old.spec.clone();
+    submitted.submit(submission, has_children);
+    let new = tx.update(&old, old.name.clone(), &submitted).await?;
     let finished = if has_children {
         // Children that were skipped at once, for a failed job they depend on, won't settle it.
         children::settle(&mut tx, id).await?
@@ -268,7 +268,7 @@ pub async fn answer(
         children::finished_late(&mut tx, job).await?;
     }
     tx.commit().await?;
-    Ok(GateAnswered {
+    Ok(GateSubmitted {
         jobs,
         printed: ran.printed,
     })
@@ -278,7 +278,7 @@ fn is_optional(req: &CreateJob) -> bool {
     req.gate.as_ref().is_some_and(|g| g.optional)
 }
 
-/// `POST /jobs/{id}/preview`: what [`answer`] would create with `args` (D295).
+/// `POST /jobs/{id}/preview`: what [`submit`] would create with `args` (D295).
 pub async fn preview(
     pool: &PgPool,
     id: JobId,
@@ -297,7 +297,7 @@ pub async fn preview(
 }
 
 /// `POST /jobs/{id}/rerun`: asks gate `id`'s question again in a new optional gate, which opens
-/// on the old answer (D290, D291). It reads the program again, so spec blocks are pinned to
+/// on the old submission (D290, D291). It reads the program again, so spec blocks are pinned to
 /// their specs' current revisions.
 pub async fn rerun(mut tx: Tx, id: JobId, by: Principal) -> Result<Object<Job>> {
     // Keeps the gate, and the jobs it depends on, until the new one exists.
@@ -305,7 +305,7 @@ pub async fn rerun(mut tx: Tx, id: JobId, by: Principal) -> Result<Object<Job>> 
     let Some(gate) = &old.spec.gate else {
         return Err(not_a_gate(id));
     };
-    if gate.answer.is_none() && !old.spec.state.is_terminal() {
+    if gate.submission.is_none() && !old.spec.state.is_terminal() {
         return Err(ServerError::api(
             Code::BadGate,
             format!("gate {id} hasn't been submitted yet"),
@@ -353,7 +353,7 @@ pub async fn rerun(mut tx: Tx, id: JobId, by: Principal) -> Result<Object<Job>> 
 }
 
 /// Cancels gate `id` if it has been open for its timeout (D289), re-checked after locking so an
-/// answer in between wins. Returns whether it did.
+/// submission in between wins. Returns whether it did.
 pub async fn expire(mut tx: Tx, id: JobId) -> Result<bool> {
     let job = tx.lock::<Job>(id, LockMode::NoKeyUpdate, None).await?;
     let JobState::AwaitingInput { since } = job.spec.state else {

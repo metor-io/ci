@@ -389,7 +389,7 @@ fn to_json<T: serde::Serialize>(v: &T) -> Json {
 /// A job with a queue may wait as a queue entry, which has no id yet, so it may have no
 /// children or dependents in the run.
 ///
-/// An optional gate is a root job even under `parent`. `prefills` has the answers gates open on,
+/// An optional gate is a root job even under `parent`. `prefills` has the submissions gates open on,
 /// by key.
 pub(crate) async fn create_tree(
     tx: &mut Tx,

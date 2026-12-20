@@ -1,4 +1,4 @@
-//! What a gate asks, and previews of the jobs an answer or a run would create.
+//! What a gate asks, and previews of the jobs a submission or a run would create.
 
 use std::collections::HashMap;
 use std::io::{self, Write};
@@ -10,7 +10,7 @@ use super::spec::{default_label, kind_label};
 use super::{Printer, Render, write_table};
 use crate::style::{self, DIM};
 
-/// `gate answer --preview` and `spec run --preview`.
+/// `gate submit --preview` and `spec run --preview`.
 pub struct PreviewOut(pub Preview);
 
 /// `5th in line · 1 runner, busy`.
@@ -93,7 +93,7 @@ impl Render for PreviewOut {
     }
 }
 
-/// The gate's part of `job get`: how it ends without an answer, its inputs, and the answer.
+/// The gate's part of `job get`: how it ends without a submission, its inputs, and the submission.
 pub(super) fn write_gate(p: &Printer, w: &mut dyn Write, gate: &Gate) -> io::Result<()> {
     let kind = if gate.optional {
         "optional"
@@ -105,18 +105,18 @@ pub(super) fn write_gate(p: &Printer, w: &mut dyn Write, gate: &Gate) -> io::Res
         let timeout = humantime::format_duration(std::time::Duration::from_secs(secs));
         p.field(w, 13, "timeout", timeout)?;
     }
-    if let Some(a) = &gate.answer {
-        let ago = style::age(p.now, a.answered_at);
+    if let Some(a) = &gate.submission {
+        let ago = style::age(p.now, a.submitted_at);
         p.field(
             w,
             13,
             "submitted",
-            format!("{ago} ago by {}", a.answered_by.label()),
+            format!("{ago} ago by {}", a.submitted_by.label()),
         )?;
     }
     writeln!(w)?;
     let earlier = gate.prefill.as_ref().map(|f| &f.args);
-    let (heading, values) = match &gate.answer {
+    let (heading, values) = match &gate.submission {
         Some(a) => ("SUBMITTED", Some(&a.args)),
         None => ("DEFAULT", earlier),
     };

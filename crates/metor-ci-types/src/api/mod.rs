@@ -27,7 +27,7 @@ pub use access::{
 };
 pub use artifact::{ArtifactFilter, CreateArtifact, DownloadLink, NewArtifact, UploadUrl};
 pub use error::ApiError;
-pub use gate::{AnswerGate, GateAnswered, Place, Preview, PreviewJob};
+pub use gate::{GateSubmitted, Place, Preview, PreviewJob, SubmitGate};
 pub use id_token::{CreateIdToken, IdTokenList, IdTokenRecord, IssuedIdToken};
 pub use info::{CallerInfo, ServerInfo};
 pub use list::{

@@ -124,7 +124,7 @@ pub enum GateCmd {
     },
     /// Submit a gate, creating the jobs its program returns. Missing required inputs are asked
     /// for when stdin is a terminal
-    Answer {
+    Submit {
         id: JobId,
         /// An input, NAME=VALUE; choices take a comma-separated list, and stages take
         /// preset:NAME, JSON or @FILE

@@ -45,7 +45,7 @@ pub use artifact::{
 };
 pub use codes::{Code, Coded};
 pub use event::Event;
-pub use gate::{Answer, Gate, Prefill};
+pub use gate::{Gate, Prefill, Submission};
 pub use grant::{Grant, GrantRole, Operation, ResourceKind, Right};
 pub use identity::{
     BindingMatch, GrantResolution, Identity, IdentityProvider, IdentityProviderDerived,

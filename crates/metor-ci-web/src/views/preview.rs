@@ -1,4 +1,4 @@
-//! The jobs an answer or a run would create and each one's place in line (D295), asked of the
+//! The jobs a submission or a run would create and each one's place in line (D295), asked of the
 //! server shortly after each edit.
 
 use std::collections::HashMap;

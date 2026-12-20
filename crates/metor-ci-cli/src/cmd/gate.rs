@@ -1,4 +1,4 @@
-//! `metor-ci gate`: creating, listing, previewing and answering gates (plan 26).
+//! `metor-ci gate`: creating, listing, previewing and submitting gates (plan 26).
 
 use std::collections::HashMap;
 
@@ -21,7 +21,7 @@ pub async fn run(ctx: &Ctx, cmd: GateCmd) -> Result<u8> {
             all_projects,
             paging,
         } => list(ctx, all_projects, &paging).await,
-        GateCmd::Answer {
+        GateCmd::Submit {
             id,
             args,
             prefilled,
@@ -48,21 +48,21 @@ pub async fn run(ctx: &Ctx, cmd: GateCmd) -> Result<u8> {
                 ctx.p.print(&PreviewOut(preview))?;
                 return Ok(0);
             }
-            let answered = client.jobs().answer(id, args).await?;
-            for line in &answered.printed {
+            let submitted = client.jobs().submit_gate(id, args).await?;
+            for line in &submitted.printed {
                 ctx.p.status(line.clone());
             }
-            let created = match answered.jobs.len() {
+            let created = match submitted.jobs.len() {
                 0 => "no jobs".to_owned(),
-                _ => format!("created {}", crate::follow::id_list(&answered.jobs)),
+                _ => format!("created {}", crate::follow::id_list(&submitted.jobs)),
             };
             let pretty = format!(
                 " {} submitted {:?} (#{id}): {created}",
                 ctx.p.paint_out(OK, "✓"),
                 job.name
             );
-            let raw: Vec<String> = answered.jobs.iter().map(JobId::to_string).collect();
-            ctx.p.object_line(&answered, pretty, raw.join("\n"))?;
+            let raw: Vec<String> = submitted.jobs.iter().map(JobId::to_string).collect();
+            ctx.p.object_line(&submitted, pretty, raw.join("\n"))?;
             // The gate waits for its jobs, so following it covers them.
             job::follow_created(ctx, &client, client.jobs().get(id).await?, follow).await
         }

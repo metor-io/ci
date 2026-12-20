@@ -142,17 +142,17 @@ async fn root_of(pool: &PgPool, job: &Object<Job>) -> Result<Object<Job>> {
     ))
 }
 
-/// Who `root`'s jobs run for: whoever answered an optional gate (D299), or else its creator.
+/// Who `root`'s jobs run for: whoever submitted an optional gate (D299), or else its creator.
 fn responsible(root: &Object<Job>) -> Option<&Principal> {
     let gate = root.spec.gate.as_ref().filter(|g| g.optional);
-    match gate.and_then(|g| g.answer.as_ref()) {
-        Some(answer) => Some(&answer.answered_by),
+    match gate.and_then(|g| g.submission.as_ref()) {
+        Some(submission) => Some(&submission.submitted_by),
         None => root.spec.created_by.as_ref(),
     }
 }
 
 /// How the root started, with the webhook's or the gate's name and id. An optional gate is a root
-/// that someone answered (D299), whatever run it came from. A webhook
+/// that someone submitted (D299), whatever run it came from. A webhook
 /// run's jobs carry its delivery as their trigger, so a root from such a run is a webhook root.
 async fn root_trigger(
     pool: &PgPool,

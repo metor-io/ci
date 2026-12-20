@@ -144,7 +144,7 @@ pub fn rerun(id: JobId, open: bool, cx: &mut App) -> Task<Result<(), SharedStrin
             }
         };
         let created = if job.spec.gate.is_some() {
-            // The server asks again, prefilled with the last answer (D290).
+            // The server asks again, prefilled with the last submission (D290).
             client.jobs().rerun(id).await
         } else {
             // Creating a job takes its project's route, so the copy goes into the same project.

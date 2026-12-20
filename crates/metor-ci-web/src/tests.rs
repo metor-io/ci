@@ -1656,10 +1656,10 @@ def main():
 "#;
 
 /// Gates in the GUI (plan 26 §8): the run offers its open gate, the gate's page opens on its
-/// form, the stage list composes a plan with a live preview, and answering shows its jobs. The
+/// form, the stage list composes a plan with a live preview, and submitting shows its jobs. The
 /// optional gate is a button outside the run's state.
 #[sqlx::test]
-async fn gates_are_answered_from_the_job_page(pool: PgPool) {
+async fn gates_are_submitted_from_the_job_page(pool: PgPool) {
     use metor_ci_types::api::CreateJobSpec;
 
     Harness::run(pool, None, |h| {
@@ -1770,7 +1770,7 @@ async fn gates_are_answered_from_the_job_page(pool: PgPool) {
             })
         });
         h.cx.update(|cx| form.update(cx, |f, cx| f.run(cx)));
-        h.wait("the answer's jobs in the graph", |cx| {
+        h.wait("the submission's jobs in the graph", |cx| {
             on_page(&root, cx, &mut |p, cx| {
                 let family = p.family().read(cx).family();
                 p.gate_form().is_none() && family.is_some_and(|f| f.children(hil).count() == 2)
@@ -1839,7 +1839,7 @@ async fn gates_are_answered_from_the_job_page(pool: PgPool) {
     .await;
 }
 
-/// Home lists what waits for an answer first, and leaves out optional gates nobody answered.
+/// Home lists what waits for a submission first, and leaves out optional gates nobody submitted.
 #[sqlx::test]
 async fn home_puts_waiting_gates_first(pool: PgPool) {
     Harness::run(pool, None, |h| {

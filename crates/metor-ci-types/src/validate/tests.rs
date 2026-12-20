@@ -1824,13 +1824,13 @@ fn cancelled() -> JobState {
     }
 }
 
-fn answer() -> crate::Answer {
-    crate::Answer {
+fn submission() -> crate::Submission {
+    crate::Submission {
         args: Default::default(),
-        answered_by: crate::Principal::Token {
+        submitted_by: crate::Principal::Token {
             role: "user".into(),
         },
-        answered_at: now(),
+        submitted_at: now(),
     }
 }
 
@@ -1894,21 +1894,21 @@ fn a_ready_gate_opens_instead_of_becoming_pending() {
 }
 
 #[test]
-fn an_answered_gate_waits_for_its_jobs_or_succeeds() {
+fn a_submitted_gate_waits_for_its_jobs_or_succeeds() {
     let mut waits = gate(false).with(open());
-    assert!(waits.answer(answer(), true));
+    assert!(waits.submit(submission(), true));
     assert_eq!(waits.state.kind(), crate::JobStateKind::Waiting);
-    assert_eq!(waits.gate.as_ref().unwrap().answer, Some(answer()));
-    assert!(!waits.answer(answer(), false), "answered once");
+    assert_eq!(waits.gate.as_ref().unwrap().submission, Some(submission()));
+    assert!(!waits.submit(submission(), false), "submitted once");
     assert!(waits.settle(true, now()));
     assert!(waits.fails_parent(), "its jobs' failure is its own");
 
     let mut empty = gate(false).with(open());
-    assert!(empty.answer(answer(), false));
+    assert!(empty.submit(submission(), false));
     assert_eq!(empty.dep_outcome(), DepOutcome::Satisfied);
 
     let mut closed = gate(false).with(JobState::Blocked);
-    assert!(!closed.answer(answer(), true));
+    assert!(!closed.submit(submission(), true));
     assert_eq!(closed, gate(false).with(JobState::Blocked));
 }
 
@@ -1932,7 +1932,7 @@ fn open_gate_transitions() {
     assert_eq!(
         code(to(succeeded, Actor::User)),
         Code::ServerOnlyTransition,
-        "answering is the only way through"
+        "submitting is the only way through"
     );
     assert_eq!(
         code(to(JobState::Pending, Actor::User)),
@@ -1945,7 +1945,7 @@ fn open_gate_transitions() {
 fn a_gate_is_immutable_and_may_be_left_out_of_a_put() {
     let old = with_state(gate(false), open());
     let forged = put(&old, Actor::Admin, |j| {
-        j.gate.as_mut().unwrap().answer = Some(answer());
+        j.gate.as_mut().unwrap().submission = Some(submission());
     });
     assert_eq!(code(forged), Code::ImmutableField);
     let mut minimal = old.spec.clone();

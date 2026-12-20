@@ -393,7 +393,7 @@ fn server_row(o: &JobState, n: &JobState) -> bool {
                 S::Claimed { .. } | S::Running { .. } | S::Cancelling { .. },
                 S::Waiting { .. }
             )
-            // A gate answered, with and without jobs to wait for, or timed out.
+            // A gate submitted, with and without jobs to wait for, or timed out.
             | (
                 S::AwaitingInput { .. },
                 S::Waiting { .. } | S::Succeeded { .. } | S::Cancelled { .. }

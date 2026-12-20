@@ -1,4 +1,4 @@
-//! Plan 26: gates, from opening to answering, asking again and timing out, and previews.
+//! Plan 26: gates, from opening to submitting, asking again and timing out, and previews.
 
 mod common;
 
@@ -129,8 +129,8 @@ impl Ci {
         JobId(r.body["id"].as_i64().unwrap())
     }
 
-    async fn answer(&self, id: JobId, args: Value) -> Resp {
-        self.post(&format!("jobs/{id}/answer"), json!({"args": args}))
+    async fn submit(&self, id: JobId, args: Value) -> Resp {
+        self.post(&format!("jobs/{id}/submit"), json!({"args": args}))
             .await
     }
 
@@ -158,14 +158,14 @@ fn plan(bench: &str) -> Value {
 }
 
 #[sqlx::test]
-async fn db_a_gate_pauses_its_run_until_it_is_answered(pool: PgPool) {
+async fn db_a_gate_pauses_its_run_until_it_is_submitted(pool: PgPool) {
     let ci = Ci::with_specs(pool).await;
     let [build, hil, release, deploy] = ci.run("pipeline").await[..] else {
         panic!("four jobs")
     };
     assert_eq!(ci.state(hil).await, JobStateKind::Blocked);
     assert_eq!(
-        ci.answer(hil, plan("a")).await.code(),
+        ci.submit(hil, plan("a")).await.code(),
         "MCI-3037",
         "not open"
     );
@@ -174,7 +174,7 @@ async fn db_a_gate_pauses_its_run_until_it_is_answered(pool: PgPool) {
     assert_eq!(ci.state(release).await, JobStateKind::Blocked);
 
     // Wrong arguments and the author's own rules leave it open.
-    let r = ci.answer(hil, plan("z")).await;
+    let r = ci.submit(hil, plan("z")).await;
     assert_eq!((r.status, r.code()), (422, "MCI-1032"), "{}", r.body);
     let detail = r.body["details"]["violations"][0]["message"]
         .as_str()
@@ -182,7 +182,7 @@ async fn db_a_gate_pauses_its_run_until_it_is_answered(pool: PgPool) {
     assert!(detail.contains("stage \"x\": bench"), "{detail}");
     let stage = |i: usize| json!({"id": format!("s{i}"), "block": "Soak"});
     let four: Vec<Value> = (0..4).map(stage).collect();
-    let r = ci.answer(hil, json!({"plan": {"stages": four}})).await;
+    let r = ci.submit(hil, json!({"plan": {"stages": four}})).await;
     assert_eq!((r.status, r.code()), (422, "MCI-3023"), "{}", r.body);
     assert!(
         r.body["message"]
@@ -192,15 +192,15 @@ async fn db_a_gate_pauses_its_run_until_it_is_answered(pool: PgPool) {
     );
     assert_eq!(ci.state(hil).await, JobStateKind::AwaitingInput);
 
-    let made = ids(&ci.answer(hil, json!({"plan": "preset:Both"})).await);
+    let made = ids(&ci.submit(hil, json!({"plan": "preset:Both"})).await);
     let [flash, soak] = made[..] else {
         panic!("two jobs: {made:?}")
     };
     let gate = ci.job(hil).await;
     assert_eq!(gate.spec.state.kind(), JobStateKind::Waiting);
-    let answer = gate.spec.gate.unwrap().answer.unwrap();
-    assert!(matches!(answer.answered_by, Principal::Token { .. }));
-    assert_eq!(answer.args["plan"]["stages"][1]["args"]["hours"], 8);
+    let submission = gate.spec.gate.unwrap().submission.unwrap();
+    assert!(matches!(submission.submitted_by, Principal::Token { .. }));
+    assert_eq!(submission.args["plan"]["stages"][1]["args"]["hours"], 8);
     let flash_job = ci.job(flash).await;
     assert_eq!(flash_job.name, "flash a");
     assert_eq!(flash_job.spec.tasks[0].cmds, ["flash abc"]);
@@ -212,9 +212,9 @@ async fn db_a_gate_pauses_its_run_until_it_is_answered(pool: PgPool) {
         ("soak 8 r1", vec![flash])
     );
     assert_eq!(
-        ci.answer(hil, plan("a")).await.code(),
+        ci.submit(hil, plan("a")).await.code(),
         "MCI-3037",
-        "answers are final"
+        "submissions are final"
     );
 
     ci.finish(flash, succeeded()).await;
@@ -230,7 +230,7 @@ async fn db_a_gate_pauses_its_run_until_it_is_answered(pool: PgPool) {
     let name = metor_ci_types::api::Ref::<JobSpec>::parse("pipeline");
     let last = specs.get(name).await.unwrap().spec.last_run.unwrap();
     assert_eq!(last.state, JobStateKind::Succeeded);
-    let made = ids(&ci.answer(deploy, json!({"env": "prod"})).await);
+    let made = ids(&ci.submit(deploy, json!({"env": "prod"})).await);
     assert_eq!(ci.job(made[0]).await.name, "deploy prod");
     ci.finish(made[0], failed()).await;
     assert_eq!(ci.state(deploy).await, JobStateKind::Failed);
@@ -238,11 +238,11 @@ async fn db_a_gate_pauses_its_run_until_it_is_answered(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn db_an_answer_without_jobs_lets_the_run_go_on(pool: PgPool) {
+async fn db_a_submission_without_jobs_lets_the_run_go_on(pool: PgPool) {
     let ci = Ci::with_specs(pool).await;
     let jobs = ci.run("pipeline").await;
     ci.finish(jobs[0], succeeded()).await;
-    assert!(ids(&ci.answer(jobs[1], json!({"plan": {"stages": []}})).await).is_empty());
+    assert!(ids(&ci.submit(jobs[1], json!({"plan": {"stages": []}})).await).is_empty());
     assert_eq!(ci.state(jobs[1]).await, JobStateKind::Succeeded);
     assert_eq!(ci.state(jobs[2]).await, JobStateKind::Pending);
 }
@@ -270,12 +270,12 @@ async fn db_declining_is_cancelling(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn db_only_one_of_two_answers_counts(pool: PgPool) {
+async fn db_only_one_of_two_submissions_counts(pool: PgPool) {
     let ci = Ci::new(pool).await;
     let gate = ci.gate(ONE, json!({})).await;
     let (a, b) = tokio::join!(
-        ci.answer(gate, json!({"n": 1})),
-        ci.answer(gate, json!({"n": 2}))
+        ci.submit(gate, json!({"n": 1})),
+        ci.submit(gate, json!({"n": 2}))
     );
     let mut got = [a.status, b.status];
     got.sort_unstable();
@@ -300,13 +300,13 @@ async fn db_a_gate_whose_jobs_are_all_skipped_settles(pool: PgPool) {
         broken.id
     );
     let gate = ci.gate(&program, json!({})).await;
-    let made = ids(&ci.answer(gate, json!({})).await);
+    let made = ids(&ci.submit(gate, json!({})).await);
     assert_eq!(ci.state(made[0]).await, JobStateKind::Skipped);
     assert!(ci.job(gate).await.spec.state.is_terminal());
 }
 
 #[sqlx::test]
-async fn db_job_tokens_offer_gates_but_never_answer_them(pool: PgPool) {
+async fn db_job_tokens_offer_gates_but_never_submit_them(pool: PgPool) {
     let ci = Ci::new(pool).await;
     let job = new_job(&ci.db, &[]).await;
     let token = ci.server.mint(Role::Runner, Some("r"));
@@ -323,7 +323,7 @@ async fn db_job_tokens_offer_gates_but_never_answer_them(pool: PgPool) {
     let r = ci.post_as(&scoped, "jobs", gate(false)).await;
     let required = JobId(r.body["id"].as_i64().unwrap());
     assert_eq!(ci.job(required).await.spec.parent, Some(job.id));
-    let path = format!("jobs/{required}/answer");
+    let path = format!("jobs/{required}/submit");
     assert_eq!(ci.post_as(&scoped, &path, json!({})).await.status, 403);
     assert_eq!(ci.post(&path, json!({})).await.status, 201);
 
@@ -344,7 +344,7 @@ async fn db_spec_blocks_stay_at_the_revision_people_saw(pool: PgPool) {
     ci.resave("soak", &SOAK.replace("4, min = 1", "9, min = 9"))
         .await;
     // The open gate still runs revision 1, which allows 8 hours.
-    let made = ids(&ci.answer(jobs[1], json!({"plan": "preset:Both"})).await);
+    let made = ids(&ci.submit(jobs[1], json!({"plan": "preset:Both"})).await);
     assert_eq!(ci.job(made[1]).await.name, "soak 8 r1");
 
     let missing = "def f(p = stages([block('x', spec = 'gone')])):\n    return p.jobs()\n";
@@ -355,21 +355,21 @@ async fn db_spec_blocks_stay_at_the_revision_people_saw(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn db_asking_again_opens_on_the_old_answer(pool: PgPool) {
+async fn db_asking_again_opens_on_the_old_submission(pool: PgPool) {
     let ci = Ci::new(pool).await;
     let dep = new_job(&ci.db, &[]).await.id;
     ci.finish(dep, succeeded()).await;
     let gate = ci.gate(ONE, json!({"depends_on": [dep]})).await;
     let rerun = format!("jobs/{gate}/rerun");
     assert_eq!(ci.post(&rerun, json!({})).await.status, 422, "still open");
-    ids(&ci.answer(gate, json!({"n": 7})).await);
+    ids(&ci.submit(gate, json!({"n": 7})).await);
     let r = ci.post(&rerun, json!({})).await;
     assert_eq!(r.status, 201, "{}", r.body);
     let again = ci.job(JobId(r.body["id"].as_i64().unwrap())).await;
     assert_eq!(again.spec.state.kind(), JobStateKind::AwaitingInput);
     assert_eq!(again.spec.depends_on, [dep]);
     let asked = again.spec.gate.unwrap();
-    assert!(asked.optional && asked.answer.is_none());
+    assert!(asked.optional && asked.submission.is_none());
     let prefill = asked.prefill.unwrap();
     assert_eq!((prefill.from, &prefill.args["n"]), (gate, &json!(7)));
     assert_eq!(
@@ -385,7 +385,7 @@ async fn db_a_replayed_run_prefills_its_gates(pool: PgPool) {
     let ci = Ci::with_specs(pool).await;
     let jobs = ci.run("pipeline").await;
     ci.finish(jobs[0], succeeded()).await;
-    ids(&ci.answer(jobs[1], plan("b")).await);
+    ids(&ci.submit(jobs[1], plan("b")).await);
     for query in ["", "?latest=true"] {
         let path = format!("job_specs/pipeline/runs/1/rerun{query}");
         let r = ci.post(&path, json!({})).await;
@@ -444,7 +444,7 @@ async fn db_an_open_optional_gate_goes_with_its_job(pool: PgPool) {
     let err = admin.jobs().delete(dep).await.unwrap_err();
     assert!(err.is(Code::JobHasDependents), "{err}");
     assert_eq!(ci.state(offered[0]).await, JobStateKind::AwaitingInput);
-    ids(&ci.answer(required, json!({})).await);
+    ids(&ci.submit(required, json!({})).await);
     admin.jobs().delete(dep).await.unwrap();
     for id in offered {
         assert!(ci.db.find::<Job>(id).await.unwrap().is_none());
@@ -532,8 +532,8 @@ async fn db_previews_count_queue_entries(pool: PgPool) {
         "{}",
         r.body
     );
-    // Answering does what the preview said: one job, two entries, and the gate waits for all.
-    let made = ids(&ci.answer(gate, json!({})).await);
+    // Submitting does what the preview said: one job, two entries, and the gate waits for all.
+    let made = ids(&ci.submit(gate, json!({})).await);
     assert_eq!(made.len(), 1);
     ci.finish(made[0], succeeded()).await;
     assert_eq!(ci.state(gate).await, JobStateKind::Waiting);

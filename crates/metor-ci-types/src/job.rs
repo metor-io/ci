@@ -4,7 +4,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::derive::DepOutcome;
-use crate::gate::{Answer, Gate};
+use crate::gate::{Gate, Submission};
 use crate::ids::{JobId, QueueEntryId, QueueId, RunnerId};
 use crate::object::{DeriveCtx, ObjectType, Spec};
 use crate::principal::Principal;
@@ -15,13 +15,13 @@ use crate::trigger::Trigger;
 /// A fixed DAG of tasks, run by one runner in one working directory, or a [`Gate`] that waits for
 /// a person.
 ///
-/// After creation everything is immutable except `state`, each task's `state` and a gate's answer.
+/// After creation everything is immutable except `state`, each task's `state` and a gate's submission.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Job {
     /// Empty for a gate, and only for a gate.
     #[serde(default)]
     pub tasks: Vec<Task>,
-    /// Makes the job a gate, whose children are the jobs its answer creates (D279).
+    /// Makes the job a gate, whose children are the jobs its submission creates (D279).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate: Option<Gate>,
     #[serde(default)]
@@ -80,7 +80,7 @@ pub enum JobState {
     Blocked,
     #[default]
     Pending,
-    /// A gate whose dependencies have succeeded, waiting for someone to answer it. No runner
+    /// A gate whose dependencies have succeeded, waiting for someone to submit it. No runner
     /// owns it.
     AwaitingInput {
         #[serde(default)]
@@ -472,18 +472,18 @@ impl Job {
         self.gate.as_ref().is_some_and(|g| g.optional)
     }
 
-    /// Records the answer to an open gate. The gate then waits for the jobs the answer created,
+    /// Records the submission of an open gate. The gate then waits for the jobs the submission created,
     /// or succeeds if it created none. Returns `false`, changing nothing, if the job isn't an
     /// open gate.
-    pub fn answer(&mut self, answer: Answer, created_jobs: bool) -> bool {
+    pub fn submit(&mut self, submission: Submission, created_jobs: bool) -> bool {
         let JobState::AwaitingInput { .. } = self.state else {
             return false;
         };
         let Some(gate) = &mut self.gate else {
             return false;
         };
-        let at = answer.answered_at;
-        gate.answer = Some(answer);
+        let at = submission.submitted_at;
+        gate.submission = Some(submission);
         self.state = if created_jobs {
             JobState::Waiting {
                 runner_id: None,

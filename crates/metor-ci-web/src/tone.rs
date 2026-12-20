@@ -64,7 +64,7 @@ pub fn task_tone(task: &Task) -> StateTone {
 }
 
 /// A job's tone, muted when it failed but was allowed to (D216), and dimmed while it is an
-/// optional gate nobody has to answer.
+/// optional gate nobody has to submit.
 pub fn job_tone(job: &Job) -> StateTone {
     match job.state.kind() {
         JobStateKind::Failed if job.allow_failure => StateTone::Allowed,

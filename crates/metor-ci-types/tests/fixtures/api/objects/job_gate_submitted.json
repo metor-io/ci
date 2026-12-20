@@ -34,17 +34,17 @@
     },
     "optional": true,
     "timeout_secs": null,
-    "answer": {
+    "submission": {
       "args": {
         "env": "staging"
       },
-      "answered_by": {
+      "submitted_by": {
         "kind": "session",
         "provider": "github",
         "subject": "583231",
         "name": "Ada Lovelace"
       },
-      "answered_at": "2026-11-26T22:05:00Z"
+      "submitted_at": "2026-11-26T22:05:00Z"
     }
   },
   "state": {

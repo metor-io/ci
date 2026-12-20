@@ -55,7 +55,7 @@ pub struct CreateJob {
 #[serde(deny_unknown_fields)]
 pub struct CreateGate {
     pub program: String,
-    /// The program's function to call with the answer. Defaults to `main`.
+    /// The program's function to call with the submission. Defaults to `main`.
     #[serde(default = "default_entry")]
     pub entry: String,
     #[serde(default, skip_serializing_if = "Map::is_empty")]
@@ -81,7 +81,7 @@ impl From<CreateGate> for Gate {
             optional: g.optional,
             timeout_secs: g.timeout_secs,
             prefill: None,
-            answer: None,
+            submission: None,
         }
     }
 }

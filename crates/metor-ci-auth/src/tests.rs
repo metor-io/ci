@@ -456,11 +456,11 @@ fn policy_matrix() {
     for t in [&user, &runner, &job] {
         check(t, req(Run, Artifact), deny);
     }
-    // gates (D287): users and admins answer them; runner and job tokens don't, even for a gate of the token's own job.
+    // gates (D287): users and admins submit them; runner and job tokens don't, even for a gate of the token's own job.
     let gate = RequestFacts {
         object_name: Some("Deploy".into()),
         object_parent: Some(42),
-        ..req(Answer, Job)
+        ..req(Submit, Job)
     };
     for t in [&user, &admin] {
         check(t, gate.clone(), ok);

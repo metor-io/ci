@@ -80,7 +80,7 @@ async fn sweep(
     .await
 }
 
-/// Cancels the gates nobody answered within their timeout (D289).
+/// Cancels the gates nobody submitted within their timeout (D289).
 async fn expire_gates(pool: &PgPool, shutdown: &CancellationToken) -> Result<()> {
     let expired: Vec<i64> = sqlx::query_scalar(sql::EXPIRED_GATES)
         .fetch_all(pool)

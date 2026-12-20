@@ -204,7 +204,10 @@ pub async fn create_in(
     if job.spec_run.is_none()
         && let Some(p) = job.parent
     {
-        job.spec_run = jobs.iter().find(|j| j.id == p).and_then(|j| j.spec.spec_run);
+        job.spec_run = jobs
+            .iter()
+            .find(|j| j.id == p)
+            .and_then(|j| j.spec.spec_run);
     }
 
     let Some(q) = locked_queue else {
@@ -360,7 +363,7 @@ pub async fn delete(mut tx: Tx, id: JobId, expected: Option<i64>) -> Result<()> 
     tx.commit().await
 }
 
-/// Deletes the optional gates that wait on finished job `id` and were never answered, and returns
+/// Deletes the optional gates that wait on finished job `id` and were never submitted, and returns
 /// its other unfinished dependents. Such a gate only offers something to do with the job, so it
 /// goes with it instead of keeping it (plan 26 §3).
 async fn drop_open_gates(tx: &mut Tx, id: JobId) -> Result<Vec<JobId>> {
@@ -377,7 +380,7 @@ async fn drop_open_gates(tx: &mut Tx, id: JobId) -> Result<Vec<JobId>> {
             j.spec
                 .gate
                 .as_ref()
-                .is_some_and(|g| g.optional && g.answer.is_none())
+                .is_some_and(|g| g.optional && g.submission.is_none())
         });
         if !others.is_empty() || gates.is_empty() {
             return Ok(others.iter().map(|j| j.id).collect());

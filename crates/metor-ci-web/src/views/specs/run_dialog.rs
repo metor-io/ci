@@ -25,7 +25,7 @@ use crate::views::preview::{PreviewPane, Previewed, Source};
 /// What the dialog tells its owner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RunEvent {
-    /// It ran or was answered, and the app went to what it made.
+    /// It ran or was submitted, and the app went to what it made.
     Ran,
     Closed,
 }
@@ -37,7 +37,7 @@ enum Runs {
     Gate {
         id: JobId,
         name: String,
-        /// The gate whose answer the form opened on.
+        /// The gate whose submission the form opened on.
         from: Option<JobId>,
         /// Shown on the gate's own page instead of as a dialog.
         inline: bool,
@@ -53,7 +53,7 @@ impl Runs {
     }
 }
 
-/// Runs one spec, or answers one gate, with arguments picked from its inputs.
+/// Runs one spec, or submits one gate, with arguments picked from its inputs.
 pub struct RunDialog {
     runs: Runs,
     form: Entity<InputForm>,
@@ -72,7 +72,7 @@ impl RunDialog {
         Self::with_form(Runs::Spec(spec), form, source, cx)
     }
 
-    /// The form that answers `gate`, the gate of `job`, opened on the earlier answer if it was
+    /// The form that submits `gate`, the gate of `job`, opened on the earlier submission if it was
     /// asked again (D290). `inline` draws it on a page instead of as a dialog.
     pub fn for_gate(job: &Object<Job>, gate: &Gate, inline: bool, cx: &mut Context<Self>) -> Self {
         let empty = Map::new();
@@ -151,7 +151,7 @@ impl RunDialog {
         self.form.read(cx).problems()
     }
 
-    /// Checks every field and, if they all pass, runs the spec or answers the gate.
+    /// Checks every field and, if they all pass, runs the spec or submits the gate.
     pub fn run(&mut self, cx: &mut Context<Self>) {
         let args = self.form.update(cx, |f, cx| f.submit(cx));
         cx.notify();
@@ -176,7 +176,7 @@ impl RunDialog {
             Runs::Gate { id, .. } => {
                 let (id, api) = (*id, client.jobs());
                 async move {
-                    let made = api.answer(id, args).await?;
+                    let made = api.submit_gate(id, args).await?;
                     // The gate's graph shows the jobs it made, if any.
                     Ok((!made.jobs.is_empty()).then(|| Route::Job(JobRoute::new(id))))
                 }

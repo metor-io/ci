@@ -1462,7 +1462,7 @@ def hil(plan = stages([block("Flash", flash)], presets = {"Smoke": [stage("Flash
 
     // The error says which argument is wrong.
     let bad = env
-        .admin(&["gate", "answer", &gate, "-a", "plan=preset:Nope"])
+        .admin(&["gate", "submit", &gate, "-a", "plan=preset:Nope"])
         .await;
     bad.fails(7, "MCI-1032");
     assert!(
@@ -1475,16 +1475,16 @@ def hil(plan = stages([block("Flash", flash)], presets = {"Smoke": [stage("Flash
         r#"{"stages": [{"id": "x", "block": "Flash", "args": {"bench": "b"}}]}"#,
     );
     let plan = format!("plan=@{plan}");
-    let answer = |extra: &[&str]| {
-        let mut args = vec!["-o", "raw", "gate", "answer", &gate, "-a", &plan];
+    let submit = |extra: &[&str]| {
+        let mut args = vec!["-o", "raw", "gate", "submit", &gate, "-a", &plan];
         args.extend(extra);
         args.into_iter().map(str::to_owned).collect::<Vec<_>>()
     };
-    let preview = answer(&["--preview"]);
+    let preview = submit(&["--preview"]);
     let preview: Vec<&str> = preview.iter().map(String::as_str).collect();
     let got = env.admin(&preview).await.ok();
     assert_eq!(got.trim(), "0\tflash b\tno online runner fits");
-    let args = answer(&[]);
+    let args = submit(&[]);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let made = env.admin(&args).await.ok();
     let made = env
@@ -1494,14 +1494,14 @@ def hil(plan = stages([block("Flash", flash)], presets = {"Smoke": [stage("Flash
     assert_eq!(made["parent"].as_i64().unwrap().to_string(), gate);
     env.admin(&args).await.fails(4, "MCI-3037");
 
-    // Asked again, it starts from the old answer. Declining is cancelling.
+    // Asked again, it starts from the old submission. Declining is cancelling.
     let rerun = ["-o", "raw", "gate", "rerun", &gate];
     let again = env.admin(&rerun).await.ok().trim().to_owned();
     let prefilled = [
         "-o",
         "raw",
         "gate",
-        "answer",
+        "submit",
         &again,
         "--prefilled",
         "--preview",
@@ -1511,7 +1511,7 @@ def hil(plan = stages([block("Flash", flash)], presets = {"Smoke": [stage("Flash
     assert_eq!(env.admin(&["job", "cancel", &again]).await.code(), 0);
     assert_eq!(env.admin(&["-o", "raw", "gate", "list"]).await.ok(), "");
 
-    // Waiting for a run doesn't wait for its optional gate, which nobody has answered.
+    // Waiting for a run doesn't wait for its optional gate, which nobody has submitted.
     let star = write(
         "offer.star",
         "def ship():\n    return []\n\ndef main():\n    \
@@ -1533,7 +1533,7 @@ def hil(plan = stages([block("Flash", flash)], presets = {"Smoke": [stage("Flash
         loop {
             let found = jobs.list(&filter, &Default::default()).await.unwrap().items;
             if let Some(gate) = found.first() {
-                jobs.answer(gate.id, Default::default()).await.unwrap();
+                jobs.submit_gate(gate.id, Default::default()).await.unwrap();
                 return;
             }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;

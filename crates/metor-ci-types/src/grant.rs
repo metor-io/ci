@@ -19,8 +19,8 @@ pub enum Operation {
     LogsRead,
     /// Running a JobSpec, which creates the jobs its program returns.
     Run,
-    /// Answering a gate, which is a job (D287).
-    Answer,
+    /// Submitting a gate, which is a job (D287).
+    Submit,
 }
 
 impl Operation {
@@ -34,7 +34,7 @@ impl Operation {
         Operation::LogsAppend,
         Operation::LogsRead,
         Operation::Run,
-        Operation::Answer,
+        Operation::Submit,
     ];
 
     /// The datalog value, such as `"logs_append"`.
@@ -48,7 +48,7 @@ impl Operation {
             Operation::LogsAppend => "logs_append",
             Operation::LogsRead => "logs_read",
             Operation::Run => "run",
-            Operation::Answer => "answer",
+            Operation::Submit => "submit",
         }
     }
 }
