@@ -57,13 +57,14 @@ impl LastRun {
             K::Running => 0,
             K::Cancelling => 1,
             K::Claimed => 2,
-            K::Waiting => 3,
-            K::Pending => 4,
-            K::Blocked => 5,
-            K::Failed if !allowed => 6,
-            K::Cancelled => 7,
-            K::Succeeded | K::Failed => 8,
-            K::Skipped => 9,
+            K::AwaitingInput => 3,
+            K::Waiting => 4,
+            K::Pending => 5,
+            K::Blocked => 6,
+            K::Failed if !allowed => 7,
+            K::Cancelled => 8,
+            K::Succeeded | K::Failed => 9,
+            K::Skipped => 10,
         };
         states
             .into_iter()
@@ -187,6 +188,12 @@ pub enum InputKind {
     Choices {
         options: Vec<String>,
     },
+    /// A graph of stages built from `blocks`, shown as the stage builder (D281).
+    Stages {
+        blocks: Vec<crate::plan::Block>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        presets: Vec<crate::plan::Preset>,
+    },
 }
 
 impl InputKind {
@@ -199,6 +206,7 @@ impl InputKind {
             Self::Boolean => "boolean",
             Self::Choice { .. } => "choice",
             Self::Choices { .. } => "choices",
+            Self::Stages { .. } => "stages",
         }
     }
 }
@@ -300,6 +308,9 @@ impl Input {
                     .map(|o| Value::String(o.clone()))
                     .collect();
                 Ok(Value::Array(ordered))
+            }
+            InputKind::Stages { blocks, presets } => {
+                crate::plan::check_value(value, blocks, presets)
             }
         }
     }

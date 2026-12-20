@@ -40,6 +40,7 @@
 1039 bad_audience
 1040 bad_lifetime
 1041 bad_sub_template
+1042 bad_gate
 1100 immutable_field
 1101 illegal_transition
 1102 server_only_transition

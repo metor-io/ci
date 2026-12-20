@@ -128,6 +128,7 @@ impl Harness {
 /// A one-task job named `name`.
 fn spec(name: &str, depends_on: &[JobId], parent: Option<JobId>) -> CreateJob {
     CreateJob {
+        gate: None,
         metadata: Default::default(),
         name: Some(name.to_string()),
         tasks: vec![CreateTask {
@@ -712,12 +713,16 @@ async fn list_rows_expand_and_collapse_from_their_chevron(pool: PgPool) {
             .flatten()
         };
         chevron(&root, &mut h.cx);
-        h.wait("the parent expanded", |cx| expanded(&root, cx) == Some(true));
+        h.wait("the parent expanded", |cx| {
+            expanded(&root, cx) == Some(true)
+        });
         h.wait("the child under its parent", |cx| {
             tree(&root, cx) == [(parent, 0), (child, 1)]
         });
         chevron(&root, &mut h.cx);
-        h.wait("the parent collapsed", |cx| expanded(&root, cx) == Some(false));
+        h.wait("the parent collapsed", |cx| {
+            expanded(&root, cx) == Some(false)
+        });
     })
     .await;
 }

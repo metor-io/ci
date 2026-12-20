@@ -279,6 +279,7 @@ mod tests {
             updated_at: DateTime::default(),
             derived: Default::default(),
             spec: Job {
+                gate: None,
                 metadata: Default::default(),
                 subtree: None,
                 tasks: vec![Task {

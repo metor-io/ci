@@ -25,9 +25,10 @@ use crate::views::jobs::rows::{JobLabels, JobListRows};
 use crate::views::jobs::table::{Children, JobList, JobNode, JobRows};
 
 /// The states of the active section, in lifecycle order.
-pub const ACTIVE: [JobStateKind; 6] = [
+pub const ACTIVE: [JobStateKind; 7] = [
     JobStateKind::Blocked,
     JobStateKind::Pending,
+    JobStateKind::AwaitingInput,
     JobStateKind::Claimed,
     JobStateKind::Running,
     JobStateKind::Cancelling,

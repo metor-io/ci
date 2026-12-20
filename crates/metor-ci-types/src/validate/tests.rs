@@ -42,6 +42,7 @@ fn task(key: &str, deps: &[&str]) -> Task {
 
 fn job(tasks: Vec<Task>) -> Job {
     Job {
+        gate: None,
         metadata: Default::default(),
         subtree: None,
         tasks,
@@ -1792,4 +1793,163 @@ fn task_globs_stay_in_the_work_dir() {
     j.tasks[0].junit.clear();
     let err = validate_job_create("job", &j, &Actor::Admin).unwrap_err();
     assert_eq!(err.violations[0].code, Code::TooMany);
+}
+
+// ---------- gates ----------
+
+fn gate(optional: bool) -> Job {
+    let mut j = job(vec![]);
+    j.gate = Some(
+        crate::api::CreateGate {
+            program: "def main():\n    return []\n".into(),
+            entry: "main".into(),
+            values: Default::default(),
+            optional,
+            timeout_secs: None,
+        }
+        .into(),
+    );
+    j
+}
+
+fn open() -> JobState {
+    JobState::AwaitingInput { since: earlier() }
+}
+
+fn cancelled() -> JobState {
+    JobState::Cancelled {
+        runner_id: None,
+        started_at: None,
+        finished_at: now(),
+    }
+}
+
+fn answer() -> crate::Answer {
+    crate::Answer {
+        args: Default::default(),
+        answered_by: crate::Principal::Token {
+            role: "user".into(),
+        },
+        answered_at: now(),
+    }
+}
+
+#[test]
+fn a_gate_has_no_tasks_or_anything_about_running_them() {
+    assert!(validate_job_spec("ci", &gate(false)).is_ok());
+    let refused = |change: fn(&mut Job)| {
+        let mut j = gate(true);
+        change(&mut j);
+        validate_job_spec("ci", &j).unwrap_err().code()
+    };
+    assert_eq!(refused(|j| j.tasks = two_tasks().tasks), Code::BadGate);
+    assert_eq!(refused(|j| j.queue = Some(QueueId(1))), Code::BadGate);
+    assert_eq!(refused(|j| j.allow_failure = true), Code::BadGate);
+    assert_eq!(refused(|j| j.parent = Some(JobId(1))), Code::BadGate);
+    assert_eq!(
+        refused(|j| j.runner_selector = crate::RunnerSelector::exact("os", "linux")),
+        Code::BadGate
+    );
+    assert_eq!(
+        refused(|j| j.gate.as_mut().unwrap().program.clear()),
+        Code::BadGate
+    );
+    assert_eq!(
+        refused(|j| {
+            let big = "x".repeat(65 << 10);
+            j.gate
+                .as_mut()
+                .unwrap()
+                .values
+                .insert("k".into(), big.into());
+        }),
+        Code::BadGate
+    );
+    assert_eq!(
+        refused(|j| j.gate.as_mut().unwrap().timeout_secs = Some(0)),
+        Code::ZeroTimeout
+    );
+}
+
+#[test]
+fn a_job_token_may_leave_only_an_optional_gate_as_a_root() {
+    let actor = Actor::Job(JobId(5));
+    assert!(validate_job_create("ci", &gate(true), &actor).is_ok());
+    let out_of_scope = |j: &Job| validate_job_create("ci", j, &actor).unwrap_err().code();
+    assert_eq!(out_of_scope(&gate(false)), Code::OutOfScope);
+    assert_eq!(out_of_scope(&two_tasks()), Code::OutOfScope);
+}
+
+#[test]
+fn a_ready_gate_opens_instead_of_becoming_pending() {
+    for from in [JobState::Blocked, JobState::Pending] {
+        let mut j = gate(false).with(from);
+        assert!(j.apply_readiness(Readiness::Ready, now()));
+        assert_eq!(j.state, JobState::AwaitingInput { since: now() });
+        assert!(!j.apply_readiness(Readiness::Ready, now()));
+    }
+    let mut skipped = gate(false).with(JobState::Blocked);
+    assert!(skipped.apply_readiness(Readiness::Skip, now()));
+    assert!(skipped.state.is_terminal());
+}
+
+#[test]
+fn an_answered_gate_waits_for_its_jobs_or_succeeds() {
+    let mut waits = gate(false).with(open());
+    assert!(waits.answer(answer(), true));
+    assert_eq!(waits.state.kind(), crate::JobStateKind::Waiting);
+    assert_eq!(waits.gate.as_ref().unwrap().answer, Some(answer()));
+    assert!(!waits.answer(answer(), false), "answered once");
+    assert!(waits.settle(true, now()));
+    assert!(waits.fails_parent(), "its jobs' failure is its own");
+
+    let mut empty = gate(false).with(open());
+    assert!(empty.answer(answer(), false));
+    assert_eq!(empty.dep_outcome(), DepOutcome::Satisfied);
+
+    let mut closed = gate(false).with(JobState::Blocked);
+    assert!(!closed.answer(answer(), true));
+    assert_eq!(closed, gate(false).with(JobState::Blocked));
+}
+
+#[test]
+fn open_gate_transitions() {
+    let old = with_state(gate(false), open());
+    let to = |state: JobState, actor: Actor| put(&old, actor, |j| j.state = state);
+    assert_eq!(to(cancelled(), Actor::User), Ok(UpdateOutcome::Change));
+    // A timeout.
+    assert_eq!(to(cancelled(), Actor::Server), Ok(UpdateOutcome::Change));
+    assert_eq!(
+        code(to(cancelling(R), Actor::User)),
+        Code::WrongCancelForm,
+        "no runner owns it"
+    );
+    let succeeded = JobState::Succeeded {
+        runner_id: None,
+        started_at: None,
+        finished_at: now(),
+    };
+    assert_eq!(
+        code(to(succeeded, Actor::User)),
+        Code::ServerOnlyTransition,
+        "answering is the only way through"
+    );
+    assert_eq!(
+        code(to(JobState::Pending, Actor::User)),
+        Code::IllegalTransition
+    );
+    assert_eq!(code(to(claimed(R), Actor::Runner(R))), Code::NotOwner);
+}
+
+#[test]
+fn a_gate_is_immutable_and_may_be_left_out_of_a_put() {
+    let old = with_state(gate(false), open());
+    let forged = put(&old, Actor::Admin, |j| {
+        j.gate.as_mut().unwrap().answer = Some(answer());
+    });
+    assert_eq!(code(forged), Code::ImmutableField);
+    let mut minimal = old.spec.clone();
+    minimal.gate = None;
+    stamp_job_update(&old.spec, &mut minimal, now());
+    assert_eq!(minimal, old.spec);
 }

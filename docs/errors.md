@@ -47,6 +47,7 @@
 | MCI-1039 | `bad_audience` | 422 | audiences are 1-256 printable characters with no spaces; omit it for the project's default |
 | MCI-1040 | `bad_lifetime` | 422 | ID token lifetimes are from 60 seconds up to the server's max_lifetime_secs (3600 by default) |
 | MCI-1041 | `bad_sub_template` | 422 | id_token_sub lists 1-16 distinct claim keys, such as project_id, spec_id, run_trigger or run_args.branch |
+| MCI-1042 | `bad_gate` | 422 | a gate has no tasks, queue, runner_selector or allow_failure, its values are at most 64 KiB, and an optional gate is a root job |
 
 ## Update and transition validation (1100–1999)
 

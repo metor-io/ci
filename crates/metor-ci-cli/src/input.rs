@@ -210,6 +210,7 @@ impl TryFrom<&JobRunArgs> for CreateJob {
             _ => RunnerSelector::all(sels),
         };
         Ok(CreateJob {
+            gate: None,
             metadata: Default::default(),
             name: a.name.clone(),
             tasks,

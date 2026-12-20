@@ -246,6 +246,7 @@ mod tests {
 
     fn job(id: i64, parent: Option<i64>, deps: &[i64], version: i64) -> Object<Job> {
         let spec = Job {
+            gate: None,
             parent: parent.map(JobId),
             depends_on: deps.iter().copied().map(JobId).collect(),
             state: JobState::Pending,

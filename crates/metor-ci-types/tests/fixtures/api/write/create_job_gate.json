@@ -1,0 +1,11 @@
+{
+  "name": "Deploy",
+  "gate": {
+    "program": "def main(env = choice([\"staging\", \"prod\"])):\n    return job(\"deploy\", [task(\"deploy\", \"./deploy.sh\")])\n",
+    "entry": "main",
+    "values": { "sha": "53ccffd9a1" },
+    "optional": true,
+    "timeout_secs": 86400
+  },
+  "depends_on": [59]
+}

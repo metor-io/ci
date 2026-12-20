@@ -307,6 +307,7 @@ pub fn builtins(builder: &mut GlobalsBuilder) {
                 metadata: metadata_arg(metadata, &format!("job {name:?}"))?,
                 name: Some(name.to_owned()),
                 tasks,
+                gate: None,
                 depends_on: existing,
                 parent: None,
                 runner_selector,

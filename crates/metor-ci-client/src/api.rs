@@ -369,20 +369,21 @@ impl Api<Job> {
 
     /// Cancels a job using the right form for its state, retrying on conflict.
     ///
-    /// `blocked`, `pending` and `waiting` become `cancelled`; `claimed`/`running` become
-    /// `cancelling` with the current runner. Cancelling or terminal jobs are returned unchanged.
+    /// `blocked`, `pending`, `awaiting_input` and `waiting` become `cancelled`;
+    /// `claimed`/`running` become `cancelling` with the current runner. Cancelling or terminal jobs are returned unchanged.
     /// The server cancels the job's child jobs too. The timestamps sent
     /// are placeholders; the server stamps the transition.
     pub async fn cancel(&self, id: JobId) -> Result<Object<Job>> {
         self.retry_on_conflict(id, |job| {
             let next = match &job.spec.state {
-                JobState::Blocked | JobState::Pending | JobState::Waiting { .. } => {
-                    JobState::Cancelled {
-                        runner_id: None,
-                        started_at: None,
-                        finished_at: DateTime::<Utc>::default(),
-                    }
-                }
+                JobState::Blocked
+                | JobState::Pending
+                | JobState::AwaitingInput { .. }
+                | JobState::Waiting { .. } => JobState::Cancelled {
+                    runner_id: None,
+                    started_at: None,
+                    finished_at: DateTime::<Utc>::default(),
+                },
                 JobState::Claimed { runner_id, .. } | JobState::Running { runner_id, .. } => {
                     JobState::Cancelling {
                         started_at: None,

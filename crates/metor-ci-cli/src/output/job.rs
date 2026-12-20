@@ -79,6 +79,7 @@ impl JobList {
         );
         for k in [
             JobStateKind::Running,
+            JobStateKind::AwaitingInput,
             JobStateKind::Waiting,
             JobStateKind::Failed,
         ] {

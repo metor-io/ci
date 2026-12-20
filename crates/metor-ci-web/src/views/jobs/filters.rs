@@ -24,6 +24,7 @@ const ACTIVE: &[JobStateKind] = &[
 const WAITING: &[JobStateKind] = &[
     JobStateKind::Blocked,
     JobStateKind::Pending,
+    JobStateKind::AwaitingInput,
     JobStateKind::Waiting,
 ];
 const FINISHED: &[JobStateKind] = &[

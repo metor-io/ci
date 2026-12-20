@@ -16,13 +16,16 @@ use crate::task::TaskState;
 /// A state whose kind and non-time fields are unchanged keeps the old timestamps; any other
 /// state gets `now` in every timestamp. Tasks are matched by position, as validation requires.
 ///
-/// A PUT that leaves out `created_by` or `spec_run` keeps the stored value, so minimal bodies
-/// stay valid; any other value is caught as an immutable-field change. `subtree` is the
+/// A PUT that leaves out `created_by`, `spec_run` or `gate` keeps the stored value, so minimal
+/// bodies stay valid; any other value is caught as an immutable-field change. `subtree` is the
 /// server's own, so whatever the PUT says is replaced by the stored value.
 pub fn stamp_job_update(old: &Job, new: &mut Job, now: DateTime<Utc>) {
     new.subtree = old.subtree;
     if new.created_by.is_none() {
         new.created_by.clone_from(&old.created_by);
+    }
+    if new.gate.is_none() {
+        new.gate.clone_from(&old.gate);
     }
     if new.spec_run.is_none() {
         new.spec_run.clone_from(&old.spec_run);
@@ -91,7 +94,8 @@ fn with_job_times(s: JobState, t: DateTime<Utc>) -> JobState {
     let mut s = s.without_run();
     match &mut s {
         JobState::Blocked | JobState::Pending => {}
-        JobState::Claimed { claimed_at: at, .. }
+        JobState::AwaitingInput { since: at }
+        | JobState::Claimed { claimed_at: at, .. }
         | JobState::Running { started_at: at, .. }
         | JobState::Cancelling {
             requested_at: at, ..

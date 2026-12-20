@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::derive::DepOutcome;
+use crate::gate::{Answer, Gate};
 use crate::ids::{JobId, QueueEntryId, QueueId, RunnerId};
 use crate::object::{DeriveCtx, ObjectType, Spec};
 use crate::principal::Principal;
@@ -11,12 +12,18 @@ use crate::selector::RunnerSelector;
 use crate::task::{Task, TaskStateKind};
 use crate::trigger::Trigger;
 
-/// A fixed DAG of tasks, run by one runner in one working directory.
+/// A fixed DAG of tasks, run by one runner in one working directory, or a [`Gate`] that waits for
+/// a person.
 ///
-/// After creation everything is immutable except `state` and each task's `state`.
+/// After creation everything is immutable except `state`, each task's `state` and a gate's answer.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Job {
+    /// Empty for a gate, and only for a gate.
+    #[serde(default)]
     pub tasks: Vec<Task>,
+    /// Makes the job a gate, whose children are the jobs its answer creates (D279).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate: Option<Gate>,
     #[serde(default)]
     pub state: JobState,
     /// Jobs that must finish before this one may start.
@@ -73,6 +80,12 @@ pub enum JobState {
     Blocked,
     #[default]
     Pending,
+    /// A gate whose dependencies have succeeded, waiting for someone to answer it. No runner
+    /// owns it.
+    AwaitingInput {
+        #[serde(default)]
+        since: DateTime<Utc>,
+    },
     Claimed {
         runner_id: RunnerId,
         #[serde(default)]
@@ -207,7 +220,8 @@ pub(crate) use state_kind;
 state_kind! {
     /// The discriminant of a [`JobState`].
     JobStateKind {
-        Blocked = "blocked", Pending = "pending", Claimed = "claimed", Running = "running",
+        Blocked = "blocked", Pending = "pending", AwaitingInput = "awaiting_input",
+        Claimed = "claimed", Running = "running",
         Cancelling = "cancelling", Waiting = "waiting", Succeeded = "succeeded", Failed = "failed",
         Cancelled = "cancelled", Skipped = "skipped",
     } terminal [Succeeded, Failed, Cancelled, Skipped]
@@ -220,6 +234,7 @@ impl JobState {
         match self {
             Self::Blocked => JobStateKind::Blocked,
             Self::Pending => JobStateKind::Pending,
+            Self::AwaitingInput { .. } => JobStateKind::AwaitingInput,
             Self::Claimed { .. } => JobStateKind::Claimed,
             Self::Running { .. } => JobStateKind::Running,
             Self::Cancelling { .. } => JobStateKind::Cancelling,
@@ -248,7 +263,7 @@ impl JobState {
     /// The runner that owns the job or last owned it, in any state.
     pub fn ran_by(&self) -> Option<RunnerId> {
         match self {
-            Self::Blocked | Self::Pending => None,
+            Self::Blocked | Self::Pending | Self::AwaitingInput { .. } => None,
             Self::Claimed { runner_id, .. }
             | Self::Running { runner_id, .. }
             | Self::Cancelling { runner_id, .. } => Some(*runner_id),
@@ -263,7 +278,9 @@ impl JobState {
     /// When the job started running, if it has.
     pub fn started_at(&self) -> Option<DateTime<Utc>> {
         match self {
-            Self::Blocked | Self::Pending | Self::Claimed { .. } => None,
+            Self::Blocked | Self::Pending | Self::AwaitingInput { .. } | Self::Claimed { .. } => {
+                None
+            }
             Self::Running { started_at, .. } => Some(*started_at),
             Self::Cancelling { started_at, .. }
             | Self::Waiting { started_at, .. }
@@ -300,7 +317,11 @@ impl JobState {
 
     fn set_run(&mut self, ran_by: Option<RunnerId>, started: Option<DateTime<Utc>>) {
         match self {
-            Self::Blocked | Self::Pending | Self::Claimed { .. } | Self::Running { .. } => {}
+            Self::Blocked
+            | Self::Pending
+            | Self::AwaitingInput { .. }
+            | Self::Claimed { .. }
+            | Self::Running { .. } => {}
             Self::Cancelling { started_at, .. } => *started_at = started,
             Self::Waiting {
                 runner_id,
@@ -443,6 +464,41 @@ impl Job {
             tasks_finished_at: finished_at,
             failure,
         };
+    }
+
+    /// Whether this is an optional gate, which no other job waits for (D288).
+    #[must_use]
+    pub fn is_optional_gate(&self) -> bool {
+        self.gate.as_ref().is_some_and(|g| g.optional)
+    }
+
+    /// Records the answer to an open gate. The gate then waits for the jobs the answer created,
+    /// or succeeds if it created none. Returns `false`, changing nothing, if the job isn't an
+    /// open gate.
+    pub fn answer(&mut self, answer: Answer, created_jobs: bool) -> bool {
+        let JobState::AwaitingInput { .. } = self.state else {
+            return false;
+        };
+        let Some(gate) = &mut self.gate else {
+            return false;
+        };
+        let at = answer.answered_at;
+        gate.answer = Some(answer);
+        self.state = if created_jobs {
+            JobState::Waiting {
+                runner_id: None,
+                started_at: None,
+                tasks_finished_at: at,
+                failure: None,
+            }
+        } else {
+            JobState::Succeeded {
+                runner_id: None,
+                started_at: None,
+                finished_at: at,
+            }
+        };
+        true
     }
 
     /// Settles a `waiting` job once its children have all finished. Its own failure wins;

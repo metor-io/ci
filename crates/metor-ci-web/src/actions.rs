@@ -15,6 +15,9 @@ pub fn cancel_effect(state: JobStateKind) -> &'static str {
         JobStateKind::Blocked | JobStateKind::Pending => {
             "The job hasn't started, so it ends as cancelled right away."
         }
+        JobStateKind::AwaitingInput => {
+            "Nobody has answered it, so it ends as cancelled right away."
+        }
         JobStateKind::Claimed | JobStateKind::Running => {
             "The runner stops its tasks, then the job ends as cancelled. Its child jobs are \
              cancelled too."
@@ -46,6 +49,8 @@ pub fn cancel(id: JobId, cx: &mut App) -> Task<Result<(), SharedString>> {
 /// selector, `allow_failure` and metadata, without `depends_on` or `parent`.
 pub fn rerun_request(job: &Object<Job>) -> CreateJob {
     CreateJob {
+        // Running a gate again is for the server, which fills in its last answer (plan 26, G3).
+        gate: None,
         metadata: job.spec.metadata.clone(),
         name: Some(job.name.clone()),
         tasks: job
@@ -194,6 +199,7 @@ mod tests {
             updated_at: DateTime::default(),
             derived: Default::default(),
             spec: Job {
+                gate: None,
                 metadata: Default::default(),
                 subtree: None,
                 tasks: vec![Task {

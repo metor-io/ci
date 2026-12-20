@@ -475,10 +475,12 @@ mod tests {
     #[gpui::test]
     fn copy_menus_open_with_their_entries_and_never_empty(cx: &mut gpui::TestAppContext) {
         let open = |cx: &mut gpui::TestAppContext| {
-            cx.update(|cx| match cx.try_global::<RowMenu>().and_then(|m| m.open.clone()) {
-                Some((Menu::Copy(entries), _)) => Some(entries),
-                _ => None,
-            })
+            cx.update(
+                |cx| match cx.try_global::<RowMenu>().and_then(|m| m.open.clone()) {
+                    Some((Menu::Copy(entries), _)) => Some(entries),
+                    _ => None,
+                },
+            )
         };
         cx.update(|cx| open_copy(Vec::new(), Point::default(), cx));
         assert_eq!(open(cx), None, "nothing to copy opens nothing");
@@ -507,6 +509,7 @@ mod tests {
         };
         for state in [
             JobStateKind::Pending,
+            JobStateKind::AwaitingInput,
             JobStateKind::Claimed,
             JobStateKind::Running,
             JobStateKind::Waiting,

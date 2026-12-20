@@ -62,6 +62,10 @@ fn kind_label(i: &Input) -> String {
         InputKind::Boolean => "boolean".into(),
         InputKind::Choice { options } => format!("choice: {}", options.join("|")),
         InputKind::Choices { options } => format!("choices: {}", options.join(",")),
+        InputKind::Stages { blocks, .. } => {
+            let names: Vec<&str> = blocks.iter().map(|b| b.name.as_str()).collect();
+            format!("stages: {}", names.join(","))
+        }
     }
 }
 

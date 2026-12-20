@@ -94,7 +94,7 @@ pub const QUEUES_WITH_CHILD_ENTRY: &str = "SELECT id FROM objects WHERE type = '
 pub const CANCELLABLE_RUN_JOBS: &str = "SELECT id FROM objects WHERE type = 'job' \
      AND (payload->'spec_run'->>'spec')::bigint = $1 \
      AND (payload->'spec_run'->>'number')::bigint = $2 \
-     AND payload->'state'->>'state' IN ('blocked', 'pending', 'claimed', 'running', 'waiting') \
+     AND payload->'state'->>'state' IN ('blocked', 'pending', 'awaiting_input', 'claimed', 'running', 'waiting') \
      ORDER BY id";
 
 /// The queues holding an entry of run `$2` of spec `$1`.

@@ -539,6 +539,7 @@ mod tests {
             updated_at: at,
             derived: Default::default(),
             spec: Job {
+                gate: None,
                 state,
                 spec_run: run.map(|number| SpecRunRef {
                     spec: JobSpecId(1),

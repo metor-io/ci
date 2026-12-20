@@ -263,5 +263,28 @@ Canvas and list are two views of one plan, with a switch between them.
 | G5 | Actions removed, this repository's Deploy moved to a gate, ID token claims, docs. |
 | G6 | metor-gpui `GraphEditor` and the **canvas**. |
 
-Error codes (`bad_gate`, `bad_plan`, `gate_not_open`) are allocated when built. `bad_action` is
+Error codes are allocated when built: `bad_gate` (1042) in G1, `gate_not_open` in G3. `bad_action` is
 retired, never reused.
+
+## Implementation notes
+
+### G1 (types), as built
+
+- **Modules:** `gate.rs` (`Gate`, `Prefill`, `Answer`) and `plan.rs` (`Plan`, `Stage`, `Block`,
+  `Preset`, `Plan::check`, `palette_problem`).
+- **On the wire,** a gate is created with `CreateJob.gate {program, entry, values, optional,
+  timeout_secs}`, and `tasks` may be left out. `entry` is the function to call, `main` unless
+  given. The server owns `inputs`, `prefill` and `answer`.
+- **No `bad_plan` code.** A plan is an input's value, so its problems come back through
+  `bad_args` like any other input's, one message naming each stage.
+- **A stages value** may be the plan, its JSON text, or `preset:NAME`, so the CLI needs no code of
+  its own for presets.
+- **Limits:** 200 stages, and 64 KiB of `values`. Blocks can't take plans themselves.
+- **`bad_gate`** refuses tasks, a queue, a runner selector or `allow_failure` on a gate, and a
+  parent on an optional one.
+- **A PUT may leave `gate` out,** like `created_by`, so minimal bodies stay valid.
+- **`awaiting_input` joins the active states** in the CLI and GUI filters, in the cancel forms, and
+  in `CANCELLABLE_RUN_JOBS`, which lists states by name and would have skipped open gates.
+- **Until G3** the server takes a gate without reading its program, and nothing can answer it, only
+  cancel it. Optional gates still count as active jobs until then, and the GUI's Re-run sends a
+  gate without its gate, which is refused as a job with no tasks.

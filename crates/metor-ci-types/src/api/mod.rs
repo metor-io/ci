@@ -46,7 +46,7 @@ pub use webhook::{
     BodyEncoding, CreateWebhook, Delivery, DeliveryList, DeliveryOutcome, HookResponse, SetSecret,
     WebhookFilter,
 };
-pub use write::{CreateJob, CreateQueue, CreateRunner, CreateTask, Enqueued, Put};
+pub use write::{CreateGate, CreateJob, CreateQueue, CreateRunner, CreateTask, Enqueued, Put};
 
 /// The API version in the path prefix and in [`ServerInfo`].
 pub const API_VERSION: u32 = 1;

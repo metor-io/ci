@@ -1,0 +1,74 @@
+{
+  "id": 62,
+  "name": "Deploy",
+  "version": 1222,
+  "created_at": "2026-11-26T22:00:00Z",
+  "updated_at": "2026-11-26T22:05:00Z",
+  "derived": {
+    "task_counts": {
+      "pending": 0,
+      "running": 0,
+      "succeeded": 0,
+      "failed": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "allowed": 0
+    }
+  },
+  "tasks": [],
+  "gate": {
+    "program": "def main(env = choice([\"staging\", \"prod\"]), ctx = None):\n    return job(\"deploy\", [task(\"deploy\", \"./deploy.sh\", env = {\"SHA\": ctx.values[\"sha\"]})])\n",
+    "entry": "main",
+    "inputs": [
+      {
+        "name": "env",
+        "kind": "choice",
+        "options": [
+          "staging",
+          "prod"
+        ]
+      }
+    ],
+    "values": {
+      "sha": "53ccffd9a1"
+    },
+    "optional": true,
+    "timeout_secs": null,
+    "answer": {
+      "args": {
+        "env": "staging"
+      },
+      "answered_by": {
+        "kind": "session",
+        "provider": "github",
+        "subject": "583231",
+        "name": "Ada Lovelace"
+      },
+      "answered_at": "2026-11-26T22:05:00Z"
+    }
+  },
+  "state": {
+    "state": "waiting",
+    "runner_id": null,
+    "started_at": null,
+    "tasks_finished_at": "2026-11-26T22:05:00Z",
+    "failure": null
+  },
+  "depends_on": [
+    59
+  ],
+  "parent": null,
+  "queue": null,
+  "queue_entry": null,
+  "enqueued_at": null,
+  "trigger": null,
+  "created_by": {
+    "kind": "job",
+    "id": 59
+  },
+  "runner_selector": {
+    "kind": "all",
+    "selectors": []
+  },
+  "allow_failure": false
+}

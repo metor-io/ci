@@ -179,6 +179,7 @@ async fn list_all_follows_next_after() {
 async fn create_posts_body() {
     let (server, client) = setup().await;
     let body = CreateJob {
+        gate: None,
         metadata: Default::default(),
         name: Some("ci".into()),
         tasks: vec![CreateTask {

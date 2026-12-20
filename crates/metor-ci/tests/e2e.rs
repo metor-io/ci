@@ -106,6 +106,7 @@ impl Out {
 
 fn spec(tasks: &[&str]) -> CreateJob {
     CreateJob {
+        gate: None,
         metadata: Default::default(),
         name: Some("e2e".into()),
         tasks: tasks

@@ -19,6 +19,7 @@ fn sample_job() -> Object<Job> {
         updated_at: t("2026-11-26T10:05:00Z"),
         derived: JobDerived::default(),
         spec: Job {
+            gate: None,
             metadata: Default::default(),
             subtree: None,
             tasks: vec![Task {
@@ -82,6 +83,10 @@ fn every_state_variant_golden() {
     let cases = [
         (JobState::Blocked, json!({"state": "blocked"})),
         (JobState::Pending, json!({"state": "pending"})),
+        (
+            JobState::AwaitingInput { since: at },
+            json!({"state": "awaiting_input", "since": "2026-01-01T00:00:00Z"}),
+        ),
         (
             JobState::Claimed {
                 runner_id: RunnerId(1),

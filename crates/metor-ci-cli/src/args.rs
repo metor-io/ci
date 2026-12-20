@@ -867,6 +867,7 @@ pub fn parse_state(s: &str) -> Result<StateArg, UnknownJobState> {
         "active" => vec![
             K::Blocked,
             K::Pending,
+            K::AwaitingInput,
             K::Claimed,
             K::Running,
             K::Cancelling,

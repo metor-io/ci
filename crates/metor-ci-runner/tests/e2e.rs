@@ -67,6 +67,7 @@ fn t(id: &str, cmds: &[&str], deps: &[&str]) -> CreateTask {
 
 fn job(tasks: Vec<CreateTask>) -> CreateJob {
     CreateJob {
+        gate: None,
         metadata: Default::default(),
         name: None,
         tasks,
