@@ -291,7 +291,12 @@ pub(super) fn write_spec_tree(
     for j in jobs {
         let indent = "  ".repeat(depth);
         let name = j.job.name.as_deref().unwrap_or("job");
-        let tasks = p.paint_out(DIM, format!("({} tasks)", j.job.tasks.len()));
+        let holds = match &j.job.gate {
+            Some(g) if g.optional => "optional gate".to_owned(),
+            Some(_) => "gate".to_owned(),
+            None => format!("{} tasks", j.job.tasks.len()),
+        };
+        let tasks = p.paint_out(DIM, format!("({holds})"));
         if show_keys {
             let after = if j.after.is_empty() {
                 String::new()

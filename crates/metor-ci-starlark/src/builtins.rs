@@ -1,24 +1,30 @@
 //! The builtins every program gets: `job()`, `task()`, `run()`, the `runner` selector
-//! helpers, and the input builtins `string()`, `integer()`, `number()`, `boolean()`, `choice()`
-//! and `choices()`.
+//! helpers, the input builtins `string()`, `integer()`, `number()`, `boolean()`, `choice()`,
+//! `choices()` and `stages()`, and `gate()`, `block()` and `stage()` (plan 26).
 
 // Each parameter of a builtin is one of its Starlark keyword arguments, and the module's
 // macro generates the functions, so the allowance is module-wide.
 #![allow(clippy::too_many_arguments)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
-use metor_ci_types::api::{CreateJob, CreateTask, Ref};
+use metor_ci_types::api::{CreateGate, CreateJob, CreateTask, Ref};
+use metor_ci_types::plan::{Block, BlockSpec, Plan, Preset, Stage, palette_problem};
 use metor_ci_types::spec::{Input, InputKind};
-use metor_ci_types::{Metadata, Queue, RunnerSelector, TaskKey};
+use metor_ci_types::{JobId, Metadata, Queue, RunnerSelector, TaskKey};
 use serde_json::Value as Json;
+use starlark::collections::SmallMap;
 use starlark::environment::GlobalsBuilder;
+use starlark::eval::Evaluator;
 use starlark::starlark_module;
 use starlark::values::Value;
+use starlark::values::dict::DictRef;
 use starlark::values::list::ListRef;
 use starlark::values::tuple::{TupleRef, UnpackTuple};
 
-use crate::values::{InputValue, JobValue, RunValue, SelectorValue, TaskValue, job_id};
+use crate::plan::{BlockValue, StageValue};
+use crate::values::{Declared, InputValue, JobValue, RunValue, SelectorValue, TaskValue, job_id};
+use crate::{Host, read_inputs};
 
 /// A builtin's argument was wrong.
 #[derive(Debug, thiserror::Error)]
@@ -95,7 +101,100 @@ fn input(
             .map_err(|e| bad(format!("the default {d} {e}")))?;
         input.default = Some(d);
     }
-    Ok(InputValue(input))
+    Ok(InputValue(Declared {
+        input,
+        functions: BTreeMap::new(),
+    }))
+}
+
+/// What a `depends_on` argument names.
+#[derive(Default)]
+pub struct Dependencies {
+    /// Keys of jobs of the same program.
+    pub after: Vec<u64>,
+    /// Jobs that already exist.
+    pub existing: Vec<JobId>,
+}
+
+impl Dependencies {
+    /// Reads one job or id, or a list of them.
+    pub fn parse(v: Option<Value>) -> anyhow::Result<Self> {
+        let mut out = Self::default();
+        for d in v.filter(|v| !v.is_none()).map(items).unwrap_or_default() {
+            if let Some(j) = JobValue::from_value(d) {
+                if j.is_optional_gate() {
+                    return Err(bad(format!(
+                        "nothing can wait for the optional {j}; have its function return the jobs that follow it"
+                    )));
+                }
+                out.after.push(j.key);
+            } else if let Some(id) = job_id(d) {
+                out.existing.push(id);
+            } else {
+                return Err(bad(format!(
+                    "depends_on takes job() values or job ids, not {}",
+                    d.get_type()
+                )));
+            }
+        }
+        Ok(out)
+    }
+
+    fn bytes(&self) -> usize {
+        std::mem::size_of_val(self.after.as_slice())
+            .saturating_add(std::mem::size_of_val(self.existing.as_slice()))
+    }
+}
+
+/// The name `f` has at the top level of the program, which is how it is found when the program
+/// is evaluated again.
+fn top_level(f: Value, eval: &Evaluator) -> anyhow::Result<String> {
+    let module = eval.module();
+    module
+        .names()
+        .filter(|n| module.get(n).is_some_and(|v| v.ptr_eq(f)))
+        .map(|n| n.as_str().to_owned())
+        .min()
+        .ok_or_else(|| {
+            bad(format!(
+                "{f} must be a function defined at the top level, with a name that doesn't start with _"
+            ))
+        })
+}
+
+/// A `timeout` argument, in seconds.
+fn timeout_secs(timeout: Option<i32>) -> anyhow::Result<Option<u64>> {
+    match timeout {
+        Some(t) if t <= 0 => Err(bad("timeout must be a positive number of seconds")),
+        Some(t) => Ok(Some(u64::from(t.unsigned_abs()))),
+        None => Ok(None),
+    }
+}
+
+/// A list of `stage()` values as a plan. Stages without an id get `s1`, `s2` and so on.
+fn plan_of(v: Value) -> anyhow::Result<Plan> {
+    let mut stages = items(v)
+        .into_iter()
+        .map(|s| {
+            StageValue::from_value(s)
+                .map(|s| s.0.clone())
+                .ok_or_else(|| {
+                    bad(format!(
+                        "a plan is a list of stage() values, not {}",
+                        s.get_type()
+                    ))
+                })
+        })
+        .collect::<anyhow::Result<Vec<Stage>>>()?;
+    let mut taken: HashSet<String> = stages.iter().map(|s| s.id.clone()).collect();
+    let mut next = 1;
+    for s in stages.iter_mut().filter(|s| s.id.is_empty()) {
+        while !taken.insert(format!("s{next}")) {
+            next += 1;
+        }
+        s.id = format!("s{next}");
+    }
+    Ok(Plan { stages })
 }
 
 #[starlark_module]
@@ -148,11 +247,7 @@ pub fn builtins(builder: &mut GlobalsBuilder) {
             },
             None => BTreeMap::new(),
         };
-        let timeout_secs = match timeout {
-            Some(t) if t <= 0 => return Err(bad("timeout must be a positive number of seconds")),
-            Some(t) => Some(u64::try_from(t).unwrap_or_default()),
-            None => None,
-        };
+        let timeout_secs = timeout_secs(timeout)?;
         Ok(TaskValue::new(CreateTask {
             metadata: metadata_arg(metadata, &format!("task {id:?}"))?,
             id: task_key(id)?,
@@ -225,30 +320,24 @@ pub fn builtins(builder: &mut GlobalsBuilder) {
                 })
             })
             .collect::<anyhow::Result<Vec<_>>>()?;
-        let (mut after, mut existing) = (Vec::new(), Vec::new());
-        for d in depends_on.map(items).unwrap_or_default() {
-            if let Some(j) = JobValue::from_value(d) {
-                after.push(j.key);
-            } else if let Some(id) = job_id(d) {
-                existing.push(id);
-            } else {
-                return Err(bad(format!(
-                    "depends_on takes job() values or job ids, not {}",
-                    d.get_type()
-                )));
-            }
-        }
+        let deps = Dependencies::parse(depends_on)?;
         let child_refs = children
             .map(items)
             .unwrap_or_default()
             .into_iter()
             .map(|c| {
-                JobValue::from_value(c).ok_or_else(|| {
+                let child = JobValue::from_value(c).ok_or_else(|| {
                     bad(format!(
                         "children must be job() values, not {}",
                         c.get_type()
                     ))
-                })
+                })?;
+                if child.is_optional_gate() {
+                    return Err(bad(format!(
+                        "the optional {child} can't be a child job; return it beside the others"
+                    )));
+                }
+                Ok(child)
             })
             .collect::<anyhow::Result<Vec<_>>>()?;
         let depth = child_refs
@@ -275,12 +364,7 @@ pub fn builtins(builder: &mut GlobalsBuilder) {
         let mut bytes = std::mem::size_of::<JobValue>()
             .saturating_add(name.len())
             .saturating_add(queue.map_or(0, str::len))
-            .saturating_add(after.len().saturating_mul(std::mem::size_of::<u64>()))
-            .saturating_add(
-                existing
-                    .len()
-                    .saturating_mul(std::mem::size_of::<metor_ci_types::JobId>()),
-            );
+            .saturating_add(deps.bytes());
         for t in &task_refs {
             bytes = bytes.saturating_add(t.bytes);
         }
@@ -308,17 +392,73 @@ pub fn builtins(builder: &mut GlobalsBuilder) {
                 name: Some(name.to_owned()),
                 tasks,
                 gate: None,
-                depends_on: existing,
+                depends_on: deps.existing,
                 parent: None,
                 runner_selector,
                 allow_failure,
                 queue: queue.map(Ref::<Queue>::parse),
                 state: None,
             },
-            after,
+            deps.after,
             children,
             nodes,
             depth,
+            bytes,
+        ))
+    }
+
+    /// A job that waits for a person, then calls `function` with what they chose and runs the jobs it
+    /// returns as its child jobs. `function` is a top-level function whose parameters are inputs, like
+    /// `main`'s. The program is evaluated again for the answer, so it reads what it needs from
+    /// this run as `ctx.values`. An `optional` gate is a job outside the run, which neither waits
+    /// for it nor fails with it. `timeout` cancels the gate that many seconds after it opens.
+    fn gate<'v>(
+        name: &str,
+        function: Value<'v>,
+        #[starlark(require = named)] depends_on: Option<Value<'v>>,
+        #[starlark(require = named)] values: Option<Value<'v>>,
+        #[starlark(require = named, default = false)] optional: bool,
+        #[starlark(require = named)] timeout: Option<i32>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<JobValue> {
+        let host = Host::of(eval)?;
+        let entry = top_level(function, eval)?;
+        // Read here only to refuse a function that can't be asked for its inputs.
+        read_inputs(&entry, function).map_err(|e| bad(format!("gate {name:?}: {e}")))?;
+        let values = match values.filter(|v| !v.is_none()).map(json).transpose()? {
+            None => serde_json::Map::new(),
+            Some(Json::Object(map)) => map,
+            Some(_) => return Err(bad(format!("gate {name:?}: values must be a dict"))),
+        };
+        let deps = Dependencies::parse(depends_on)?;
+        let bytes = std::mem::size_of::<JobValue>()
+            .saturating_add(name.len())
+            .saturating_add(host.program.len())
+            .saturating_add(serde_json::to_string(&values).map_or(0, |s| s.len()))
+            .saturating_add(deps.bytes());
+        Ok(JobValue::new(
+            CreateJob {
+                metadata: Metadata::default(),
+                name: Some(name.to_owned()),
+                tasks: Vec::new(),
+                gate: Some(CreateGate {
+                    program: host.program.clone(),
+                    entry,
+                    values,
+                    optional,
+                    timeout_secs: timeout_secs(timeout)?,
+                }),
+                depends_on: deps.existing,
+                parent: None,
+                runner_selector: RunnerSelector::default(),
+                allow_failure: false,
+                queue: None,
+                state: None,
+            },
+            deps.after,
+            Vec::new(),
+            1,
+            1,
             bytes,
         ))
     }
@@ -435,6 +575,121 @@ pub fn builtins(builder: &mut GlobalsBuilder) {
             None => Json::Array(Vec::new()),
         };
         input(InputKind::Choices { options }, Some(default), description)
+    }
+
+    /// Something a stage can run: a top-level function whose parameters are inputs, or the saved
+    /// spec named `spec`. Its inputs are the settings each stage gives it.
+    fn block<'v>(
+        name: &str,
+        function: Option<Value<'v>>,
+        #[starlark(require = named)] spec: Option<&str>,
+        #[starlark(require = named)] description: Option<&str>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<BlockValue> {
+        let (inputs, function) = match (function.filter(|f| !f.is_none()), spec) {
+            (Some(f), None) => {
+                let called = top_level(f, eval)?;
+                let (declared, _) =
+                    read_inputs(&called, f).map_err(|e| bad(format!("block {name:?}: {e}")))?;
+                let inputs = declared.into_iter().map(|d| d.input).collect();
+                (inputs, Some(called))
+            }
+            (None, Some(_)) => (Vec::new(), None),
+            _ => {
+                return Err(bad(format!(
+                    "block {name:?} takes either a function or spec = \"name\""
+                )));
+            }
+        };
+        Ok(BlockValue {
+            block: Block {
+                name: name.to_owned(),
+                description: description.map(str::to_owned),
+                inputs,
+                spec: spec.map(|s| BlockSpec {
+                    name: s.to_owned(),
+                    pin: None,
+                }),
+            },
+            function,
+        })
+    }
+
+    /// One stage of a preset: the block it runs, the ids of the stages it runs `after`, and the
+    /// block's settings as the remaining arguments. Without an `id` it is numbered `s1`, `s2`...
+    fn stage<'v>(
+        #[starlark(require = pos)] block: &str,
+        #[starlark(require = named)] id: Option<&str>,
+        #[starlark(require = named)] after: Option<Value<'v>>,
+        #[starlark(kwargs)] settings: SmallMap<String, Value<'v>>,
+    ) -> anyhow::Result<StageValue> {
+        if id == Some("") {
+            return Err(bad("a stage's id can't be empty"));
+        }
+        Ok(StageValue(Stage {
+            id: id.unwrap_or_default().to_owned(),
+            block: block.to_owned(),
+            args: settings
+                .into_iter()
+                .map(|(k, v)| Ok((k, json(v)?)))
+                .collect::<anyhow::Result<_>>()?,
+            after: after.map_or(Ok(Vec::new()), |a| strings(a, "stage after"))?,
+        }))
+    }
+
+    /// A graph of stages that people compose from `blocks`. The function receives a plan, whose
+    /// `jobs()` are the stages' jobs. `presets` maps names to lists of `stage()` to start from,
+    /// and `default` is a preset's name or such a list.
+    fn stages<'v>(
+        blocks: Value<'v>,
+        #[starlark(require = named)] presets: Option<Value<'v>>,
+        #[starlark(require = named)] default: Option<Value<'v>>,
+        #[starlark(require = named)] description: Option<&str>,
+    ) -> anyhow::Result<InputValue> {
+        let offered = items(blocks)
+            .into_iter()
+            .map(|b| {
+                BlockValue::from_value(b).ok_or_else(|| {
+                    bad(format!(
+                        "blocks must be block() values, not {}",
+                        b.get_type()
+                    ))
+                })
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        let blocks: Vec<Block> = offered.iter().map(|b| b.block.clone()).collect();
+        let presets = match presets.filter(|p| !p.is_none()) {
+            None => Vec::new(),
+            Some(p) => DictRef::from_value(p)
+                .ok_or_else(|| bad("presets must be a dict of names to lists of stage()"))?
+                .iter()
+                .map(|(name, plan)| {
+                    let name = name
+                        .unpack_str()
+                        .ok_or_else(|| bad("presets are named by strings"))?;
+                    Ok(Preset {
+                        name: name.to_owned(),
+                        plan: plan_of(plan).map_err(|e| bad(format!("preset {name:?}: {e}")))?,
+                    })
+                })
+                .collect::<anyhow::Result<Vec<_>>>()?,
+        };
+        if let Some(problem) = palette_problem(&blocks, &presets) {
+            return Err(bad(format!("the stages input {problem}")));
+        }
+        let default = match default.filter(|d| !d.is_none()) {
+            None => None,
+            Some(d) => Some(match d.unpack_str() {
+                Some(name) => Json::String(format!("preset:{name}")),
+                None => serde_json::to_value(plan_of(d)?)?,
+            }),
+        };
+        let mut value = input(InputKind::Stages { blocks, presets }, default, description)?;
+        value.0.functions = offered
+            .iter()
+            .filter_map(|b| Some((b.block.name.clone(), b.function.clone()?)))
+            .collect();
+        Ok(value)
     }
 }
 

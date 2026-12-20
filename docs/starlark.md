@@ -104,6 +104,61 @@ metadata has no run to go on, so it is dropped.
 `main` returns a job, a list of jobs, or `run(jobs, metadata = {...})`. Each job may appear
 once. The server creates them all in one transaction, numbered as one run (D130, D136).
 
+### Gates
+
+A gate pauses a run until a person answers it, then runs the jobs its function returns (plan 26).
+Nothing can answer a gate yet, only cancel it. `spec check` shows the jobs a spec makes, gates
+included.
+
+```python
+def deploy(env = choice(["staging", "prod"]), ctx = None):
+    return job("deploy " + env, [task("d", "./deploy.sh", env = {"SHA": ctx.values["sha"]})])
+
+def main(sha = string(None)):
+    release = job("release", [task("r", "./release.sh")])
+    return [release,
+            gate("Deploy", deploy, depends_on = [release], values = {"sha": sha}, optional = True)]
+```
+
+- `gate(name, function, depends_on = [], values = {}, optional = False, timeout = None)` builds a
+  job that waits for a person.
+  - `function` is defined at the top level, and its parameters are inputs, like `main`'s. They are
+    the form people fill in. A function with no inputs that returns `[]` makes an approval.
+  - `values` is a dict the function reads as `ctx.values`. The program is evaluated again for the
+    answer, so nothing else in `main` reaches the function.
+  - An `optional` gate is outside the run: the run doesn't wait for it. Nothing can depend on it,
+    and it can't be a child job.
+  - `timeout` cancels the gate that many seconds after it opens.
+
+### Stages
+
+`stages()` is an input whose value is a graph of stages, composed from blocks the author offers:
+
+```python
+def hil(plan = stages(
+        blocks = [block("Flash", flash), block("Soak", spec = "hil-soak")],
+        presets = {"Nightly": [
+            stage("Flash", id = "flash", bench = "bench-b"),
+            stage("Soak", after = ["flash"], hours = 8),
+        ]})):
+    return plan.jobs()
+```
+
+- `stages(blocks, presets = {}, default = None, description = None)`: `default` is a preset's name
+  or a list of `stage()`.
+- `block(name, function, description = None)` runs a top-level function, whose inputs are the
+  settings of each stage. `block(name, spec = "name")` runs a saved spec, with itself as
+  `ctx.spec` and the rest of `ctx` as the gate has it.
+- `stage(block, id = None, after = [], **settings)` is one stage of a preset. Stages without an `id`
+  are numbered `s1`, `s2` and so on.
+- `plan.jobs(after = [])` gives the jobs. Each stage's run after all the top-level jobs of the
+  stages it follows, and the first stages' run after `after`. A stage that makes no jobs, or only
+  optional gates, passes its order on.
+- `plan.stages` lists the stages, with `id`, `block`, `args` and `after`, for rules of your own:
+  `fail("...")` shows its message to the person.
+- On the command line, give a plan as JSON or as `preset:NAME`.
+- A job in a `queue` can't have dependents, so it can only go in a last stage.
+
 ### Metadata
 
 Specs, runs, jobs and tasks carry metadata: a dict of labels such as the commit a run builds

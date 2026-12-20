@@ -65,7 +65,7 @@ pub(crate) async fn blocking<R: Send + 'static>(
 /// unless it parses, defines `main`, and every parameter is an input.
 pub async fn describe(program: &str) -> Result<starlark::Described> {
     let program = program.to_owned();
-    blocking(move || starlark::describe(&program)).await
+    blocking(move || starlark::Program::new(program).describe()).await
 }
 
 /// `POST /projects/{p}/job_specs`, with the program already described.
@@ -210,7 +210,7 @@ pub async fn run(
     let (spec, number) = begin_run(&mut tx, spec_id).await?;
     let ctx = context(&spec, number, &origin);
     let program = spec.spec.program.clone();
-    let evaluated = blocking(move || starlark::run(&program, &args, &ctx)).await?;
+    let evaluated = blocking(move || starlark::Program::new(program).run(&args, &ctx)).await?;
     finish_run(
         tx,
         &spec,
@@ -255,7 +255,7 @@ pub async fn rerun(
     let ctx = context(&spec, number, &origin);
     let program = spec.spec.program.clone();
     let args = old.args.clone();
-    let evaluated = blocking(move || starlark::run(&program, &args, &ctx)).await?;
+    let evaluated = blocking(move || starlark::Program::new(program).run(&args, &ctx)).await?;
     finish_run(
         tx,
         &spec,
@@ -602,10 +602,11 @@ pub async fn revisions(pool: &PgPool, spec: JobSpecId) -> Result<Vec<SpecRevisio
 /// `POST /job_specs/check`: what a program declares and, with `args`, what it would create.
 pub async fn check(program: String, args: Map<String, Json>) -> Result<SpecChecked> {
     blocking(move || {
-        let inputs = starlark::describe(&program)?.inputs;
+        let program = starlark::Program::new(program);
+        let inputs = program.describe()?.inputs;
         let ctx = json!({"spec": {"name": "check", "revision": 0}, "run": {"number": 0},
                          "trigger": {"kind": "manual"}});
-        let run = starlark::run(&program, &args, &ctx)?;
+        let run = program.run(&args, &ctx)?;
         Ok(SpecChecked {
             inputs,
             output: run.output,

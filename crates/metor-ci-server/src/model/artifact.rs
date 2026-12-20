@@ -452,7 +452,8 @@ pub async fn run(
     });
     let program = program.clone();
     let evaluated =
-        super::spec::blocking(move || metor_ci_starlark::run(&program, &args, &ctx)).await?;
+        super::spec::blocking(move || metor_ci_starlark::Program::new(program).run(&args, &ctx))
+            .await?;
     let origin = super::job::Origin {
         trigger: Some(Trigger::Action { artifact_id: id }),
         created_by: Some(created_by),

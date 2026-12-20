@@ -288,3 +288,30 @@ retired, never reused.
 - **Until G3** the server takes a gate without reading its program, and nothing can answer it, only
   cancel it. Optional gates still count as active jobs until then, and the GUI's Re-run sends a
   gate without its gate, which is refused as a job with no tasks.
+
+### G2 (Starlark), as built
+
+- **`Program`** replaces the free functions `describe` and `run`: a source, an entry function
+  (`main` unless `with_entry`) and the specs its blocks may run (`with_specs`). G3 evaluates a
+  gate's answer with it.
+- **Spec blocks:** evaluation does no I/O, so the caller supplies `Specs`, each with its program,
+  inputs and pin. Without one, the block is described with no inputs and no pin, its settings
+  aren't checked, and only a plan that uses it fails. Supplying it checks the presets and the
+  default again.
+- **A spec block's program** runs in its own module with its own step and heap limits, but shares
+  the 2 s deadline and the `print` output of the whole evaluation. It gets the gate's `ctx` with
+  itself as `ctx.spec`, so it has no `ctx.run`. Its `run()` metadata is dropped.
+- **Functions are found by their top-level name** when the program is evaluated again, so lambdas,
+  nested functions and names starting with `_` are refused. The name of a block's function stays
+  inside the evaluator and isn't on the wire.
+- **A stage that makes no jobs passes its order on:** in A, B, C with B empty, C still waits for A.
+  So does one that makes only optional gates, which nothing can wait for.
+- **Optional gates** are refused in `depends_on` and `children` where they are written.
+- **Additions to §1:** `stages(default = ...)`, a preset's name or a list of `stage()`;
+  `plan.stages`, so an author's function can apply its own rules; and `jobs(after = ...)` takes job
+  ids too.
+- **`stage()` settings** are keyword arguments, so a preset can't set an input named `id` or
+  `after`. JSON plans can.
+- **Queues (D294):** a job in a queue can't have dependents, so for now it only fits a last stage.
+- **Size:** edges multiply where two wide stages meet, so they count toward the 16 MiB job limit
+  before they are made.

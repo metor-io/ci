@@ -30,6 +30,14 @@ pub struct Block {
     pub spec: Option<BlockSpec>,
 }
 
+impl Block {
+    /// Whether `inputs` are known. A spec block's are its spec's, so they are unknown until the
+    /// spec is pinned.
+    pub fn is_resolved(&self) -> bool {
+        self.spec.as_ref().is_none_or(|s| s.pin.is_some())
+    }
+}
+
 /// The saved spec a [`Block`] runs.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct BlockSpec {
@@ -125,6 +133,8 @@ impl Plan {
     /// normalized and defaults filled in. Every problem is reported, not just the first.
     ///
     /// An empty plan passes: it is how someone goes on without running anything.
+    ///
+    /// The arguments of a block that isn't [resolved](Block::is_resolved) are left as they are.
     pub fn check(&self, blocks: &[Block]) -> Result<Plan, Vec<PlanProblem>> {
         let mut problems = Vec::new();
         if self.stages.len() > MAX_STAGES {
@@ -154,6 +164,9 @@ impl Plan {
                 ));
                 continue;
             };
+            if !block.is_resolved() {
+                continue;
+            }
             match check_args(&block.inputs, &stage.args) {
                 Ok(args) => out.args = args,
                 Err(bad) => problems.extend(bad.into_iter().map(|p| PlanProblem {
@@ -307,7 +320,8 @@ mod tests {
         serde_json::from_value(json!([
             {"name": "Flash", "inputs": [
                 {"name": "bench", "kind": "choice", "options": ["a", "b"]}]},
-            {"name": "Soak", "spec": {"name": "hil-soak"}, "inputs": [
+            {"name": "Soak", "spec": {"name": "hil-soak", "pin": {"spec": 3, "revision": 1}},
+             "inputs": [
                 {"name": "hours", "kind": "integer", "min": 1, "default": 4}]},
         ]))
         .unwrap()
@@ -414,6 +428,15 @@ mod tests {
         );
         assert!(input.check(Some(&json!(3))).is_err());
         assert_eq!(input.check(None).unwrap_err(), "is required");
+    }
+
+    #[test]
+    fn settings_of_an_unresolved_spec_block_wait() {
+        let mut blocks = blocks();
+        blocks[1].inputs.clear();
+        blocks[1].spec.as_mut().unwrap().pin = None;
+        let p = plan(json!({"stages": [{"id": "s", "block": "Soak", "args": {"hours": 0}}]}));
+        assert_eq!(p.check(&blocks), Ok(p.clone()));
     }
 
     #[test]

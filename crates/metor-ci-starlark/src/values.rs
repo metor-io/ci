@@ -4,6 +4,7 @@
 //! All are immutable Rust data. A job holds its tasks and children by value, so building one
 //! copies them, which is fine at CI-pipeline sizes.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -11,7 +12,7 @@ use allocative::Allocative;
 use metor_ci_types::api::{CreateJob, CreateTask};
 use metor_ci_types::spec::Input;
 use metor_ci_types::{JobId, RunnerSelector};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 use starlark::any::ProvidesStaticType;
 use starlark::starlark_simple_value;
@@ -65,6 +66,11 @@ impl JobValue {
             bytes,
         }
     }
+
+    /// Whether this is an optional gate: a root job that nothing may wait for (D288).
+    pub fn is_optional_gate(&self) -> bool {
+        self.job.gate.as_ref().is_some_and(|g| g.optional)
+    }
 }
 
 /// Estimates the host-heap bytes owned by a `CreateTask`.
@@ -87,6 +93,9 @@ pub(crate) fn task_bytes(t: &CreateTask) -> usize {
 
 impl fmt::Display for JobValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.job.gate.is_some() {
+            return write!(f, "gate({:?})", self.job.name.as_deref().unwrap_or("job"));
+        }
         write!(
             f,
             "job({:?}, {} tasks)",
@@ -196,10 +205,20 @@ impl<'v> StarlarkValue<'v> for SelectorValue {}
 /// and the server reads inputs back from it.
 pub const INPUT_REPR: &str = "input(";
 
+/// An input as its program declares it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Declared {
+    pub input: Input,
+    /// For a stages input, the function each block calls. It stays in the evaluator: the wire
+    /// only says that a block has no spec.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub functions: BTreeMap<String, String>,
+}
+
 /// An input descriptor built by `string()`, `choice()` and the rest, used as a default of
 /// `main`. Its name comes from the parameter it's the default of.
 #[derive(Clone, Debug, ProvidesStaticType, Allocative, Serialize)]
-pub struct InputValue(#[allocative(skip)] pub Input);
+pub struct InputValue(#[allocative(skip)] pub Declared);
 
 impl fmt::Display for InputValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -214,7 +233,7 @@ starlark_simple_value!(InputValue);
 impl<'v> StarlarkValue<'v> for InputValue {}
 
 /// Reads an input descriptor back from its repr.
-pub fn input_from_repr(repr: &str) -> Option<Input> {
+pub fn input_from_repr(repr: &str) -> Option<Declared> {
     let json = repr.strip_prefix(INPUT_REPR)?.strip_suffix(')')?;
     serde_json::from_str(json).ok()
 }

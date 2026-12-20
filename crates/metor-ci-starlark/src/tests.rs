@@ -3,6 +3,14 @@ use serde_json::json;
 
 use super::*;
 
+fn run(program: &str, args: &Map<String, Json>, ctx: &Json) -> Result<Run, Error> {
+    Program::new(program).run(args, ctx)
+}
+
+fn describe(program: &str) -> Result<Described, Error> {
+    Program::new(program).describe()
+}
+
 fn obj(v: Json) -> Map<String, Json> {
     v.as_object().cloned().unwrap()
 }
@@ -118,7 +126,7 @@ fn runs_build_a_tree_of_jobs() {
     );
     assert_eq!(o.jobs[0].job.tasks[1].depends_on[0].as_str(), "compile");
     // Running again gives the same output.
-    assert_eq!(super::run(RELEASE, &args, &ctx).unwrap().output, *o);
+    assert_eq!(Program::new(RELEASE).run(&args, &ctx).unwrap().output, *o);
 }
 
 #[test]
@@ -263,7 +271,11 @@ fn the_github_example_runs_for_a_push_only() {
     let sha = "0123456789abcdef0123456789abcdef01234567";
     let tag_object = "fedcba9876543210fedcba9876543210fedcba98";
     let push = |event: &str, repo: &str, r#ref: &str| {
-        let after = if r#ref.starts_with("refs/tags/") { tag_object } else { sha };
+        let after = if r#ref.starts_with("refs/tags/") {
+            tag_object
+        } else {
+            sha
+        };
         obj(json!({
             "headers": {"x-github-event": event},
             "body": {"ref": r#ref, "after": after, "deleted": false,
@@ -282,11 +294,18 @@ fn the_github_example_runs_for_a_push_only() {
         assert_eq!(eval_when(when, &skipped), Ok(false));
     }
     // A provider release tag runs, and builds the commit an annotated tag points to.
-    let release = push("push", "metor-io/ci", "refs/tags/terraform-provider-mci/v0.1.0");
+    let release = push(
+        "push",
+        "metor-io/ci",
+        "refs/tags/terraform-provider-mci/v0.1.0",
+    );
     assert_eq!(eval_when(when, &release), Ok(true));
     let release_args = eval_args(args, &release).unwrap();
     assert_eq!(release_args["sha"], sha);
-    assert_eq!(release_args["ref"], "refs/tags/terraform-provider-mci/v0.1.0");
+    assert_eq!(
+        release_args["ref"],
+        "refs/tags/terraform-provider-mci/v0.1.0"
+    );
     let args = eval_args(args, &vars).unwrap();
     let inputs = inputs_of(program).unwrap();
     assert_eq!(inputs.len(), 3);
@@ -400,5 +419,344 @@ fn tasks_declare_artifacts_and_junit() {
     assert_eq!(t.junit, ["junit.xml"]);
     let bad = "def main():\n    return job('j', [task('t', 'true', artifacts = [1])])";
     let err = run(bad, &Default::default(), &serde_json::json!({})).unwrap_err();
-    assert!(err.to_string().contains("artifacts must be strings"), "{err}");
+    assert!(
+        err.to_string().contains("artifacts must be strings"),
+        "{err}"
+    );
+}
+
+// ---------- gates and stages (plan 26) ----------
+
+/// The example of plan 26 §1.
+const HIL: &str = r#"
+def flash(bench = choice(["bench-a", "bench-b"]), ctx = None):
+    return job("flash " + bench, [task("flash", "./flash.sh", env = {"SHA": ctx.values["sha"]})])
+
+def hil(
+        plan = stages(
+            blocks = [block("Flash", flash), block("Soak", spec = "hil-soak")],
+            presets = {
+                "Smoke": [stage("Flash", bench = "bench-a")],
+                "Nightly": [
+                    stage("Flash", id = "flash", bench = "bench-b"),
+                    stage("Soak", after = ["flash"], hours = 8),
+                ],
+            }),
+        ctx = None):
+    return plan.jobs()
+
+def deploy(env = choice(["staging", "prod"]), ctx = None):
+    return job("deploy " + env, [task("d", "./deploy.sh")])
+
+def main(sha = string(None)):
+    v = {"sha": sha}
+    build = job("build", [task("build", "make")])
+    tests = gate("HIL tests", hil, depends_on = [build], values = v, timeout = 3600)
+    release = job("release", [task("r", "./release.sh")], depends_on = [tests])
+    return [build, tests, release,
+            gate("Deploy", deploy, depends_on = [release], values = v, optional = True)]
+"#;
+
+const SOAK: &str = r#"
+def main(hours = integer(4, min = 1), ctx = None):
+    print("soaking for", hours)
+    return run([job("soak %dh by %s@%d" % (hours, ctx.spec.name, ctx.spec.revision),
+                    [task("t", "./soak.sh")])], metadata = {"git.branch": "x"})
+"#;
+
+fn specs() -> Specs {
+    let source = SpecSource {
+        pin: SpecPin {
+            spec: metor_ci_types::JobSpecId(3),
+            revision: 7,
+        },
+        program: SOAK.into(),
+        inputs: describe(SOAK).unwrap().inputs,
+    };
+    [("hil-soak".to_owned(), source)].into()
+}
+
+fn answer(program: &str, entry: &str, args: Json) -> Result<Run, Error> {
+    Program::new(program)
+        .with_entry(entry)
+        .with_specs(specs())
+        .run(&obj(args), &json!({"values": {"sha": "abc"}}))
+}
+
+/// Each job's name with the names of the jobs it runs after.
+fn edges(o: &SpecOutput) -> Vec<(String, Vec<String>)> {
+    let all = o.walk();
+    let name = |k: &u32| all[*k as usize].job.name.clone().unwrap();
+    all.iter()
+        .map(|j| (name(&j.key), j.after.iter().map(name).collect()))
+        .collect()
+}
+
+/// Runs a function `f` whose `plan` offers blocks over the functions `a`, `b` and `none`.
+fn plan_edges(body: &str, stages: Json) -> Result<Vec<(String, Vec<String>)>, Error> {
+    let program = format!(
+        "def a(n = integer(1)):\n    return [job('a%d.%d' % (n, i), [task('t', 'x')]) for i in range(n)]\n\
+         def none():\n    return []\n\
+         def opt():\n    return gate('opt', none, optional = True)\n\
+         def f(plan = stages([block('a', a), block('none', none), block('opt', opt)])):\n    {body}"
+    );
+    answer(&program, "f", json!({"plan": {"stages": stages}})).map(|r| edges(&r.output))
+}
+
+fn pairs(v: &[(&str, &[&str])]) -> Vec<(String, Vec<String>)> {
+    v.iter()
+        .map(|(n, a)| (n.to_string(), a.iter().map(ToString::to_string).collect()))
+        .collect()
+}
+
+#[test]
+fn gates_carry_the_program_and_their_values() {
+    let out = run(HIL, &obj(json!({"sha": "abc"})), &Json::Null)
+        .unwrap()
+        .output;
+    assert_eq!(
+        edges(&out),
+        pairs(&[
+            ("build", &[]),
+            ("HIL tests", &["build"]),
+            ("release", &["HIL tests"]),
+            ("Deploy", &["release"]),
+        ])
+    );
+    let hil = out.jobs[1].job.gate.as_ref().unwrap();
+    assert_eq!((hil.entry.as_str(), hil.optional), ("hil", false));
+    assert_eq!(hil.program, HIL);
+    assert_eq!(hil.timeout_secs, Some(3600));
+    assert_eq!(Json::Object(hil.values.clone()), json!({"sha": "abc"}));
+    assert!(out.jobs[3].job.gate.as_ref().unwrap().optional);
+}
+
+#[test]
+fn gate_functions_are_described_by_name() {
+    let program = Program::new(HIL).with_entry("hil");
+    let InputKind::Stages { blocks, presets } = &program.describe().unwrap().inputs[0].kind else {
+        panic!("not a stages input")
+    };
+    assert_eq!(blocks[0].inputs[0].name, "bench");
+    assert!(!blocks[1].is_resolved() && blocks[1].inputs.is_empty());
+    assert_eq!(presets[1].plan.stages[1].id, "s1", "numbered, unlike flash");
+
+    let resolved = program.clone().with_specs(specs()).describe().unwrap();
+    let InputKind::Stages { blocks, .. } = &resolved.inputs[0].kind else {
+        panic!("not a stages input")
+    };
+    assert_eq!(blocks[1].inputs[0].name, "hours");
+    assert_eq!(blocks[1].spec.as_ref().unwrap().pin.unwrap().revision, 7);
+
+    // Once the spec is known, presets that use it are checked too.
+    let bad = HIL.replace("hours = 8", "hours = 0");
+    assert!(Program::new(&bad).with_entry("hil").describe().is_ok());
+    let err = Program::new(&bad)
+        .with_entry("hil")
+        .with_specs(specs())
+        .describe()
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("hours must be at least 1"),
+        "{err}"
+    );
+    assert!(matches!(
+        Program::new(HIL).with_entry("nope").describe(),
+        Err(Error::Invalid(_))
+    ));
+}
+
+#[test]
+fn an_answer_runs_its_functions_and_specs() {
+    let got = answer(HIL, "hil", json!({"plan": "preset:Nightly"})).unwrap();
+    assert_eq!(
+        edges(&got.output),
+        pairs(&[
+            ("flash bench-b", &[]),
+            ("soak 8h by hil-soak@7", &["flash bench-b"]),
+        ])
+    );
+    assert_eq!(got.output.jobs[0].job.tasks[0].env_vars["SHA"], "abc");
+    assert!(got.output.metadata.is_empty(), "a block's run() has no run");
+    assert_eq!(got.printed, ["soaking for 8"]);
+    assert_eq!(got.args["plan"]["stages"][1]["args"]["hours"], 8);
+
+    let empty = answer(HIL, "hil", json!({"plan": {"stages": []}})).unwrap();
+    assert!(empty.output.jobs.is_empty());
+
+    // Without the spec, only plans that use it fail.
+    let offline = |plan: &str| {
+        Program::new(HIL).with_entry("hil").run(
+            &obj(json!({"plan": plan})),
+            &json!({"values": {"sha": "abc"}}),
+        )
+    };
+    assert!(offline("preset:Smoke").is_ok());
+    let err = offline("preset:Nightly").unwrap_err().to_string();
+    assert!(
+        err.contains("stage \"s1\"") && err.contains("isn't available here"),
+        "{err}"
+    );
+}
+
+#[test]
+fn stages_wait_for_every_job_of_the_stages_before_them() {
+    let diamond = json!([
+        {"id": "last", "block": "a", "args": {"n": 1}, "after": ["x", "y"]},
+        {"id": "x", "block": "a", "args": {"n": 2}},
+        {"id": "y", "block": "a", "args": {"n": 3}},
+    ]);
+    let want: &[(&str, &[&str])] = &[
+        ("a2.0", &[]),
+        ("a2.1", &[]),
+        ("a3.0", &[]),
+        ("a3.1", &[]),
+        ("a3.2", &[]),
+        ("a1.0", &["a2.0", "a2.1", "a3.0", "a3.1", "a3.2"]),
+    ];
+    assert_eq!(
+        plan_edges("return plan.jobs()", diamond).unwrap(),
+        pairs(want)
+    );
+}
+
+#[test]
+fn a_stage_without_jobs_to_wait_for_passes_its_order_on() {
+    for between in ["none", "opt"] {
+        let got = plan_edges(
+            "s = job('setup', [task('t', 'x')])\n    return [s] + plan.jobs(after = s)",
+            json!([
+                {"id": "one", "block": between},
+                {"id": "two", "block": "a", "args": {"n": 1}, "after": ["one"]},
+                {"id": "three", "block": between, "after": ["two"]},
+                {"id": "four", "block": "a", "args": {"n": 2}, "after": ["three"]},
+            ]),
+        )
+        .unwrap();
+        let of = |name: &str| got.iter().find(|(n, _)| n == name).unwrap().1.clone();
+        assert_eq!(of("a1.0"), ["setup"], "{between}");
+        assert_eq!(of("a2.1"), ["a1.0"], "{between}");
+    }
+}
+
+#[test]
+fn functions_can_read_the_plan() {
+    let body = "if not plan or plan.stages[0].args['n'] > 2:\n        fail('no tickets left')\n    \
+                return plan.jobs(after = 12)";
+    let stages = |n: i64| json!([{"id": "s", "block": "a", "args": {"n": n}}]);
+    assert!(plan_edges(body, stages(1)).is_ok());
+    for refused in [stages(3), json!([])] {
+        match plan_edges(body, refused) {
+            Err(Error::Failed(m)) => assert!(m.contains("no tickets left"), "{m}"),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_failing_block_names_its_stage() {
+    let program = |body: &str| {
+        format!(
+            "def b():\n    {body}\ndef f(plan = stages([block('b', b)])):\n    return plan.jobs()"
+        )
+    };
+    let plan = json!({"plan": {"stages": [{"id": "soak", "block": "b"}]}});
+    // "ticket" and "cancel" must not read as the evaluator's own limits.
+    match answer(
+        &program("fail('the ticket was cancelled')"),
+        "f",
+        plan.clone(),
+    ) {
+        Err(Error::Failed(m)) => assert!(m.contains("\"soak\"") && m.contains("ticket"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+    match answer(&program("return 3"), "f", plan.clone()) {
+        Err(Error::Failed(m)) => assert!(m.contains("b must return a job()"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+    let endless = program("return [job('x', []) for i in range(1000000000) if i < 0]");
+    assert!(matches!(answer(&endless, "f", plan), Err(Error::Limit(_))));
+}
+
+#[test]
+fn wide_stages_are_bounded() {
+    let wide = |id: &str, after: &[&str]| json!({"id": id, "block": "a", "args": {"n": 4000}, "after": after});
+    let err = plan_edges(
+        "return plan.jobs()",
+        json!([wide("x", &[]), wide("y", &["x"])]),
+    );
+    assert!(
+        matches!(&err, Err(Error::Failed(m)) if m.contains("maximum size")),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn bad_gates_and_stages_are_refused() {
+    let refused = |body: &str, want: &str| {
+        let program = format!(
+            "def ok(x = string('')):\n    return []\n\
+             def plain(x = 1):\n    return []\n\
+             def _hidden():\n    return []\n\
+             def nested(p = stages([block('ok', ok)])):\n    return []\n\
+             J = job('j', [task('t', 'x')])\n\
+             O = gate('o', ok, optional = True)\n\
+             def main():\n    {body}\n    return J"
+        );
+        let err = run(&program, &Map::new(), &Json::Null)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(want), "{body}: {err}");
+    };
+    refused("gate('g', lambda: [])", "top level");
+    refused(
+        "def inner():\n        return []\n    gate('g', inner)",
+        "top level",
+    );
+    refused("gate('g', _hidden)", "top level");
+    refused("gate('g', plain)", "parameter `x` of plain");
+    refused("gate('g', ok, values = [1])", "values must be a dict");
+    refused("gate('g', ok, timeout = 0)", "timeout must be a positive");
+    refused(
+        "job('x', [], depends_on = O)",
+        "nothing can wait for the optional gate(\"o\")",
+    );
+    refused("job('x', [], children = [O])", "can't be a child job");
+    refused("block('b')", "either a function or spec");
+    refused("block('b', ok, spec = 's')", "either a function or spec");
+    refused("stages([])", "no blocks");
+    refused("stages([block('n', nested)])", "can't be nested");
+    refused(
+        "stages([block('b', ok)], presets = {'p': [stage('c')]})",
+        "there is no block",
+    );
+    refused(
+        "stages([block('b', ok)], presets = {'p': [stage('b', y = 1)]})",
+        "y isn't an input",
+    );
+    refused(
+        "stages([block('b', ok)], default = 'gone')",
+        "has no preset",
+    );
+    // Expressions have no program for a gate to carry.
+    assert!(eval("gate('g', len)", &Map::new()).is_err());
+}
+
+#[test]
+fn a_default_plan_is_used_without_an_argument() {
+    let src = |default: &str| {
+        HIL.replace("bench = \"bench-a\")],", "bench = \"bench-a\")],\n")
+            .replace(
+                "            }),",
+                &format!("            }}, default = {default}),"),
+            )
+    };
+    let names = |default: &str| {
+        let out = answer(&src(default), "hil", json!({})).unwrap().output;
+        edges(&out).into_iter().map(|(n, _)| n).collect::<Vec<_>>()
+    };
+    assert_eq!(names("'Smoke'"), ["flash bench-a"]);
+    assert_eq!(names("[]"), Vec::<String>::new());
+    // The spec's own default is filled in once the spec is known.
+    assert_eq!(names("[stage('Soak')]"), ["soak 4h by hil-soak@7"]);
 }

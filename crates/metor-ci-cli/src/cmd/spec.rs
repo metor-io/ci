@@ -141,14 +141,15 @@ pub async fn run(ctx: &Ctx, cmd: SpecCmd) -> Result<u8> {
         }
         SpecCmd::Check { file, args } => {
             let program = input::read_source(&file)?;
-            let inputs = metor_ci_starlark::describe(&program)?.inputs;
+            let program = metor_ci_starlark::Program::new(program);
+            let inputs = program.describe()?.inputs;
             let args = collect_args(ctx, &inputs, &args)?;
             let ctx_value = serde_json::json!({
                 "spec": {"name": spec_name(&file, None), "revision": 0},
                 "run": {"number": 0},
                 "trigger": {"kind": "manual"},
             });
-            let run = metor_ci_starlark::run(&program, &args, &ctx_value)?;
+            let run = program.run(&args, &ctx_value)?;
             for line in &run.printed {
                 ctx.p.status(line.clone());
             }
@@ -185,7 +186,7 @@ async fn apply(
         return Err(CliError::Usage("a program from stdin needs --name".into()));
     }
     let program = input::read_source(file)?;
-    metor_ci_starlark::describe(&program)?;
+    metor_ci_starlark::Program::new(&program).describe()?;
     let name = spec_name(file, name);
     let client = ctx.client()?;
     let specs = ctx.in_project(&client).job_specs();
