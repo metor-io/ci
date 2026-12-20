@@ -50,12 +50,12 @@ impl ProviderForm {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             kind: Kind::Oidc,
-            name: cx.new(|cx| Input::new("name, used in URLs: corp", cx)),
-            display_name: cx.new(|cx| Input::new("the button: Corp SSO", cx)),
-            client_id: cx.new(|cx| Input::new("client id", cx)),
+            name: cx.new(|cx| Input::new("e.g. corp", cx)),
+            display_name: cx.new(|cx| Input::new("e.g. Corp SSO", cx)),
+            client_id: cx.new(|cx| Input::new("Client ID", cx)),
             location: cx.new(|cx| Input::new("https://id.example.com", cx)),
-            groups_claim: cx.new(|cx| Input::new("optional, such as groups", cx)),
-            secret: cx.new(|cx| Input::new("client secret (can be set later)", cx)),
+            groups_claim: cx.new(|cx| Input::new("Optional (e.g. groups)", cx)),
+            secret: cx.new(|cx| Input::new("Optional (can be set later)", cx)),
             created: None,
             error: None,
             saving: false,
@@ -148,8 +148,8 @@ impl ProviderForm {
                             if !Session::expire(&e, cx) {
                                 this.error = Some(
                                     format!(
-                                        "Provider was created, but setting the client secret failed: {e}. \
-                                         Save again to retry setting the secret."
+                                        "Provider created, but saving the client secret failed: \
+                                         {e}. Try again to set the secret."
                                     )
                                     .into(),
                                 );
@@ -172,7 +172,7 @@ impl Render for ProviderForm {
         let this = cx.entity().downgrade();
         let location = match self.kind {
             Kind::Oidc => "Issuer URL",
-            Kind::Entra => "Tenant id",
+            Kind::Entra => "Tenant ID",
             Kind::Github => "API URL (GitHub Enterprise only)",
         };
         let body =
@@ -204,16 +204,17 @@ impl Render for ProviderForm {
                     c.child(heading("Groups claim", cx))
                         .child(self.groups_claim.clone())
                 })
-                .child(heading("Client id", cx))
+                .child(heading("Client ID", cx))
                 .child(self.client_id.clone())
                 .child(heading("Client secret", cx))
                 .child(self.secret.clone())
                 .child(div().text_color(theme(cx).text_tertiary).child(
-                    "Register the callback URL shown on the provider's page with the provider.",
+                    "After creating the provider, register its callback URL in your identity \
+                     provider settings.",
                 ))
                 .children(self.error.clone().map(|e| error_message(e, cx).p(px(0.0))));
         let label = if self.saving {
-            "Adding…"
+            "Adding"
         } else {
             "Add provider"
         };

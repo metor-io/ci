@@ -77,25 +77,25 @@ pub struct GlobalOpts {
     /// Output format [default: pretty on a TTY, raw when piped]
     #[arg(short = 'o', long, global = true, env = "METOR_CI_OUTPUT", value_enum)]
     pub output: Option<OutputFormat>,
-    /// When to use color
+    /// Color output mode
     #[arg(long, global = true, value_enum)]
     pub color: Option<ColorChoice>,
-    /// The context to use [default: the current one, `[cli] context`]
+    /// Context name [default: active context from config]
     #[arg(long, global = true, env = "METOR_CI_CONTEXT")]
     pub context: Option<String>,
-    /// Server URL [default: the context's, else http://127.0.0.1:8420]
+    /// Server URL [default: active context or http://127.0.0.1:8420]
     #[arg(long, global = true, env = "METOR_CI_API_URL")]
     pub api_url: Option<Url>,
-    /// Trust the CAs in this PEM file besides the system's [default: the context's]
+    /// PEM file of additional trusted CA certificates [default: active context]
     #[arg(long, global = true, env = "METOR_CI_CA_CERT")]
     pub ca_cert: Option<PathBuf>,
-    /// Read the bearer token from this file
+    /// Read bearer token from this file
     #[arg(long, global = true)]
     pub token_file: Option<PathBuf>,
-    /// Project for jobs, specs, webhooks and queues [default: from the config, else `default`]
+    /// Project name [default: active context or `default`]
     #[arg(short = 'p', long, global = true, env = "METOR_CI_PROJECT")]
     pub project: Option<String>,
-    /// Never prompt (implied when stdin or stderr isn't a TTY)
+    /// Disable interactive prompts (automatic when non-interactive)
     #[arg(long, global = true)]
     pub no_input: bool,
     /// Whether `api_url` came from `$METOR_CI_API_URL` rather than `--api-url`. The derive API

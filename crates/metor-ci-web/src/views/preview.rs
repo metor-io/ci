@@ -66,9 +66,9 @@ pub fn place_text(place: &Place) -> (String, String) {
         n => format!("{n} jobs"),
     };
     let before = |position: u32| match position.saturating_sub(1) {
-        0 => "No job is waiting ahead of this one".to_owned(),
-        1 => "1 job would run before this one".to_owned(),
-        n => format!("{n} jobs would run before this one"),
+        0 => "No jobs ahead of this one".to_owned(),
+        1 => "1 job ahead of this one".to_owned(),
+        n => format!("{n} jobs ahead of this one"),
     };
     match place {
         Place::Runner {
@@ -77,19 +77,16 @@ pub fn place_text(place: &Place) -> (String, String) {
             running,
         } => {
             let runners = match runners {
-                1 => "The 1 runner that can take it is".to_owned(),
-                n => format!("The {n} runners that can take it are"),
+                1 => "1 matching runner is".to_owned(),
+                n => format!("{n} matching runners are"),
             };
             let busy = match running {
                 0 => "idle".to_owned(),
-                n => format!("working on {}", jobs(*n)),
+                n => format!("running {}", jobs(*n)),
             };
             (
                 ahead(*position),
-                format!(
-                    "{} if you submitted now. {runners} {busy}.",
-                    before(*position)
-                ),
+                format!("{}. {runners} {busy}.", before(*position)),
             )
         }
         Place::Queue {
@@ -100,14 +97,14 @@ pub fn place_text(place: &Place) -> (String, String) {
         } => (
             ahead(*position),
             format!(
-                "{} in queue {name} if you submitted now. The queue is running {}.",
+                "{} in queue {name}. Running {}.",
                 before(*position),
                 jobs(*active)
             ),
         ),
         Place::NoRunner => (
             "No runner".into(),
-            "No online runner can take this, so it would wait for one.".into(),
+            "No online runner matches this job; it will wait until one is available.".into(),
         ),
     }
 }
@@ -218,15 +215,11 @@ mod tests {
         assert_eq!(short, "4 ahead");
         assert_eq!(
             long,
-            "4 jobs would run before this one if you submitted now. The 2 runners that can take \
-             it are working on 1 job."
+            "4 jobs ahead of this one. 2 matching runners are running 1 job."
         );
         let (short, long) = place_text(&place(1, 0));
         assert_eq!(short, "Next up");
-        assert!(
-            long.starts_with("No job is waiting ahead of this one if"),
-            "{long}"
-        );
+        assert!(long.starts_with("No jobs ahead of this one."), "{long}");
         assert_eq!(place_text(&Place::NoRunner).0, "No runner");
     }
 }

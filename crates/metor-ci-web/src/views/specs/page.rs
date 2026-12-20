@@ -131,7 +131,7 @@ impl SpecPage {
                     }
                     Err(e) => {
                         if !Session::expire(&e, cx) {
-                            this.error = Some(format!("Couldn't load runs: {e}").into());
+                            this.error = Some(format!("Failed to load runs: {e}").into());
                         }
                     }
                 }
@@ -181,7 +181,7 @@ impl SpecPage {
                         this.shown = list.items.first().map(|r| r.revision);
                         this.revisions = Some(list.items);
                     }
-                    Err(e) => this.error = Some(format!("Couldn't load revisions: {e}").into()),
+                    Err(e) => this.error = Some(format!("Failed to load revisions: {e}").into()),
                 }
                 cx.notify();
             })
@@ -231,10 +231,10 @@ impl SpecPage {
         let now = session(cx).now();
         let time = TimeStyle::from_settings(cx);
         let Some(runs) = &self.runs else {
-            return message("Loading…", cx);
+            return message("Loading", cx);
         };
         if runs.is_empty() {
-            return message("No runs yet. Run it with the button above.", cx);
+            return message("No runs yet. Select Run to start one.", cx);
         }
         let theme = theme(cx);
         let name = self.name.clone();
@@ -264,7 +264,7 @@ impl SpecPage {
                     n => format!("{trigger} · {n} jobs"),
                 };
                 if let Some(n) = r.rerun_of {
-                    subtitle.push_str(&format!(" · rerun of #{n}"));
+                    subtitle.push_str(&format!(" · re-run of #{n}"));
                 }
                 let route = Route::SpecRun(name.clone(), r.number);
                 let mine: Vec<&Object<Job>> =
@@ -336,7 +336,7 @@ impl SpecPage {
 
     fn revisions_tab(&self, cx: &mut Context<Self>) -> gpui::Div {
         let Some(revisions) = &self.revisions else {
-            return message("Loading…", cx);
+            return message("Loading", cx);
         };
         let now = session(cx).now();
         let time = TimeStyle::from_settings(cx);
@@ -374,9 +374,9 @@ impl Render for SpecPage {
         let status = self.specs.read(cx).status.clone();
         let Some(spec) = self.spec(cx).cloned() else {
             let note = match status {
-                Status::Failed(e) => error_message(format!("Couldn't load specs: {e}"), cx),
-                Status::Loading => message("Loading…", cx),
-                _ => message(format!("No spec {}", self.name), cx),
+                Status::Failed(e) => error_message(format!("Failed to load specs: {e}"), cx),
+                Status::Loading => message("Loading", cx),
+                _ => message(format!("Spec {:?} not found.", self.name), cx),
             };
             return div().size_full().child(note);
         };
@@ -425,7 +425,7 @@ impl Render for SpecPage {
                     .child(format!("revision {}", spec.spec.revision)),
             )
             .action(
-                primary_button("spec-run", "Run…", cx)
+                primary_button("spec-run", "Run", cx)
                     .on_click(cx.listener(|this, _, _, cx| this.open_run(cx))),
             )
             .meta(Some(meta))

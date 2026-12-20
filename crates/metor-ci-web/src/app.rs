@@ -666,7 +666,7 @@ impl Root {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child("Loading the project…")
+                .child("Loading project")
                 .into_any_element(),
             Page::NotFound(path) => div()
                 .size_full()
@@ -675,8 +675,8 @@ impl Root {
                 .items_center()
                 .justify_center()
                 .gap(px(8.0))
-                .child(format!("Nothing at {path}"))
-                .child(link("not-found-jobs", "Go to jobs", Route::jobs(), cx))
+                .child(format!("Page not found: {path}"))
+                .child(link("not-found-jobs", "View jobs", Route::jobs(), cx))
                 .into_any_element(),
         }
     }
@@ -686,12 +686,12 @@ impl Root {
         if Links::any_reconnecting(cx) {
             Some(Banner::new(
                 StateTone::Queued,
-                "Reconnecting to the server…",
+                "Reconnecting to server",
             ))
         } else if stalled {
             Some(Banner::new(
                 StateTone::Queued,
-                "The server reports that live updates are stalled; the page may lag behind.",
+                "Live updates are delayed. Page data may be out of date.",
             ))
         } else {
             None

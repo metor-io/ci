@@ -84,9 +84,9 @@ async fn upload(
 ) -> Result<u8> {
     let job = match job {
         Some(id) => JobId(id),
-        None => ctx
-            .ambient_job()
-            .ok_or_else(|| CliError::Usage("name a job with --job, or run inside a task".into()))?,
+        None => ctx.ambient_job().ok_or_else(|| {
+            CliError::Usage("specify a job with --job, or run inside a task".into())
+        })?,
     };
     let task = match task.or_else(|| std::env::var(ENV_TASK_KEY).ok()) {
         Some(k) => Some(task_key(&k)?),
@@ -179,14 +179,17 @@ async fn download(
                 .map(JobId)
                 .or_else(|| ctx.ambient_job())
                 .ok_or_else(|| {
-                    CliError::Usage("name the job a path is in with --job, or pass an id".into())
+                    CliError::Usage(
+                        "specify a job with --job when downloading by path, or pass an artifact ID"
+                            .into(),
+                    )
                 })?;
             by_path(&api, job, &path).await?
         }
     };
     if a.spec.blob().is_none() {
         return Err(CliError::Usage(format!(
-            "#{} is an annotation; it has no bytes to download",
+            "artifact #{} is an annotation and has no downloadable content",
             a.id
         )));
     }

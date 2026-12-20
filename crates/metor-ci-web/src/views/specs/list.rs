@@ -143,7 +143,7 @@ impl SpecsPage {
             })
         });
         let subscriptions = vec![cx.observe(&specs, |this, _, cx| this.sync(cx))];
-        let list = cx.new(|cx| metor_gpui::List::new(Items::new("No specs yet."), cx));
+        let list = cx.new(|cx| metor_gpui::List::new(Items::new("No specs configured."), cx));
         let mut page = Self {
             list,
             specs,
@@ -228,7 +228,7 @@ impl SpecsPage {
                 Item {
                     target: None,
                     hover: Some(HoverAction {
-                        label: "Run…".into(),
+                        label: "Run".into(),
                         act: open,
                     }),
                     within: None,
@@ -265,11 +265,11 @@ impl Render for SpecsPage {
         let empty = store.items.is_empty();
         let body = match &store.status {
             Status::Failed(e) => {
-                message(format!("Couldn't load specs: {e}"), cx).into_any_element()
+                message(format!("Failed to load specs: {e}"), cx).into_any_element()
             }
-            Status::Loading => message("Loading…", cx).into_any_element(),
+            Status::Loading => message("Loading", cx).into_any_element(),
             _ if store.items.is_empty() => message(
-                "No specs yet. An admin adds one with `metor-ci spec apply -f NAME.star`.",
+                "No specs configured. Add one with `metor-ci spec apply -f NAME.star`.",
                 cx,
             )
             .into_any_element(),

@@ -26,13 +26,13 @@ const READ_TIMEOUT: Duration = Duration::from_secs(10);
 fn done_page(nonce: &str) -> String {
     format!(
         r#"<!doctype html><meta charset=utf-8><title>metor-ci</title>
-<body style="font-family:sans-serif;margin:3em"><p id=m>Finishing sign-in…</p><script>
+<body style="font-family:sans-serif;margin:3em"><p id=m>Completing sign-in</p><script>
 const h = location.hash.slice(1);
 history.replaceState(null, "", location.pathname);
 fetch("/result", {{method: "POST", headers: {{"x-metor-nonce": "{nonce}"}}, body: h}}).then(() => {{
   const p = new URLSearchParams(h);
   document.getElementById("m").textContent = p.has("token")
-    ? "Signed in. You can close this tab and go back to the terminal."
+    ? "Signed in. You can close this tab and return to the terminal."
     : "Sign-in failed: " + (p.get("message") || p.get("error"));
 }});
 </script>"#
@@ -52,14 +52,14 @@ pub async fn login(
     let offer = client.auth_providers().await?;
     if !offer.sign_in {
         return Err(CliError::Usage(
-            "this server has no sign-in set up; use a minted token (auth save-token)".into(),
+            "interactive sign-in is not enabled on this server; save a token with `metor-ci auth save-token`".into(),
         ));
     }
     let name = match (provider, offer.providers.as_slice()) {
         (Some(name), _) => name,
         (None, []) => {
             return Err(CliError::Usage(
-                "the server offers no identity providers".into(),
+                "no identity providers are configured on this server".into(),
             ));
         }
         (None, [one]) => one.name.clone(),
@@ -73,7 +73,7 @@ pub async fn login(
         (None, many) => {
             let names: Vec<&str> = many.iter().map(|b| b.name.as_str()).collect();
             return Err(CliError::Usage(format!(
-                "pick a provider: {}",
+                "specify a provider: {}",
                 names.join(", ")
             )));
         }
@@ -91,7 +91,7 @@ pub async fn login(
     );
     if !no_browser && let Err(e) = open_browser(&url) {
         p.warn(format!(
-            "couldn't open a browser ({e}); open the URL yourself"
+            "could not open browser ({e}); open the URL manually"
         ));
     }
     let pairs = tokio::time::timeout(LOGIN_TIMEOUT, receive(&listener, &nonce, &origin))
@@ -130,7 +130,7 @@ pub async fn login(
 pub(super) fn warn_overridden(ctx: &Ctx) {
     if let Ok(Some((_, src @ (Source::Flag | Source::Env)))) = ctx.token() {
         ctx.p.warn(format!(
-            "a token from {} takes precedence over the context's; unset it to use the context",
+            "a token from {} overrides the saved context token; unset it to use the context",
             src.as_str()
         ));
     }
@@ -142,7 +142,7 @@ pub async fn logout(ctx: &Ctx) -> Result<u8> {
         Some((name, context, _)) if context.token.is_some() => (name.to_owned(), context.clone()),
         _ => {
             return Err(CliError::Usage(
-                "not signed in (the context has no token)".into(),
+                "not signed in (active context has no token)".into(),
             ));
         }
     };

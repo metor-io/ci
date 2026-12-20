@@ -1,24 +1,23 @@
 # Starlark in metor-ci
 
-metor-ci uses [Starlark](https://github.com/bazelbuild/starlark/blob/master/spec.md), a small
-Python-like language, in three places (plan 14, D127):
+metor-ci uses [Starlark](https://github.com/bazelbuild/starlark/blob/master/spec.md), a
+Python-like configuration language, in three places:
 
-- **Spec programs**: a spec's `main` returns the jobs a run creates.
-- **Webhook `when` and `args`**: these decide whether a delivery runs the spec, and with which
-  arguments.
-- **Role binding `when`**: this narrows who a binding matches at sign-in.
+- **Spec programs**: `main()` returns the jobs created by a spec run.
+- **Webhook `when` and `args`**: determine whether a delivery triggers the spec and build its
+  input arguments.
+- **Role binding `when`**: filter which authenticated identities match a role binding.
 
-Everything runs on the server, so the result doesn't depend on any machine's environment.
+All Starlark code executes on the server, independent of any client or runner environment.
 
 ## The language
 
-Standard Starlark with a few additions:
+Standard Starlark with the following extensions and constraints:
 
-- **Supported:** type annotations, checked when the program runs; keyword-only arguments; and
-  f-strings.
-- **Not supported:** `load()`. Each program stands alone (D134).
-- **No outside world:** no files, network, clock or randomness. The same program and
-  arguments always give the same jobs.
+- **Supported:** runtime-checked type annotations, keyword-only arguments, and f-strings.
+- **Not supported:** `load()`. Each program must be self-contained.
+- **Deterministic and sandboxed:** no filesystem, network, clock, or randomness access. The
+  same program and arguments always produce the same output.
 - **Limits:**
 
   | | Steps | Memory | Time |
@@ -26,14 +25,14 @@ Standard Starlark with a few additions:
   | Spec programs | 10 million | 64 MiB | 2 s |
   | Expressions | 100,000 | 8 MiB | 250 ms |
 
-  A program that hits a limit fails with `spec_limit`, MCI-3024.
-- **Available:** `struct`, `json.encode`/`json.decode`, `map`, `filter`, `partial` and
-  `print`. In a spec, `print` output is shown by `spec run` and `spec check`.
+  Programs that exceed these limits fail with `spec_limit` (`MCI-3024`).
+- **Available builtins:** `struct`, `json.encode`/`json.decode`, `map`, `filter`, `partial`,
+  and `print`. In spec programs, `print()` output is displayed by `spec run` and `spec check`.
 
 ## Spec programs
 
-A spec defines `main`. Every parameter of `main` is an **input**, declared by its default, or
-`ctx`:
+A spec program must define `main`. Every parameter of `main` (except the optional `ctx`)
+declares an **input** via its default value:
 
 ```python
 def main(
@@ -49,8 +48,9 @@ def main(
 
 ### Inputs
 
-`main` receives plain values. The server reads the inputs when the spec is saved. The GUI's
-Run dialog, `spec run`'s prompts and the checks on every run's arguments all come from them.
+`main` receives plain values. The server extracts input definitions when the spec is saved and
+uses them to power the web Run dialog, interactive `spec run` prompts, and server-side argument
+validation.
 
 | Builtin | Value | Options |
 |---|---|---|
@@ -100,39 +100,40 @@ def main(v = form(flash_form), ctx = None):
 
 ### Context
 
-When `main` has a `ctx` parameter, it receives:
+When `main` accepts a `ctx` parameter, it receives:
 
-- `ctx.spec.name` and `ctx.spec.revision`;
-- `ctx.run.number`, the run's number;
-- `ctx.trigger`: `{kind: "manual"}`, `{kind: "webhook", webhook_id, delivery_id}` or
-  `{kind: "job", job_id}`.
+- `ctx.spec.name` and `ctx.spec.revision`
+- `ctx.run.number`, the run number
+- `ctx.trigger`: `{kind: "manual"}`, `{kind: "webhook", webhook_id, delivery_id}`, or
+  `{kind: "job", job_id}`
 
 ### Jobs
 
 - `job(name, tasks, depends_on = [], children = [], runner = None, queue = None,
   allow_failure = False)` builds a job.
-  - `depends_on` takes other `job()` values of the same program, or the ids of existing jobs.
-  - `children` are created as the job's child jobs. A parent waits for its children (D116).
-  - A job with a `queue` can't have children or dependents in the same run.
+  - `depends_on` accepts other `job()` values from the same program or existing job IDs.
+  - `children` are created as child jobs. A parent job waits for its children to complete.
+  - A queued job (`queue != None`) cannot have children or dependents within the same run.
 - `task(id, cmds, depends_on = [], env = {}, name = None, timeout = None,
   allow_failure = False, artifacts = [], junit = [])` builds a task.
-  - `cmds` is a string or a list of strings, run as one bash script.
-  - `depends_on` names other tasks of the same job.
-  - `artifacts` and `junit` are globs relative to the job's work directory, such as
-    `"dist/*.tar.gz"`. When the task ends, however it ends, the runner uploads each match of
-    `artifacts` as a file and parses each match of `junit` as a JUnit test report (plan 20).
-- `runner.exact(key, value)`, `runner.contains(key, value)`, `runner.all(...)` and
-  `runner.any(...)` choose runners by their metadata.
-- `shell_quote(s)` quotes `s` as one shell word. Use it when a value from arguments or a
-  payload goes into `cmds`, or pass the value in through `env`.
+  - `cmds` is a string or list of strings executed as a bash script.
+  - `depends_on` lists other task IDs within the same job.
+  - `artifacts` and `junit` are glob patterns relative to the job work directory (e.g.
+    `"dist/*.tar.gz"`). When the task finishes, regardless of exit status, the runner uploads
+    files matching `artifacts` and parses files matching `junit` as JUnit XML test reports.
+- `runner.exact(key, value)`, `runner.contains(key, value)`, `runner.all(...)`, and
+  `runner.any(...)` select runners by metadata.
+- `shell_quote(s)` quotes `s` as a single shell word. Use it when interpolating arguments or
+  payload fields into `cmds`, or pass values via `env`.
 
-`main` returns a job, a list of jobs, or `run(jobs, metadata = {...})`. Each job may appear
-once. The server creates them all in one transaction, numbered as one run (D130, D136).
+`main` returns a single `job()`, a list of jobs, or `run(jobs, metadata = {...})`. Each job
+object may appear only once. All returned jobs are created atomically in a single transaction
+under one run number.
 
 ### Gates
 
-A gate pauses a run until a person submits it, then runs the jobs its function returns (plan 26).
-`spec check` shows the jobs a spec makes, gates included.
+A gate pauses a run until a user submits it, then creates the jobs returned by its function.
+`spec check` displays all jobs a spec creates, including gates.
 
 ```python
 def deploy(env = choice(["staging", "prod"]), ctx = None):
@@ -144,42 +145,42 @@ def main(sha = string(None)):
             gate("Deploy", deploy, depends_on = [release], values = {"sha": sha}, optional = True)]
 ```
 
-- `gate(name, function, depends_on = [], values = {}, optional = False, timeout = None)` builds a
-  job that waits for a person.
-  - `function` is defined at the top level, and its parameters are inputs, like `main`'s. They are
-    the form people fill in. A function with no inputs that returns `[]` makes an approval.
-  - `values` is a dict the function reads as `ctx.values`. The program is evaluated again for the
-    submission, so nothing else in `main` reaches the function.
-  - An `optional` gate is outside the run: the run doesn't wait for it. Nothing can depend on it,
-    and it can't be a child job.
-  - `timeout` cancels the gate that many seconds after it opens.
+- `gate(name, function, depends_on = [], values = {}, optional = False, timeout = None)` creates a
+  gate job that waits for user submission.
+  - `function` must be a top-level function whose parameters declare inputs like `main`. A function
+    with no inputs that returns `[]` acts as a simple approval gate.
+  - `values` is a dict exposed to `function` as `ctx.values`. The program is re-evaluated upon
+    submission, so local state from `main` is not preserved.
+  - An `optional` gate runs independently of the run (the run does not wait for it). Nothing can
+    depend on an optional gate, and it cannot be a child job.
+  - `timeout` automatically cancels the gate if not submitted within the given number of seconds.
 
-The jobs the function returns become the gate's children, so whatever depends on the gate waits for
-them too. If it returns none, the gate succeeds. If it fails, such as with `fail("...")`, the person
-sees why and the gate stays open.
+Jobs returned by `function` become children of the gate, so downstream jobs wait for them as well.
+Returning an empty list succeeds the gate immediately. Raising an error (such as `fail("...")`)
+displays the message to the user and keeps the gate open.
 
-A submission is final. Cancelling a gate declines it, which skips the jobs after it. Re-running a
-submitted or finished gate asks again in a new optional gate that opens on the old submission, and
-re-running a spec's run prefills its gates from the submissions given then.
+Submissions are final. Cancelling a gate declines it and skips downstream jobs. Re-running a
+submitted or finished gate creates a new optional gate prefilled with the previous submission;
+re-running a spec run prefills its gates from the original run's submissions.
 
-A gate's `ctx` has `values`, `gate` (`id`, `name` and the ids in `depends_on`) and, unless it is
-optional, the run's `run.number` and `spec`.
+A gate's `ctx` provides `values`, `gate` (`id`, `name`, and `depends_on` IDs), and (for required
+gates) `run.number` and `spec`.
 
 ```sh
-metor-ci gate list                                        # the gates waiting for someone
-metor-ci gate submit 42 -a env=prod --preview             # the jobs, and each one's place in line
+metor-ci gate list                                        # list open gates
+metor-ci gate submit 42 -a env=prod --preview             # preview jobs and queue positions
 metor-ci gate submit 42 -a env=prod
-metor-ci job cancel 42                                    # decline
+metor-ci job cancel 42                                    # decline gate
 metor-ci gate create --name Deploy -f deploy.star --optional --value sha=$SHA   # from a task
 ```
 
-Users and admins can submit gates. A role binding can allow only some, with the right
-`{op = "submit", resource = "job", name = "Deploy*"}`, which matches the gate's name. Job tokens
-can create gates but never submit them.
+Users and admins can submit gates. Role bindings can restrict submission to specific gates using
+`{op = "submit", resource = "job", name = "Deploy*"}`, matched against the gate name. Job tokens
+can create gates but cannot submit them.
 
 ### Stages
 
-`stages()` is an input whose value is a graph of stages, composed from blocks the author offers:
+`stages()` declares an input whose value is a user-editable stage graph built from defined blocks:
 
 ```python
 def hil(plan = stages(
@@ -191,27 +192,28 @@ def hil(plan = stages(
     return plan.jobs()
 ```
 
-- `stages(blocks, presets = {}, default = None, description = None)`: `default` is a preset's name
-  or a list of `stage()`.
-- `block(name, function, description = None)` runs a top-level function, whose inputs are the
-  settings of each stage. `block(name, spec = "name")` runs a saved spec, with itself as
-  `ctx.spec` and the rest of `ctx` as the gate has it.
-- `stage(block, id = None, after = [], **settings)` is one stage of a preset. Stages without an `id`
-  are numbered `s1`, `s2` and so on.
-- `plan.jobs(after = [])` gives the jobs. Each stage's run after all the top-level jobs of the
-  stages it follows, and the first stages' run after `after`. A stage that makes no jobs, or only
-  optional gates, passes its order on.
-- `plan.stages` lists the stages, with `id`, `block`, `args` and `after`, for rules of your own:
-  `fail("...")` shows its message to the person.
-- On the command line, give a plan as `preset:NAME`, as JSON, or as `@plan.json`.
-- A block's spec is pinned to its current revision when the gate is created or the spec with the
-  input is saved. Save or re-run to pick up a newer one.
-- A job in a `queue` can't have dependents, so it can only go in a last stage.
+- `stages(blocks, presets = {}, default = None, description = None)`: `default` accepts a preset
+  name or a list of `stage()` values.
+- `block(name, function, description = None)` invokes a top-level function whose parameters define
+  the stage's settings. `block(name, spec = "name")` invokes a saved spec with `ctx.spec` set to
+  that spec and the remaining `ctx` fields inherited from the gate.
+- `stage(block, id = None, after = [], **settings)` defines a stage in a preset. Omitted IDs are
+  assigned sequentially (`s1`, `s2`, ...).
+- `plan.jobs(after = [])` expands the plan into jobs. Each stage waits for all top-level jobs of
+  its upstream stages, and initial stages wait for `after`. Stages that produce no jobs (or only
+  optional gates) pass dependencies through.
+- `plan.stages` exposes the stages (`id`, `block`, `args`, and `after`) for custom validation;
+  calling `fail("...")` surfaces the message to the user.
+- On the CLI, pass a plan as `preset:NAME`, inline JSON, or `@plan.json`.
+- Spec blocks are pinned to the spec's current revision when the gate is created or the enclosing
+  spec is saved. Re-save or re-run to pick up a newer revision.
+- Because queued jobs cannot have dependents, jobs with a `queue` can only appear in terminal
+  stages.
 
 ### Metadata
 
-Specs, runs, jobs and tasks carry metadata: a dict of labels such as the commit a run builds
-(plan 16).
+Specs, runs, jobs, and tasks support metadata as key-value dicts (for example, commit SHAs or
+branch names):
 
 - `job(..., metadata = {...})` and `task(..., metadata = {...})` label a job or a task.
 - `run(jobs, metadata = {...})` labels the run itself, for Home and the run page.
@@ -252,9 +254,10 @@ last statement is an expression also works.
   and `delivery`. `args` gives a dict of the spec's arguments.
 - **Role bindings:** `when` sees `claims`, `email`, `groups`, `subject` and `name`.
 
-Objects from outside, such as payloads and claims, read as `x.field` or `x["field"]`. A
-missing field is an error. Use `"field" in x` or `getattr(x, "field", default)` for optional
-ones, and `json.decode(body.payload)` for GitHub's form-encoded payloads.
+External objects such as webhook payloads and identity claims support both attribute access
+(`x.field`) and indexing (`x["field"]`). Accessing a missing field raises an error; use
+`"field" in x` or `getattr(x, "field", default)` for optional fields, and
+`json.decode(body.payload)` for GitHub form-encoded payloads.
 
 ```python
 # webhook `when`

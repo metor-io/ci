@@ -13,20 +13,18 @@ use crate::session::{Session, session};
 pub fn cancel_effect(state: JobStateKind) -> &'static str {
     match state {
         JobStateKind::Blocked | JobStateKind::Pending => {
-            "The job hasn't started, so it ends as cancelled right away."
+            "This job has not started and will be cancelled immediately."
         }
         JobStateKind::AwaitingInput => {
             "Nobody has submitted it, so it ends as cancelled right away."
         }
         JobStateKind::Claimed | JobStateKind::Running => {
-            "The runner stops its tasks, then the job ends as cancelled. Its child jobs are \
-             cancelled too."
+            "The runner will stop any running tasks and cancel this job along with its child jobs."
         }
         JobStateKind::Waiting => {
-            "Its tasks are done, so it ends as cancelled right away, and its child jobs are \
-             cancelled."
+            "This job will be cancelled immediately along with its child jobs."
         }
-        _ => "The job has already finished or is being cancelled.",
+        _ => "This job has already finished or is being cancelled.",
     }
 }
 
@@ -34,7 +32,7 @@ pub fn cancel_effect(state: JobStateKind) -> &'static str {
 /// on failure.
 pub fn cancel(id: JobId, cx: &mut App) -> Task<Result<(), SharedString>> {
     let Some(client) = session(cx).client().cloned() else {
-        return Task::ready(Err("not signed in".into()));
+        return Task::ready(Err("Not signed in".into()));
     };
     cx.spawn(async move |cx| match client.jobs().cancel(id).await {
         Ok(_) => Ok(()),
@@ -90,7 +88,7 @@ pub fn rerun_spec(
     cx: &mut App,
 ) -> Task<Result<(), SharedString>> {
     let Some(client) = session(cx).client().cloned() else {
-        return Task::ready(Err("not signed in".into()));
+        return Task::ready(Err("Not signed in".into()));
     };
     cx.spawn(
         async move |cx| match client.job_specs().rerun(spec, number, latest).await {
@@ -116,7 +114,7 @@ pub fn cancel_run(
     cx: &mut App,
 ) -> Task<Result<(), SharedString>> {
     let Some(client) = session(cx).client().cloned() else {
-        return Task::ready(Err("not signed in".into()));
+        return Task::ready(Err("Not signed in".into()));
     };
     cx.spawn(
         async move |cx| match client.job_specs().cancel_run(spec, number).await {
@@ -133,7 +131,7 @@ pub fn cancel_run(
 /// failure.
 pub fn rerun(id: JobId, open: bool, cx: &mut App) -> Task<Result<(), SharedString>> {
     let Some(client) = session(cx).client().cloned() else {
-        return Task::ready(Err("not signed in".into()));
+        return Task::ready(Err("Not signed in".into()));
     };
     cx.spawn(async move |cx| {
         let job = match client.jobs().get(id).await {

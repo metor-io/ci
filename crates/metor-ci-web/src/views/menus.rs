@@ -294,7 +294,7 @@ fn rerun(target: &Target, latest: bool, cx: &mut App) {
         (Target::Job { id, .. }, None) => actions::rerun(*id, false, cx),
         (Target::Run { .. }, None) => return,
     };
-    report(task, "Couldn't re-run", cx);
+    report(task, "Failed to re-run", cx);
 }
 
 /// Shows a failed action's error as a toast.
@@ -314,7 +314,7 @@ fn cancel(target: &Target, cx: &mut App) {
         Target::Job { id, .. } => actions::cancel(*id, cx),
         Target::Run { spec, number, .. } => actions::cancel_run(*spec, *number, cx),
     };
-    report(task, "Couldn't cancel", cx);
+    report(task, "Failed to cancel", cx);
 }
 
 /// The menu's entries for `target`. Each acts, then calls `done`, which closes the menu that
@@ -348,7 +348,7 @@ pub fn items(target: &Target, done: Rc<dyn Fn(&mut App)>, cx: &App) -> Vec<AnyEl
     if target.cancellable() {
         let t = target.clone();
         items.push(item(
-            "Cancel…",
+            "Cancel",
             Rc::new(move |cx| RowMenu::update(cx, |m| m.confirm = Some(t.clone()))),
         ));
     }
@@ -363,10 +363,10 @@ pub fn items(target: &Target, done: Rc<dyn Fn(&mut App)>, cx: &App) -> Vec<AnyEl
     ));
     let t = target.clone();
     items.push(item(
-        "Copy id",
+        "Copy ID",
         Rc::new(move |cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(t.id_text()));
-            metor_gpui::Toasts::push(StateTone::Success, "Copied id", cx);
+            metor_gpui::Toasts::push(StateTone::Success, "Copied ID", cx);
         }),
     ));
     items
@@ -405,8 +405,8 @@ pub fn render(_window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
             ),
             Target::Run { .. } => (
                 format!("Cancel {}?", target.id_text()),
-                "Every unfinished job of the run is cancelled, with its child jobs, and its \
-                 entries still waiting in queues are removed."
+                "This will cancel all unfinished jobs in this run, including child jobs, and \
+                 remove any queued entries."
                     .to_string(),
                 "Cancel run",
             ),

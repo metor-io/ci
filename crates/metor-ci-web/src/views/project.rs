@@ -123,7 +123,7 @@ impl ProjectPicker {
         }
         if session(cx).is_admin() {
             card = card.child(menu_separator(cx)).child(
-                menu_item(n + 2, "New project…", false, cx)
+                menu_item(n + 2, "New project", false, cx)
                     .on_click(cx.listener(|this, _, _, cx| this.open_dialog(cx))),
             );
         }
@@ -224,8 +224,8 @@ impl EventEmitter<NewProjectEvent> for NewProject {}
 
 impl NewProject {
     fn new(cx: &mut Context<Self>) -> Self {
-        let name = cx.new(|cx| Input::new("name, such as flight-sw", cx));
-        let description = cx.new(|cx| Input::new("description (optional)", cx));
+        let name = cx.new(|cx| Input::new("e.g. flight-sw", cx));
+        let description = cx.new(|cx| Input::new("Optional description", cx));
         fn submit(
             this: &mut NewProject,
             _: Entity<Input>,
@@ -300,11 +300,11 @@ impl Render for NewProject {
             .child(heading("Description", cx))
             .child(self.description.clone())
             .child(div().text_color(muted(cx)).child(
-                "Names are lowercase letters, digits, '.', '_' and '-'. They can't change later.",
+                "Use lowercase letters, digits, '.', '_', or '-'. Project names cannot be changed later.",
             ))
             .children(self.error.clone().map(|e| error_message(e, cx).p(px(0.0))));
         let label = if self.creating {
-            "Creating…"
+            "Creating"
         } else {
             "Create"
         };
@@ -400,7 +400,7 @@ impl ProjectPage {
             _ => String::new(),
         };
         let description = cx.new(|cx| {
-            let mut input = Input::new("what the project is for", cx);
+            let mut input = Input::new("Project description", cx);
             input.set_text(text, cx);
             input
         });
@@ -409,7 +409,7 @@ impl ProjectPage {
             _ => String::new(),
         };
         let sub_input = cx.new(|cx| {
-            let mut input = Input::new("project, spec, trigger (the default)", cx);
+            let mut input = Input::new("project, spec, trigger (default)", cx);
             input.set_text(template, cx);
             input
         });
@@ -545,11 +545,11 @@ impl ProjectPage {
     ) -> gpui::Div {
         let card = card(cx).child(heading("ID tokens", cx));
         let issuer = match &self.issuer {
-            Issuer::Loading => return card.child(div().text_color(muted(cx)).child("Loading…")),
+            Issuer::Loading => return card.child(div().text_color(muted(cx)).child("Loading")),
             Issuer::Off => {
                 return card.child(div().text_color(muted(cx)).child(
-                    "This server doesn't issue ID tokens. An admin configures [server.oidc] to let \
-                     jobs trade them for cloud credentials.",
+                    "ID tokens are not enabled on this server. Configure [server.oidc] to issue \
+                     OIDC tokens for jobs.",
                 ));
             }
             Issuer::On(issuer) => issuer.clone(),
@@ -599,7 +599,7 @@ impl ProjectPage {
                         .child(div().flex_1().child(self.sub.clone()))
                         .child(claims)
                         .child(if self.sub_saving {
-                            button("sub-save", "Saving…", cx)
+                            button("sub-save", "Saving", cx)
                         } else if dirty && problem.is_none() {
                             primary_button("sub-save", "Save", cx)
                                 .on_click(cx.listener(|this, _, _, cx| this.save_sub(cx)))
@@ -608,12 +608,12 @@ impl ProjectPage {
                         }),
                 )
                 .child(div().text_color(muted(cx)).child(format!(
-                    "Pick claims to add them in order, or type {RUN_ARGS_PREFIX}<name> for a \
-                     run argument. Leave it empty for the default."
+                    "Select claims in order, or enter {RUN_ARGS_PREFIX}<name> for a run \
+                     argument. Leave empty to use the default."
                 )))
         } else {
             div().child(if saved.is_empty() {
-                "Default: project, spec and trigger".to_owned()
+                "Default: project, spec, trigger".to_owned()
             } else {
                 saved.join(", ")
             })
@@ -632,8 +632,7 @@ impl ProjectPage {
                     .flex_col()
                     .gap(px(2.0))
                     .child(div().text_color(muted(cx)).child(
-                        "Preview, for a job of run #12 of spec deploy, started by webhook push \
-                         with branch main:",
+                        "Preview (spec deploy, run #12, webhook push, branch main):",
                     ))
                     .child(preview),
             )
@@ -695,7 +694,7 @@ impl Render for ProjectPage {
                 .gap(px(8.0))
                 .child(div().flex_1().child(self.description.clone()))
                 .child(if self.saving {
-                    button("project-save", "Saving…", cx)
+                    button("project-save", "Saving", cx)
                 } else {
                     primary_button("project-save", "Save", cx)
                         .on_click(cx.listener(|this, _, _, cx| this.save(cx)))
@@ -724,7 +723,7 @@ impl Render for ProjectPage {
             )
             .child(
                 card(cx)
-                    .child(field("Id", format!("#{}", project.id), cx))
+                    .child(field("ID", format!("#{}", project.id), cx))
                     .children(metadata::card(
                         "project-meta",
                         &[metadata::Level::own(&project.spec.metadata)],
@@ -733,7 +732,7 @@ impl Render for ProjectPage {
                     ))
                     .when(project.spec.metadata.is_empty(), |c| {
                         c.child(div().text_color(muted(cx)).child(
-                            "No metadata. Set it with `metor-ci project create -m KEY=VALUE`.",
+                            "No metadata. Add metadata with `metor-ci project create -m KEY=VALUE`.",
                         ))
                     }),
             )

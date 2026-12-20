@@ -22,18 +22,17 @@ pub async fn run(ctx: &Ctx, cmd: MetaCmd) -> Result<u8> {
     };
     let job = match target.job {
         Some(id) => JobId(id),
-        None => ctx
-            .ambient_job()
-            .ok_or_else(|| CliError::Usage("name a job with --job, or run inside a task".into()))?,
+        None => ctx.ambient_job().ok_or_else(|| {
+            CliError::Usage("specify a job with --job, or run inside a task".into())
+        })?,
     };
     let client = ctx.client()?;
     let jobs = client.jobs();
     let metadata = if target.run {
         let current = jobs.get(job).await?;
-        let run = current
-            .spec
-            .spec_run
-            .ok_or_else(|| CliError::Usage(format!("job {job} wasn't created by a spec run")))?;
+        let run = current.spec.spec_run.ok_or_else(|| {
+            CliError::Usage(format!("job #{job} was not created by a spec run"))
+        })?;
         let specs = client.job_specs();
         match patch {
             Some(p) => {
@@ -47,7 +46,7 @@ pub async fn run(ctx: &Ctx, cmd: MetaCmd) -> Result<u8> {
     } else if let Some(task) = target.task {
         let key = match task.as_str() {
             "" => std::env::var(ENV_TASK_KEY)
-                .map_err(|_| CliError::Usage("name the task: --task=KEY".into()))?,
+                .map_err(|_| CliError::Usage("specify a task key with --task=KEY".into()))?,
             _ => task,
         };
         let key = TaskKey::new(&key).map_err(|e| CliError::Usage(format!("task {key:?}: {e}")))?;
@@ -78,7 +77,7 @@ pub(super) fn parse_entries(entries: &[String]) -> Result<Metadata> {
         .map(|e| {
             let (k, v) = e
                 .split_once('=')
-                .ok_or_else(|| CliError::Usage(format!("{e:?} isn't KEY=VALUE")))?;
+                .ok_or_else(|| CliError::Usage(format!("expected KEY=VALUE, got {e:?}")))?;
             let value = serde_json::from_str(v).unwrap_or_else(|_| Value::String(v.to_owned()));
             Ok((k.to_owned(), value))
         })

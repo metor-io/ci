@@ -397,7 +397,7 @@ impl JobPage {
                         if !Session::expire(&e, cx) {
                             metor_gpui::Toasts::push(
                                 metor_gpui::StateTone::Failure,
-                                format!("Couldn't download #{id}: {e}"),
+                                format!("Failed to download #{id}: {e}"),
                                 cx,
                             );
                         }
@@ -442,8 +442,8 @@ impl JobPage {
     /// The note for a tab whose store hasn't loaded or failed, if it hasn't loaded.
     pub(super) fn outputs_status(&self, cx: &App) -> Option<Div> {
         match &self.outputs.as_ref()?.read(cx).status {
-            Status::Loading => Some(message("Loading…", cx)),
-            Status::Failed(e) => Some(error_message(format!("Couldn't list artifacts: {e}"), cx)),
+            Status::Loading => Some(message("Loading", cx)),
+            Status::Failed(e) => Some(error_message(format!("Failed to load artifacts: {e}"), cx)),
             Status::Live | Status::Reconnecting => None,
         }
     }
@@ -501,8 +501,8 @@ impl JobPage {
         let shown = self.shown_outputs(cx);
         if shown.is_empty() {
             return list.child(message(
-                "No artifacts. Tasks upload files that match their `artifacts` and `junit` \
-                 globs, and `metor-ci artifact upload` uploads more.",
+                "No artifacts. Configure `artifacts` or `junit` patterns on a task, or upload \
+                 files with `metor-ci artifact upload`.",
                 cx,
             ));
         }

@@ -244,7 +244,7 @@ async fn await_pop(
         }
         EntryOutcome::Removed => {
             ctx.p.warn(format!(
-                "entry {} left the queue without running",
+                "queue entry {} was removed before running",
                 e.entry_id
             ));
             None
@@ -382,7 +382,7 @@ async fn delete(ctx: &Ctx, ids: &[JobId], yes: bool) -> Result<u8> {
                 state: job.spec.state.kind().to_string(),
             });
         }
-        if !confirm(ctx, yes, &format!("delete job #{id} ({:?})?", job.name))? {
+        if !confirm(ctx, yes, &format!("Delete job #{id} ({:?})?", job.name))? {
             continue;
         }
         client.jobs().delete_if(&job).await?;

@@ -75,11 +75,13 @@ fn provider_glyph(kind: &str) -> &'static str {
 /// Why a provider sign-in was refused, in words for the person who tried.
 fn refusal(code: &str, message: &str) -> String {
     match code {
-        "MCI-2015" => "You signed in, but no role binding gives you access yet. Ask an admin to \
-                       add one."
+        "MCI-2015" => "You are signed in, but no role binding grants you access. Contact an \
+                       administrator."
             .into(),
         "MCI-2012" => {
-            "Your role bindings grant more than this server may sign. Ask an admin.".into()
+            "Your role bindings exceed the maximum role this server can issue. Contact an \
+             administrator."
+                .into()
         }
         _ if message.is_empty() => format!("Sign-in failed ({code})."),
         _ => format!("Sign-in failed: {message}"),
@@ -88,7 +90,7 @@ fn refusal(code: &str, message: &str) -> String {
 
 impl LoginPage {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let token = cx.new(|cx| Input::new("Paste a user or admin token", cx));
+        let token = cx.new(|cx| Input::new("Paste access token", cx));
         let api_url = cx.new(|cx| Input::new("Server URL", cx));
         let url = session(cx).api_url.clone();
         api_url.update(cx, |input, cx| input.set_text(url, cx));
@@ -223,7 +225,7 @@ impl LoginPage {
                         session.sign_in(api_url, token, info);
                     }),
                     Err(e) if is_unauthorized(&e) => {
-                        this.error = Some("the server rejected this token".into());
+                        this.error = Some("Invalid or expired token.".into());
                     }
                     Err(e) => this.error = Some(e.to_string().into()),
                 }
@@ -257,7 +259,7 @@ impl Render for LoginPage {
                     )
                     .child(match self.providers.as_deref() {
                         // Until the server answers, so the token form doesn't flash first.
-                        None => div().text_color(muted(cx)).child("Loading…"),
+                        None => div().text_color(muted(cx)).child("Loading"),
                         Some([]) => self.token_form(cx),
                         Some(_) if self.advanced => div()
                             .flex()
@@ -300,7 +302,7 @@ impl LoginPage {
             .child(heading("Sign in with", cx))
             .child(buttons)
             .child(
-                link("login-advanced", "Use a token or another server", cx).on_click(cx.listener(
+                link("login-advanced", "Use a token or custom server", cx).on_click(cx.listener(
                     |this, _, window, cx| {
                         this.set_advanced(true, cx);
                         window.focus(&this.token.focus_handle(cx), cx);
@@ -312,7 +314,7 @@ impl LoginPage {
     /// The token and server fields with their Sign in button.
     fn token_form(&self, cx: &mut Context<Self>) -> Div {
         let label = if self.checking {
-            "Checking…"
+            "Signing in"
         } else {
             "Sign in"
         };
@@ -327,7 +329,7 @@ impl LoginPage {
             .child(
                 div()
                     .text_color(theme(cx).text_tertiary)
-                    .child("Mint a token with `metor-ci auth mint --role user`."),
+                    .child("Create a token with `metor-ci auth mint --role user`."),
             )
             .child(
                 div().flex().justify_end().child(

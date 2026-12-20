@@ -158,7 +158,7 @@ impl Session {
         }
         cx.update_global::<Self, _>(|session, _| {
             if session.is_session() {
-                session.notice = Some("Your session ended. Sign in again.".into());
+                session.notice = Some("Your session has expired. Sign in again.".into());
             }
             session.sign_out();
         });

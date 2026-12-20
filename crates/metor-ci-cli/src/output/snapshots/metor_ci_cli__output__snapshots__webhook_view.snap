@@ -10,7 +10,7 @@ expression: "all_formats(&view, 100)"
   when          headers['x-github-event'] == 'push'
   version       120
 
-  runs spec
+  spec
   4
 
   args
@@ -23,7 +23,7 @@ expression: "all_formats(&view, 100)"
   [38;2;108;108;108mwhen        [0m  headers['x-github-event'] == 'push'
   [38;2;108;108;108mversion     [0m  120
 
-  [38;2;108;108;108mruns spec[0m
+  [38;2;108;108;108mspec[0m
   4
 
   [38;2;108;108;108margs[0m

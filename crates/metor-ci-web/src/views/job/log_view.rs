@@ -841,7 +841,8 @@ impl Render for LogView {
                         .py(px(2.0))
                         .text_color(muted(cx))
                         .child(format!(
-                            "{dropped} earlier lines were dropped to stay under 64 MiB; download the raw log for all of it."
+                            "{dropped} earlier lines truncated (64 MiB limit). Download the raw \
+                             log to view everything."
                         )),
                 )
             })
@@ -859,7 +860,7 @@ impl Render for LogView {
                     .child(self.render_scrollbars(cx))
                     .when(empty, |area| {
                         let note = match &self.feed.read(cx).status {
-                            FeedStatus::Live => "Waiting for output…",
+                            FeedStatus::Live => "Waiting for output",
                             FeedStatus::Done => "No output.",
                             FeedStatus::Failed(_) => "",
                         };

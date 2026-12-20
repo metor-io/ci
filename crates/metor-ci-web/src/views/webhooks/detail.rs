@@ -257,10 +257,10 @@ impl WebhookPage {
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
             )
             .when(self.loading, |row| {
-                row.child(div().text_color(muted(cx)).child("Loading…"))
+                row.child(div().text_color(muted(cx)).child("Loading"))
             });
         let list = if self.deliveries.is_empty() && !self.loading {
-            div().text_color(muted(cx)).child("No deliveries yet")
+            div().text_color(muted(cx)).child("No deliveries yet.")
         } else {
             self.deliveries.iter().enumerate().fold(
                 div().flex().flex_col().gap(px(2.0)),
@@ -367,7 +367,7 @@ impl WebhookPage {
         match (&self.body_tree, &d.body) {
             (Some(tree), _) => panel.child(div().h(px(320.0)).child(tree.clone())),
             (None, Some(body)) => panel.child(SelectableText::new("delivery-body", body.clone())),
-            (None, None) => panel.child(div().text_color(muted(cx)).child("No body kept")),
+            (None, None) => panel.child(div().text_color(muted(cx)).child("Body not stored.")),
         }
     }
 }
@@ -394,8 +394,8 @@ impl Render for WebhookPage {
         let Some(h) = self.hook(cx).cloned() else {
             let status = self.hooks.read(cx).status.clone();
             return div().size_full().child(match status {
-                Status::Loading => message("Loading…", cx),
-                _ => error_message(format!("No webhook is named {:?}.", self.name), cx),
+                Status::Loading => message("Loading", cx),
+                _ => error_message(format!("Webhook {:?} not found.", self.name), cx),
             });
         };
         let admin = session(cx).is_admin();
@@ -406,7 +406,7 @@ impl Render for WebhookPage {
             .unwrap_or_default();
         let secret = match h.spec.secret_set_at {
             Some(t) => time.format(t, now),
-            None => format!("none · metor-ci webhook secret set {}", h.name),
+            None => format!("Not set (run `metor-ci webhook secret set {}`)", h.name),
         };
         let summary = card(cx)
             .child(field("URL", SelectableText::new("webhook-url", url), cx))
@@ -470,9 +470,9 @@ impl Render for WebhookPage {
                     .spec
                     .args
                     .clone()
-                    .unwrap_or_else(|| "(none: the spec's defaults)".into());
+                    .unwrap_or_else(|| "Default spec arguments".into());
                 card(cx)
-                    .child(heading("Runs spec", cx))
+                    .child(heading("Spec", cx))
                     .child(SelectableText::new("webhook-spec", h.spec.spec.to_string()))
                     .child(heading("Args", cx))
                     .child(SelectableText::new("webhook-args", args))
@@ -495,7 +495,7 @@ impl Render for WebhookPage {
                             ))
                         })
                 }
-                None => message("Loading…", cx),
+                None => message("Loading", cx),
             },
         };
         let content = div()
@@ -520,7 +520,8 @@ impl Render for WebhookPage {
         if self.confirm_delete {
             page = page.child(Modal::confirm(
                 format!("Delete webhook {}?", h.name),
-                "Its secret and delivery history go with it. Jobs it created stay.",
+                "This deletes the webhook secret and delivery history. Jobs created by this \
+                 webhook are preserved.",
                 "Delete webhook",
                 StateTone::Failure,
                 cx.listener(|this, _, _, cx| this.delete(cx)),

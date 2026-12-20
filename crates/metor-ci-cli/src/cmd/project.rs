@@ -63,7 +63,7 @@ pub async fn run(ctx: &Ctx, cmd: ProjectCmd) -> Result<u8> {
         }
         ProjectCmd::Delete { projects, yes } => {
             return delete_named(ctx, &client.projects(), &projects, yes, "project", |p| {
-                format!("delete project {}?", p.name)
+                format!("Delete project {}?", p.name)
             })
             .await;
         }

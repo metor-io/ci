@@ -83,7 +83,7 @@ fn bounded<T: std::fmt::Display>(kind: &str, min: &Option<T>, max: &Option<T>) -
 /// Says that a form asks for more than the inputs listed, if it is `dynamic` (D300).
 pub(super) fn write_dynamic(p: &Printer, w: &mut dyn Write, dynamic: bool) -> io::Result<()> {
     if dynamic {
-        let note = "other inputs may follow from what you choose";
+        let note = "additional inputs may depend on your selections";
         writeln!(w, "  {}", p.paint_out(DIM, note))?;
     }
     Ok(())

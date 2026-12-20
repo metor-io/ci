@@ -118,11 +118,11 @@ panel or a dialog.
 - *Changes to the GUI don't show up:* `index.html` is served `no-cache` and the wasm has a
   content-hashed name, so a reload is enough once `just build-web` has run.
 
-## 6. Signing in with GitHub, Entra ID or OIDC
+## 6. Signing in with GitHub, Entra ID, or OIDC
 
-People can sign in through an identity provider instead of pasting a token. The server signs
-their sessions with its own key, which the root key vouches for, so it still never holds
-`root.key`.
+Users can sign in through an identity provider instead of pasting a static token. The server
+signs session tokens with a delegated session key backed by a root-signed certificate, so the
+server never needs access to `root.key`.
 
 ```sh
 # The server's session key, and a root-signed certificate for it, capped at the user role.
@@ -131,9 +131,9 @@ metor-ci auth delegate --private-key example/keys/root.key \
     --session-pub example/keys/session.pub --max-role user > example/keys/session.cert
 ```
 
-Uncomment `session_key_path`, `session_cert_path` and `public_url` in `example/config.toml` and
-restart the server. Then add a provider and say who gets what, from the CLI or on the GUI's
-**Access** page:
+Uncomment `session_key_path`, `session_cert_path`, and `public_url` in `example/config.toml`
+and restart the server. Then configure an identity provider and role bindings via the CLI or
+the **Access** page in the web GUI:
 
 ```sh
 cat > /tmp/github.json <<'JSON'
@@ -157,16 +157,16 @@ For GitHub, create an OAuth app whose callback URL is
 `http://127.0.0.1:8420/auth/github/callback`. Entra ID takes `"kind": "entra"` with the tenant id,
 and other providers `"kind": "oidc"` with their issuer URL.
 
-The GUI's sign-in page now shows a **GitHub** button (the token field moves behind **Use a token
-or another server**), and `metor-ci auth login` signs the CLI in
-through the browser. `metor-ci role-binding test github --attempt <id>` shows which bindings a
-recorded sign-in matched, and `metor-ci session list` and `session revoke` manage who is signed
-in. **Sign out** in the GUI's Settings ends the session on the server too.
+The sign-in page now displays a **GitHub** button (token sign-in moves behind **Use a token or
+custom server**), and `metor-ci auth login` signs the CLI in through the browser. Use
+`metor-ci role-binding test github --attempt <id>` to inspect which bindings matched a sign-in
+attempt, and `metor-ci session list` / `session revoke` to manage active sessions. **Sign out**
+in Settings revokes the session on the server as well.
 
 ## 7. Specs
 
-A **spec** is a named Starlark program that builds jobs (plan 14). Its `main` declares inputs,
-and every run gets a number per spec, such as `release #3`.
+A **spec** is a named Starlark program that builds jobs. Its `main` function declares typed
+inputs, and each run receives a sequential number per spec (e.g. `release #3`).
 
 ```sh
 metor-ci spec apply -f example/specs/release.star
@@ -178,9 +178,10 @@ metor-ci spec cancel release 1                    # cancel its unfinished jobs
 metor-ci spec check -f example/specs/release.star -a dry_run=true   # evaluate locally
 ```
 
-Specs, jobs, webhooks and queues live in a **project** (plan 17). Everything above went into
-`default`, which the server creates. Commands use `--project`, else `$METOR_CI_PROJECT` (which
-every task has), else the context's `project`, else `default`:
+Specs, jobs, webhooks, and queues belong to a **project**. Everything above was created in the
+`default` project. CLI commands resolve the active project in order: `--project`,
+`$METOR_CI_PROJECT` (set automatically inside tasks), the active context's `project`, and
+finally `default`:
 
 ```sh
 metor-ci project create fsw --description "Flight software"
@@ -199,9 +200,10 @@ builtins.
 
 ## 8. Contexts and private CAs
 
-The CLI keeps the servers it talks to as **contexts** in its config file (plan 21): each has a
-URL, a token, a default project and a CA to trust. This example's `[cli]` block has one,
-`local`. `auth login` and `auth save-token` create or update one and make it current:
+The CLI stores server configurations as **contexts** in its config file. Each context holds a
+server URL, token, default project, and optional trusted CA. This example's `[cli]` section
+defines one context named `local`. `auth login` and `auth save-token` create or update a
+context and make it active:
 
 ```sh
 metor-ci auth login --api-url https://ci.internal:8443          # a context named ci.internal:8443

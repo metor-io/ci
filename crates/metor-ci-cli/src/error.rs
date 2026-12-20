@@ -53,7 +53,7 @@ pub enum CliError {
     #[error("{} #{id} was deleted", kind.as_str())]
     Deleted { kind: ObjectType, id: i64 },
     /// `job update` lost a version race.
-    #[error("job changed since you opened it (v{from} → v{to})")]
+    #[error("job was modified concurrently (v{from} -> v{to})")]
     Conflict { from: i64, to: i64 },
     #[error(transparent)]
     Config(#[from] ConfigError),

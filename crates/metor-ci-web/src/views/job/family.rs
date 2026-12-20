@@ -764,7 +764,7 @@ impl Render for FamilyGraph {
         let body = match (&self.error, &self.graph) {
             (Some(error), _) => error_message(error.clone(), cx).into_any_element(),
             (None, Some(graph)) => graph.clone().into_any_element(),
-            (None, None) => message("Loading…", cx).into_any_element(),
+            (None, None) => message("Loading", cx).into_any_element(),
         };
         div()
             .size_full()

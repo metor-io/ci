@@ -98,7 +98,7 @@ impl Render for ProviderList {
 
     fn pretty(&self, p: &Printer, w: &mut dyn Write) -> io::Result<()> {
         if self.0.is_empty() {
-            return writeln!(w, "{}", p.paint_out(DIM, "no identity providers yet"));
+            return writeln!(w, "{}", p.paint_out(DIM, "no identity providers"));
         }
         let mut t = p.table(&["ID", "NAME", "KIND", "BUTTON", "STATUS"]);
         for x in &self.0 {
@@ -180,7 +180,7 @@ impl Render for ProviderView {
             "callback url",
             self.callback_url
                 .clone()
-                .unwrap_or_else(|| p.paint_out(WARN, "set [server] public_url first")),
+                .unwrap_or_else(|| p.paint_out(WARN, "not available (set [server] public_url)")),
         )?;
         p.field(w, 14, "version", x.version)
     }
@@ -213,7 +213,7 @@ impl Render for BindingList {
 
     fn pretty(&self, p: &Printer, w: &mut dyn Write) -> io::Result<()> {
         if self.items.is_empty() {
-            return writeln!(w, "{}", p.paint_out(DIM, "no role bindings yet"));
+            return writeln!(w, "{}", p.paint_out(DIM, "no role bindings"));
         }
         let mut t = p.table(&["ID", "NAME", "PROVIDER", "SUBJECT", "GRANTS", "WHEN"]);
         for b in &self.items {
@@ -322,7 +322,7 @@ fn outcome_label(o: &LoginOutcome) -> String {
         LoginOutcome::Pending => "pending".into(),
         LoginOutcome::SignedIn => "signed in".into(),
         LoginOutcome::NoAccess => "no access".into(),
-        LoginOutcome::ExceedsDelegation => "above the certificate's cap".into(),
+        LoginOutcome::ExceedsDelegation => "exceeds delegation limit".into(),
         LoginOutcome::Failed { code, message } => format!("failed {code}: {message}"),
     }
 }
@@ -335,7 +335,7 @@ impl Render for AttemptListOut {
 
     fn pretty(&self, p: &Printer, w: &mut dyn Write) -> io::Result<()> {
         if self.0.is_empty() {
-            return writeln!(w, "{}", p.paint_out(DIM, "no sign-ins yet"));
+            return writeln!(w, "{}", p.paint_out(DIM, "no sign-in attempts"));
         }
         let mut t = p.table(&["ID", "WHEN", "WHO", "OUTCOME", "GROUPS"]);
         for a in &self.0 {
@@ -388,7 +388,7 @@ impl Render for ResolutionOut {
     fn pretty(&self, p: &Printer, w: &mut dyn Write) -> io::Result<()> {
         let r = &self.0;
         if r.default_applied {
-            writeln!(w, " {} the provider's default grant", p.paint_out(OK, "✓"))?;
+            writeln!(w, " {} provider default grant", p.paint_out(OK, "✓"))?;
         }
         for m in &r.matches {
             let (mark, why) = match &m.outcome {
@@ -404,7 +404,7 @@ impl Render for ResolutionOut {
             writeln!(w, " {mark} {} {}", m.name, p.paint_out(MUTED, why))?;
         }
         let grant = if r.grant.is_empty() {
-            p.paint_out(ERR, "nothing: sign-in would be refused")
+            p.paint_out(ERR, "none (sign-in would be refused)")
         } else {
             grant_summary(&r.grant)
         };

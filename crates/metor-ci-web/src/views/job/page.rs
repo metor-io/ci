@@ -243,7 +243,7 @@ impl JobPage {
             cx,
         );
         let family = cx.new(FamilyGraph::new);
-        let run_list = cx.new(|cx| List::new(Items::new("This run made no jobs."), cx));
+        let run_list = cx.new(|cx| List::new(Items::new("This run created no jobs."), cx));
         let case_table = cx.new(|_| Table::new(CaseRows::default()));
         let case_search = cx.new(|cx| Input::new("Search tests", cx));
         let subscriptions = vec![
@@ -929,7 +929,7 @@ impl JobPage {
                 cx.update(|cx| {
                     metor_gpui::Toasts::push(
                         StateTone::Failure,
-                        format!("Couldn't cancel: {e}"),
+                        format!("Failed to cancel: {e}"),
                         cx,
                     );
                 });
@@ -959,7 +959,7 @@ impl JobPage {
                 cx.update(|cx| {
                     metor_gpui::Toasts::push(
                         StateTone::Failure,
-                        format!("Couldn't re-run: {e}"),
+                        format!("Failed to re-run: {e}"),
                         cx,
                     );
                 });
@@ -1264,7 +1264,7 @@ impl JobPage {
                             .into_any_element();
                     self.with_panel(content, window, cx)
                 }
-                None => message("Loading…", cx).into_any_element(),
+                None => message("Loading", cx).into_any_element(),
             },
         }
     }
@@ -1367,7 +1367,7 @@ impl Render for JobPage {
             (Subject::Job(route), status) if self.job(cx).is_none() => {
                 let note = match status {
                     Some(Status::Failed(e)) => error_message(format!("Job #{}: {e}", route.id), cx),
-                    _ => message("Loading…", cx),
+                    _ => message("Loading", cx),
                 };
                 (Vec::new(), note.size_full().into_any_element())
             }
@@ -1384,7 +1384,7 @@ impl Render for JobPage {
                     Vec::new(),
                     match self.run_error.clone() {
                         Some(e) => error_message(e, cx),
-                        None => message("Loading…", cx),
+                        None => message("Loading", cx),
                     }
                     .size_full()
                     .into_any_element(),
@@ -1442,8 +1442,8 @@ impl Render for JobPage {
                 ),
                 (None, _) => (
                     format!("Cancel {}?", self.run_label(cx).unwrap_or_default()),
-                    "Every unfinished job of the run is cancelled, with its child jobs, and its \
-                     entries still waiting in queues are removed.",
+                    "This will cancel all unfinished jobs in this run, including child jobs, and \
+                     remove any queued entries.",
                     "Cancel run",
                 ),
             };

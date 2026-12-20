@@ -14,7 +14,7 @@ pub struct Cli {
     /// Config file [default: $XDG_CONFIG_HOME/metor-ci/config.toml]
     #[arg(long, global = true, env = "METOR_CI_CONFIG")]
     pub config: Option<PathBuf>,
-    /// More logging on stderr (RUST_LOG overrides)
+    /// Increase log verbosity on stderr (overridden by RUST_LOG)
     #[arg(short, long, action = ArgAction::Count, global = true)]
     pub verbose: u8,
     #[command(subcommand)]
@@ -38,7 +38,7 @@ impl Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Top {
-    /// Run the API server ([server] block)
+    /// Start the API server (uses [server] config)
     Serve(metor_ci_server::ServeArgs),
     /// Manage runners
     #[command(subcommand)]
@@ -49,7 +49,7 @@ pub enum Top {
 
 #[derive(Subcommand, Debug)]
 pub enum RunnerCmd {
-    /// Run a runner ([runner] block)
+    /// Start a runner (uses [runner] config)
     Start(metor_ci_runner::StartArgs),
     #[command(flatten)]
     Manage(metor_ci_cli::RunnerManageCmd),

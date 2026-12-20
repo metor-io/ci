@@ -134,13 +134,9 @@ impl OpenGate {
         !self.form.read(cx).only_stages(cx)
     }
 
-    /// Its button's label. One that opens the side panel first ends in an ellipsis.
+    /// Its button's label.
     fn submit_label(&self, cx: &App) -> SharedString {
-        let label = self.form.read(cx).label(cx);
-        match self.has_panel(cx) && !label.ends_with('…') {
-            true => format!("{label}…").into(),
-            false => label.into(),
-        }
+        self.form.read(cx).label(cx).into()
     }
 
     /// Puts its stages and buttons in `group`, the box of its job. `node` gives the graph id of the
@@ -183,7 +179,7 @@ impl OpenGate {
             footer.start.push(GroupButton {
                 id: GateAction::Add(n).into(),
                 icon: Some(Icon::Add),
-                tooltip: Some("Add a stage".into()),
+                tooltip: Some("Add stage".into()),
                 ..GroupButton::default()
             });
             if stages.has_presets() {
@@ -250,7 +246,7 @@ impl FamilyGraph {
                 );
             }
             lines.push(
-                Line::new("Add a stage")
+                Line::new("Add stage")
                     .with_icon(Icon::Add)
                     .with_action(act(GateAction::Add(n))),
             );

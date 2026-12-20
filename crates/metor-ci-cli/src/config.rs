@@ -141,7 +141,7 @@ pub enum ConfigError {
         src: Box<NamedSource<String>>,
         span: Option<SourceSpan>,
     },
-    #[error("the config file has no [{block}] block")]
+    #[error("config file is missing a [{block}] section")]
     BlockMissing { block: &'static str },
     #[error("cannot read token file {}: {source}", path.display())]
     TokenUnreadable {

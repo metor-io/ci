@@ -259,11 +259,11 @@ impl Input {
         match &self.kind {
             InputKind::String { pattern, .. } => {
                 let Value::String(s) = value else {
-                    return Err(format!("must be a string, not {value}"));
+                    return Err(format!("must be a string, got {value}"));
                 };
                 if let Some(p) = pattern {
                     let re = regex::Regex::new(&format!(r"\A(?:{p})\z"))
-                        .map_err(|e| format!("has a bad pattern: {e}"))?;
+                        .map_err(|e| format!("has an invalid pattern: {e}"))?;
                     if !re.is_match(s) {
                         return Err(format!("must match {p}"));
                     }
@@ -276,7 +276,7 @@ impl Input {
                     Value::String(s) => s.trim().parse().ok(),
                     _ => None,
                 }
-                .ok_or_else(|| format!("must be a whole number, not {value}"))?;
+                .ok_or_else(|| format!("must be an integer, got {value}"))?;
                 if min.is_some_and(|m| n < m) || max.is_some_and(|m| n > m) {
                     return Err(range(min, max));
                 }
@@ -289,7 +289,7 @@ impl Input {
                     _ => None,
                 }
                 .filter(|n: &f64| n.is_finite())
-                .ok_or_else(|| format!("must be a number, not {value}"))?;
+                .ok_or_else(|| format!("must be a number, got {value}"))?;
                 if min.is_some_and(|m| n < m) || max.is_some_and(|m| n > m) {
                     return Err(range(min, max));
                 }
@@ -300,9 +300,9 @@ impl Input {
                 Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
                     "true" | "yes" | "1" => Ok(Value::Bool(true)),
                     "false" | "no" | "0" | "" => Ok(Value::Bool(false)),
-                    _ => Err(format!("must be true or false, not {s:?}")),
+                    _ => Err(format!("must be true or false, got {s:?}")),
                 },
-                _ => Err(format!("must be true or false, not {value}")),
+                _ => Err(format!("must be true or false, got {value}")),
             },
             InputKind::Choice { options } => {
                 let Value::String(s) = value else {
@@ -311,7 +311,7 @@ impl Input {
                 if options.contains(s) {
                     Ok(value.clone())
                 } else {
-                    Err(format!("must be one of {}, not {s:?}", options.join(", ")))
+                    Err(format!("must be one of {}, got {s:?}", options.join(", ")))
                 }
             }
             InputKind::Choices { options } => {
@@ -326,7 +326,7 @@ impl Input {
                     _ => return Err(format!("must be a list of {}", options.join(", "))),
                 };
                 if let Some(bad) = picked.iter().find(|p| !options.contains(p)) {
-                    return Err(format!("{bad:?} isn't one of {}", options.join(", ")));
+                    return Err(format!("{bad:?} is not one of {}", options.join(", ")));
                 }
                 // Kept in the options' order, without repeats.
                 let ordered: Vec<Value> = options
@@ -383,7 +383,7 @@ pub fn check_args(
         if !inputs.iter().any(|i| i.name == *name) {
             problems.push(ArgProblem {
                 input: name.clone(),
-                message: "isn't an input of this spec".into(),
+                message: "is not a declared input".into(),
             });
         }
     }

@@ -73,7 +73,7 @@ fn specs_need_main_and_input_defaults() {
         Err(Error::Invalid(m)) => m,
         other => panic!("{other:?}"),
     };
-    assert!(invalid("x = 1").contains("no main"));
+    assert!(invalid("x = 1").contains("does not define main"));
     assert!(invalid("def main(ref = 'main'):\n    return []").contains("`ref`"));
     assert!(invalid("def main(*args):\n    return []").contains("*args"));
     // A default that breaks its own rules is caught when the spec is saved.
@@ -149,14 +149,14 @@ fn bad_args_and_outputs_are_reported() {
     assert!(output("def main():\n    return 3").contains("must return a job()"));
     assert!(
         output("def main():\n    a = job('a', [task('t', 'true')])\n    return [a, a]")
-            .contains("twice")
+            .contains("more than once")
     );
     assert!(
         output(
             "def main():\n    a = job('a', [task('t', 'true')])\n    \
          return [job('b', [task('t', 'true')], depends_on = [a])]"
         )
-        .contains("doesn't return")
+        .contains("not returned by main")
     );
     match run("def main():\n    fail('nope')", &Map::new(), &Json::Null) {
         Err(Error::Failed(m)) => assert!(m.contains("nope"), "{m}"),
@@ -734,7 +734,7 @@ fn bad_gates_and_stages_are_refused() {
     );
     refused(
         "stages([block('b', ok)], presets = {'p': [stage('b', y = 1)]})",
-        "y isn't an input",
+        "y is not a declared input",
     );
     refused(
         "stages([block('b', ok)], default = 'gone')",
@@ -840,7 +840,10 @@ fn a_submission_must_fit_the_form_it_leads_to() {
     };
     says(json!({"bench": "b"}), "slot is required");
     says(json!({"voltage": 9}), "voltage must be at most 5");
-    says(json!({"bench": "a", "slot": "left"}), "slot isn't an input");
+    says(
+        json!({"bench": "a", "slot": "left"}),
+        "slot is not a declared input",
+    );
 }
 
 #[test]
@@ -951,7 +954,7 @@ fn bad_forms_are_refused_when_saved() {
     );
     let e = describe(&program).unwrap_err().to_string();
     assert!(
-        e.contains("preset \"P\": stage \"x\": n isn't an input"),
+        e.contains("preset \"P\": stage \"x\": n is not a declared input"),
         "{e}"
     );
 }

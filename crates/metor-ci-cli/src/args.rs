@@ -15,70 +15,67 @@ use metor_ci_types::{
 /// Top-level CLI commands; the binary flattens these next to `serve` and `runner`.
 #[derive(Subcommand, Debug)]
 pub enum Command {
-    /// Create, inspect, follow and cancel jobs
+    /// Create, inspect, follow, and cancel jobs
     #[command(subcommand)]
     Job(JobCmd),
-    /// Projects: the groups jobs, specs, webhooks and queues live in (admin only to change)
+    /// Manage projects (admin required to modify)
     #[command(subcommand)]
     Project(ProjectCmd),
-    /// Create and manage queues, and their waiting entries
+    /// Manage job queues and queued entries
     #[command(subcommand)]
     Queue(QueueCmd),
-    /// Create webhooks, set their secrets, read and test deliveries
+    /// Manage webhooks, secrets, and deliveries
     #[command(subcommand)]
     Webhook(WebhookCmd),
-    /// JobSpecs: Starlark programs that build jobs, and their numbered runs
+    /// Manage job specs and runs
     #[command(subcommand)]
     Spec(SpecCmd),
-    /// Read and merge metadata on a job, a task or a spec run (plan 16). Inside a task these
-    /// default to the task's job
+    /// Read and update metadata on a job, task, or spec run
     #[command(subcommand)]
     Meta(MetaCmd),
-    /// Files and test reports jobs produce: upload them from a task, list and download them
+    /// Upload, list, and download job artifacts and test reports
     #[command(subcommand)]
     Artifact(ArtifactCmd),
-    /// Add a markdown card to a job's page, or replace or remove one. Inside a task it goes on
-    /// the task's job
+    /// Add, update, or remove a Markdown annotation on a job
     Annotate(AnnotateArgs),
-    /// Gates: pause for a person, who picks what runs next. Decline one with `job cancel`
+    /// Manage interactive gates (cancel a gate with `job cancel`)
     #[command(subcommand)]
     Gate(GateCmd),
-    /// Identity providers people sign in through (admin only to change)
+    /// Manage identity providers (admin required to modify)
     #[command(subcommand, name = "identity-provider")]
     IdentityProvider(IdentityProviderCmd),
-    /// Rules granting a provider's users and groups a role and rights (admin only to change)
+    /// Manage role bindings (admin required to modify)
     #[command(subcommand, name = "role-binding")]
     RoleBinding(RoleBindingCmd),
-    /// Sign-in sessions: list and revoke
+    /// List and revoke sign-in sessions
     #[command(subcommand)]
     Session(SessionCmd),
-    /// Keys, tokens and signing in
+    /// Manage keys, tokens, and authentication
     #[command(subcommand)]
     Auth(AuthCmd),
-    /// OIDC ID tokens for cloud and secret-store logins: request one inside a task, list a
-    /// job's, or print the issuer's keys
+    /// Request and inspect OIDC ID tokens
     #[command(subcommand)]
     Oidc(OidcCmd),
-    /// Show the CLI configuration
+    /// Inspect CLI configuration
     #[command(subcommand)]
     Config(ConfigCmd),
-    /// List, switch, show and remove the servers the CLI knows
+    /// Manage saved server contexts
     #[command(subcommand)]
     Context(ContextCmd),
-    /// Client and server versions
+    /// Show client and server versions
     Version,
 }
 
 /// Which object a `meta` command reads or changes: the current job by default.
 #[derive(clap::Args, Debug, Clone, Default)]
 pub struct MetaTarget {
-    /// The job, by id; defaults to $METOR_CI_JOB_ID or a job token's job
+    /// Job ID [default: $METOR_CI_JOB_ID or scoped job token]
     #[arg(long)]
     pub job: Option<i64>,
-    /// A task of the job instead: --task for $METOR_CI_TASK_KEY, --task=KEY for another
+    /// Target a task instead (--task for $METOR_CI_TASK_KEY, or --task=KEY)
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "")]
     pub task: Option<String>,
-    /// The spec run that created the job instead
+    /// Target the spec run that created the job
     #[arg(long, conflicts_with = "task")]
     pub run: bool,
 }
@@ -86,20 +83,20 @@ pub struct MetaTarget {
 /// `meta` commands (D155).
 #[derive(Subcommand, Debug)]
 pub enum MetaCmd {
-    /// Show the metadata
+    /// Show metadata
     Get {
         #[command(flatten)]
         target: MetaTarget,
     },
-    /// Merge entries: values parse as JSON when they can, and are strings otherwise
+    /// Merge metadata entries (values are parsed as JSON when valid, otherwise strings)
     Set {
-        /// KEY=VALUE, such as git.commit=$SHA or coverage='{"value":87,"unit":"%"}'
+        /// KEY=VALUE pairs (e.g. git.commit=$SHA)
         #[arg(required = true)]
         entries: Vec<String>,
         #[command(flatten)]
         target: MetaTarget,
     },
-    /// Remove keys
+    /// Remove metadata keys
     Rm {
         #[arg(required = true)]
         keys: Vec<String>,
@@ -108,66 +105,63 @@ pub enum MetaCmd {
     },
 }
 
-/// `gate` commands (plan 26).
+/// `gate` commands.
 #[derive(Subcommand, Debug)]
 pub enum GateCmd {
-    /// Create a gate. Inside a task it becomes a child of the task's job, or with --optional
-    /// opens once that job succeeds
+    /// Create a gate (becomes a child of the current job inside a task; with --optional, opens after it succeeds)
     Create(GateCreateArgs),
-    /// List gates waiting for someone
+    /// List open gates awaiting input
     List {
-        /// Gates of every project, not just the current one
+        /// List gates across all projects
         #[arg(long)]
         all_projects: bool,
         #[command(flatten)]
         paging: Paging,
     },
-    /// Submit a gate, creating the jobs its program returns. Missing required inputs are asked
-    /// for when stdin is a terminal
+    /// Submit a gate and create its jobs (prompts for missing required inputs when interactive)
     Submit {
         id: JobId,
-        /// An input, NAME=VALUE; choices take a comma-separated list, and stages take
-        /// preset:NAME, JSON or @FILE
+        /// Input argument as NAME=VALUE (comma-separated for choices; preset:NAME, JSON, or @FILE for stages)
         #[arg(short = 'a', long = "arg")]
         args: Vec<String>,
-        /// Start from what was submitted before, on a gate that was asked again
+        /// Start from previous submission values on a re-run gate
         #[arg(long)]
         prefilled: bool,
-        /// Show the jobs and their places in line, without submitting
+        /// Preview the jobs and queue positions without submitting
         #[arg(long, conflicts_with_all = ["follow", "wait"])]
         preview: bool,
         #[command(flatten)]
         follow: FollowOpts,
     },
-    /// Ask a submitted or finished gate's question again, in a new optional gate
+    /// Re-run a submitted or finished gate as a new optional gate
     Rerun { id: JobId },
 }
 
 /// `gate create`.
 #[derive(Args, Debug)]
 pub struct GateCreateArgs {
-    /// What the gate is called, which is also what rights to submit it match
+    /// Gate name (also matched by submit permissions)
     #[arg(long)]
     pub name: String,
-    /// The Starlark program, or - for stdin
+    /// Starlark program file, or - for stdin
     #[arg(short = 'f', long)]
     pub file: String,
-    /// The function to call with what was submitted
+    /// Entry-point function to invoke on submission
     #[arg(long, default_value = "main")]
     pub entry: String,
-    /// A value the function reads as `ctx.values`, NAME=VALUE (repeatable)
+    /// Context value passed as `ctx.values`, as NAME=VALUE (repeatable)
     #[arg(long = "value", value_name = "NAME=VALUE")]
     pub values: Vec<String>,
-    /// Offer a follow-up that nothing waits for, instead of pausing the run
+    /// Create an optional follow-up gate instead of blocking the run
     #[arg(long)]
     pub optional: bool,
-    /// Cancel the gate if nobody submits it in this long, such as 2h
+    /// Cancel the gate if not submitted within this duration (e.g. 2h)
     #[arg(long, value_parser = humantime::parse_duration)]
     pub timeout: Option<Duration>,
-    /// A job to wait for before opening (repeatable)
+    /// Upstream job ID to wait for before opening (repeatable)
     #[arg(long = "depends-on", value_name = "ID")]
     pub depends_on: Vec<JobId>,
-    /// Don't tie the gate to the task's job
+    /// Do not attach the gate as a child of the current job
     #[arg(long)]
     pub no_parent: bool,
     #[command(flatten)]
@@ -177,18 +171,17 @@ pub struct GateCreateArgs {
 /// `annotate` (plan 20 §7).
 #[derive(Args, Debug)]
 pub struct AnnotateArgs {
-    /// The card's markdown; read from stdin when omitted
+    /// Markdown body (reads from stdin when omitted)
     pub body: Option<String>,
     #[arg(long, value_enum, default_value_t = AnnotationStyleArg::Info)]
     pub style: AnnotationStyleArg,
-    /// The card's name: a card replaces the job's card of the same name; "default" when
-    /// omitted. (`--context` picks the server, as everywhere.)
+    /// Annotation card name (replaces an existing card with the same name) [default: default]
     #[arg(long, value_name = "NAME")]
     pub card: Option<String>,
-    /// Remove the job's card of this name instead
+    /// Remove the named annotation card instead of setting it
     #[arg(long, conflicts_with = "body")]
     pub remove: bool,
-    /// The job, by id; defaults to $METOR_CI_JOB_ID or a job token's job
+    /// Job ID [default: $METOR_CI_JOB_ID or scoped job token]
     #[arg(long)]
     pub job: Option<i64>,
 }
@@ -205,47 +198,47 @@ pub enum AnnotationStyleArg {
 /// `artifact` commands (plan 20).
 #[derive(Subcommand, Debug)]
 pub enum ArtifactCmd {
-    /// Upload files to a job, or with --junit parse JUnit XML reports and upload their tests
+    /// Upload files or JUnit XML test reports to a job
     Upload {
         #[arg(required = true)]
         paths: Vec<PathBuf>,
-        /// The files are JUnit XML reports
+        /// Parse files as JUnit XML test reports
         #[arg(long)]
         junit: bool,
-        /// The job, by id; defaults to $METOR_CI_JOB_ID or a job token's job
+        /// Job ID [default: $METOR_CI_JOB_ID or scoped job token]
         #[arg(long)]
         job: Option<i64>,
-        /// The task that made them; defaults to $METOR_CI_TASK_KEY
+        /// Task key [default: $METOR_CI_TASK_KEY]
         #[arg(long)]
         task: Option<String>,
     },
-    /// List a job's artifacts: the current job's, or every one in the project outside a task
+    /// List artifacts for a job or project
     List {
-        /// The job, by id; defaults to $METOR_CI_JOB_ID or a job token's job
+        /// Job ID [default: $METOR_CI_JOB_ID or scoped job token]
         #[arg(long)]
         job: Option<i64>,
-        /// Only those of this task
+        /// Filter by task key
         #[arg(long)]
         task: Option<String>,
-        /// file, test_report or annotation (comma-separated)
+        /// Filter by kind: file, test_report, or annotation (comma-separated)
         #[arg(long, value_delimiter = ',')]
         kind: Vec<ArtifactKindName>,
         #[command(flatten)]
         paging: Paging,
     },
-    /// Show one artifact
+    /// Show artifact details
     Get { id: i64 },
-    /// Download a file or test report's bytes, by id or by its path in a job
+    /// Download an artifact by ID or path
     Download {
-        /// An artifact id, or a path such as dist/app.tar.gz in the job
+        /// Artifact ID or path within the job (e.g. dist/app.tar.gz)
         artifact: String,
-        /// The job a path is looked up in; defaults to $METOR_CI_JOB_ID or a job token's job
+        /// Job ID when downloading by path [default: $METOR_CI_JOB_ID or scoped job token]
         #[arg(long)]
         job: Option<i64>,
-        /// The directory to save into, under the file's own name
+        /// Output directory
         #[arg(short, long, default_value = ".", conflicts_with = "stdout")]
         dir: PathBuf,
-        /// Write the bytes to stdout instead
+        /// Write content to stdout
         #[arg(long)]
         stdout: bool,
     },
@@ -256,23 +249,23 @@ pub enum ArtifactCmd {
 pub enum RunnerManageCmd {
     /// List runners
     List(RunnerListArgs),
-    /// Show one runner
+    /// Show runner details
     Get {
-        /// Runner id or name
+        /// Runner ID or name
         runner: String,
     },
     /// Delete runners (admin only)
     Delete {
         #[arg(required = true)]
         runners: Vec<String>,
-        /// Don't ask for confirmation
+        /// Skip confirmation prompt
         #[arg(short, long)]
         yes: bool,
     },
-    /// Watch runner registrations, changes and deletes
+    /// Watch runner events live
     Watch {
         runner: Option<String>,
-        /// Resume after this event seq
+        /// Resume after this event sequence number
         #[arg(long)]
         since: Option<i64>,
     },
@@ -302,33 +295,32 @@ impl Paging {
 /// `project` commands.
 #[derive(Subcommand, Debug)]
 pub enum ProjectCmd {
-    /// List projects, marking the one commands use now
+    /// List projects
     List {
         #[command(flatten)]
         paging: Paging,
     },
-    /// Show a project [default: the one commands use now]
+    /// Show project details [default: active project]
     Get { project: Option<String> },
     /// Create a project (admin only)
     Create {
         name: String,
         #[arg(long)]
         description: Option<String>,
-        /// Metadata KEY=VALUE (repeatable); values are JSON when they parse, else strings
+        /// Metadata as KEY=VALUE (repeatable; parsed as JSON when valid, otherwise strings)
         #[arg(short = 'm', long = "meta", value_name = "KEY=VALUE")]
         metadata: Vec<String>,
-        /// The claim keys that make up its ID tokens' subject, such as
-        /// project_id,spec_id,run_trigger,run_args.branch [default: the default subject]
+        /// Claim keys for the ID token subject (e.g. project_id,spec_id,run_trigger,run_args.branch)
         #[arg(long, value_delimiter = ',', value_name = "KEYS")]
         id_token_sub: Option<Vec<String>>,
     },
-    /// Change a project's description or ID token subject (admin only)
+    /// Update a project's description or ID token subject (admin only)
     Update {
-        /// [default: the one commands use now]
+        /// Project name [default: active project]
         project: Option<String>,
         #[arg(long)]
         description: Option<String>,
-        /// The claim keys that make up its ID tokens' subject, comma-separated
+        /// Claim keys for the ID token subject (comma-separated)
         #[arg(
             long,
             value_delimiter = ',',
@@ -336,7 +328,7 @@ pub enum ProjectCmd {
             conflicts_with = "default_sub"
         )]
         id_token_sub: Option<Vec<String>>,
-        /// Go back to the default ID token subject
+        /// Reset to the default ID token subject
         #[arg(long)]
         default_sub: bool,
     },
@@ -344,50 +336,45 @@ pub enum ProjectCmd {
     Delete {
         #[arg(required = true)]
         projects: Vec<String>,
-        /// Don't ask for confirmation
+        /// Skip confirmation prompt
         #[arg(short, long)]
         yes: bool,
     },
 }
 
-/// `oidc` commands (plan 23).
+/// `oidc` commands.
 #[derive(Subcommand, Debug)]
 pub enum OidcCmd {
-    /// Print an ID token for the current job, to trade with AWS, GCP, Azure or Vault. Inside a
-    /// task only
+    /// Request an ID token for the current job (task environment only)
     Token {
-        /// Who the token is for, such as sts.amazonaws.com [default: the project's URL on the
-        /// server]
+        /// Token audience (e.g. sts.amazonaws.com) [default: project URL on the server]
         #[arg(long)]
         audience: Option<String>,
-        /// How long it is valid, such as 15m [default: 5m; at most the server's cap]
+        /// Token lifetime (e.g. 15m) [default: 5m, up to the server maximum]
         #[arg(long, value_parser = humantime::parse_duration)]
         lifetime: Option<Duration>,
     },
-    /// List the ID tokens issued to a job (never the tokens themselves)
+    /// List ID tokens issued to a job (metadata only, never token values)
     List {
-        /// The job, by id; defaults to $METOR_CI_JOB_ID or a job token's job
+        /// Job ID [default: $METOR_CI_JOB_ID or scoped job token]
         #[arg(long)]
         job: Option<i64>,
     },
-    /// Print the issuer's JWKS, from the server or from key files, for providers that take an
-    /// uploaded key set
+    /// Print the issuer's JWKS from the server or local key files
     Jwks {
-        /// Key files to read instead of asking the server: the current key, then previous ones
+        /// Local key files to read instead of querying the server (current key first, then previous keys)
         #[arg(long = "key", value_name = "PATH")]
         keys: Vec<PathBuf>,
     },
-    /// Write the issuer's discovery document and JWKS as static files, to host where cloud
-    /// providers can reach them when the server is private
+    /// Export the OIDC discovery document and JWKS as static files for external hosting
     Export {
-        /// The directory to write .well-known/openid-configuration and .well-known/jwks into;
-        /// upload its contents to the issuer URL
+        /// Output directory for .well-known/openid-configuration and .well-known/jwks
         #[arg(long)]
         out: PathBuf,
-        /// The issuer URL [default: the server's]; required with --key
+        /// Issuer URL [default: server issuer]; required with --key
         #[arg(long)]
         issuer: Option<String>,
-        /// Key files to read instead of asking the server: the current key, then previous ones
+        /// Local key files to read instead of querying the server (current key first, then previous keys)
         #[arg(long = "key", value_name = "PATH", requires = "issuer")]
         keys: Vec<PathBuf>,
     },
@@ -398,45 +385,46 @@ pub enum OidcCmd {
 pub enum QueueCmd {
     /// List queues
     List {
-        /// Exact name
+        /// Filter by exact name
         #[arg(long)]
         name: Option<String>,
         #[command(flatten)]
         paging: Paging,
     },
-    /// Show one queue with its active jobs and waiting entries
+    /// Show queue details, active jobs, and queued entries
     Get {
-        /// Queue id or name
+        /// Queue ID or name
         queue: String,
     },
     /// Create a queue (admin only)
     Create {
         name: String,
-        /// Jobs the queue runs at once
+        /// Maximum concurrent jobs
         #[arg(long, default_value_t = 1)]
         concurrency: u32,
-        /// Create it paused
+        /// Start in paused state
         #[arg(long)]
         paused: bool,
     },
-    /// Change a queue's concurrency or pause it (admin only)
+    /// Update queue concurrency or pause state (admin only)
     Update {
         queue: String,
         #[arg(long)]
         concurrency: Option<u32>,
-        /// Stop popping entries; active jobs finish
+        /// Pause the queue (active jobs continue running)
         #[arg(long, conflicts_with = "resume")]
         pause: bool,
+        /// Resume the queue
         #[arg(long)]
         resume: bool,
     },
-    /// Remove waiting entries
+    /// Remove queued entries
     Remove {
         queue: String,
         #[arg(required = true)]
         entries: Vec<QueueEntryId>,
     },
-    /// Move a waiting entry to a position (admin only)
+    /// Move a queued entry to a new position (admin only)
     Move {
         queue: String,
         entry: QueueEntryId,
@@ -448,13 +436,14 @@ pub enum QueueCmd {
     Delete {
         #[arg(required = true)]
         queues: Vec<String>,
+        /// Skip confirmation prompt
         #[arg(short, long)]
         yes: bool,
     },
-    /// Watch queues live
+    /// Watch queue events live
     Watch {
         queue: Option<String>,
-        /// Resume after this event seq
+        /// Resume after this event sequence number
         #[arg(long)]
         since: Option<i64>,
     },
@@ -465,43 +454,43 @@ pub enum QueueCmd {
 pub enum SpecCmd {
     /// List specs
     List {
-        /// Exact name
+        /// Filter by exact name
         #[arg(long)]
         name: Option<String>,
         #[command(flatten)]
         paging: Paging,
     },
-    /// Show one spec: its inputs, revision and program
+    /// Show spec details, inputs, and revision
     Get {
-        /// Spec id or name
+        /// Spec ID or name
         spec: String,
-        /// Print the program too
+        /// Include the Starlark program source
         #[arg(long)]
         program: bool,
     },
-    /// Create a spec from a Starlark file, or update the one with its name (admin only)
+    /// Create or update a spec from a Starlark file (admin only)
     Apply {
-        /// The program, a .star file, or - for stdin
+        /// Starlark file (.star), or - for stdin
         #[arg(short = 'f', long = "file")]
         file: String,
-        /// The spec's name; defaults to the file's name without its extension
+        /// Spec name [default: filename stem]
         #[arg(long)]
         name: Option<String>,
         #[arg(long)]
         description: Option<String>,
     },
-    /// Delete specs (admin only); refused while webhooks run them
+    /// Delete specs (admin only)
     Delete {
         #[arg(required = true)]
         specs: Vec<String>,
-        /// Don't ask for confirmation
+        /// Skip confirmation prompt
         #[arg(short, long)]
         yes: bool,
     },
-    /// Run a spec. Missing required inputs are asked for when stdin is a terminal
+    /// Run a spec (prompts for missing required inputs when interactive)
     Run {
         spec: String,
-        /// An input, NAME=VALUE; choices take a comma-separated list
+        /// Input argument as NAME=VALUE (comma-separated for choices)
         #[arg(short = 'a', long = "arg")]
         args: Vec<String>,
         /// Show the jobs and their places in line, without running
@@ -510,49 +499,49 @@ pub enum SpecCmd {
         #[command(flatten)]
         follow: FollowOpts,
     },
-    /// Run a past run again: its exact jobs, or with --latest the newest program
+    /// Re-run a previous spec run
     Rerun {
         spec: String,
-        /// The run's number
+        /// Run number
         run: u64,
-        /// Evaluate the newest revision with the run's arguments instead of replaying it
+        /// Re-evaluate the latest revision with the original arguments instead of replaying
         #[arg(long)]
         latest: bool,
         #[command(flatten)]
         follow: FollowOpts,
     },
-    /// Cancel a run: every unfinished job it made, and its entries waiting in queues
+    /// Cancel unfinished jobs and queued entries for a run
     Cancel {
         spec: String,
-        /// The run's number
+        /// Run number
         run: u64,
     },
-    /// A spec's runs, newest first
+    /// List runs for a spec, newest first
     Runs {
         spec: String,
         /// Maximum number of runs
         #[arg(long, default_value_t = 20)]
         limit: u32,
-        /// Runs numbered below this one
+        /// Return runs numbered before this run
         #[arg(long)]
         before: Option<u64>,
-        /// Metadata KEY=VALUE the run must hold (repeatable)
+        /// Filter by metadata KEY=VALUE (repeatable)
         #[arg(short = 'm', long = "meta", value_name = "KEY=VALUE", value_parser = parse_meta)]
         meta: Vec<(String, String)>,
     },
-    /// A spec's saved programs, newest first
+    /// List saved revisions for a spec, newest first
     Revisions {
         spec: String,
-        /// Print revision N's program
+        /// Print source for revision N
         #[arg(long)]
         show: Option<u32>,
     },
-    /// Evaluate a program locally: its inputs and the jobs it would create
+    /// Evaluate a spec program locally
     Check {
-        /// The program, a .star file, or - for stdin
+        /// Starlark file (.star), or - for stdin
         #[arg(short = 'f', long = "file")]
         file: String,
-        /// An input, NAME=VALUE
+        /// Input argument as NAME=VALUE
         #[arg(short = 'a', long = "arg")]
         args: Vec<String>,
     },
@@ -563,15 +552,15 @@ pub enum SpecCmd {
 pub enum WebhookCmd {
     /// List webhooks
     List {
-        /// Exact name
+        /// Filter by exact name
         #[arg(long)]
         name: Option<String>,
         #[command(flatten)]
         paging: Paging,
     },
-    /// Show one webhook: its URL, verify mode, `when`, spec and args
+    /// Show webhook details
     Get {
-        /// Webhook id or name
+        /// Webhook ID or name
         webhook: String,
     },
     /// Create a webhook from a JSON or TOML file (admin only)
@@ -582,62 +571,63 @@ pub enum WebhookCmd {
         #[arg(long, value_enum)]
         format: Option<FileFormat>,
     },
-    /// Replace a webhook's `spec`, `args`, `when`, verify mode, and body format from a file (admin only)
+    /// Update a webhook from a JSON or TOML file (admin only)
     Update {
         webhook: String,
-        /// The same file format as `create`; its name must match or be the webhook's
+        /// Webhook file, or - for stdin (name must match)
         #[arg(short = 'f', long = "file")]
         file: String,
         #[arg(long, value_enum)]
         format: Option<FileFormat>,
     },
-    /// Delete webhooks with their secrets and deliveries (admin only)
+    /// Delete webhooks along with their secrets and delivery history (admin only)
     Delete {
         #[arg(required = true)]
         webhooks: Vec<String>,
+        /// Skip confirmation prompt
         #[arg(short, long)]
         yes: bool,
     },
-    /// Set or clear a webhook's secret (admin only)
+    /// Set or clear a webhook secret (admin only)
     #[command(subcommand)]
     Secret(SecretCmd),
-    /// List a webhook's recent deliveries, newest first
+    /// List recent webhook deliveries, newest first
     Deliveries {
         webhook: String,
         #[arg(long)]
         limit: Option<u32>,
     },
-    /// Show one delivery
+    /// Show delivery details
     Delivery {
         webhook: String,
         id: DeliveryId,
-        /// Print only the body
+        /// Print only the request body
         #[arg(long)]
         body: bool,
     },
-    /// Render the job a payload would create, or send it with --send
+    /// Preview the jobs a payload would create, or send it with --send
     Test {
         webhook: String,
         /// Payload file, or - for stdin
         #[arg(short = 'f', long = "file")]
         file: String,
-        /// A request header, NAME=VALUE (content-type defaults to application/json)
+        /// Request header as NAME=VALUE [default content-type: application/json]
         #[arg(long = "header")]
         headers: Vec<String>,
-        /// A URL query parameter, KEY=VALUE
+        /// Query parameter as KEY=VALUE
         #[arg(long = "query")]
         query: Vec<String>,
-        /// POST it to /hooks/NAME instead of rendering locally
+        /// Send the payload to the webhook endpoint instead of evaluating locally
         #[arg(long)]
         send: bool,
-        /// Sign (HMAC) or authenticate (token) the sent delivery with this secret
+        /// Sign or authenticate the request with this secret
         #[arg(long, requires = "send")]
         secret: Option<String>,
     },
-    /// Watch webhooks live
+    /// Watch webhook events live
     Watch {
         webhook: Option<String>,
-        /// Resume after this event seq
+        /// Resume after this event sequence number
         #[arg(long)]
         since: Option<i64>,
     },
@@ -645,17 +635,17 @@ pub enum WebhookCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum SecretCmd {
-    /// Set or rotate the secret; prompts for it unless --generate or --stdin
+    /// Set or rotate the webhook secret
     Set {
         webhook: String,
         /// Generate a random secret and print it once
         #[arg(long, conflicts_with = "stdin")]
         generate: bool,
-        /// Read the secret from stdin
+        /// Read secret from stdin
         #[arg(long)]
         stdin: bool,
     },
-    /// Remove the secret; a webhook that verifies then rejects every delivery
+    /// Clear the webhook secret
     Clear { webhook: String },
 }
 
@@ -666,9 +656,9 @@ pub enum IdentityProviderCmd {
         #[command(flatten)]
         paging: Paging,
     },
-    /// Show one provider and the callback URL to register with it
+    /// Show identity provider details and callback URL
     Get { provider: String },
-    /// Create a provider from a JSON or TOML file
+    /// Create an identity provider from a JSON or TOML file
     Create {
         /// Provider file, or - for stdin
         #[arg(short = 'f', long = "file")]
@@ -676,7 +666,7 @@ pub enum IdentityProviderCmd {
         #[arg(long, value_enum)]
         format: Option<FileFormat>,
     },
-    /// Replace a provider's settings from a file; its name must match
+    /// Update an identity provider from a JSON or TOML file (name must match)
     Update {
         provider: String,
         #[arg(short = 'f', long = "file")]
@@ -684,24 +674,25 @@ pub enum IdentityProviderCmd {
         #[arg(long, value_enum)]
         format: Option<FileFormat>,
     },
-    /// Enable or disable sign-in through a provider
+    /// Enable or disable an identity provider
     Enable {
         provider: String,
-        /// Disable instead
+        /// Disable the provider instead
         #[arg(long)]
         off: bool,
     },
-    /// Delete providers; their sessions end
+    /// Delete identity providers and revoke their active sessions
     Delete {
         #[arg(required = true)]
         providers: Vec<String>,
+        /// Skip confirmation prompt
         #[arg(short, long)]
         yes: bool,
     },
     /// Set or clear the OAuth client secret
     #[command(subcommand)]
     Secret(ProviderSecretCmd),
-    /// Recent sign-in attempts, newest first
+    /// List recent sign-in attempts, newest first
     Attempts {
         provider: String,
         #[arg(long)]
@@ -711,14 +702,14 @@ pub enum IdentityProviderCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum ProviderSecretCmd {
-    /// Set the client secret; prompts for it unless --stdin
+    /// Set the OAuth client secret
     Set {
         provider: String,
-        /// Read the secret from stdin
+        /// Read secret from stdin
         #[arg(long)]
         stdin: bool,
     },
-    /// Remove the client secret; sign-in through the provider stops
+    /// Clear the OAuth client secret
     Clear { provider: String },
 }
 
@@ -726,22 +717,22 @@ pub enum ProviderSecretCmd {
 pub enum RoleBindingCmd {
     /// List role bindings
     List {
-        /// Only this provider's bindings
+        /// Filter by identity provider
         #[arg(long)]
         provider: Option<String>,
         #[command(flatten)]
         paging: Paging,
     },
-    /// Show one binding
+    /// Show role binding details
     Get { binding: String },
-    /// Create a binding from a JSON or TOML file
+    /// Create a role binding from a JSON or TOML file
     Create {
         #[arg(short = 'f', long = "file")]
         file: String,
         #[arg(long, value_enum)]
         format: Option<FileFormat>,
     },
-    /// Replace a binding's subject, `when` and grant from a file; its name must match
+    /// Update a role binding from a JSON or TOML file (name must match)
     Update {
         binding: String,
         #[arg(short = 'f', long = "file")]
@@ -749,20 +740,21 @@ pub enum RoleBindingCmd {
         #[arg(long, value_enum)]
         format: Option<FileFormat>,
     },
-    /// Delete bindings; live sessions keep their grant until they end
+    /// Delete role bindings
     Delete {
         #[arg(required = true)]
         bindings: Vec<String>,
+        /// Skip confirmation prompt
         #[arg(short, long)]
         yes: bool,
     },
-    /// Show which bindings would match an identity, and the grant it would get
+    /// Evaluate which bindings match an identity and show the resulting grant
     Test {
         provider: String,
-        /// An identity as JSON ({subject, email, name, groups, claims}), or - for stdin
+        /// Identity JSON file ({subject, email, name, groups, claims}), or - for stdin
         #[arg(short = 'f', long = "file", conflicts_with = "attempt")]
         file: Option<String>,
-        /// Use the identity of a recorded sign-in attempt
+        /// Use the identity from a recorded sign-in attempt ID
         #[arg(long)]
         attempt: Option<i64>,
     },
@@ -770,12 +762,12 @@ pub enum RoleBindingCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum SessionCmd {
-    /// List sessions: every one for admins, your own otherwise
+    /// List active sessions (all sessions for admins, own sessions otherwise)
     List {
-        /// Only this provider's
+        /// Filter by identity provider
         #[arg(long)]
         provider: Option<String>,
-        /// Only this subject's
+        /// Filter by subject
         #[arg(long)]
         subject: Option<String>,
         /// Include revoked and expired sessions
@@ -784,7 +776,7 @@ pub enum SessionCmd {
         #[arg(long)]
         limit: Option<u32>,
     },
-    /// Revoke sessions by id
+    /// Revoke sessions by ID
     Revoke {
         #[arg(required = true)]
         ids: Vec<i64>,
@@ -849,36 +841,36 @@ pub enum JobCmd {
 
 #[derive(Args, Debug, Default)]
 pub struct JobListArgs {
-    /// States (comma separated); also `active` and `done`
+    /// Filter by state (comma-separated; also supports `active` and `done`)
     #[arg(long, value_delimiter = ',', value_parser = parse_state)]
     pub state: Vec<StateArg>,
     #[arg(long)]
     pub parent: Option<JobId>,
-    /// Only jobs without a parent; `--root=false` for only child jobs
+    /// Show only root jobs (--root=false for only child jobs)
     #[arg(long, num_args = 0..=1, default_missing_value = "true")]
     pub root: Option<bool>,
-    /// Only jobs that depend on this job
+    /// Filter by upstream job dependency
     #[arg(long, value_name = "ID")]
     pub depends_on: Option<JobId>,
-    /// Owning runner id or name
+    /// Filter by currently owning runner ID or name
     #[arg(long)]
     pub runner: Option<String>,
-    /// Runner id or name that owns or last owned the job, in any state
+    /// Filter by runner ID or name that ran or owns the job
     #[arg(long)]
     pub ran_by: Option<String>,
-    /// Exact name
+    /// Filter by exact name
     #[arg(long)]
     pub name: Option<String>,
-    /// Queue id or name the job was popped from or shares a slot in
+    /// Filter by queue ID or name
     #[arg(long)]
     pub queue: Option<String>,
-    /// Webhook id or name whose deliveries created the job
+    /// Filter by triggering webhook ID or name
     #[arg(long)]
     pub webhook: Option<String>,
-    /// Metadata KEY=VALUE the job must hold (repeatable), such as -m git.branch=main
+    /// Filter by metadata KEY=VALUE (repeatable, e.g. -m git.branch=main)
     #[arg(short = 'm', long = "meta", value_name = "KEY=VALUE", value_parser = parse_meta)]
     pub meta: Vec<(String, String)>,
-    /// Jobs in every project, with a PROJECT column, instead of the current project's
+    /// List jobs across all projects
     #[arg(long)]
     pub all_projects: bool,
     #[command(flatten)]
@@ -1065,33 +1057,32 @@ pub enum MaxRoleArg {
 
 #[derive(Subcommand, Debug)]
 pub enum AuthCmd {
-    /// Generate the root key pair, the server's session key pair (--session) or its ID token
-    /// signing key (--oidc)
+    /// Generate a root key pair, server session key pair (--session), or OIDC signing key (--oidc)
     Keygen {
-        /// [default: $XDG_CONFIG_HOME/metor-ci]
+        /// Output directory [default: $XDG_CONFIG_HOME/metor-ci]
         #[arg(long)]
         out_dir: Option<PathBuf>,
         #[arg(long)]
         force: bool,
-        /// Write session.key and session.pub, for `auth delegate`
+        /// Write session.key and session.pub for `auth delegate`
         #[arg(long, conflicts_with = "oidc")]
         session: bool,
-        /// Write oidc.key, the RSA key that signs jobs' ID tokens
+        /// Write oidc.key (RSA key for signing job ID tokens)
         #[arg(long)]
         oidc: bool,
     },
-    /// Sign a certificate letting the server's session key mint session tokens
+    /// Issue a delegation certificate allowing the server's session key to sign session tokens
     Delegate {
-        /// The server's session public key (session.pub)
+        /// Path to the server's session public key (session.pub)
         #[arg(long)]
         session_pub: PathBuf,
-        /// The highest role a session may get
+        /// Maximum role allowed for delegated sessions
         #[arg(long, value_enum)]
         max_role: MaxRoleArg,
-        /// How long the certificate is valid
+        /// Certificate validity duration
         #[arg(long, value_parser = humantime::parse_duration, default_value = "365d")]
         ttl: Duration,
-        /// [default: $XDG_CONFIG_HOME/metor-ci/root.key]
+        /// Path to root private key [default: $XDG_CONFIG_HOME/metor-ci/root.key]
         #[arg(long)]
         private_key: Option<PathBuf>,
     },
@@ -1102,39 +1093,39 @@ pub enum AuthCmd {
         /// Required for runner tokens
         #[arg(long, required_if_eq("role", "runner"))]
         runner_name: Option<String>,
-        /// Expire after this long; never expires by default
+        /// Token lifetime (no expiration by default)
         #[arg(long, value_parser = humantime::parse_duration)]
         ttl: Option<Duration>,
-        /// [default: $XDG_CONFIG_HOME/metor-ci/root.key]
+        /// Path to root private key [default: $XDG_CONFIG_HOME/metor-ci/root.key]
         #[arg(long)]
         private_key: Option<PathBuf>,
     },
-    /// Decode a token (the configured one by default)
+    /// Decode and inspect a token [default: configured token]
     Inspect {
-        /// A token, or - for stdin
+        /// Token string, or - for stdin
         token: Option<String>,
-        /// Also verify the signature
+        /// Public key file to verify the signature against
         #[arg(long)]
         public_key: Option<PathBuf>,
     },
     /// Sign in through an identity provider in the browser
     Login {
-        /// The provider's name; prompts when the server offers several
+        /// Identity provider name (prompts when multiple providers are configured)
         provider: Option<String>,
-        /// Print the URL instead of opening a browser
+        /// Print the sign-in URL instead of opening a browser
         #[arg(long)]
         no_browser: bool,
-        /// Trust the server's CA without asking if its SHA-256 fingerprint is this
+        /// Trust the server's CA certificate if its SHA-256 fingerprint matches
         #[arg(long, value_name = "SHA256")]
         trust_ca: Option<String>,
     },
-    /// Sign out: revoke the session and forget its token
+    /// Revoke the active session and remove its saved token
     Logout,
-    /// Save a token into a context (the config file, mode 0600)
+    /// Save a token into a server context
     SaveToken {
-        /// A token, or - for stdin [default: -]
+        /// Token string, or - for stdin [default: -]
         token: Option<String>,
-        /// Trust the server's CA without asking if its SHA-256 fingerprint is this
+        /// Trust the server's CA certificate if its SHA-256 fingerprint matches
         #[arg(long, value_name = "SHA256")]
         trust_ca: Option<String>,
     },
@@ -1142,23 +1133,23 @@ pub enum AuthCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum ContextCmd {
-    /// List the contexts, marking the current one
+    /// List saved contexts
     List,
-    /// Make a context current
+    /// Switch the active context
     Use {
-        /// The context's name
+        /// Context name
         name: String,
     },
-    /// Show a context's settings, with the token described but not shown
+    /// Show context settings
     Show {
-        /// The context's name [default: the current one]
+        /// Context name [default: active context]
         name: Option<String>,
     },
-    /// Delete a context
+    /// Remove a saved context
     Remove {
-        /// The context's name
+        /// Context name
         name: String,
-        /// End its session on the server first
+        /// Revoke the context's session on the server before removing
         #[arg(long)]
         sign_out: bool,
     },
@@ -1168,6 +1159,6 @@ pub enum ContextCmd {
 pub enum ConfigCmd {
     /// Print the config file path and whether it exists
     Path,
-    /// Print the effective [cli] settings and their sources
+    /// Print effective [cli] settings and their sources
     Show,
 }

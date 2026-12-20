@@ -183,7 +183,9 @@ impl ProviderPage {
                         Ok(()) => navigate(Route::Access(AccessTab::Providers), cx),
                         Err(e) if e.is(Code::ProviderInUse) => {
                             this.error = Some(
-                                "Role bindings still use this provider. Delete them first.".into(),
+                                "Cannot delete this provider while role bindings still reference \
+                                 it. Delete those bindings first."
+                                    .into(),
                             );
                             cx.notify();
                         }
@@ -300,7 +302,7 @@ impl ProviderPage {
             }
             None => div()
                 .text_color(muted(cx))
-                .child("set [server] public_url to sign in")
+                .child("Set [server] public_url to enable sign-in")
                 .into_any_element(),
         };
         let place = match &p.spec.kind {
@@ -323,13 +325,13 @@ impl ProviderPage {
                 cx,
             ))
             .child(field(
-                "Client id",
+                "Client ID",
                 copyable(
                     div().child(SelectableText::new(
                         "provider-client",
                         p.spec.client_id.clone(),
                     )),
-                    "Copy client id",
+                    "Copy client ID",
                     p.spec.client_id.clone(),
                 ),
                 cx,
@@ -337,17 +339,17 @@ impl ProviderPage {
             .child(field("Callback URL", callback, cx))
             .child(field(
                 "Client secret",
-                p.spec.secret_set_at.map_or("not set".to_string(), |t| {
+                p.spec.secret_set_at.map_or("Not set".to_string(), |t| {
                     format!("set {}", time.absolute(t))
                 }),
                 cx,
             ))
             .child(field(
-                "Everyone gets",
+                "Default grant",
                 p.spec
                     .default_grant
                     .as_ref()
-                    .map_or("nothing by default".into(), grant_summary),
+                    .map_or("None".into(), grant_summary),
                 cx,
             ))
     }
@@ -357,7 +359,7 @@ impl ProviderPage {
         let time = TimeStyle::from_settings(cx);
         let list = match &self.attempts {
             None => return div(),
-            Some(a) if a.is_empty() => div().text_color(muted(cx)).child("No sign-ins yet"),
+            Some(a) if a.is_empty() => div().text_color(muted(cx)).child("No sign-in attempts."),
             Some(a) => {
                 a.iter()
                     .enumerate()
@@ -367,7 +369,7 @@ impl ProviderPage {
                             LoginOutcome::Pending => (StateTone::Idle, "pending".into()),
                             LoginOutcome::NoAccess => (StateTone::Failure, "no access".into()),
                             LoginOutcome::ExceedsDelegation => {
-                                (StateTone::Failure, "exceeds grant limit".into())
+                                (StateTone::Failure, "exceeds limit".into())
                             }
                             LoginOutcome::Failed { code, .. } => {
                                 (StateTone::Failure, format!("failed {code}"))
@@ -455,11 +457,8 @@ impl Render for ProviderPage {
         let Some(p) = self.provider(cx).cloned() else {
             let status = self.providers.read(cx).status.clone();
             return div().size_full().child(match status {
-                Status::Loading => message("Loading…", cx),
-                _ => error_message(
-                    format!("No identity provider is named {:?}.", self.name),
-                    cx,
-                ),
+                Status::Loading => message("Loading", cx),
+                _ => error_message(format!("Identity provider {:?} not found.", self.name), cx),
             });
         };
         let admin = session(cx).is_admin();

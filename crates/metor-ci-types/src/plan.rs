@@ -390,13 +390,13 @@ mod tests {
             ]})),
             [
                 "stage \"S 1\": ids are 1-64 characters of [a-z0-9_-]",
-                "stage \"S 1\": bench must be one of a, b, not \"c\"",
+                "stage \"S 1\": bench must be one of a, b, got \"c\"",
                 "stage \"x\": there is no stage \"nope\" to run after",
                 "stage \"x\": there is no block \"Gone\"",
                 "stage \"x\": the id is used twice",
                 "stage \"x\": \"S 1\" is listed twice",
                 "stage \"x\": hours must be at least 1",
-                "stage \"x\": speed isn't an input of this spec",
+                "stage \"x\": speed is not a declared input",
             ]
         );
     }

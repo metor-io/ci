@@ -125,7 +125,7 @@ impl WebhooksPage {
             })
         });
         let subscriptions = vec![cx.observe(&hooks, |this, _, cx| this.sync(cx))];
-        let list = cx.new(|cx| metor_gpui::List::new(Items::new("No webhooks yet."), cx));
+        let list = cx.new(|cx| metor_gpui::List::new(Items::new("No webhooks configured."), cx));
         let mut page = Self {
             list,
             hooks,
@@ -167,13 +167,13 @@ impl WebhooksPage {
                 lines: Vec::new(),
                 row: metor_gpui::ListRow {
                     badge: Some(match (&h.spec.verify, h.spec.secret_set_at) {
-                        (metor_ci_types::Verify::None, _) => "open to anyone".into(),
+                        (metor_ci_types::Verify::None, _) => "unverified".into(),
                         (v, None) => format!("{} · no secret", super::verify_label(v)).into(),
                         (v, Some(_)) => super::verify_label(v).into(),
                     }),
                     subtitle: Some(match &h.spec.when {
                         Some(when) => format!("when {when}").into(),
-                        None => "runs on every delivery".into(),
+                        None => "Runs on every delivery".into(),
                     }),
                     ..metor_gpui::ListRow::new(h.name.clone())
                 },
@@ -194,11 +194,11 @@ impl Render for WebhooksPage {
         let empty = store.items.is_empty();
         let body = match &store.status {
             Status::Failed(e) => {
-                message(format!("Couldn't load webhooks: {e}"), cx).into_any_element()
+                message(format!("Failed to load webhooks: {e}"), cx).into_any_element()
             }
-            Status::Loading => message("Loading…", cx).into_any_element(),
+            Status::Loading => message("Loading", cx).into_any_element(),
             _ if store.items.is_empty() => message(
-                "No webhooks yet. An admin creates one with `metor-ci webhook create -f FILE`.",
+                "No webhooks configured. Create one with `metor-ci webhook create -f FILE`.",
                 cx,
             )
             .into_any_element(),

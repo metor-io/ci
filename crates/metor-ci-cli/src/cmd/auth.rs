@@ -139,7 +139,11 @@ pub async fn run(ctx: &Ctx, cmd: AuthCmd) -> Result<u8> {
                 None => ctx
                     .token()?
                     .map(|(t, _)| t)
-                    .ok_or_else(|| CliError::Usage("no token configured; pass one or -".into()))?,
+                    .ok_or_else(|| {
+                        CliError::Usage(
+                            "no token configured; pass a token argument or - for stdin".into(),
+                        )
+                    })?,
             };
             let (info, verified) = match &public_key {
                 Some(k) => (
@@ -170,7 +174,7 @@ pub async fn run(ctx: &Ctx, cmd: AuthCmd) -> Result<u8> {
             let path = ctx.save_context(&name, &context)?;
             login::warn_overridden(ctx);
             p.status(format!(
-                " {} saved the token to context {name} in {}",
+                " {} saved token to context {name} in {}",
                 p.paint_err(OK, "✓"),
                 path.display()
             ));

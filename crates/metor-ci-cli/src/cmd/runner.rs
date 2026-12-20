@@ -46,7 +46,7 @@ async fn list(ctx: &Ctx, a: RunnerListArgs) -> Result<u8> {
 async fn delete(ctx: &Ctx, refs: &[String], yes: bool) -> Result<u8> {
     let client = ctx.client()?;
     super::delete_named(ctx, &client.runners(), refs, yes, "runner", |r| {
-        format!("delete runner {} (#{})?", r.name, r.id)
+        format!("Delete runner {} (#{})?", r.name, r.id)
     })
     .await
 }
