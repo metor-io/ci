@@ -553,7 +553,7 @@ D159–D168 are taken by plan 17 (projects), still on its own branch.
 | D223 | Spec rows | The **last run's status tile, number and time**, the description, and a hover **Run…**; run rows get the status tile and progress bar. |
 | D224 | `last_run` | Specs gain a server-derived **`last_run: { number, state, created_at }`**, updated with their runs and kept live by events. A deliberate wire change. |
 | D225 | Theme picker | A **select with a swatch**, previewing as you move through it. |
-| D226 | Run dialog | Name and description, no type words: **a sliding switch for a single choice, `Toggle` pills for a multi choice, the switch for booleans, a number field with steppers for integers**. |
+| D226 | Run dialog | Name and description, no type words: **a sliding switch for a single choice, `Toggle` pills for a multi choice, the switch for booleans, a number field with steppers for integers**. *Single choices became dropdowns in plan 26.* |
 | D227 | Filter popover | **Below its button with elevation**, states **grouped Active / Waiting / Finished** with group toggles, **Clear** and a primary Apply, and a count on the Filter button. |
 | D228 | Project switcher | On server-wide pages it shows the **last project**. |
 | D229 | Switch knob | Fixed in metor-gpui: **knob radius = track radius minus padding**. |

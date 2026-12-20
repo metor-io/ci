@@ -110,14 +110,14 @@ pub(super) fn write_gate(p: &Printer, w: &mut dyn Write, gate: &Gate) -> io::Res
         p.field(
             w,
             13,
-            "answered",
+            "submitted",
             format!("{ago} ago by {}", a.answered_by.label()),
         )?;
     }
     writeln!(w)?;
     let earlier = gate.prefill.as_ref().map(|f| &f.args);
     let (heading, values) = match &gate.answer {
-        Some(a) => ("ANSWER", Some(&a.args)),
+        Some(a) => ("SUBMITTED", Some(&a.args)),
         None => ("DEFAULT", earlier),
     };
     let mut t = p.table(&["INPUT", "KIND", heading]);

@@ -308,7 +308,7 @@ pub async fn rerun(mut tx: Tx, id: JobId, by: Principal) -> Result<Object<Job>> 
     if gate.answer.is_none() && !old.spec.state.is_terminal() {
         return Err(ServerError::api(
             Code::BadGate,
-            format!("gate {id} hasn't been answered yet"),
+            format!("gate {id} hasn't been submitted yet"),
         ));
     }
     let mut depends_on = Vec::new();

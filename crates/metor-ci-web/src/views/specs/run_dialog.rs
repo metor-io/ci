@@ -228,7 +228,7 @@ impl RunDialog {
                     .flex_row()
                     .gap(px(4.0))
                     .text_color(muted(cx))
-                    .child("Starts from the answer to")
+                    .child("Starts from what was submitted to")
                     .child(link(
                         "prefilled-from",
                         format!("#{id}"),

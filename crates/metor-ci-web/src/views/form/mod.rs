@@ -4,20 +4,23 @@
 mod stages;
 
 use std::collections::HashMap;
-use std::rc::Rc;
 
 use gpui::{
-    App, Context, Div, Entity, EventEmitter, IntoElement, Render, SharedString, Subscription,
-    Window, div, prelude::*, px,
+    Anchor, App, Context, Div, Entity, EventEmitter, IntoElement, MouseButton, MouseDownEvent,
+    Pixels, Point, Render, SharedString, Subscription, Window, div, prelude::*, px,
 };
 use metor_ci_types::spec::{Input, InputKind};
-use metor_gpui::{CONTROL_HEIGHT, Pill, StateTone, Switch, theme};
+use metor_gpui::menu::{floating, menu_card, menu_item};
+use metor_gpui::{CONTROL_HEIGHT, Icon, Pill, StateTone, Switch, theme};
 use serde_json::{Map, Value};
 
 pub use stages::StageList;
 
 use crate::views::common::{button, muted};
 use crate::views::input::{Input as TextInput, InputEvent};
+
+/// How tall a dropdown gets before it scrolls.
+const MENU_HEIGHT: f32 = 280.0;
 
 /// What a form or a stage list tells its owner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +78,12 @@ impl Field {
 /// One control per input.
 pub struct InputForm {
     fields: Vec<Field>,
+    /// The choice whose dropdown is open, with the number of this opening, which keys its fade.
+    menu: Option<(usize, usize)>,
+    menus_opened: usize,
+    /// Where a press outside the dropdown closed it, so a press on its own button doesn't open
+    /// it again.
+    menu_closed_at: Option<Point<Pixels>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -113,6 +122,9 @@ impl InputForm {
         }
         Self {
             fields,
+            menu: None,
+            menus_opened: 0,
+            menu_closed_at: None,
             _subscriptions: subscriptions,
         }
     }
@@ -289,9 +301,80 @@ impl InputForm {
         }
     }
 
+    /// The picked option of choice `ix`, opening a menu of them all.
+    fn dropdown(
+        &self,
+        ix: usize,
+        options: &[String],
+        picked: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let theme = theme(cx);
+        let trigger = button(("choice", ix), "", cx)
+            .gap(px(8.0))
+            .child(match picked {
+                Some(p) => div().child(p.to_owned()),
+                None => div().text_color(muted(cx)).child("Choose…"),
+            })
+            .child(Icon::ChevronDown.svg(10.0, theme.text_tertiary))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    if this.menu_closed_at.take() != Some(event.position) {
+                        this.menus_opened += 1;
+                        this.menu = Some((ix, this.menus_opened));
+                    }
+                    cx.notify();
+                }),
+            );
+        let menu = self
+            .menu
+            .filter(|(open, _)| *open == ix)
+            .map(|(_, opened)| {
+                let items: Vec<_> = options
+                    .iter()
+                    .enumerate()
+                    .map(|(o_ix, option)| {
+                        let name = self.fields[ix].input.name.clone();
+                        let value = option.clone();
+                        menu_item(o_ix, option.clone(), picked == Some(option), cx).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.menu = None;
+                                this.pick(&name, &value, cx);
+                            }),
+                        )
+                    })
+                    .collect();
+                let card = menu_card(cx)
+                    .id("choice-menu")
+                    .occlude()
+                    .max_h(px(MENU_HEIGHT))
+                    .overflow_y_scroll()
+                    .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                        this.menu = None;
+                        this.menu_closed_at = Some(event.position);
+                        cx.notify();
+                    }))
+                    .children(items);
+                floating(
+                    ("choice-menu-fade", opened),
+                    None,
+                    Anchor::TopLeft,
+                    card,
+                    cx,
+                )
+            });
+        div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .child(trigger)
+            .children(menu)
+    }
+
     /// One input: its name and description, then its control (D226): a text field, number
-    /// steppers for integers, the sliding switch for one choice and for booleans, toggle
-    /// pills for several choices, and the stage list for a plan.
+    /// steppers for integers, a dropdown for one choice, the switch for booleans, toggle pills for several
+    /// choices, and the stage list for a plan.
     fn render_field(&self, ix: usize, f: &Field, cx: &mut Context<Self>) -> Div {
         let theme = theme(cx);
         let name = f.input.name.clone();
@@ -327,27 +410,7 @@ impl InputForm {
                 let InputKind::Choice { options } = &f.input.kind else {
                     return div();
                 };
-                let labels = options
-                    .iter()
-                    .map(|o| SharedString::from(o.clone()))
-                    .collect();
-                let chosen = options
-                    .iter()
-                    .position(|o| picked.as_deref() == Some(o.as_str()));
-                let options = options.clone();
-                let this = cx.entity().downgrade();
-                // Scrolls sideways when the options don't fit.
-                div().child(
-                    div().id(("choice-scroll", ix)).overflow_x_scroll().child(
-                        Switch::choice(labels, chosen, CONTROL_HEIGHT - 4.0, cx)
-                            .fit()
-                            .on_pick(Rc::new(move |o, _, cx| {
-                                this.update(cx, |this, cx| this.pick(&name, &options[o], cx))
-                                    .ok();
-                            }))
-                            .apply(div().id(("choice", ix)), &theme),
-                    ),
-                )
+                div().child(self.dropdown(ix, options, picked.as_deref(), cx))
             }
             Control::Choices(picked) => {
                 let InputKind::Choices { options } = &f.input.kind else {

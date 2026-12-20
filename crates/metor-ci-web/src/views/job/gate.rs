@@ -206,7 +206,7 @@ impl JobPage {
                 JobStateKind::Skipped => {
                     "A job it depends on didn't succeed, so it was never asked."
                 }
-                _ => "It was cancelled before anyone answered it.",
+                _ => "It was cancelled before anyone submitted it.",
             };
             return message(note, cx).size_full().into_any_element();
         };
@@ -247,7 +247,7 @@ impl JobPage {
         let approved = if gate.inputs.is_empty() {
             "Approved"
         } else {
-            "Answered"
+            "Submitted"
         };
         div()
             .id("gate-answer")

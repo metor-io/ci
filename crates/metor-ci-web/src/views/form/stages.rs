@@ -4,16 +4,24 @@
 use std::collections::HashMap;
 
 use gpui::{
-    Context, Div, Entity, EventEmitter, IntoElement, Render, SharedString, Subscription, Window,
-    div, prelude::*, px,
+    AnyElement, Context, Div, Entity, EventEmitter, IntoElement, Render, SharedString,
+    Subscription, Window, div, prelude::*, px,
 };
 use metor_ci_types::plan::{Block, Plan, PlanProblem, Preset, Stage};
-use metor_gpui::{CONTROL_RADIUS, Pill, StateTone, Theme, theme};
+use metor_gpui::{CONTROL_RADIUS, Pill, Reveal, StateTone, Theme, theme};
 use serde_json::{Map, Value};
 
 use super::{FormEvent, InputForm};
 use crate::plan_edit::PlanEdit;
 use crate::views::common::{CARD_RADIUS, arg_pairs, button, disabled_button, muted};
+
+/// A stage's settings, sliding open or shut under its row.
+struct OpenStage {
+    id: String,
+    form: Entity<InputForm>,
+    reveal: Reveal,
+    _subscription: Subscription,
+}
 
 /// Composes one plan from the blocks an author offers.
 pub struct StageList {
@@ -22,8 +30,8 @@ pub struct StageList {
     edit: PlanEdit,
     /// What [`Plan::check`] says about the plan now.
     problems: Vec<PlanProblem>,
-    /// The selected stage's settings, with its id.
-    settings: Option<(String, Entity<InputForm>, Subscription)>,
+    /// The stages whose settings show: the selected one, and any still sliding shut.
+    open: Vec<OpenStage>,
     /// Each stage's place in line, from the last preview.
     places: HashMap<String, SharedString>,
 }
@@ -43,7 +51,7 @@ impl StageList {
             presets,
             edit: PlanEdit::new(plan),
             problems,
-            settings: None,
+            open: Vec::new(),
             places: HashMap::new(),
         }
     }
@@ -59,7 +67,8 @@ impl StageList {
 
     /// The selected stage's settings form.
     pub fn settings(&self) -> Option<&Entity<InputForm>> {
-        self.settings.as_ref().map(|(_, form, _)| form)
+        let id = self.edit.selected()?;
+        self.open.iter().find(|o| o.id == id).map(|o| &o.form)
     }
 
     pub(super) fn set_places(
@@ -95,9 +104,13 @@ impl StageList {
         cx.notify();
     }
 
-    /// Builds the settings form of the selected stage, from its current values.
+    /// Opens the settings of the selected stage, with its current values, and shuts the others.
     fn open_settings(&mut self, cx: &mut Context<Self>) {
-        self.settings = None;
+        let edit = &self.edit;
+        self.open.retain(|o| edit.stage(&o.id).is_some());
+        for o in &mut self.open {
+            o.reveal.set_open(edit.selected() == Some(o.id.as_str()));
+        }
         let Some(stage) = self.edit.selected().and_then(|id| self.edit.stage(id)) else {
             return;
         };
@@ -116,7 +129,15 @@ impl StageList {
             this.edit.set_args(&stage_id, args);
             this.changed(cx);
         });
-        self.settings = Some((id, form, sub));
+        match self.open.iter_mut().find(|o| o.id == id) {
+            Some(open) => (open.form, open._subscription) = (form, sub),
+            None => self.open.push(OpenStage {
+                id,
+                form,
+                reveal: Reveal::opening(),
+                _subscription: sub,
+            }),
+        }
     }
 
     /// The presets, then undo and redo.
@@ -203,7 +224,14 @@ impl StageList {
         args
     }
 
-    fn row(&self, ix: usize, stage: &Stage, cx: &mut Context<Self>) -> Div {
+    /// `stage`'s row, with its settings in `body` while they show.
+    fn row(
+        &self,
+        ix: usize,
+        stage: &Stage,
+        body: Option<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let theme = theme(cx);
         let selected = self.edit.selected() == Some(stage.id.as_str());
         let problems: Vec<&PlanProblem> = self
@@ -266,16 +294,6 @@ impl StageList {
                     },
                 )),
             );
-        let body = selected.then(|| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(12.0))
-                .px(px(10.0))
-                .pb(px(10.0))
-                .children(self.settings().cloned())
-                .children(self.after_picker(ix, stage, &theme, cx))
-        });
         div()
             .flex()
             .flex_col()
@@ -296,6 +314,23 @@ impl StageList {
                     .text_color(theme.state_color(StateTone::Failure))
                     .child(text)
             }))
+    }
+
+    /// What `open` shows under its row: the settings, then what the stage runs after.
+    fn body(&self, open: &OpenStage, cx: &mut Context<Self>) -> Option<Div> {
+        let order = self.edit.ordered();
+        let ix = order.iter().position(|s| s.id == open.id)?;
+        let theme = theme(cx);
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .px(px(10.0))
+                .pb(px(10.0))
+                .child(open.form.clone())
+                .children(self.after_picker(ix, order[ix], &theme, cx)),
+        )
     }
 
     /// A toggle for each stage this one waits for or could. Stages that already wait for it
@@ -345,14 +380,24 @@ impl StageList {
 }
 
 impl Render for StageList {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme(cx);
+        self.open.retain(|o| o.reveal.visible());
+        let mut open = std::mem::take(&mut self.open);
+        let mut bodies: HashMap<String, AnyElement> = HashMap::new();
+        for o in &mut open {
+            let body = self.body(o, cx);
+            if let Some(shown) = body.and_then(|b| o.reveal.render(b, window, cx)) {
+                bodies.insert(o.id.clone(), shown);
+            }
+        }
+        self.open = open;
         let rows: Vec<Div> = self
             .edit
             .ordered()
             .into_iter()
             .enumerate()
-            .map(|(ix, s)| self.row(ix, s, cx))
+            .map(|(ix, s)| self.row(ix, s, bodies.remove(&s.id), cx))
             .collect();
         let empty = rows.is_empty().then(|| {
             div()

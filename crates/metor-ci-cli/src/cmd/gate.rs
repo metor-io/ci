@@ -37,7 +37,7 @@ pub async fn run(ctx: &Ctx, cmd: GateCmd) -> Result<u8> {
                 Some(p) if prefilled => p.args.clone(),
                 None if prefilled => {
                     return Err(CliError::Usage(format!(
-                        "gate #{id} has no earlier answer to start from"
+                        "gate #{id} has no earlier submission to start from"
                     )));
                 }
                 _ => Map::new(),
@@ -57,7 +57,7 @@ pub async fn run(ctx: &Ctx, cmd: GateCmd) -> Result<u8> {
                 _ => format!("created {}", crate::follow::id_list(&answered.jobs)),
             };
             let pretty = format!(
-                " {} answered {:?} (#{id}): {created}",
+                " {} submitted {:?} (#{id}): {created}",
                 ctx.p.paint_out(OK, "✓"),
                 job.name
             );

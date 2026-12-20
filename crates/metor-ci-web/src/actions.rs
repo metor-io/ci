@@ -16,7 +16,7 @@ pub fn cancel_effect(state: JobStateKind) -> &'static str {
             "The job hasn't started, so it ends as cancelled right away."
         }
         JobStateKind::AwaitingInput => {
-            "Nobody has answered it, so it ends as cancelled right away."
+            "Nobody has submitted it, so it ends as cancelled right away."
         }
         JobStateKind::Claimed | JobStateKind::Running => {
             "The runner stops its tasks, then the job ends as cancelled. Its child jobs are \

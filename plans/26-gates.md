@@ -386,3 +386,9 @@ retired, never reused.
 - **The first rollout is by hand.** Until the runners have this version, their `metor-ci` has no `gate`
   command, so `images` pushes the images and then fails on it, with no Deploy button. Patch the server
   and the runners to that commit's tags with kubectl once. The next commit's gate works.
+
+### After the first look at the GUI
+
+- **A stage's settings slide** open under its row, and shut as another opens.
+- **A single choice is a dropdown** in every form, not the sliding switch (amends D226).
+- **"Submitted", not "answered",** wherever people read it; a gate with no inputs reads "approved".

@@ -126,7 +126,7 @@
 | MCI-3034 | `artifacts_disabled` | 501 | files and test reports need an S3 store: configure [server.artifacts] |
 | MCI-3035 | `id_tokens_disabled` | 501 | ID tokens need a signing key and public_url: configure [server.oidc] |
 | MCI-3036 | `id_token_job_inactive` | 409 | ID tokens are issued only while the job is claimed, running or cancelling |
-| MCI-3037 | `gate_not_open` | 409 | only an open gate can be answered, once; run it again to answer differently |
+| MCI-3037 | `gate_not_open` | 409 | only an open gate can be submitted, once; run it again to submit something else |
 
 ## Internal and database (3090–3099)
 

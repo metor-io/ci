@@ -66,7 +66,8 @@ fn expanded_at_first(job: &Object<Job>, anchor: Option<JobId>) -> bool {
 fn gate_badge(job: &Job) -> Option<&'static str> {
     let gate = job.gate.as_ref()?;
     Some(match (&gate.answer, job.state.kind()) {
-        (Some(_), _) => "answered",
+        (Some(_), _) if gate.inputs.is_empty() => "approved",
+        (Some(_), _) => "submitted",
         (None, JobStateKind::AwaitingInput) if gate.optional => "optional",
         (None, JobStateKind::AwaitingInput) => "awaiting input",
         (None, _) => "gate",
