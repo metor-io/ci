@@ -1,7 +1,7 @@
 //! Job acquisition: the pending jobs this runner could claim, oldest first,
 //! and the claim loop with its jitter.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -21,6 +21,9 @@ use crate::own_jobs::Router;
 pub(crate) struct Candidates {
     by_id: BTreeMap<JobId, Object<Job>>,
     metadata: Metadata,
+    /// The version at which this runner claimed each job, until the watch catches up with it. An
+    /// older event would offer the job again, and the runner would claim its own job twice.
+    claimed: HashMap<JobId, i64>,
     /// Jobs whose mismatch was already logged.
     mismatched: HashSet<JobId>,
 }
@@ -30,6 +33,7 @@ impl Candidates {
         Self {
             by_id: BTreeMap::new(),
             metadata,
+            claimed: HashMap::new(),
             mismatched: HashSet::new(),
         }
     }
@@ -37,6 +41,7 @@ impl Candidates {
     /// Replaces the set with a fresh listing.
     pub(crate) fn reset(&mut self, items: Vec<Object<Job>>) {
         self.by_id.clear();
+        self.claimed.clear();
         items.into_iter().for_each(|o| self.upsert(o));
     }
 
@@ -45,11 +50,24 @@ impl Candidates {
     pub(crate) fn apply(&mut self, ev: Event<Job>) {
         match ev {
             Event::Create { object, .. } | Event::Update { object, .. } => self.upsert(object),
-            Event::Delete { id, .. } => self.remove(id),
+            Event::Delete { id, .. } => {
+                self.claimed.remove(&id);
+                self.remove(id);
+            }
         }
     }
 
+    /// Takes out `job`, which this runner just claimed.
+    fn claimed(&mut self, job: &Object<Job>) {
+        self.remove(job.id);
+        self.claimed.insert(job.id, job.version);
+    }
+
     fn upsert(&mut self, obj: Object<Job>) {
+        if self.claimed.get(&obj.id).is_some_and(|v| obj.version < *v) {
+            return;
+        }
+        self.claimed.remove(&obj.id);
         if obj.spec.state != JobState::Pending {
             return self.remove(obj.id);
         }
@@ -243,7 +261,7 @@ impl<C: ControlPlane> Acquirer<C> {
         permit: OwnedSemaphorePermit,
     ) {
         let id = job.id;
-        cands.remove(id);
+        cands.claimed(&job);
         backoff.reset();
         self.router.route(&job);
         tracing::info!(job = %id, "claimed");
@@ -348,6 +366,42 @@ mod tests {
             object: gone,
         });
         assert!(cands.is_empty());
+    }
+
+    /// A watch that lags behind the claim must not offer the job again: claiming it twice takes a
+    /// second slot for it.
+    #[tokio::test]
+    async fn a_late_event_does_not_offer_a_claimed_job_again() {
+        let cp = FakeCp::default();
+        let (a, mut rx) = acquirer(&cp, 2);
+        let j = pending(&cp);
+        let mut cands = Candidates::new(meta());
+        cands.reset(vec![j.clone()]);
+        let mut watch = cp.watch_jobs(Acquirer::<FakeCp>::filter(), None);
+        let permit = a.slots.clone().acquire_owned().await.unwrap();
+        let mut backoff = Backoff::default();
+        let claimed = a
+            .claim(&mut cands, &mut watch, permit, Duration::ZERO, &mut backoff)
+            .await;
+        assert!(claimed.is_ok());
+        let claimed = rx.recv().await.unwrap().job;
+        cands.apply(Event::Create {
+            seq: 1,
+            object: j.clone(),
+        });
+        assert!(cands.is_empty());
+        // The claim's own event, and then a newer one that hands the job back.
+        let seen = |object: &Object<Job>| Event::Update {
+            seq: 2,
+            object: object.clone(),
+        };
+        cands.apply(seen(&claimed));
+        assert!(cands.is_empty());
+        cands.apply(seen(&Object {
+            version: claimed.version + 1,
+            ..j
+        }));
+        assert!(!cands.is_empty());
     }
 
     #[tokio::test]
