@@ -35,6 +35,7 @@ Base design: [`../DESIGN.md`](../DESIGN.md).
 | 23 | [Job identity tokens](23-id-tokens.md) | all crates | 01–22 |
 | 24 | [Orthogonal edge routing](24-edge-routing.md) | metor-gpui (graph), example | 13, 22 |
 | 25 | [Publishing the Terraform provider](25-terraform-provider-publishing.md) | terraform-provider-mci, .ci, example | 12, 14 |
+| 26 | [Gates and the stage builder](26-gates.md) | all crates, metor-gpui | 11, 14, 20, 24 |
 
 Plans 03 and 04 run in parallel. Both code against the contract and client from plan 02.
 
@@ -620,6 +621,32 @@ D159–D168 are taken by plan 17 (projects), still on its own branch.
 | D276 | Name | **`mci`**: `registry.terraform.io/metor-io/mci`, resources `mci_*`, as the provider already serves. Permanent once published. |
 | D277 | Signing | **GitHub Actions in the external repository** signs releases with GoReleaser; the GPG key is its Actions secret and never enters the cluster. The deployer holds only a deploy key for that repository. |
 | D278 | License | **MIT OR Apache-2.0**, matching the workspace. |
+
+### Gates and the stage builder (plan 26)
+
+| # | Decision | Choice |
+|---|---|---|
+| D279 | Gates | A run pauses at a **gate: a kind of job that waits for a person without holding a runner**. The jobs its answer creates are its children, and its dependents wait for them. With no inputs it is an approval. |
+| D280 | Authoring | Gates come from **specs (`gate(...)`) and the CLI** (`metor-ci gate create -f`, for scripts). Their forms and blocks are written in Starlark either way. |
+| D281 | Plans | The stage builder makes an **arbitrary graph of stages**, not only a sequence. |
+| D282 | Editors | **Canvas and list from the start**, as two views of one plan. Canvas layout is automatic; positions aren't stored. |
+| D283 | Adding a block | It goes **after the selected stage, else after every end stage**. |
+| D284 | Connections | They mean **order only**. Stages share data through artifacts. |
+| D285 | Blocks | **Functions or saved specs, listed by the author on the gate.** Hardware choices are the author's fixed options. |
+| D286 | Presets | **In code only for now**, in a form that leaves room for user-saved presets. |
+| D287 | Who answers | **A right globbed by the gate's name**, given to `user` and `admin` by default. Job tokens can't answer. |
+| D288 | Required or optional | **One setting.** A required gate is part of its run. An **optional** one is a root job outside it, linked by `depends_on`, and never affects the run. Declining is Cancel. |
+| D289 | Timeout | Gates **wait forever unless the author sets a timeout**, which cancels them. |
+| D290 | Re-run | The gate **asks again, prefilled** with the previous answer. |
+| D291 | Follow-ons (replaces D188, D189) | **Optional gates replace actions**, which are removed. Running one again makes a new gate, prefilled. |
+| D292 | A stage fails | **The stages after it are skipped**, as for any job. No per-stage setting; independent stages go side by side. |
+| D293 | Status while paused | It **follows from D288**: GitHub shows pending for a required gate and ignores an optional one. |
+| D294 | Queues | **Deferred.** The direction is to let queued jobs have `depends_on`, replacing D87. |
+| D295 | Place in line | Before submitting, a **preview shows the jobs an answer or run would create and each one's place in line**, as an estimate. |
+| D296 | Spec blocks | **Pinned to the spec's revision** when the gate is created. |
+| D297 | Block rights | **Answering a gate needs no `run` right on the specs its author offers** as blocks. |
+| D298 | Answers | **Final.** To change one, cancel and run the gate again, prefilled. |
+| D299 | Approvals in ID tokens | A **required gate's jobs keep the run's claims**. Only an optional gate's token names the gate and who answered it. |
 
 The type sketches and the transition table near the top of this file are superseded by D25–D60 wherever they conflict. That includes If-Match (now D33), the "job role" (now D30) and the cancel forms (now D51).
 

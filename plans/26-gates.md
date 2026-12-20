@@ -1,0 +1,267 @@
+# Plan 26: Gates and the stage builder
+
+A run can't stop and ask a person anything today. Actions (D188) start separate jobs after the
+fact, and a spec's inputs (D141) are fixed before it starts. This plan adds:
+
+- **gates**: jobs that wait for a person, whose answer decides which jobs they contain. They
+  **replace actions**;
+- **the stage builder**: an input where people compose a graph of stages from blocks the author
+  offers, on a canvas or as a list;
+- **a preview** of what an answer would create, and each job's place in line.
+
+The motivating case is hardware-in-the-loop (HIL) testing: build once, then choose which benches
+the build goes through, and in what order.
+
+Decisions: D279–D299. **Keep the state space small:** a gate has two settings, `optional` and
+`timeout`, a stage has none, and there is one new job state. §9 says what was left out and why.
+
+## 1. Writing a gate (D280)
+
+```python
+def flash(bench = choice(["bench-a", "bench-b"]), ctx = None):
+    return job("flash " + bench, [task("flash", "./flash.sh", env = {"SHA": ctx.values["sha"]})],
+               runner = runner.contains("tags", bench))
+
+def hil(
+        plan = stages(
+            blocks = [block("Flash", flash), block("Soak", spec = "hil-soak")],
+            presets = {
+                "Smoke": [stage("Flash", bench = "bench-a")],
+                "Nightly": [
+                    stage("Flash", id = "flash", bench = "bench-b"),
+                    stage("Soak", after = ["flash"], hours = 8),
+                ],
+            }),
+        ctx = None):
+    return plan.jobs()
+
+def deploy(env = choice(["staging", "prod"]), ctx = None):
+    return job("deploy " + env, [...])
+
+def main(sha = string(None)):
+    v = {"sha": sha}
+    build = job("build", [task("build", "make")])
+    tests = gate("HIL tests", hil, depends_on = [build], values = v)
+    release = job("release", [task("r", "./release.sh")], depends_on = [tests])
+    return [build, tests, release,
+            gate("Deploy", deploy, depends_on = [release], values = v, optional = True)]
+```
+
+- **`gate(name, fn, depends_on = [], values = {}, optional = False, timeout = None)`** builds a
+  job value. `fn` is a top-level function whose parameters are inputs, read as `main`'s are.
+- **`values`** is a JSON dict the function reads as `ctx.values`. The program is evaluated again
+  when the gate is answered, so nothing local to `main` survives except through it.
+- **The author keeps the frame.** `fn` may add its own jobs around the plan:
+  `[setup] + plan.jobs(after = [setup])`.
+- **An approval** is a gate whose function takes no inputs and returns `[]`.
+- **Step by step:** a function may return another gate, so people can look at bench A's results
+  before choosing bench B.
+
+From a script, a gate's file defines `main`, as an action's does today:
+
+```sh
+metor-ci gate create --name Deploy --optional -f deploy.star --value sha=$GITHUB_SHA
+```
+
+It prints the job's id, which later jobs can depend on.
+
+## 2. The gate as a job (D279)
+
+- `Job.gate: Option<Gate>` holds the program, the function's name, the inputs, `values`, the two
+  settings and the answer. A job has **either tasks or a gate**, which amends D44(3).
+- **One new state, `awaiting_input { since }`**, not terminal and owned by no runner:
+
+  | From | To | When |
+  |---|---|---|
+  | create, `blocked` | `awaiting_input` | its dependencies are satisfied |
+  | `awaiting_input` | `waiting` | answered, and the function returned jobs |
+  | `awaiting_input` | `succeeded` | answered, and it returned none |
+  | `awaiting_input` | `cancelled` | cancelled, or timed out |
+
+- The answer's jobs become the gate's **children**. D116 and D117 then do the rest: the gate
+  settles when they finish, reports their outcome, and unblocks its dependents.
+- **Answering:** `POST /jobs/{id}/answer {args}`. The program runs in the transaction that
+  creates the jobs, as an action's does. The gate row is locked, so **the first answer wins** and
+  a second gets 409. `answer` records who, when and the args.
+- A program or argument error leaves the gate open, so the person can correct it.
+- **Rights (D287):** a new op, `answer`, on `job`, with a glob on the gate's name, such as
+  `Deploy*`. Users and admins have it by default. Job tokens never do.
+- **`timeout`** (D289), in seconds from when the gate opens, cancels it. There is none by default.
+
+## 3. Required and optional (D288, D293)
+
+| | Required (the default) | Optional |
+|---|---|---|
+| Where it lives | in its run, under its parent | **a root job outside the run**, linked by `depends_on` |
+| The run and GitHub | wait for it, so GitHub shows pending | finish without it |
+| Cancelling it, or its jobs failing | fails the run, as for any job (D117) | doesn't touch the run |
+| Other jobs may depend on it | yes | no; put them in its function |
+
+Nothing else needs a setting:
+
+- **Declining is Cancel.** To carry on without the tests, submit an empty plan: the gate succeeds
+  and the release runs.
+- **GitHub status follows from where the gate lives.** The reporter already posts the root job's
+  state, so it needs no change.
+
+An optional gate is kept out of its run's state and `last_run`, and out of Home's Now, so ignoring
+one costs nothing. While open it is deleted with the jobs it depends on, instead of blocking
+their deletion (D44(2)).
+
+## 4. Gates replace actions (D291)
+
+| Actions today | With gates |
+|---|---|
+| A button on the job page | an optional gate's button on the same page, and its node in the graph |
+| Separate root jobs that never affect the run | the same: the optional gate is the root |
+| Run any number of times | **Run again** on a finished gate makes a new one, prefilled (§6), so each deploy is its own record with who and when |
+| `run` on `artifact`, by label | `answer` on `job`, by name |
+| `@SHA@` substituted into the program | `values` |
+| `ctx.action.job` | `ctx.gate.depends_on` |
+
+- **Removed:** the action artifact kind, `action add`, `list` and `run`, `POST /artifacts/{id}/run`,
+  `Trigger::Action`, `JobFilter.action` and `METOR_CI_ACTION_ID`. Wire changes. Published actions
+  are dropped, not converted, and `run` on `artifact` grants must be recreated, as in D128.
+- **Job tokens** may create an optional gate as a root job, which amends D31. It depends on the
+  creating job unless told otherwise, so it always has a place in the graph.
+- **ID tokens (plan 23):** an optional gate is its jobs' root, so the `trigger` claim becomes
+  `gate` with the gate's name, and `created_by` is **whoever answered**. Subjects change from
+  `…:trigger:action:Deploy` to `…:trigger:gate:Deploy`; cloud trust policies naming the old one
+  must be updated.
+- **What is lost:** an action can be used while its job is still running, or after it fails. A
+  gate opens once the jobs it depends on succeed.
+
+## 5. Plans, blocks and the preview (D281, D284–D286, D295)
+
+A new `InputKind::Stages { blocks, presets }`. Its value is always a graph:
+
+```json
+{"stages": [
+  {"id": "s1", "block": "Flash", "args": {"bench": "bench-a"}, "after": []},
+  {"id": "s2", "block": "Soak", "args": {"hours": 4}, "after": ["s1"]}
+]}
+```
+
+- **A block** is a function in the program or a saved spec in the same project, both listed by the
+  author. Its inputs are its settings form. Hardware is one of those inputs, with options the
+  author fixes in code.
+- **Edges mean order only.** A stage's top-level jobs depend on every top-level job of the stages
+  in its `after`. Data moves between stages as artifacts.
+- **A failed stage skips the stages after it** (D292), as `depends_on` does everywhere. Stages
+  that don't need each other go side by side. On a bench whose runner takes one job at a time,
+  they still run one by one.
+- **Checked once, everywhere:** ids, unknown blocks, cycles and each stage's args go through one
+  function in `metor-ci-types`, used by the GUI while editing and by the server on submit. Other
+  rules go in the author's function, whose `fail("...")` message is shown in the builder.
+- **Presets** are in code for now. They are plain plan values that name no program version, so
+  user-saved presets can later store the same value and be rechecked on load.
+- **Any input form can use it**, a spec's Run dialog included. On the command line it takes
+  `-a plan=@plan.json` or `-a plan=preset:Nightly`.
+
+### The preview
+
+`POST /jobs/{id}/preview {args}`, and the same for a spec run, evaluates the program as
+submitting would, creates nothing, and returns the jobs with each one's place in line. The dialog
+asks again shortly after each edit.
+
+```text
+Flash   bench-a   5th in line · 1 running
+Soak    bench-b   next in line
+Thermal chamber   no online runner can take this
+```
+
+- **Without a queue,** a job waits for a runner. Its place is one more than the pending jobs that
+  some matching online runner could also take. Runners claim oldest first, so those go before it.
+- **With a queue,** its place is one more than the queue's entries.
+- **It is an estimate.** Blocked jobs created earlier go ahead once they unblock, and several
+  matching runners empty the line faster. A later stage's place is what it would be now, not when
+  its turn comes, and is shown muted.
+- It reuses `RunnerSelector::matches` on the server and stores nothing. Anyone who may answer or
+  run may preview.
+
+## 6. Asking again (D290)
+
+- Replaying a run (D135) creates its stored jobs, gate included but without the answer's jobs, so
+  the gate asks again. Re-running a finished gate by itself makes a new optional one with the
+  same dependencies.
+- Either way the form opens on the old answer, marked "from #412". Submitting is one click. An
+  approval has nothing to prefill.
+- If the old plan no longer passes the checks, the builder still opens it and marks the problems.
+- **Limit:** re-running a script's job runs the script again, and its gates aren't linked to the
+  old ones, so they open on their defaults. This repository's own pipeline is one of these.
+
+## 7. The builder (D282, D283)
+
+Canvas and list are two views of one plan, with a switch between them.
+
+- **Adding a block** places it after the selected stage. With nothing selected it goes after
+  **every** end stage, so adding three blocks in a row makes a sequence with no wiring.
+- **Canvas:** a metor-gpui `GraphEditor` on plan 24's layout and routing.
+  - Layout is automatic; people edit connections, not positions.
+  - Drag from a stage's edge to another to connect. A connection that would make a cycle is
+    refused while dragging.
+  - Select and Delete removes a stage or connection. Removing a stage connects its
+    predecessors to its successors.
+  - Undo and redo.
+- **List:** stages in topological order, with an editable "after" on each row. Every plan can be
+  made from the list alone, which also serves keyboards and narrow screens (D213).
+- **Side panel:** the selected stage's settings, with the Run dialog's controls (D226), and its
+  place in line.
+- **Presets** are a menu above both views. Loading one over an edited plan can be undone.
+- All edits go through a pure `Plan` reducer, tested natively without a GPU.
+
+## 8. Elsewhere in the GUI and CLI
+
+- **The job page** shows an open required gate as its form, full width. Optional gates are header
+  buttons that open the same form as a dialog.
+- **The graph** draws an open gate in an "awaiting input" tone, dimmed when it is optional.
+- **Home's Now** lists runs awaiting input first.
+- **An answered gate** shows who answered, when, and the plan as a read-only graph.
+- **CLI:** `gate create`, `gate list` and `gate answer ID -a NAME=VALUE [--preview]`. Declining is
+  `job cancel`. `--follow` says when a job is awaiting input and links to it.
+
+## 9. Left out
+
+**To keep the state space small.** Each was in the first draft:
+
+| Dropped | Instead |
+|---|---|
+| Per-gate decline behaviour | Cancel, and `optional` |
+| Submitting a default answer on timeout | `timeout` only cancels |
+| "Continue if this fails" per stage, which needed a second kind of dependency | stages side by side |
+| Per-gate GitHub status | `optional` |
+| A limit on the number of stages | `fail()` in the author's function |
+
+**For later:**
+
+- **Queues.** The intended direction is to let a queued job have `depends_on`, replacing D87.
+  Until then a bench is kept to one job at a time by its own runner with
+  `max_concurrent_jobs = 1`, and a queued job can't come before another stage.
+- Follow-ons to a **failed** job, such as "re-run with debug". Optional gates would open when the
+  job finishes instead of only when it succeeds. No need for it yet.
+- User-saved presets, live bench status in pickers, data-carrying connections, chat
+  notifications, and more than one approver.
+
+## 10. Smaller decisions (D296–D299)
+
+1. **A spec block is pinned** to its revision when the gate is created, so the form people see is
+   the program that runs.
+2. **Answering needs no `run` right on a spec block.** The author chose the palette, as a spec
+   fixes what a run creates (D137).
+3. **Answers are final.** To change one, cancel and run again, which prefills it.
+4. **A required gate's jobs keep the run's ID token claims,** so a cloud role can't tell that
+   someone approved. Deploys that need that use an optional gate.
+
+## 11. Milestones
+
+| # | Scope |
+|---|---|
+| G1 | Types: `Gate`, the state and its transitions, the `Stages` input and its checks, fixtures. |
+| G2 | Starlark: `gate`, `stages`, `block`, `stage`, `plan.jobs()`, blocks from specs. |
+| G3 | Server: opening, answering, timeouts, optional gates, the `answer` right, prefill, the preview. Client and CLI. |
+| G4 | GUI: the gate on the job page, graph and Home, with today's inputs, the **list** and places in line. HIL runs are usable from here. |
+| G5 | Actions removed, this repository's Deploy moved to a gate, ID token claims, docs. |
+| G6 | metor-gpui `GraphEditor` and the **canvas**. |
+
+Error codes (`bad_gate`, `bad_plan`, `gate_not_open`) are allocated when built. `bad_action` is
+retired, never reused.
