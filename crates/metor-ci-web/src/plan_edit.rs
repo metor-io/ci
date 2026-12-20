@@ -86,16 +86,21 @@ impl PlanEdit {
     }
 
     /// The first unused id of `s1`, `s2` and so on.
-    fn next_id(&self) -> String {
+    pub fn next_id(&self) -> String {
         (1..)
             .map(|n| format!("s{n}"))
             .find(|id| self.stage(id).is_none())
             .unwrap_or_default()
     }
 
-    /// Adds a stage running `block` after the selected stage, or after every end stage with
-    /// nothing selected (D283), and selects it. Returns its id.
+    /// Adds a stage running `block` with its default settings. See [`add_with`](Self::add_with).
     pub fn add(&mut self, block: &str) -> String {
+        self.add_with(block, Map::new())
+    }
+
+    /// Adds a stage running `block` with settings `args` after the selected stage, or after every end stage with
+    /// nothing selected (D283), and selects it. Returns its id.
+    pub fn add_with(&mut self, block: &str, args: Map<String, Value>) -> String {
         let after = match &self.selected {
             Some(id) => vec![id.clone()],
             None => self.ends(),
@@ -105,7 +110,7 @@ impl PlanEdit {
         self.plan.stages.push(Stage {
             id: id.clone(),
             block: block.to_owned(),
-            args: Map::new(),
+            args,
             after,
         });
         self.selected = Some(id.clone());

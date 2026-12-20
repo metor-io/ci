@@ -1,20 +1,19 @@
-//! The jobs a submission or a run would create and each one's place in line (D295), asked of the
-//! server shortly after each edit.
+//! What the server says a submission or a run would do, asked shortly after each edit (D295): why it
+//! would fail, or each stage's place in line.
 
 use std::collections::HashMap;
 use std::time::Duration;
 
 use gpui::{
-    App, Context, EventEmitter, IntoElement, Render, SharedString, Task, Window, div, prelude::*,
-    px,
+    Context, Div, ElementId, EventEmitter, IntoElement, Render, SharedString, Stateful, Task,
+    Window, div, prelude::*,
 };
-use metor_ci_types::api::{Form, Place, Preview, PreviewJob};
+use metor_ci_types::api::{Form, Place, Preview};
 use metor_ci_types::{JobId, JobSpecId};
-use metor_gpui::{StateTone, theme};
+use metor_gpui::{Pill, StateTone, Theme, theme};
 use serde_json::{Map, Value};
 
 use crate::session::{Session, session};
-use crate::views::common::muted;
 
 /// How long to wait after an edit, so typing asks once.
 pub const SETTLE: Duration = Duration::from_millis(350);
@@ -56,49 +55,71 @@ pub struct PreviewPane {
 
 impl EventEmitter<Previewed> for PreviewPane {}
 
-/// `1st`, `2nd`, `3rd`, `4th`, `11th`.
-fn ordinal(n: u32) -> String {
-    let suffix = match (n % 10, n % 100) {
-        (_, 11..=13) => "th",
-        (1, _) => "st",
-        (2, _) => "nd",
-        (3, _) => "rd",
-        _ => "th",
+/// How many jobs would run before one at `place`, in a few words, and the same as a sentence.
+pub fn place_text(place: &Place) -> (String, String) {
+    let ahead = |position: u32| match position.saturating_sub(1) {
+        0 => "Next up".to_owned(),
+        n => format!("{n} ahead"),
     };
-    format!("{n}{suffix}")
-}
-
-/// Where a job would stand: `next in line · 1 running`, `3rd in queue bench-a`.
-pub fn place_label(place: &Place) -> String {
-    let nth = |n: u32| match n {
-        1 => "next".to_owned(),
-        n => ordinal(n),
+    let jobs = |n: u32| match n {
+        1 => "1 job".to_owned(),
+        n => format!("{n} jobs"),
+    };
+    let before = |position: u32| match position.saturating_sub(1) {
+        0 => "No job is waiting ahead of this one".to_owned(),
+        1 => "1 job would run before this one".to_owned(),
+        n => format!("{n} jobs would run before this one"),
     };
     match place {
         Place::Runner {
-            position, running, ..
+            position,
+            runners,
+            running,
         } => {
-            let busy = match running {
-                0 => String::new(),
-                n => format!(" · {n} running"),
+            let runners = match runners {
+                1 => "The 1 runner that can take it is".to_owned(),
+                n => format!("The {n} runners that can take it are"),
             };
-            format!("{} in line{busy}", nth(*position))
+            let busy = match running {
+                0 => "idle".to_owned(),
+                n => format!("working on {}", jobs(*n)),
+            };
+            (
+                ahead(*position),
+                format!(
+                    "{} if you submitted now. {runners} {busy}.",
+                    before(*position)
+                ),
+            )
         }
-        Place::Queue { name, position, .. } => format!("{} in queue {name}", nth(*position)),
-        Place::NoRunner => "no online runner can take this".into(),
+        Place::Queue {
+            name,
+            position,
+            active,
+            ..
+        } => (
+            ahead(*position),
+            format!(
+                "{} in queue {name} if you submitted now. The queue is running {}.",
+                before(*position),
+                jobs(*active)
+            ),
+        ),
+        Place::NoRunner => (
+            "No runner".into(),
+            "No online runner can take this, so it would wait for one.".into(),
+        ),
     }
 }
 
-/// How deep each job sits under the preview's top-level ones, in order.
-fn depths(jobs: &[PreviewJob]) -> Vec<usize> {
-    let mut by_key: HashMap<u32, usize> = HashMap::new();
-    jobs.iter()
-        .map(|j| {
-            let depth = j.parent.and_then(|p| by_key.get(&p)).map_or(0, |d| d + 1);
-            by_key.insert(j.key, depth);
-            depth
-        })
-        .collect()
+/// Where a job would stand, as a pill that explains itself on hover.
+pub fn place_pill(id: impl Into<ElementId>, place: &Place, theme: &Theme) -> Stateful<Div> {
+    let (short, long) = place_text(place);
+    let pill = match place {
+        Place::NoRunner => Pill::count(theme.state_color(StateTone::Failure), short),
+        _ => Pill::new(short),
+    };
+    pill.tooltip(long).render(id, theme)
 }
 
 impl PreviewPane {
@@ -156,80 +177,29 @@ impl PreviewPane {
     }
 
     /// The place of each stage's first job, by stage.
-    pub fn stage_places(&self) -> HashMap<String, SharedString> {
+    pub fn stage_places(&self) -> HashMap<String, Place> {
         let mut places = HashMap::new();
         if let Some(Ok(p)) = &self.shown {
             for j in &p.jobs {
                 if let (Some(stage), Some(place)) = (&j.stage, &j.place) {
-                    places
-                        .entry(stage.clone())
-                        .or_insert_with(|| place_label(place).into());
+                    places.entry(stage.clone()).or_insert_with(|| place.clone());
                 }
             }
         }
         places
     }
-
-    fn row(job: &PreviewJob, depth: usize, cx: &App) -> gpui::Div {
-        let theme = theme(cx);
-        let place = match &job.place {
-            Some(p) => place_label(p),
-            None => "waits for a person".into(),
-        };
-        let color = match &job.place {
-            Some(Place::NoRunner) => theme.state_color(StateTone::Failure),
-            // A later job's place is where it would stand now, not when its turn comes.
-            _ if !job.starts_now => muted(cx),
-            _ => theme.text_secondary,
-        };
-        div()
-            .flex()
-            .flex_row()
-            .gap(px(12.0))
-            .pl(px(14.0 * depth as f32))
-            .child(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .text_color(theme.text_primary)
-                    .child(job.name.clone()),
-            )
-            .child(div().flex_none().text_color(color).child(place))
-    }
 }
 
 impl Render for PreviewPane {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = theme(cx);
-        let body = div().flex().flex_col().gap(px(4.0));
-        match &self.shown {
-            None => body,
-            Some(Err(e)) => body.child(
-                div()
-                    .text_color(theme.state_color(StateTone::Failure))
-                    .child(e.clone()),
-            ),
-            Some(Ok(p)) => {
-                let title = match p.jobs.len() {
-                    0 => "Creates no jobs".to_owned(),
-                    1 => "Creates 1 job".to_owned(),
-                    n => format!("Creates {n} jobs"),
-                };
-                let rows: Vec<_> = p
-                    .jobs
-                    .iter()
-                    .zip(depths(&p.jobs))
-                    .map(|(j, depth)| Self::row(j, depth, cx))
-                    .collect();
-                body.child(div().text_color(muted(cx)).child(title))
-                    .children(rows)
-                    .children(
-                        p.printed
-                            .iter()
-                            .map(|l| div().text_color(muted(cx)).child(l.clone())),
-                    )
-            }
-        }
+        let failure = theme(cx).state_color(StateTone::Failure);
+        let why = match &self.shown {
+            Some(Err(why)) => Some(why.clone()),
+            _ => None,
+        };
+        div()
+            .min_w_0()
+            .children(why.map(|why| div().text_color(failure).child(why)))
     }
 }
 
@@ -238,15 +208,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn places_read_as_sentences() {
+    fn places_say_what_is_ahead() {
         let place = |position, running| Place::Runner {
             position,
             runners: 2,
             running,
         };
-        assert_eq!(place_label(&place(5, 1)), "5th in line · 1 running");
-        assert_eq!(place_label(&place(1, 0)), "next in line");
-        let nth: Vec<String> = [2, 3, 11, 12, 13, 21, 112].map(ordinal).to_vec();
-        assert_eq!(nth, ["2nd", "3rd", "11th", "12th", "13th", "21st", "112th"]);
+        let (short, long) = place_text(&place(5, 1));
+        assert_eq!(short, "4 ahead");
+        assert_eq!(
+            long,
+            "4 jobs would run before this one if you submitted now. The 2 runners that can take \
+             it are working on 1 job."
+        );
+        let (short, long) = place_text(&place(1, 0));
+        assert_eq!(short, "Next up");
+        assert!(
+            long.starts_with("No job is waiting ahead of this one if"),
+            "{long}"
+        );
+        assert_eq!(place_text(&Place::NoRunner).0, "No runner");
     }
 }

@@ -5,30 +5,29 @@
 //! every change. Fields are kept by name, so the one being typed in stays as it is.
 
 mod canvas;
+mod draft;
 mod stages;
 
 use std::collections::HashMap;
 use std::time::Duration;
 
 use gpui::{
-    Anchor, App, Context, Div, Entity, EventEmitter, IntoElement, MouseButton, MouseDownEvent,
-    Pixels, Point, Render, SharedString, Subscription, Task, Window, div, prelude::*, px,
+    App, Context, Div, Entity, EventEmitter, IntoElement, Render, SharedString, Subscription, Task,
+    Window, div, prelude::*, px,
 };
-use metor_ci_types::api::Form;
+use metor_ci_types::api::{Form, Place};
 use metor_ci_types::spec::{Input, InputKind};
-use metor_gpui::menu::{floating, menu_card, menu_item};
-use metor_gpui::{CONTROL_HEIGHT, Icon, Pill, StateTone, Switch, theme};
+use metor_gpui::menu::{menu_item, menu_switch};
+use metor_gpui::{CONTROL_HEIGHT, StateTone, Switch, theme};
 use serde_json::{Map, Value};
 
 pub use stages::{BuilderView, StageBuilder};
 
 use crate::session::{Session, session};
-use crate::views::common::{button, muted};
+use crate::views::common::{menu_button, muted};
+use crate::views::dropdown::OpenMenu;
 use crate::views::input::{Input as TextInput, InputEvent};
 use crate::views::preview::{SETTLE, Source};
-
-/// How tall a dropdown gets before it scrolls.
-const MENU_HEIGHT: f32 = 280.0;
 
 /// What a form or a stage list tells its owner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,6 +88,15 @@ impl Field {
             return;
         }
         self.input = input.clone();
+        if let Control::Text(text) = &self.control {
+            text.update(cx, |t, _| match &input.kind {
+                InputKind::Integer { min, max } => {
+                    t.set_bounds(min.map(|m| m as f64), max.map(|m| m as f64));
+                }
+                InputKind::Number { min, max } => t.set_bounds(*min, *max),
+                _ => {}
+            });
+        }
         match (&mut self.control, &input.kind) {
             (Control::Stages(list), InputKind::Stages { blocks, presets }) => {
                 list.update(cx, |l, cx| {
@@ -175,12 +183,10 @@ pub struct InputForm {
     kept: Map<String, Value>,
     /// `None` when the fields never change.
     asker: Option<Asker>,
-    /// The choice whose dropdown is open, with the number of this opening, which keys its fade.
-    menu: Option<(String, usize)>,
-    menus_opened: usize,
-    /// Where a press outside the dropdown closed it, so a press on its own button doesn't open
-    /// it again.
-    menu_closed_at: Option<Point<Pixels>>,
+    /// The open dropdown, by its choice's name.
+    menu: OpenMenu<String>,
+    /// Whether the stages are shown elsewhere, as a gate's are in its graph.
+    without_stages: bool,
 }
 
 impl EventEmitter<FormEvent> for InputForm {}
@@ -207,10 +213,14 @@ impl InputForm {
             fields,
             kept,
             asker: None,
-            menu: None,
-            menus_opened: 0,
-            menu_closed_at: None,
+            menu: OpenMenu::default(),
+            without_stages: false,
         }
+    }
+
+    /// Draws only the other fields, for an owner that shows the stages itself.
+    pub fn leave_out_stages(&mut self) {
+        self.without_stages = true;
     }
 
     /// Asks `source` which inputs there are, now and after every change.
@@ -275,6 +285,13 @@ impl InputForm {
     }
 
     fn settle(&mut self, asked: Asked, cx: &mut Context<Self>) {
+        if let Asked::Failed(why) = &asked {
+            for f in &self.fields {
+                if let Control::Stages(s) = &f.control {
+                    s.update(cx, |s, cx| s.draft_failed(why.clone(), cx));
+                }
+            }
+        }
         if let Some(asker) = &mut self.asker {
             asker.asked = asked;
             let changed = std::mem::take(&mut asker.changed);
@@ -330,6 +347,7 @@ impl InputForm {
         cx: &mut Context<Self>,
     ) -> (Control, Option<Subscription>) {
         let name = input.name.clone();
+        let mut number = None;
         let placeholder = match &input.kind {
             InputKind::Boolean => {
                 let on = value.and_then(Value::as_bool).unwrap_or(false);
@@ -353,17 +371,35 @@ impl InputForm {
                     .unwrap_or_default();
                 let list =
                     cx.new(|cx| StageBuilder::new(blocks.clone(), presets.clone(), plan, cx));
-                let sub = cx.subscribe(&list, move |this, _, event, cx| {
+                let events = cx.subscribe(&list, move |this, _, event, cx| {
                     this.changed(&name, *event, cx)
                 });
-                return (Control::Stages(list), Some(sub));
+                // An owner that shows the stages itself draws what is selected too.
+                let redraws = cx.observe(&list, |_, _, cx| cx.notify());
+                return (
+                    Control::Stages(list),
+                    Some(Subscription::join(events, redraws)),
+                );
             }
-            InputKind::Integer { .. } => "a whole number",
-            InputKind::Number { .. } => "a number",
+            InputKind::Integer { min, max } => {
+                let bound = |b: &Option<i64>| b.map(|b| b as f64);
+                number = Some((true, bound(min), bound(max)));
+                "a whole number"
+            }
+            InputKind::Number { min, max } => {
+                number = Some((false, *min, *max));
+                "a number"
+            }
             InputKind::String { .. } if input.required() => "required",
             InputKind::String { .. } => "",
         };
-        let text = cx.new(|cx| TextInput::new(placeholder, cx));
+        let text = cx.new(|cx| {
+            let text = TextInput::new(placeholder, cx);
+            match number {
+                Some((integer, min, max)) => text.number(integer, min, max),
+                None => text,
+            }
+        });
         let start = value.map(field_text).unwrap_or_default();
         text.update(cx, |t, cx| t.set_text(start, cx));
         let sub = cx.subscribe(&text, move |this, _, event: &InputEvent, cx| match event {
@@ -407,6 +443,43 @@ impl InputForm {
             .any(|f| matches!(f.control, Control::Stages(_)))
     }
 
+    /// Whether there is anything to fill in besides stages.
+    pub fn has_other_fields(&self) -> bool {
+        self.fields
+            .iter()
+            .any(|f| !matches!(f.control, Control::Stages(_)))
+    }
+
+    /// The stage list of every stages input, with the input's name.
+    pub fn all_stages(&self) -> Vec<(&str, &Entity<StageBuilder>)> {
+        self.fields
+            .iter()
+            .filter_map(|f| match &f.control {
+                Control::Stages(s) => Some((f.input.name.as_str(), s)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// What is wrong with the stages, once they have been checked.
+    pub fn stages_problem(&self) -> Option<SharedString> {
+        self.fields
+            .iter()
+            .filter(|f| matches!(f.control, Control::Stages(_)))
+            .find_map(|f| f.problem.clone().map(SharedString::from))
+    }
+
+    /// Why the server couldn't say which inputs there are.
+    pub fn failure(&self) -> Option<SharedString> {
+        match &self.asker {
+            Some(Asker {
+                asked: Asked::Failed(why),
+                ..
+            }) => Some(why.clone()),
+            _ => None,
+        }
+    }
+
     /// The stage list of input `name`.
     pub fn stages(&self, name: &str) -> Option<&Entity<StageBuilder>> {
         match &self.fields[self.position(name)?].control {
@@ -446,25 +519,6 @@ impl InputForm {
         self.changed(name, FormEvent::Changed, cx);
     }
 
-    /// Adds `by` to integer field `name`, within its bounds; an empty field starts at its
-    /// lower bound or zero.
-    fn step(&mut self, name: &str, by: i64, cx: &mut Context<Self>) {
-        let Some(field) = self.position(name).map(|ix| &self.fields[ix]) else {
-            return;
-        };
-        let (Control::Text(text), InputKind::Integer { min, max }) =
-            (&field.control, &field.input.kind)
-        else {
-            return;
-        };
-        let now = text.read(cx).text().trim().parse::<i64>().ok();
-        let next = now.map_or(min.unwrap_or(0), |n| n.saturating_add(by));
-        let next = next
-            .max(min.unwrap_or(i64::MIN))
-            .min(max.unwrap_or(i64::MAX));
-        self.set_text(name, &next.to_string(), cx);
-    }
-
     /// The problems shown now, by input.
     pub fn problems(&self) -> Vec<(String, String)> {
         self.fields
@@ -482,12 +536,18 @@ impl InputForm {
     }
 
     /// The values someone chose, without the defaults of the other fields, which may follow from
-    /// them.
+    /// them. A plan has the stage being added, to ask for its settings too.
     fn chosen(&self, cx: &App) -> Map<String, Value> {
         self.fields
             .iter()
             .filter(|f| f.touched)
-            .filter_map(|f| Some((f.input.name.clone(), f.value(cx)?)))
+            .filter_map(|f| {
+                let value = match &f.control {
+                    Control::Stages(s) => serde_json::to_value(s.read(cx).asked_plan(cx)).ok(),
+                    _ => f.value(cx),
+                };
+                Some((f.input.name.clone(), value?))
+            })
             .collect()
     }
 
@@ -507,7 +567,7 @@ impl InputForm {
     }
 
     /// Shows each stage's place in line, by stage id.
-    pub fn set_places(&self, places: &HashMap<String, SharedString>, cx: &mut Context<Self>) {
+    pub fn set_places(&self, places: &HashMap<String, Place>, cx: &mut Context<Self>) {
         for f in &self.fields {
             if let Control::Stages(s) = &f.control {
                 s.update(cx, |s, cx| s.set_places(places.clone(), cx));
@@ -515,102 +575,56 @@ impl InputForm {
         }
     }
 
-    /// The picked option of choice `ix`, opening a menu of them all.
+    /// The picked options of field `ix`, opening a menu of them all. One choice closes the menu,
+    /// and with `several` each has a switch.
     fn dropdown(
         &self,
         ix: usize,
         options: &[String],
-        picked: Option<&str>,
+        picked: &[String],
+        several: bool,
         cx: &mut Context<Self>,
     ) -> Div {
-        let theme = theme(cx);
         let name = self.fields[ix].input.name.clone();
-        let opens = name.clone();
-        let trigger = button(("choice", ix), "", cx)
-            .gap(px(8.0))
-            .child(match picked {
-                Some(p) => div().child(p.to_owned()),
-                None => div().text_color(muted(cx)).child("Choose…"),
-            })
-            .child(Icon::ChevronDown.svg(10.0, theme.text_tertiary))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    if this.menu_closed_at.take() != Some(event.position) {
-                        this.menus_opened += 1;
-                        this.menu = Some((opens.clone(), this.menus_opened));
-                    }
-                    cx.notify();
-                }),
-            );
-        let menu = self
-            .menu
-            .as_ref()
-            .filter(|(open, _)| *open == name)
-            .map(|(_, opened)| {
-                let items: Vec<_> = options
-                    .iter()
-                    .enumerate()
-                    .map(|(o_ix, option)| {
-                        let (name, value) = (name.clone(), option.clone());
-                        menu_item(o_ix, option.clone(), picked == Some(option), cx).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                this.menu = None;
-                                this.pick(&name, &value, cx);
-                            }),
-                        )
-                    })
-                    .collect();
-                let card = menu_card(cx)
-                    .id("choice-menu")
-                    .occlude()
-                    .max_h(px(MENU_HEIGHT))
-                    .overflow_y_scroll()
-                    .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                        this.menu = None;
-                        this.menu_closed_at = Some(event.position);
-                        cx.notify();
+        let label = match picked {
+            [] if several => div().text_color(muted(cx)).child("None"),
+            [] => div().text_color(muted(cx)).child("Choose…"),
+            picked => div().truncate().child(picked.join(", ")),
+        };
+        let trigger = menu_button(("choice", ix), None, label, cx).max_w_full();
+        self.menu.dropdown(
+            name.clone(),
+            |form: &mut Self| &mut form.menu,
+            trigger,
+            |cx| {
+                let row = |(o_ix, option): (usize, &String)| {
+                    let (name, value) = (name.clone(), option.clone());
+                    let on = picked.contains(option);
+                    let row = match several {
+                        true => menu_switch(o_ix, option.clone(), on, cx),
+                        false => menu_item(o_ix, option.clone(), on, cx),
+                    };
+                    row.on_click(cx.listener(move |this, _, _, cx| {
+                        if !several {
+                            this.menu.close();
+                        }
+                        this.pick(&name, &value, cx);
                     }))
-                    .children(items);
-                floating(
-                    ("choice-menu-fade", *opened),
-                    None,
-                    Anchor::TopLeft,
-                    card,
-                    cx,
-                )
-            });
-        div()
-            .flex()
-            .flex_col()
-            .items_start()
-            .child(trigger)
-            .children(menu)
+                    .into_any_element()
+                };
+                options.iter().enumerate().map(row).collect()
+            },
+            cx,
+        )
     }
 
-    /// One input: its name and description, then its control (D226): a text field, number
-    /// steppers for integers, a dropdown for one choice, the switch for booleans, toggle pills for several
-    /// choices, and the stage list for a plan.
+    /// One input: its name and description, then its control (D226): a text
+    /// field, which is a slider for a number with a range, a dropdown for choices, the switch for
+    /// booleans, and the stage builder for a plan.
     fn render_field(&self, ix: usize, f: &Field, cx: &mut Context<Self>) -> Div {
         let theme = theme(cx);
         let name = f.input.name.clone();
         let control = match &f.control {
-            Control::Text(t) if matches!(f.input.kind, InputKind::Integer { .. }) => {
-                let stepper =
-                    |id: &'static str, label: &'static str, by: i64, cx: &mut Context<Self>| {
-                        let name = name.clone();
-                        button((id, ix), label, cx)
-                            .on_click(cx.listener(move |this, _, _, cx| this.step(&name, by, cx)))
-                    };
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(stepper("int-less", "−", -1, cx))
-                    .child(div().w(px(120.0)).child(t.clone()))
-                    .child(stepper("int-more", "+", 1, cx))
-            }
             Control::Text(t) => div().child(t.clone()),
             Control::Boolean(b) => {
                 let (on, name) = (*b, name.clone());
@@ -626,28 +640,17 @@ impl InputForm {
                 let InputKind::Choice { options } = &f.input.kind else {
                     return div();
                 };
-                div().child(self.dropdown(ix, options, picked.as_deref(), cx))
+                self.dropdown(ix, options, picked.as_slice(), false, cx)
             }
             Control::Choices(picked) => {
                 let InputKind::Choices { options } = &f.input.kind else {
                     return div();
                 };
-                options.iter().enumerate().fold(
-                    div().flex().flex_row().flex_wrap().gap(px(6.0)),
-                    |row, (o_ix, o)| {
-                        let (name, value) = (name.clone(), o.clone());
-                        row.child(
-                            Pill::toggle(picked.contains(o), o.clone())
-                                .render(("choices", ix * 64 + o_ix), &theme)
-                                .on_click(
-                                    cx.listener(move |this, _, _, cx| this.pick(&name, &value, cx)),
-                                ),
-                        )
-                    },
-                )
+                self.dropdown(ix, options, picked, true, cx)
             }
-            Control::Stages(s) => div().child(s.clone()),
+            Control::Stages(s) => div().flex_1().flex().flex_col().child(s.clone()),
         };
+        let fills = matches!(f.control, Control::Stages(_));
         // The stage list marks the problems on its rows.
         let shown = match &f.control {
             Control::Stages(_) => None,
@@ -658,6 +661,8 @@ impl InputForm {
             .flex()
             .flex_col()
             .gap(px(4.0))
+            // The stage builder takes the room the other fields leave.
+            .when(fills, |field| field.flex_1())
             .child(
                 div()
                     .flex()
@@ -696,20 +701,18 @@ impl Render for InputForm {
             .fields
             .iter()
             .enumerate()
+            .filter(|(_, f)| !self.without_stages || !matches!(f.control, Control::Stages(_)))
             .map(|(ix, f)| self.render_field(ix, f, cx))
             .collect();
-        let failed = match &self.asker {
-            Some(Asker {
-                asked: Asked::Failed(why),
-                ..
-            }) => Some(why.clone()),
-            _ => None,
-        };
+        let failed = self.failure();
         let failure = theme(cx).state_color(StateTone::Failure);
         div()
             .flex()
             .flex_col()
             .gap(px(14.0))
+            .when(self.has_stages() && !self.without_stages, |form| {
+                form.flex_1()
+            })
             .children(fields)
             .children(failed.map(|why| div().text_color(failure).child(why)))
     }

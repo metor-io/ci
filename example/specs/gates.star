@@ -31,8 +31,9 @@ def soak(
         task("soak", "for i in $(seq %d); do echo tick $i; sleep 1; done" % seconds),
     ])
 
-def report():
-    return job("report", [task("report", "echo every stage before this one passed")])
+# `to` has no default, so adding this stage asks for it first.
+def report(to = string(description = "Who to tell")):
+    return job("report", [task("report", "echo telling %s that every stage before this passed" % to)])
 
 def hil(plan = stages(
         [
@@ -47,7 +48,7 @@ def hil(plan = stages(
                 stage("Flash", id = "flash-b", bench = "bench-b", slot = "left"),
                 stage("Soak", id = "soak-a", after = ["flash-a"], bench = "bench-a"),
                 stage("Soak", id = "soak-b", after = ["flash-b"], bench = "bench-b", seconds = 30),
-                stage("Report", id = "report", after = ["soak-a", "soak-b"]),
+                stage("Report", id = "report", after = ["soak-a", "soak-b"], to = "everyone"),
             ],
         },
         description = "The tests to run on the benches")):

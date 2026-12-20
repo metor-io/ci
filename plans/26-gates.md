@@ -12,7 +12,7 @@ fact, and a spec's inputs (D141) are fixed before it starts. This plan adds:
 The motivating case is hardware-in-the-loop (HIL) testing: build once, then choose which benches
 the build goes through, and in what order.
 
-Decisions: D279–D300. **Keep the state space small:** a gate has two settings, `optional` and
+Decisions: D279–D302. **Keep the state space small:** a gate has two settings, `optional` and
 `timeout`, a stage has none, and there is one new job state. §9 says what was left out and why.
 
 ## 1. Writing a gate (D280)
@@ -425,13 +425,58 @@ retired, never reused.
   other stage run after it, and from the left one before it. The stages it can't reach dim while
   dragging, and the line snaps to one it can.
 - **Edges** select within 6 px. Where several share a line, clicking again goes to the next.
-- **The view follows the plan:** it fits after each change until the user pans or zooms. After that it
-  keeps their view and scrolls to the stage that gets selected.
-- **The panel** beside the canvas is always there, since a canvas that changed size on each selection
-  would fit itself again. It goes under the canvas below 800 px. It also says what a selected connection
-  joins, with a Disconnect button.
+- **The view follows the plan:** it fits after each change until the user pans or zooms, but no further
+  out than 60%, so labels stay readable. A plan that doesn't fit scrolls to the stage that gets selected.
+  Zooming an empty canvas is forgotten: scrolling the page over it used to leave it zoomed far out.
 - **The builder opens on the canvas,** or on the list in a narrow window. The choice isn't stored.
 - **Keys** on the canvas: Delete or Backspace, Escape, arrows, Ctrl/Cmd+Z and with Shift.
 - **A block added while a connection is selected** goes at the end, as with nothing selected.
+
+The user's review of it changed the builder:
+
+- **One bar and one sidebar.** The bar has a plus button, *Presets* and the Canvas/List switch. Settings
+  are only in the sidebar, for both views, so list rows no longer open. It slides out beside the stages
+  as a log does on the job page, only while a stage is selected, and is a sheet over them on a phone. Undo and redo are shortcuts only.
+- **Right-clicking** a stage or connection offers to remove it, in both views. The sidebar's header has
+  the same trash button.
+- **A block with a required setting** opens a dialog, and the plan gets the stage once it is filled in.
+  For a dynamic block the server is asked first, as part of the plan (`asked_plan`), and the dialog is
+  skipped if nothing is required.
+- **The list of jobs to be created is gone.** The preview is still asked for, for the author's own errors,
+  which show beside Submit, and for each stage's place in line.
+- **The place in line** is a pill in the sidebar's header and on list rows: *Next up*, *3 ahead* or *No
+  runner*, with the rest in its tooltip. A spec or gate without stages no longer shows one.
+- **The builder fills** the gate's page, and most of the Run dialog.
+- **"Depends on"** replaces "Runs after", as a dropdown of switches.
+
+And what it shares with the rest of the GUI:
+
+- **Dropdowns** are one implementation, `views/dropdown.rs`.
+- **Several choices** are a dropdown of rows with switches, as in metor-panel. `Pill::toggle`, the pill
+  with a check mark, is gone: also from the jobs filter and the ID token claims.
+- **Number fields** take only numbers. With both bounds they are metor-panel's scrubber: drag to change,
+  click to type. It moved from metor-panel to metor-gpui. Up and down step any number.
 - **`Modal::max_width`** is new. Cards stopped at 520 px, so the wide Run dialog ran past its card.
 - **The wheel over a graph** only zooms it now, and no longer also scrolls what the graph sits in.
+
+### Gates in the graph (D301, D302), as built
+
+The gate's page, with its Gate tab, and the dialog behind the header's button are gone. What the notes
+above say about the builder's bar, canvas and list now only holds for the Run dialog of a spec that
+asks for stages, as its run doesn't exist yet.
+
+- **The box** of an open gate holds its stages, edited as on the canvas. Its footer has the plus, *Presets*
+  and *Submit*, with what is wrong on one line between them, whole in its tooltip.
+- **A gate with other inputs, or none,** has *Submit…* or *Approve…*, which opens the side panel with the
+  form and the button that submits it. An approval thus takes two clicks.
+- **The side panel** shows the selected stage, else the gate whose box was clicked or whose link was
+  followed. For a submitted gate it says who submitted what. Selecting a stage closes an open log.
+- **In the Jobs tab** the gate's row opens by itself, with a line per stage and for each button.
+- **Links to a gate** open the graph with its box in view, and `/tasks` and `/timeline` lead there too.
+- **The graph holds still:** while a gate is open, its box stays where it is on the screen as the graph is
+  laid out again, and nothing refits.
+- **metor-gpui:** `GraphGroup` has `editable` and `footer`, and `GraphView` has `focus_on`. A connection
+  can't leave its box.
+- **Code:** `views/run_form.rs` is the form and submission that the Run dialog and gates share, and
+  `views/side_panel.rs` the panel. `FamilyGraph` keeps a form for each open gate, so a plan being made
+  lasts as long as the page.

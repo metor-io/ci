@@ -487,7 +487,9 @@ async fn specs_run_from_a_dialog_built_from_their_inputs(pool: PgPool) {
             .update(&mut h.cx, |root, _, cx| {
                 let page = root.spec_page().unwrap().clone();
                 page.update(cx, |p, cx| p.open_run(cx));
-                page.read(cx).dialog().cloned()
+                page.read(cx)
+                    .dialog()
+                    .map(|d| d.read(cx).run_form().clone())
             })
             .unwrap()
             .expect("the dialog opens");
@@ -1655,11 +1657,11 @@ def main():
     return [build, tests, release, gate("Deploy", deploy, depends_on = [release], optional = True)]
 "#;
 
-/// Gates in the GUI (plan 26 §8): the run offers its open gate, the gate's page opens on its
-/// form, the stage list composes a plan with a live preview, and submitting shows its jobs. The
-/// optional gate is a button outside the run's state.
+/// Gates in the GUI (plan 26 §8, D301): the run offers its open gate, whose box in the graph and row
+/// in the list hold the planned stages, with a live preview, and submitting puts its jobs in their
+/// place. The optional gate is a button outside the run's state.
 #[sqlx::test]
-async fn gates_are_submitted_from_the_job_page(pool: PgPool) {
+async fn gates_are_submitted_from_the_graph(pool: PgPool) {
     use metor_ci_types::api::CreateJobSpec;
 
     Harness::run(pool, None, |h| {
@@ -1706,25 +1708,39 @@ async fn gates_are_submitted_from_the_job_page(pool: PgPool) {
             })
         });
 
-        // Its page goes to the form.
-        go(&mut h.cx, &format!("/projects/default/jobs/{hil}"));
+        // The gate has no page of its own: its old link leads to its box in the graph.
+        go(&mut h.cx, &format!("/projects/default/jobs/{hil}/tasks"));
         h.wait("the form", |cx| {
-            on_page(&root, cx, &mut |p, _| p.gate_form().is_some())
+            on_page(&root, cx, &mut |p, cx| p.gate_form(cx).is_some())
         });
-        assert_eq!(
-            root.update(&mut h.cx, |root, _, _| root.location().to_string())
-                .unwrap(),
-            format!("/projects/default/jobs/{hil}/tasks")
-        );
-        let form = root
+        let route = crate::route::JobRoute::new(hil);
+        assert!(on_page(&root, &mut h.cx, &mut |p, _| p.route() == Some(&route)));
+        let (form, family) = root
             .update(&mut h.cx, |root, _, cx| {
-                root.job_page().unwrap().read(cx).gate_form().cloned()
+                let page = root.job_page().unwrap().read(cx);
+                (page.gate_form(cx).cloned().unwrap(), page.family().clone())
             })
-            .unwrap()
             .unwrap();
         let list =
             h.cx.read(|cx| form.read(cx).form().read(cx).stages("plan").cloned())
                 .expect("the stage list");
+        let gate_box = crate::views::job::family::box_id(hil);
+        let in_box = |cx: &mut TestAppContext| {
+            cx.read(|cx| {
+                let graph = family.read(cx).graph().unwrap().read(cx);
+                let group = graph.model().groups.iter().find(|g| g.id == gate_box);
+                group.cloned().expect("the gate's box")
+            })
+        };
+        let buttons = |cx: &mut TestAppContext| {
+            let footer = in_box(cx).footer.expect("its buttons");
+            (footer.start.len(), footer.end[0].label.clone().unwrap())
+        };
+        assert_eq!(
+            buttons(&mut h.cx),
+            (2, "Submit".into()),
+            "a plus and Presets"
+        );
         h.cx.update(|cx| {
             list.update(cx, |l, cx| {
                 for _ in 0..3 {
@@ -1732,6 +1748,39 @@ async fn gates_are_submitted_from_the_job_page(pool: PgPool) {
                 }
             })
         });
+        h.wait("the stages in the box", |cx| {
+            let group = in_box(cx);
+            group.editable && (group.nodes.len(), group.edges.len()) == (3, 2)
+        });
+        // Edits drawn in the graph reach the plan, and what is selected has a side panel.
+        let nodes: Vec<u64> = in_box(&mut h.cx).nodes.iter().map(|n| n.id).collect();
+        let emit = |cx: &mut TestAppContext, event: metor_gpui::graph::GraphEvent| {
+            let graph = cx.read(|cx| family.read(cx).graph().unwrap().clone());
+            cx.update(|cx| graph.update(cx, |_, cx| cx.emit(event)));
+            cx.run_until_parked();
+        };
+        use crate::views::job::gate::Side;
+        use metor_gpui::graph::{GraphEvent, GraphItem};
+        let side = |cx: &mut TestAppContext| cx.read(|cx| family.read(cx).side(cx));
+        emit(&mut h.cx, GraphEvent::Selected(None));
+        assert_eq!(side(&mut h.cx), None);
+        emit(
+            &mut h.cx,
+            GraphEvent::Connect {
+                from: nodes[0],
+                to: nodes[2],
+            },
+        );
+        assert_eq!(in_box(&mut h.cx).edges.len(), 3);
+        emit(
+            &mut h.cx,
+            GraphEvent::Selected(Some(GraphItem::Node(nodes[2]))),
+        );
+        assert_eq!(side(&mut h.cx), Some(Side::Stage(list.clone())));
+        let selected = |cx: &mut TestAppContext| {
+            cx.read(|cx| list.read(cx).edit().selected().map(str::to_owned))
+        };
+        assert_eq!(selected(&mut h.cx).as_deref(), Some("s3"));
         // The author's own rule shows in the preview.
         h.wait("the author's rule", |cx| {
             // The preview waits for the edits to settle, on the app's clock.
@@ -1741,11 +1790,12 @@ async fn gates_are_submitted_from_the_job_page(pool: PgPool) {
                 matches!(pane.shown(), Some(Err(e)) if e.contains("at most two"))
             })
         });
+        let note = in_box(&mut h.cx).footer.unwrap().note.unwrap().1;
+        assert!(note.contains("at most two"), "{note}");
+        emit(&mut h.cx, GraphEvent::Delete(GraphItem::Node(nodes[2])));
+        assert_eq!(side(&mut h.cx), None, "the panel goes with its stage");
         h.cx.update(|cx| {
             list.update(cx, |l, cx| {
-                l.update_plan(|e| e.undo(), cx);
-                let settings = l.settings().cloned();
-                assert!(settings.is_none(), "undoing the selected stage closes it");
                 l.update_plan(|e| e.select(Some("s2")), cx);
                 let settings = l.settings().cloned().unwrap();
                 settings.update(cx, |s, cx| s.pick("bench", "b", cx));
@@ -1760,20 +1810,50 @@ async fn gates_are_submitted_from_the_job_page(pool: PgPool) {
                     Some(Ok(p)) => {
                         let names: Vec<&str> = p.jobs.iter().map(|j| j.name.as_str()).collect();
                         names == ["flash a", "flash b"]
-                            && pane
-                                .stage_places()
-                                .get("s1")
-                                .is_some_and(|p| p.starts_with("next in line"))
+                            && pane.stage_places().get("s1").is_some_and(|p| {
+                                matches!(p, metor_ci_types::api::Place::Runner { position: 1, .. })
+                            })
                     }
                     _ => false,
                 }
             })
         });
-        h.cx.update(|cx| form.update(cx, |f, cx| f.run(cx)));
+        // The run's list has the same plan.
+        go(&mut h.cx, "/projects/default/specs/pipeline/runs/1");
+        h.cx.run_until_parked();
+        let lines = h.cx.read(|cx| {
+            let page = root.read(cx).unwrap().job_page().unwrap().read(cx);
+            let items = page.run_list().read(cx).delegate().items();
+            let gate = items.iter().find(|i| i.key == format!("job-{hil}"));
+            let lines = gate.expect("the gate's row").lines.iter();
+            lines
+                .map(|l| (l.text.to_string(), l.note.clone().unwrap_or_default()))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            lines,
+            [
+                ("s1 Flash".to_owned(), "a".into()),
+                ("s2 Flash".to_owned(), "b · depends on s1".into()),
+                ("Add a stage".to_owned(), "".into()),
+                ("Presets".to_owned(), "".into()),
+                ("Submit".to_owned(), "".into()),
+            ]
+        );
+        go(&mut h.cx, &format!("/projects/default/jobs/{hil}"));
+        // Submitting from the box puts the jobs in its place.
+        emit(
+            &mut h.cx,
+            GraphEvent::GroupAction {
+                group: gate_box,
+                action: 0,
+                at: Default::default(),
+            },
+        );
         h.wait("the submission's jobs in the graph", |cx| {
             on_page(&root, cx, &mut |p, cx| {
                 let family = p.family().read(cx).family();
-                p.gate_form().is_none() && family.is_some_and(|f| f.children(hil).count() == 2)
+                p.gate_form(cx).is_none() && family.is_some_and(|f| f.children(hil).count() == 2)
             })
         });
         let children: Vec<JobId> = h
@@ -1796,26 +1876,36 @@ async fn gates_are_submitted_from_the_job_page(pool: PgPool) {
         }
         finish(h, release);
 
-        // The run is over. The deploy is offered from it as a dialog.
+        let submitted = in_box(&mut h.cx);
+        assert!(submitted.collapsed && !submitted.editable);
+
+        // The run is over. The deploy is offered from it, and its side panel asks for the rest.
         go(&mut h.cx, "/projects/default/specs/pipeline/runs/1");
         h.wait("the deploy offered", |cx| {
             on_page(&root, cx, &mut |p, cx| {
                 p.shows_run() && p.open_gates(cx).iter().map(|g| g.id).eq([deploy])
             })
         });
-        let dialog = root
-            .update(&mut h.cx, |root, _, cx| {
-                let page = root.job_page().unwrap().clone();
-                page.update(cx, |p, cx| {
-                    let gate = p.open_gates(cx)[0].clone();
-                    p.open_gate(&gate, cx);
-                    p.run_dialog().cloned()
-                })
-            })
-            .unwrap()
-            .unwrap();
+        go(&mut h.cx, &format!("/projects/default/jobs/{deploy}"));
+        h.wait("the deploy's form", |cx| {
+            on_page(&root, cx, &mut |p, cx| p.gate_form(cx).is_some())
+        });
+        assert_eq!(side(&mut h.cx), Some(Side::Gate(deploy)));
+        emit(&mut h.cx, GraphEvent::Selected(None));
+        assert_eq!(side(&mut h.cx), None);
+        emit(
+            &mut h.cx,
+            GraphEvent::GroupAction {
+                group: crate::views::job::family::box_id(deploy),
+                action: 0,
+                at: Default::default(),
+            },
+        );
+        assert_eq!(side(&mut h.cx), Some(Side::Gate(deploy)), "it asks first");
+        let form =
+            h.cx.read(|cx| family.read(cx).gate(deploy).unwrap().form.clone());
         h.cx.update(|cx| {
-            dialog.update(cx, |d, cx| {
+            form.update(cx, |d, cx| {
                 d.run(cx);
                 assert_eq!(
                     d.problems(cx).len(),
@@ -1866,7 +1956,7 @@ def hil(plan = stages([block("Flash", flash)])):
 #[sqlx::test]
 async fn fields_follow_from_what_is_chosen(pool: PgPool) {
     use crate::views::form::InputForm;
-    use crate::views::specs::run_dialog::RunDialog;
+    use crate::views::run_form::RunForm;
     use gpui::{AppContext, Entity};
     use serde_json::{Value, json};
 
@@ -1906,7 +1996,7 @@ async fn fields_follow_from_what_is_chosen(pool: PgPool) {
         });
 
         let dialog =
-            h.cx.update(|cx| cx.new(|cx| RunDialog::new(flash.clone(), cx)));
+            h.cx.update(|cx| cx.new(|cx| RunForm::for_spec(flash.clone(), cx)));
         let form = h.cx.read(|cx| dialog.read(cx).form().clone());
         let settled = |form: &Entity<InputForm>, cx: &mut TestAppContext| {
             cx.executor().advance_clock(Duration::from_millis(400));
@@ -1958,7 +2048,7 @@ async fn fields_follow_from_what_is_chosen(pool: PgPool) {
         // Each stage of a plan asks for its own settings.
         let dialog = h.cx.update(|cx| {
             let asks = gate.spec.gate.clone().unwrap();
-            cx.new(|cx| RunDialog::for_gate(&gate, &asks, true, cx))
+            cx.new(|cx| RunForm::for_gate(&gate, &asks, cx))
         });
         let form = h.cx.read(|cx| dialog.read(cx).form().clone());
         let list =
@@ -1966,9 +2056,16 @@ async fn fields_follow_from_what_is_chosen(pool: PgPool) {
                 .expect("the stage list");
         h.cx.update(|cx| {
             list.update(cx, |l, cx| {
-                l.update_plan(|e| drop(e.add("Flash")), cx);
-                l.update_plan(|e| drop(e.add("Flash")), cx);
+                l.add_block("Flash", cx);
+                assert!(l.plan().stages.is_empty(), "the server is asked first");
             })
+        });
+        h.wait("the first stage, which needs nothing filled in", |cx| {
+            settled(&form, cx) && cx.read(|cx| list.read(cx).plan().stages.len() == 1)
+        });
+        h.cx.update(|cx| list.update(cx, |l, cx| l.add_block("Flash", cx)));
+        h.wait("the second stage", |cx| {
+            settled(&form, cx) && cx.read(|cx| list.read(cx).plan().stages.len() == 2)
         });
         h.wait("the stages' settings", |cx| settled(&form, cx));
         let open = h.cx.read(|cx| list.read(cx).settings().cloned().unwrap());

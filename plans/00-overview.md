@@ -648,6 +648,8 @@ D159–D168 are taken by plan 17 (projects), still on its own branch.
 | D298 | Submissions | **Final.** To change one, cancel and run the gate again, prefilled. |
 | D299 | Approvals in ID tokens | A **required gate's jobs keep the run's claims**. Only an optional gate's token names the gate and who submitted it. |
 | D300 | Inputs that depend on each other | **Immediate mode:** `def main(v = form(fields))`, where `fields(v)` takes the current values and returns the inputs to show. **The server reruns it** after every change. One function asks and another builds the jobs. |
+| D301 | Where gates are edited | **In the run itself:** an open gate's box in the graph, and its row in the Jobs tab, hold the planned stages with buttons to add and submit. Settings are in a side panel. **There is no gate page.** |
+| D302 | After submitting | The jobs appear **after the gate's box**, which shrinks to its header, not inside it. |
 
 The type sketches and the transition table near the top of this file are superseded by D25–D60 wherever they conflict. That includes If-Match (now D33), the "job role" (now D30) and the cancel forms (now D51).
 

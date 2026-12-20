@@ -1,21 +1,13 @@
-//! The stage builder as a canvas (plan 26 §7): the plan as a graph to draw connections on, with a
-//! panel beside it for what is selected.
+//! The stage builder's canvas (plan 26 §7): the plan as a graph, and the edits drawn on it.
 
-use gpui::{Context, Div, Entity, KeyDownEvent, Window, div, prelude::*, px};
+use gpui::{Context, Entity, px};
+use metor_gpui::StateTone;
 use metor_gpui::graph::{GraphEvent, GraphItem, GraphModel, GraphView};
-use metor_gpui::{StateTone, theme};
 
-use super::stages::{NO_STAGES, StageBuilder};
+use super::stages::StageBuilder;
 use crate::plan_edit::PlanEdit;
-use crate::views::common::{CARD_RADIUS, button, muted};
 use crate::views::job::gate::{plan_model, settings_line};
 
-/// Height of the canvas, and of the panel beside it.
-const HEIGHT: f32 = 340.0;
-/// Width of the panel beside the canvas.
-const PANEL_WIDTH: f32 = 280.0;
-/// The panel goes under the canvas in windows narrower than this.
-const SIDE_BY_SIDE: f32 = 800.0;
 /// Width of a stage's node, with room for its settings.
 const NODE_WIDTH: f32 = 220.0;
 
@@ -24,21 +16,8 @@ impl StageBuilder {
     ///
     /// A node's id is its stage's index, so ids change as stages are removed.
     pub(super) fn sync_canvas(&mut self, cx: &mut Context<Self>) {
-        let plan = self.edit.plan();
-        let mut model: GraphModel = plan_model(plan);
-        for (node, stage) in model.nodes.iter_mut().zip(&plan.stages) {
-            node.size.width = px(NODE_WIDTH);
-            node.detail = settings_line(&self.shown_args(stage));
-            node.state = self
-                .problems_of(&stage.id)
-                .next()
-                .map(|_| StateTone::Failure);
-        }
-        let selected = self
-            .edit
-            .selected()
-            .and_then(|id| plan.stages.iter().position(|s| s.id == id))
-            .map(|ix| GraphItem::Node(ix as u64));
+        let model = self.model();
+        let selected = self.selected_item();
         self.canvas.update(cx, |canvas, cx| {
             if *canvas.model() != model {
                 canvas.set_model(model, cx);
@@ -52,27 +31,52 @@ impl StageBuilder {
         });
     }
 
+    /// The plan as a graph, each stage with its settings and whether something is wrong with it.
+    /// A node's id is its stage's index.
+    pub fn model(&self) -> GraphModel {
+        let plan = self.edit.plan();
+        let mut model: GraphModel = plan_model(plan);
+        for (node, stage) in model.nodes.iter_mut().zip(&plan.stages) {
+            node.size.width = px(NODE_WIDTH);
+            node.detail = settings_line(&self.shown_args(stage));
+            node.state = self
+                .problems_of(&stage.id)
+                .next()
+                .map(|_| StateTone::Failure);
+        }
+        model
+    }
+
+    /// The selected stage's node.
+    pub fn selected_item(&self) -> Option<GraphItem> {
+        self.item_of(self.edit.selected()?)
+    }
+
     /// The id of the stage node `node` draws.
-    fn stage_of(&self, node: u64) -> Option<String> {
+    pub(super) fn stage_of(&self, node: u64) -> Option<String> {
         let stage = self.edit.plan().stages.get(node as usize)?;
         Some(stage.id.clone())
     }
 
-    /// Makes the edit the user drew on the canvas.
+    /// The node that draws stage `id`.
+    pub fn item_of(&self, id: &str) -> Option<GraphItem> {
+        let ix = self.edit.plan().stages.iter().position(|s| s.id == id)?;
+        Some(GraphItem::Node(ix as u64))
+    }
+
     pub(super) fn on_canvas(
         &mut self,
         _: Entity<GraphView>,
         event: &GraphEvent,
         cx: &mut Context<Self>,
     ) {
+        self.apply(event, cx);
+    }
+
+    /// Makes the edit the user drew, with ids as [`model`](Self::model) gives them.
+    pub fn apply(&mut self, event: &GraphEvent, cx: &mut Context<Self>) {
         match *event {
-            GraphEvent::Selected(item) => {
-                let id = match item {
-                    Some(GraphItem::Node(node)) => self.stage_of(node),
-                    _ => None,
-                };
-                self.update_plan(|e| e.select(id.as_deref()), cx);
-            }
+            GraphEvent::Selected(item) => self.select(item, cx),
             GraphEvent::Connect { from, to } => {
                 if let (Some(from), Some(to)) = (self.stage_of(from), self.stage_of(to)) {
                     let connect = |e: &mut PlanEdit| {
@@ -82,12 +86,14 @@ impl StageBuilder {
                 }
             }
             GraphEvent::Delete(item) => self.delete(item, cx),
+            GraphEvent::ItemMenu(item, at) => self.open_item_menu(item, at, cx),
             _ => {}
         }
     }
 
     /// Removes a stage or a connection.
-    fn delete(&mut self, item: GraphItem, cx: &mut Context<Self>) {
+    pub(super) fn delete(&mut self, item: GraphItem, cx: &mut Context<Self>) {
+        self.refocus = true;
         match item {
             GraphItem::Node(node) => {
                 if let Some(id) = self.stage_of(node) {
@@ -101,144 +107,84 @@ impl StageBuilder {
             }
         }
     }
-
-    /// Undo and redo from the keyboard, while the canvas has the focus.
-    fn on_canvas_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let key = &event.keystroke;
-        if key.key != "z" || !key.modifiers.secondary(cx) {
-            return;
-        }
-        let step = if key.modifiers.shift {
-            PlanEdit::redo
-        } else {
-            PlanEdit::undo
-        };
-        self.update_plan(step, cx);
-        cx.stop_propagation();
-    }
-
-    /// The graph, with the panel beside it, or under it where there is no room.
-    pub(super) fn render_canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let theme = theme(cx);
-        let wide = f32::from(window.viewport_size().width) >= SIDE_BY_SIDE;
-        let card = || {
-            div()
-                .rounded(px(CARD_RADIUS))
-                .border_1()
-                .border_color(theme.border_primary)
-                .overflow_hidden()
-        };
-        let empty = self.edit.plan().stages.is_empty().then(|| {
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(muted(cx))
-                .child(NO_STAGES)
-        });
-        let canvas = card()
-            .relative()
-            .h(px(HEIGHT))
-            .min_w_0()
-            .on_key_down(cx.listener(Self::on_canvas_key))
-            .child(self.canvas.clone())
-            .children(empty);
-        // Always there, so selecting a stage doesn't resize the canvas.
-        let panel = card().child(
-            div()
-                .id("stage-panel")
-                .size_full()
-                .overflow_y_scroll()
-                .p(px(10.0))
-                .child(self.render_panel(cx)),
-        );
-        let row = div().flex().gap(px(8.0));
-        if wide {
-            row.flex_row()
-                .child(canvas.flex_1())
-                .child(panel.flex_none().w(px(PANEL_WIDTH)).h(px(HEIGHT)))
-        } else {
-            row.flex_col().child(canvas.w_full()).child(panel.w_full())
-        }
-    }
-
-    /// The selected stage's settings, what the selected connection joins, or how to begin.
-    fn render_panel(&self, cx: &mut Context<Self>) -> Div {
-        let theme = theme(cx);
-        let column = div().flex().flex_col().gap(px(12.0));
-        let order = self.edit.ordered();
-        let selected = self
-            .edit
-            .selected()
-            .and_then(|id| order.iter().position(|s| s.id == id));
-        if let Some(ix) = selected {
-            let stage = order[ix];
-            let id = stage.id.clone();
-            return column
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(div().text_color(muted(cx)).child(stage.id.clone()))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(theme.text_primary)
-                                .child(stage.block.clone()),
-                        )
-                        .child(button("panel-remove", "Remove", cx).on_click(cx.listener(
-                            move |this, _, _, cx| this.update_plan(|e| e.remove(&id), cx),
-                        ))),
-                )
-                .children(
-                    self.place(&stage.id)
-                        .map(|p| div().text_color(muted(cx)).child(p)),
-                )
-                .children(self.problem_lines(&stage.id, &theme))
-                .children(self.settings().cloned())
-                .children(self.after_picker(ix, stage, &theme, cx));
-        }
-        if let Some(item @ GraphItem::Edge { from, to }) = self.canvas.read(cx).selection() {
-            let name = |node: u64| {
-                let stage = self.edit.plan().stages.get(node as usize);
-                stage.map(|s| format!("{} {}", s.id, s.block))
-            };
-            let (from, to) = (name(from).unwrap_or_default(), name(to).unwrap_or_default());
-            return column
-                .child(
-                    div()
-                        .text_color(theme.text_primary)
-                        .child(format!("{to} runs after {from}")),
-                )
-                .child(
-                    div().flex().flex_row().child(
-                        button("panel-disconnect", "Disconnect", cx)
-                            .on_click(cx.listener(move |this, _, _, cx| this.delete(item, cx))),
-                    ),
-                );
-        }
-        column.text_color(muted(cx)).children([
-            "Select a stage to change its settings.",
-            "Drag from a stage\u{2019}s side to another stage to connect them.",
-            "Delete removes what is selected.",
-        ])
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use gpui::TestAppContext;
+    use gpui::{TestAppContext, VisualTestContext};
     use metor_ci_types::plan::{Block, Plan};
+    use metor_gpui::MotionPreference;
     use serde_json::json;
 
     use super::super::BuilderView;
     use super::*;
+
+    /// The sidebar takes room from the canvas only while a stage is selected.
+    #[gpui::test]
+    fn the_sidebar_shows_while_a_stage_is_selected(cx: &mut TestAppContext) {
+        cx.update(metor_gpui::init);
+        // Without motion it opens and closes at once.
+        cx.update(|cx| metor_gpui::motion::set_preference(MotionPreference::Reduced, cx));
+        let blocks: Vec<Block> = serde_json::from_value(json!([{"name": "Soak"}])).unwrap();
+        let (builder, cx) =
+            cx.add_window_view(|_, cx| StageBuilder::new(blocks, Vec::new(), Plan::default(), cx));
+        let width = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            let canvas = builder.read_with(cx, |b, _| b.canvas.clone());
+            f32::from(canvas.read_with(cx, |c, _| c.bounds()).unwrap().size.width)
+        };
+        let full = width(cx);
+        builder.update(cx, |b, cx| b.add_block("Soak", cx));
+        assert_eq!(width(cx), full - 300.0, "a new stage is selected");
+        builder.update(cx, |b, cx| b.select(None, cx));
+        assert_eq!(width(cx), full);
+        builder.update(cx, |b, cx| b.select(b.item_of("s1"), cx));
+        assert_eq!(width(cx), full - 300.0);
+        builder.update(cx, |b, cx| b.delete(GraphItem::Node(0), cx));
+        assert_eq!(width(cx), full, "it goes with its stage");
+    }
+
+    /// A block with a required setting is asked for it before the plan gets the stage.
+    #[gpui::test]
+    fn required_settings_are_asked_for_first(cx: &mut TestAppContext) {
+        cx.update(metor_gpui::init);
+        let blocks: Vec<Block> = serde_json::from_value(json!([
+            {"name": "Soak", "inputs": [{"name": "n", "kind": "integer", "default": 2}]},
+            {"name": "Note", "inputs": [{"name": "to", "kind": "string"}]},
+        ]))
+        .unwrap();
+        let (builder, cx) =
+            cx.add_window_view(|_, cx| StageBuilder::new(blocks, Vec::new(), Plan::default(), cx));
+        builder.update(cx, |b, cx| {
+            b.add_block("Soak", cx);
+            assert!(b.draft().is_none());
+            assert_eq!(b.plan().stages.len(), 1);
+            b.add_block("Note", cx);
+            assert_eq!(b.plan().stages.len(), 1, "not until it is filled in");
+        });
+        cx.run_until_parked();
+        builder.update(cx, |b, cx| {
+            b.add_draft(cx);
+            assert_eq!(b.draft().unwrap().read(cx).problems().len(), 1);
+            b.cancel_draft(cx);
+            assert_eq!(b.plan().stages.len(), 1);
+            b.add_block("Note", cx);
+            b.draft()
+                .cloned()
+                .unwrap()
+                .update(cx, |f, cx| f.set_text("to", "everyone", cx));
+            b.add_draft(cx);
+            assert!(b.draft().is_none());
+            let note = &b.plan().stages[1];
+            assert_eq!(
+                (note.args["to"].as_str(), note.after.len()),
+                (Some("everyone"), 1)
+            );
+            b.update_plan(PlanEdit::undo, cx);
+            assert_eq!(b.plan().stages.len(), 1, "adding it is one step");
+        });
+        cx.run_until_parked();
+    }
 
     /// Edits drawn on the canvas change the plan, and the canvas draws what the plan became.
     #[gpui::test]

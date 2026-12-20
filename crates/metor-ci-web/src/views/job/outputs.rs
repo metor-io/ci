@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-use gpui::{App, Context, Div, Entity, IntoElement, SharedString, div, prelude::*, px};
+use gpui::{App, Context, Div, IntoElement, SharedString, div, prelude::*, px};
 use metor_ci_types::api::ArtifactFilter;
 use metor_ci_types::artifact::{AnnotationStyle, ArtifactKind, BlobState, TestCounts};
 use metor_ci_types::test_report::TestCase;
@@ -25,7 +25,6 @@ use crate::views::common::{
 use crate::views::job::JobPage;
 use crate::views::job::family::Members;
 use crate::views::job::header::job_label;
-use crate::views::specs::run_dialog::RunDialog;
 
 /// How many cards show before the rest collapse behind a button.
 const COLLAPSED_CARDS: usize = 3;
@@ -147,11 +146,6 @@ impl JobPage {
         }));
         self.outputs = Some(store);
         self.sync_cards(cx);
-    }
-
-    /// The open form of a gate, for tests.
-    pub fn run_dialog(&self) -> Option<&Entity<RunDialog>> {
-        self.run_dialog.as_ref()
     }
 
     /// Refreshes the annotation cards from the store, parsing only new versions.

@@ -7,8 +7,7 @@ use gpui::{
     prelude::*, px,
 };
 use metor_ci_types::{JobId, JobStateKind};
-use metor_gpui::menu::menu_heading;
-use metor_gpui::{Pill, theme};
+use metor_gpui::menu::{menu_heading, menu_switch};
 
 use crate::route::JobsFilter;
 use crate::tone::Tone;
@@ -33,6 +32,9 @@ const FINISHED: &[JobStateKind] = &[
     JobStateKind::Cancelled,
     JobStateKind::Skipped,
 ];
+
+/// How tall the list of states gets before it scrolls.
+const STATES_HEIGHT: f32 = 340.0;
 
 /// A changed filter, for the page to put in the URL.
 pub struct FilterChanged(pub JobsFilter);
@@ -177,38 +179,39 @@ impl EventEmitter<FilterChanged> for FilterBar {}
 
 impl Render for FilterBar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = theme(cx);
         // States in three groups, each with a toggle for the whole group (D227).
         let groups: [(&str, &[JobStateKind]); 3] = [
             ("Active", ACTIVE),
             ("Waiting", WAITING),
             ("Finished", FINISHED),
         ];
-        let states = groups.into_iter().enumerate().fold(
-            div().flex().flex_col().gap(px(6.0)).px(px(12.0)),
-            |col, (g, (label, members))| {
-                let all = members.iter().all(|s| self.filter.states.contains(s));
-                let group = Pill::toggle(all, label)
-                    .render(("state-group", g), &theme)
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_group(members, cx)));
-                let chips = members.iter().map(|&state| {
-                    Pill::toggle(self.filter.states.contains(&state), state.label())
-                        .render(state.as_str(), &theme)
-                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_state(state, cx)))
-                });
-                col.child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(4.0))
-                        .child(group)
-                        .child(div().w(px(1.0)).h(px(14.0)).bg(theme.border_primary))
-                        .children(chips),
-                )
-            },
-        );
+        let mut ix = 0;
+        let mut row = |label: &'static str, on: bool, cx: &Context<Self>| {
+            ix += 1;
+            menu_switch(ix, label, on, cx)
+        };
+        let mut states = Vec::new();
+        for (label, members) in groups {
+            let all = members.iter().all(|s| self.filter.states.contains(s));
+            states.push(
+                row(label, all, cx)
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_group(members, cx))),
+            );
+            for &state in members {
+                let on = self.filter.states.contains(&state);
+                states.push(
+                    row(state.label(), on, cx)
+                        // Under its group.
+                        .pl(px(28.0))
+                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_state(state, cx))),
+                );
+            }
+        }
+        let states = div()
+            .id("filter-states")
+            .max_h(px(STATES_HEIGHT))
+            .overflow_y_scroll()
+            .children(states);
         let has_filter = !self.filter.is_empty();
         let input = |input: &Entity<Input>| div().px(px(12.0)).child(input.clone());
         div()

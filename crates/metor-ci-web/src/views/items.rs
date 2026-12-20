@@ -4,8 +4,12 @@
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use gpui::{AnyElement, App, Context, IntoElement, SharedString, Window, div, prelude::*, px};
-use metor_gpui::{CONTROL_RADIUS, List, ListDelegate, ListRow, StateTone, state_badge, theme};
+use gpui::{
+    AnyElement, App, Context, IntoElement, Pixels, Point, SharedString, Window, div, prelude::*, px,
+};
+use metor_gpui::{
+    CONTROL_RADIUS, Icon, List, ListDelegate, ListRow, StateTone, state_badge, theme,
+};
 
 use crate::app::{navigate, navigate_in};
 use crate::route::{Route, Within};
@@ -20,6 +24,29 @@ pub struct Line {
     pub note: Option<SharedString>,
     /// Where clicking the line goes.
     pub route: Option<Route>,
+    /// Shown instead of a state, for a line that is a button.
+    pub icon: Option<Icon>,
+    /// What clicking the line does, instead of going to `route`.
+    pub act: Option<LineAction>,
+}
+
+/// What to do for a click at a window position.
+type OnLine = Rc<dyn Fn(Point<Pixels>, &mut App)>;
+
+/// What a line does when it is clicked.
+#[derive(Clone)]
+pub struct LineAction(OnLine);
+
+impl PartialEq for LineAction {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl std::fmt::Debug for LineAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LineAction").finish_non_exhaustive()
+    }
 }
 
 impl Line {
@@ -29,6 +56,8 @@ impl Line {
             text: text.into(),
             note: None,
             route: None,
+            icon: None,
+            act: None,
         }
     }
 
@@ -39,6 +68,16 @@ impl Line {
 
     pub fn with_note(mut self, note: impl Into<SharedString>) -> Self {
         self.note = Some(note.into());
+        self
+    }
+
+    pub fn with_icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    pub fn with_action(mut self, act: impl Fn(Point<Pixels>, &mut App) + 'static) -> Self {
+        self.act = Some(LineAction(Rc::new(act)));
         self
     }
 
@@ -135,6 +174,11 @@ impl Items {
         }
     }
 
+    /// Expands the row with `key`.
+    pub fn expand(&mut self, key: SharedString) {
+        self.expanded.insert(key);
+    }
+
     /// Expands or collapses the row with `key`, as its chevron does.
     pub fn toggle_key(&mut self, key: &str) {
         if !self.expanded.remove(key) {
@@ -201,7 +245,7 @@ impl ListDelegate for Items {
     ) -> Option<AnyElement> {
         let theme = theme(cx);
         let lines = self.items[ix].lines.iter().enumerate().map(|(n, line)| {
-            let route = line.route.clone();
+            let (route, act) = (line.route.clone(), line.act.clone());
             div()
                 .id(SharedString::from(format!(
                     "{}-line-{n}",
@@ -214,9 +258,16 @@ impl ListDelegate for Items {
                 .h(px(24.0))
                 .px(px(6.0))
                 .rounded(px(CONTROL_RADIUS))
-                .when(route.is_some(), |d| {
+                .when(route.is_some() || act.is_some(), |d| {
                     d.cursor_pointer().hover(|s| s.bg(theme.selection_bg))
                 })
+                .children(line.icon.map(|i| {
+                    div()
+                        .w(px(16.0))
+                        .flex()
+                        .justify_center()
+                        .child(i.svg(12.0, theme.text_secondary))
+                }))
                 .children(line.tone.map(|t| state_badge(t, 16.0, &theme)))
                 .child(
                     div()
@@ -230,9 +281,11 @@ impl ListDelegate for Items {
                         .clone()
                         .map(|n| div().text_color(muted(cx)).child(n)),
                 )
-                .on_click(move |_, _, cx| {
+                .on_click(move |event, _, cx| {
                     cx.stop_propagation();
-                    if let Some(route) = &route {
+                    if let Some(act) = &act {
+                        (act.0)(event.position(), cx);
+                    } else if let Some(route) = &route {
                         navigate(route.clone(), cx);
                     }
                 })
