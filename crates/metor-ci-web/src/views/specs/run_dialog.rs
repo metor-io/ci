@@ -1,32 +1,32 @@
-//! The Run dialog: one control per input of a spec or an action, starting from the defaults,
-//! each checked with the same rules as the server before the run is sent.
+//! The Run dialog: a form for the inputs of a spec, an action or a gate, with a preview of the
+//! jobs it would create, checked with the same rules as the server before it is sent.
 //!
-//! The inputs come from the spec's or action's stored `inputs`, which the server read from its
-//! program, so the GUI never runs Starlark.
-
-use std::rc::Rc;
+//! The inputs are the stored ones, which the server read from the program, so the GUI never
+//! runs Starlark. An open gate's page shows the same thing in place of a dialog.
 
 use futures_util::FutureExt;
 use gpui::{
-    App, Context, Entity, EventEmitter, IntoElement, Render, SharedString, Subscription, Window,
+    Context, Div, Entity, EventEmitter, IntoElement, Render, SharedString, Subscription, Window,
     div, prelude::*, px,
 };
 use metor_ci_types::api::RunAction;
-use metor_ci_types::spec::{Input, InputKind, JobSpec};
-use metor_ci_types::{ArtifactId, Object};
-use metor_gpui::{CONTROL_HEIGHT, DialogButton, Modal, Pill, StateTone, Switch, theme};
-use serde_json::{Map, Value};
+use metor_ci_types::gate::Gate;
+use metor_ci_types::spec::{Input, JobSpec};
+use metor_ci_types::{ArtifactId, Job, JobId, Object};
+use metor_gpui::{DialogButton, Modal, StateTone};
+use serde_json::Map;
 
 use crate::app::navigate;
 use crate::route::{JobRoute, Route};
 use crate::session::{Session, session};
-use crate::views::common::{button, error_message, muted};
-use crate::views::input::{Input as TextInput, InputEvent};
+use crate::views::common::{error_message, link, muted, primary_button};
+use crate::views::form::{FormEvent, InputForm};
+use crate::views::preview::{PreviewPane, Previewed, Source};
 
 /// What the dialog tells its owner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RunEvent {
-    /// The spec or action ran, and the app went to what it made.
+    /// It ran or was answered, and the app went to what it made.
     Ran,
     Closed,
 }
@@ -39,6 +39,15 @@ enum Runs {
         id: ArtifactId,
         label: String,
     },
+    /// A gate (plan 26): its jobs become its children.
+    Gate {
+        id: JobId,
+        name: String,
+        /// The gate whose answer the form opened on.
+        from: Option<JobId>,
+        /// Shown on the gate's own page instead of as a dialog.
+        inline: bool,
+    },
 }
 
 impl Runs {
@@ -46,56 +55,17 @@ impl Runs {
         match self {
             Self::Spec(spec) => format!("Run {}", spec.name),
             Self::Action { label, .. } => label.clone(),
+            Self::Gate { name, .. } => name.clone(),
         }
     }
 }
 
-/// One input's control and its current value.
-enum Control {
-    Text(Entity<TextInput>),
-    Boolean(bool),
-    Choice(Option<String>),
-    Choices(Vec<String>),
-}
-
-struct Field {
-    input: Input,
-    control: Control,
-    /// Why the current value doesn't pass, once it has been checked.
-    problem: Option<String>,
-}
-
-impl Field {
-    /// The value to send, or `None` to let the default apply.
-    fn value(&self, cx: &App) -> Option<Value> {
-        match &self.control {
-            Control::Text(t) => {
-                let text = t.read(cx).text();
-                let is_string = matches!(self.input.kind, InputKind::String { .. });
-                match (text.is_empty(), is_string) {
-                    // An emptied string input that has a default asks for the empty string.
-                    (true, true) if !self.input.required() => Some(Value::String(String::new())),
-                    (true, _) => None,
-                    _ => Some(Value::String(text.to_owned())),
-                }
-            }
-            Control::Boolean(b) => Some(Value::Bool(*b)),
-            Control::Choice(c) => c.clone().map(Value::String),
-            Control::Choices(cs) => Some(Value::Array(
-                cs.iter().cloned().map(Value::String).collect(),
-            )),
-        }
-    }
-
-    fn check(&mut self, cx: &App) {
-        self.problem = self.input.check(self.value(cx).as_ref()).err();
-    }
-}
-
-/// Runs one spec or action with arguments picked from its inputs.
+/// Runs one spec or action, or answers one gate, with arguments picked from its inputs.
 pub struct RunDialog {
     runs: Runs,
-    fields: Vec<Field>,
+    form: Entity<InputForm>,
+    /// `None` for an action, which has no preview.
+    preview: Option<Entity<PreviewPane>>,
     error: Option<SharedString>,
     running: bool,
     _subscriptions: Vec<Subscription>,
@@ -103,19 +73,11 @@ pub struct RunDialog {
 
 impl EventEmitter<RunEvent> for RunDialog {}
 
-/// A default as the text a field starts with.
-fn default_text(v: &Option<Value>) -> String {
-    match v {
-        Some(Value::String(s)) => s.clone(),
-        Some(Value::Null) | None => String::new(),
-        Some(other) => other.to_string(),
-    }
-}
-
 impl RunDialog {
     pub fn new(spec: Object<JobSpec>, cx: &mut Context<Self>) -> Self {
-        let inputs = spec.spec.inputs.clone();
-        Self::with_inputs(Runs::Spec(spec), &inputs, cx)
+        let form = cx.new(|cx| InputForm::new(&spec.spec.inputs, &Map::new(), cx));
+        let source = Source::Spec(spec.id);
+        Self::with_form(Runs::Spec(spec), form, Some(source), cx)
     }
 
     /// The dialog for action `id`, labelled `label`, with its inputs.
@@ -125,135 +87,98 @@ impl RunDialog {
         inputs: &[Input],
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::with_inputs(Runs::Action { id, label }, inputs, cx)
+        let form = cx.new(|cx| InputForm::new(inputs, &Map::new(), cx));
+        Self::with_form(Runs::Action { id, label }, form, None, cx)
     }
 
-    fn with_inputs(runs: Runs, inputs: &[Input], cx: &mut Context<Self>) -> Self {
-        let mut subscriptions = Vec::new();
-        let fields = inputs
-            .iter()
-            .enumerate()
-            .map(|(i, input)| {
-                let control = match &input.kind {
-                    InputKind::Boolean => Control::Boolean(
-                        input
-                            .default
-                            .as_ref()
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false),
-                    ),
-                    InputKind::Choice { .. } => Control::Choice(
-                        input
-                            .default
-                            .as_ref()
-                            .and_then(Value::as_str)
-                            .map(str::to_owned),
-                    ),
-                    InputKind::Choices { .. } => Control::Choices(
-                        input
-                            .default
-                            .as_ref()
-                            .and_then(Value::as_array)
-                            .map(|a| {
-                                a.iter()
-                                    .filter_map(|v| v.as_str().map(str::to_owned))
-                                    .collect()
-                            })
-                            .unwrap_or_default(),
-                    ),
-                    _ => {
-                        let placeholder = match &input.kind {
-                            InputKind::Integer { .. } => "a whole number",
-                            InputKind::Number { .. } => "a number",
-                            _ if input.required() => "required",
-                            _ => "",
-                        };
-                        let text = cx.new(|cx| TextInput::new(placeholder, cx));
-                        let start = default_text(&input.default);
-                        text.update(cx, |t, cx| t.set_text(start, cx));
-                        subscriptions.push(cx.subscribe(
-                            &text,
-                            move |this, _, event: &InputEvent, cx| match event {
-                                InputEvent::Changed => {
-                                    this.fields[i].check(cx);
-                                    cx.notify();
-                                }
-                                InputEvent::Submitted => this.run(cx),
-                                _ => {}
-                            },
-                        ));
-                        Control::Text(text)
-                    }
-                };
-                Field {
-                    input: input.clone(),
-                    control,
-                    problem: None,
-                }
-            })
-            .collect();
-        Self {
+    /// The form that answers `gate`, the gate of `job`, opened on the earlier answer if it was
+    /// asked again (D290). `inline` draws it on a page instead of as a dialog.
+    pub fn for_gate(job: &Object<Job>, gate: &Gate, inline: bool, cx: &mut Context<Self>) -> Self {
+        let empty = Map::new();
+        let start = gate.prefill.as_ref().map_or(&empty, |p| &p.args);
+        let form = cx.new(|cx| InputForm::new(&gate.inputs, start, cx));
+        let runs = Runs::Gate {
+            id: job.id,
+            name: job.name.clone(),
+            from: gate.prefill.as_ref().map(|p| p.from),
+            inline,
+        };
+        Self::with_form(runs, form, Some(Source::Gate(job.id)), cx)
+    }
+
+    fn with_form(
+        runs: Runs,
+        form: Entity<InputForm>,
+        source: Option<Source>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut subscriptions = vec![cx.subscribe(&form, |this, _, event, cx| match event {
+            FormEvent::Changed => this.ask_preview(cx),
+            FormEvent::Submitted => this.run(cx),
+        })];
+        let preview = source.map(|s| cx.new(|_| PreviewPane::new(s)));
+        if let Some(preview) = &preview {
+            subscriptions.push(cx.subscribe(preview, |this, pane, _: &Previewed, cx| {
+                let places = pane.read(cx).stage_places();
+                this.form.update(cx, |f, cx| f.set_places(&places, cx));
+            }));
+        }
+        let mut this = Self {
             runs,
-            fields,
+            form,
+            preview,
             error: None,
             running: false,
             _subscriptions: subscriptions,
+        };
+        this.ask_preview(cx);
+        this
+    }
+
+    fn ask_preview(&mut self, cx: &mut Context<Self>) {
+        let form = self.form.read(cx);
+        let args = form.passes(cx).then(|| form.values(cx));
+        if let Some(preview) = &self.preview {
+            preview.update(cx, |p, cx| p.ask(args, cx));
         }
+    }
+
+    pub fn form(&self) -> &Entity<InputForm> {
+        &self.form
+    }
+
+    /// The preview of the jobs it would create.
+    pub fn preview(&self) -> Option<&Entity<PreviewPane>> {
+        self.preview.as_ref()
+    }
+
+    /// Why the last attempt failed.
+    pub fn error(&self) -> Option<&SharedString> {
+        self.error.as_ref()
     }
 
     /// Sets a text input's value, as a person typing would.
     pub fn set_text(&mut self, name: &str, text: &str, cx: &mut Context<Self>) {
-        if let Some(Field {
-            control: Control::Text(t),
-            ..
-        }) = self.fields.iter().find(|f| f.input.name == name)
-        {
-            t.update(cx, |t, cx| t.set_text(text.to_owned(), cx));
-        }
+        self.form.update(cx, |f, cx| f.set_text(name, text, cx));
     }
 
     /// Picks `option` of a choice, or toggles it in a multi-select, as a click would.
     pub fn pick(&mut self, name: &str, option: &str, cx: &mut Context<Self>) {
-        let Some(field) = self.fields.iter_mut().find(|f| f.input.name == name) else {
-            return;
-        };
-        match &mut field.control {
-            Control::Choice(c) => *c = Some(option.to_owned()),
-            Control::Choices(cs) => {
-                if let Some(at) = cs.iter().position(|c| c == option) {
-                    cs.remove(at);
-                } else {
-                    cs.push(option.to_owned());
-                }
-            }
-            Control::Boolean(b) => *b = option == "true",
-            Control::Text(_) => {}
-        }
-        field.check(cx);
-        cx.notify();
+        self.form.update(cx, |f, cx| f.pick(name, option, cx));
     }
 
     /// The problems shown now, by input.
-    pub fn problems(&self) -> Vec<(String, String)> {
-        self.fields
-            .iter()
-            .filter_map(|f| f.problem.clone().map(|p| (f.input.name.clone(), p)))
-            .collect()
+    pub fn problems(&self, cx: &gpui::App) -> Vec<(String, String)> {
+        self.form.read(cx).problems()
     }
 
-    /// Checks every field and, if they all pass, runs the spec.
+    /// Checks every field and, if they all pass, runs the spec or action or answers the gate.
     pub fn run(&mut self, cx: &mut Context<Self>) {
-        let mut args = Map::new();
-        for f in &mut self.fields {
-            f.check(cx);
-            if let Some(v) = f.value(cx) {
-                args.insert(f.input.name.clone(), v);
-            }
-        }
+        let args = self.form.update(cx, |f, cx| f.submit(cx));
         cx.notify();
-        if self.running || self.fields.iter().any(|f| f.problem.is_some()) {
+        let Some(args) = args.filter(|_| !self.running) else {
             return;
-        }
+        };
         let Some(client) = session(cx).client().cloned() else {
             return;
         };
@@ -274,6 +199,15 @@ impl RunDialog {
                 async move {
                     let ran = api.run(id, &RunAction { args }).await?;
                     Ok(ran.jobs.first().map(|j| Route::Job(JobRoute::new(*j))))
+                }
+                .boxed_local()
+            }
+            Runs::Gate { id, .. } => {
+                let (id, api) = (*id, client.jobs());
+                async move {
+                    let made = api.answer(id, args).await?;
+                    // The gate's graph shows the jobs it made, if any.
+                    Ok((!made.jobs.is_empty()).then(|| Route::Job(JobRoute::new(id))))
                 }
                 .boxed_local()
             }
@@ -302,167 +236,81 @@ impl RunDialog {
         .detach();
     }
 
-    /// Adds `by` to integer field `name`, within its bounds; an empty field starts at its
-    /// lower bound or zero.
-    fn step(&mut self, name: &str, by: i64, cx: &mut Context<Self>) {
-        let Some(field) = self.fields.iter_mut().find(|f| f.input.name == name) else {
-            return;
+    /// The form, where its values came from, the preview and the last error.
+    fn body(&self, cx: &mut Context<Self>) -> Div {
+        let empty = self.form.read(cx).is_empty();
+        let nothing = match self.runs {
+            Runs::Gate { .. } => "Approve it to go on, or cancel the job to decline.",
+            _ => "This takes no inputs.",
         };
-        let (Control::Text(text), InputKind::Integer { min, max }) =
-            (&field.control, &field.input.kind)
-        else {
-            return;
-        };
-        let now = text.read(cx).text().trim().parse::<i64>().ok();
-        let next = now.map_or(min.unwrap_or(0), |n| n.saturating_add(by));
-        let next = next
-            .max(min.unwrap_or(i64::MIN))
-            .min(max.unwrap_or(i64::MAX));
-        text.update(cx, |t, cx| t.set_text(next.to_string(), cx));
-        field.check(cx);
-        cx.notify();
-    }
-
-    /// One input: its name and description, then its control (D226): a text field, number
-    /// steppers for integers, the sliding switch for one choice and for booleans, and toggle
-    /// pills for several choices.
-    fn render_field(&self, ix: usize, f: &Field, cx: &mut Context<Self>) -> gpui::Div {
-        let theme = theme(cx);
-        let name = f.input.name.clone();
-        let control = match &f.control {
-            Control::Text(t) if matches!(f.input.kind, InputKind::Integer { .. }) => {
-                let stepper =
-                    |id: &'static str, label: &'static str, by: i64, cx: &mut Context<Self>| {
-                        let name = name.clone();
-                        button((id, ix), label, cx)
-                            .on_click(cx.listener(move |this, _, _, cx| this.step(&name, by, cx)))
-                    };
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(stepper("int-less", "−", -1, cx))
-                    .child(div().w(px(120.0)).child(t.clone()))
-                    .child(stepper("int-more", "+", 1, cx))
-            }
-            Control::Text(t) => div().child(t.clone()),
-            Control::Boolean(b) => {
-                let (on, name) = (*b, name.clone());
-                div().child(
-                    Switch::new(on, CONTROL_HEIGHT - 8.0, cx)
-                        .apply(div().id(("bool", ix)).cursor_pointer(), &theme)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.pick(&name, if on { "false" } else { "true" }, cx)
-                        })),
-                )
-            }
-            Control::Choice(picked) => {
-                let InputKind::Choice { options } = &f.input.kind else {
-                    return div();
-                };
-                let labels = options
-                    .iter()
-                    .map(|o| SharedString::from(o.clone()))
-                    .collect();
-                let chosen = options
-                    .iter()
-                    .position(|o| picked.as_deref() == Some(o.as_str()));
-                let options = options.clone();
-                let this = cx.entity().downgrade();
-                // Scrolls sideways when the options don't fit.
-                div().child(
-                    div().id(("choice-scroll", ix)).overflow_x_scroll().child(
-                        Switch::choice(labels, chosen, CONTROL_HEIGHT - 4.0, cx)
-                            .fit()
-                            .on_pick(Rc::new(move |o, _, cx| {
-                                this.update(cx, |this, cx| this.pick(&name, &options[o], cx))
-                                    .ok();
-                            }))
-                            .apply(div().id(("choice", ix)), &theme),
-                    ),
-                )
-            }
-            Control::Choices(picked) => {
-                let InputKind::Choices { options } = &f.input.kind else {
-                    return div();
-                };
-                options.iter().enumerate().fold(
-                    div().flex().flex_row().flex_wrap().gap(px(6.0)),
-                    |row, (o_ix, o)| {
-                        let (name, value) = (name.clone(), o.clone());
-                        row.child(
-                            Pill::toggle(picked.contains(o), o.clone())
-                                .render(("choices", ix * 64 + o_ix), &theme)
-                                .on_click(
-                                    cx.listener(move |this, _, _, cx| this.pick(&name, &value, cx)),
-                                ),
-                        )
-                    },
-                )
-            }
-        };
-        let required = if f.input.required() {
-            div()
-                .text_color(theme.state_color(StateTone::Failure))
-                .child("required")
-        } else {
-            div()
+        let from = match &self.runs {
+            Runs::Gate { from, .. } => *from,
+            _ => None,
         };
         div()
             .flex()
             .flex_col()
-            .gap(px(4.0))
-            .child(
+            .gap(px(14.0))
+            .children(from.map(|id| {
                 div()
                     .flex()
                     .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .text_color(theme.text_primary)
-                            .child(f.input.name.clone()),
-                    )
-                    .child(required),
-            )
-            .children(
-                f.input
-                    .description
-                    .clone()
-                    .map(|d| div().text_color(muted(cx)).child(d)),
-            )
-            .child(control)
-            .children(f.problem.clone().map(|p| {
-                div()
-                    .text_color(theme.state_color(StateTone::Failure))
-                    .child(format!("{} {p}", f.input.name))
+                    .gap(px(4.0))
+                    .text_color(muted(cx))
+                    .child("Starts from the answer to")
+                    .child(link(
+                        "prefilled-from",
+                        format!("#{id}"),
+                        Route::Job(JobRoute::new(id)),
+                        cx,
+                    ))
             }))
+            .when(empty, |b| {
+                b.child(div().text_color(muted(cx)).child(nothing))
+            })
+            .child(self.form.clone())
+            .children(self.preview.clone())
+            .children(self.error.clone().map(|e| error_message(e, cx).p(px(0.0))))
+    }
+
+    fn label(&self, cx: &gpui::App) -> &'static str {
+        match (&self.runs, self.running) {
+            (Runs::Gate { .. }, true) => "Submitting…",
+            (Runs::Gate { .. }, false) if self.form.read(cx).is_empty() => "Approve",
+            (Runs::Gate { .. }, false) => "Submit",
+            (_, true) => "Running…",
+            (_, false) => "Run",
+        }
     }
 }
 
 impl Render for RunDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let fields: Vec<_> = self
-            .fields
-            .iter()
-            .enumerate()
-            .map(|(ix, f)| self.render_field(ix, f, cx))
-            .collect();
+        let wide = self.form.read(cx).has_stages();
+        let label = self.label(cx);
+        let body = self.body(cx);
+        if matches!(self.runs, Runs::Gate { inline: true, .. }) {
+            let submit = primary_button("gate-submit", label, cx)
+                .on_click(cx.listener(|this, _, _, cx| this.run(cx)));
+            return div()
+                .id("gate-form")
+                .size_full()
+                .overflow_y_scroll()
+                .child(
+                    body.max_w(px(if wide { 860.0 } else { 560.0 }))
+                        .px(px(16.0))
+                        .py(px(14.0))
+                        .child(div().flex().flex_row().child(submit)),
+                )
+                .into_any_element();
+        }
+        let width = if wide { 720.0 } else { 460.0 };
         let body = div()
             .id("run-dialog")
-            .w(crate::views::common::dialog_width(460.0, window))
+            .w(crate::views::common::dialog_width(width, window))
             .max_h(px(520.0))
             .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(px(14.0))
-            .when(fields.is_empty(), |b| {
-                b.child(div().text_color(muted(cx)).child("This takes no inputs."))
-            })
-            .children(fields)
-            .children(self.error.clone().map(|e| error_message(e, cx).p(px(0.0))));
-        let label = if self.running { "Running…" } else { "Run" };
+            .child(body);
         Modal::new(self.runs.title())
             .child(body)
             .action(
@@ -474,5 +322,6 @@ impl Render for RunDialog {
                     .on_click(cx.listener(|this, _, _, cx| this.run(cx))),
             )
             .on_dismiss(cx.listener(|_, _, _, cx| cx.emit(RunEvent::Closed)))
+            .into_any_element()
     }
 }

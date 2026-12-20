@@ -1,0 +1,381 @@
+//! The stage builder as a list (plan 26 §7): a row per stage in the order they run, each opening
+//! to its settings and to the stages it waits for. Every plan can be made from it alone.
+
+use std::collections::HashMap;
+
+use gpui::{
+    Context, Div, Entity, EventEmitter, IntoElement, Render, SharedString, Subscription, Window,
+    div, prelude::*, px,
+};
+use metor_ci_types::plan::{Block, Plan, PlanProblem, Preset, Stage};
+use metor_gpui::{CONTROL_RADIUS, Pill, StateTone, Theme, theme};
+use serde_json::{Map, Value};
+
+use super::{FormEvent, InputForm};
+use crate::plan_edit::PlanEdit;
+use crate::views::common::{CARD_RADIUS, arg_pairs, button, disabled_button, muted};
+
+/// Composes one plan from the blocks an author offers.
+pub struct StageList {
+    blocks: Vec<Block>,
+    presets: Vec<Preset>,
+    edit: PlanEdit,
+    /// What [`Plan::check`] says about the plan now.
+    problems: Vec<PlanProblem>,
+    /// The selected stage's settings, with its id.
+    settings: Option<(String, Entity<InputForm>, Subscription)>,
+    /// Each stage's place in line, from the last preview.
+    places: HashMap<String, SharedString>,
+}
+
+impl EventEmitter<FormEvent> for StageList {}
+
+impl StageList {
+    pub fn new(
+        blocks: Vec<Block>,
+        presets: Vec<Preset>,
+        plan: Plan,
+        _cx: &mut Context<Self>,
+    ) -> Self {
+        let problems = plan.check(&blocks).err().unwrap_or_default();
+        Self {
+            blocks,
+            presets,
+            edit: PlanEdit::new(plan),
+            problems,
+            settings: None,
+            places: HashMap::new(),
+        }
+    }
+
+    pub fn plan(&self) -> &Plan {
+        self.edit.plan()
+    }
+
+    /// The plan and its history, for views and tests.
+    pub fn edit(&self) -> &PlanEdit {
+        &self.edit
+    }
+
+    /// The selected stage's settings form.
+    pub fn settings(&self) -> Option<&Entity<InputForm>> {
+        self.settings.as_ref().map(|(_, form, _)| form)
+    }
+
+    pub(super) fn set_places(
+        &mut self,
+        places: HashMap<String, SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.places != places {
+            self.places = places;
+            cx.notify();
+        }
+    }
+
+    /// Applies `f` to the plan, then shows the selected stage's settings as they are now.
+    pub fn update_plan(&mut self, f: impl FnOnce(&mut PlanEdit), cx: &mut Context<Self>) {
+        let before = self.edit.plan().clone();
+        f(&mut self.edit);
+        self.open_settings(cx);
+        if *self.edit.plan() != before {
+            self.changed(cx);
+        }
+        cx.notify();
+    }
+
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        self.problems = self
+            .edit
+            .plan()
+            .check(&self.blocks)
+            .err()
+            .unwrap_or_default();
+        cx.emit(FormEvent::Changed);
+        cx.notify();
+    }
+
+    /// Builds the settings form of the selected stage, from its current values.
+    fn open_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings = None;
+        let Some(stage) = self.edit.selected().and_then(|id| self.edit.stage(id)) else {
+            return;
+        };
+        let Some(block) = self.blocks.iter().find(|b| b.name == stage.block) else {
+            return;
+        };
+        let (id, args) = (stage.id.clone(), stage.args.clone());
+        let form = cx.new(|cx| InputForm::new(&block.inputs, &args, cx));
+        let stage_id = id.clone();
+        let sub = cx.subscribe(&form, move |this, form, event: &FormEvent, cx| {
+            if *event == FormEvent::Submitted {
+                cx.emit(FormEvent::Submitted);
+                return;
+            }
+            let args = form.read(cx).values(cx);
+            this.edit.set_args(&stage_id, args);
+            this.changed(cx);
+        });
+        self.settings = Some((id, form, sub));
+    }
+
+    /// The presets, then undo and redo.
+    fn toolbar(&self, cx: &mut Context<Self>) -> Div {
+        let mut row = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.0));
+        if !self.presets.is_empty() {
+            row = row.child(div().text_color(muted(cx)).child("Start from"));
+        }
+        for (ix, p) in self.presets.iter().enumerate() {
+            let plan = p.plan.clone();
+            row = row.child(
+                button(("preset", ix), p.name.clone(), cx).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        let plan = plan.clone();
+                        this.update_plan(|e| e.load(plan), cx);
+                    },
+                )),
+            );
+        }
+        let undo = if self.edit.can_undo() {
+            button("plan-undo", "Undo", cx)
+                .on_click(cx.listener(|this, _, _, cx| this.update_plan(PlanEdit::undo, cx)))
+        } else {
+            disabled_button("plan-undo", "Undo", cx)
+        };
+        let redo = if self.edit.can_redo() {
+            button("plan-redo", "Redo", cx)
+                .on_click(cx.listener(|this, _, _, cx| this.update_plan(PlanEdit::redo, cx)))
+        } else {
+            disabled_button("plan-redo", "Redo", cx)
+        };
+        row.child(div().flex_1()).child(undo).child(redo)
+    }
+
+    /// The blocks on offer. Clicking one adds it after the selected stage, else at the end.
+    fn palette(&self, cx: &mut Context<Self>) -> Div {
+        let at = match self.edit.selected().and_then(|id| self.edit.stage(id)) {
+            Some(s) => format!("Add after {}", s.id),
+            None if self.edit.plan().stages.is_empty() => "Add".to_owned(),
+            None => "Add at the end".to_owned(),
+        };
+        let mut row = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.0))
+            .child(div().text_color(muted(cx)).child(at));
+        for (ix, b) in self.blocks.iter().enumerate() {
+            let name = b.name.clone();
+            let mut add = button(("block", ix), format!("+ {}", b.name), cx).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.update_plan(
+                        |e| {
+                            e.add(&name);
+                        },
+                        cx,
+                    );
+                },
+            ));
+            if let Some(d) = b.description.clone() {
+                add =
+                    add.tooltip(move |_, cx| metor_gpui::TooltipText::build(d.clone().into(), cx));
+            }
+            row = row.child(add);
+        }
+        row
+    }
+
+    /// `stage`'s settings, with the defaults of those it leaves out.
+    fn shown_args(&self, stage: &Stage) -> Map<String, Value> {
+        let block = self.blocks.iter().find(|b| b.name == stage.block);
+        let mut args: Map<String, Value> = block
+            .into_iter()
+            .flat_map(|b| &b.inputs)
+            .filter_map(|i| Some((i.name.clone(), i.default.clone()?)))
+            .collect();
+        args.extend(stage.args.clone());
+        args
+    }
+
+    fn row(&self, ix: usize, stage: &Stage, cx: &mut Context<Self>) -> Div {
+        let theme = theme(cx);
+        let selected = self.edit.selected() == Some(stage.id.as_str());
+        let problems: Vec<&PlanProblem> = self
+            .problems
+            .iter()
+            .filter(|p| p.stage.as_deref() == Some(stage.id.as_str()))
+            .collect();
+        let border = if !problems.is_empty() {
+            theme.state_color(StateTone::Failure)
+        } else if selected {
+            theme.state_color(StateTone::Active)
+        } else {
+            theme.border_primary
+        };
+        let summary: Vec<String> = arg_pairs(&self.shown_args(stage))
+            .into_iter()
+            .map(|(k, v)| format!("{k} {v}"))
+            .collect();
+        let after = match stage.after.len() {
+            0 => "first".to_owned(),
+            _ => format!("after {}", stage.after.join(", ")),
+        };
+        let (toggled, removed) = (stage.id.clone(), stage.id.clone());
+        let head = div()
+            .id(("stage", ix))
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.0))
+            .px(px(10.0))
+            .py(px(6.0))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let open = this.edit.selected() == Some(toggled.as_str());
+                let id = (!open).then(|| toggled.clone());
+                this.update_plan(|e| e.select(id.as_deref()), cx);
+            }))
+            .child(div().text_color(muted(cx)).child(stage.id.clone()))
+            .child(
+                div()
+                    .text_color(theme.text_primary)
+                    .child(stage.block.clone()),
+            )
+            .when(!selected && !summary.is_empty(), |row| {
+                row.child(div().child(summary.join(" · ")))
+            })
+            .child(div().text_color(muted(cx)).child(after))
+            .child(div().flex_1())
+            .children(
+                self.places
+                    .get(&stage.id)
+                    .map(|p| div().text_color(muted(cx)).child(p.clone())),
+            )
+            .child(
+                button(("stage-remove", ix), "Remove", cx).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.update_plan(|e| e.remove(&removed), cx);
+                    },
+                )),
+            );
+        let body = selected.then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .px(px(10.0))
+                .pb(px(10.0))
+                .children(self.settings().cloned())
+                .children(self.after_picker(ix, stage, &theme, cx))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .rounded(px(CARD_RADIUS))
+            .border_1()
+            .border_color(border)
+            .bg(theme.bg_secondary)
+            .child(head)
+            .children(body)
+            .children(problems.into_iter().map(|p| {
+                let text = match &p.input {
+                    Some(input) => format!("{input} {}", p.message),
+                    None => p.message.clone(),
+                };
+                div()
+                    .px(px(10.0))
+                    .pb(px(6.0))
+                    .text_color(theme.state_color(StateTone::Failure))
+                    .child(text)
+            }))
+    }
+
+    /// A toggle for each stage this one waits for or could. Stages that already wait for it
+    /// would make a cycle, so they aren't offered.
+    fn after_picker(
+        &self,
+        ix: usize,
+        stage: &Stage,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let mut pills = div().flex().flex_row().flex_wrap().gap(px(6.0));
+        let mut any = false;
+        for (other_ix, other) in self.edit.ordered().into_iter().enumerate() {
+            let on = stage.after.contains(&other.id);
+            if !on && !self.edit.can_connect(&other.id, &stage.id) {
+                continue;
+            }
+            any = true;
+            let (from, to) = (other.id.clone(), stage.id.clone());
+            pills = pills.child(
+                Pill::toggle(on, format!("{} {}", other.id, other.block))
+                    .render(SharedString::from(format!("after-{ix}-{other_ix}")), theme)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.update_plan(
+                            |e| {
+                                if on {
+                                    e.disconnect(&from, &to);
+                                } else {
+                                    e.connect(&from, &to);
+                                }
+                            },
+                            cx,
+                        );
+                    })),
+            );
+        }
+        any.then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .child(div().text_color(theme.text_primary).child("Runs after"))
+                .child(pills)
+        })
+    }
+}
+
+impl Render for StageList {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = theme(cx);
+        let rows: Vec<Div> = self
+            .edit
+            .ordered()
+            .into_iter()
+            .enumerate()
+            .map(|(ix, s)| self.row(ix, s, cx))
+            .collect();
+        let empty = rows.is_empty().then(|| {
+            div()
+                .px(px(10.0))
+                .py(px(12.0))
+                .rounded(px(CONTROL_RADIUS))
+                .border_1()
+                .border_color(theme.border_primary)
+                .text_color(muted(cx))
+                .child("No stages. Add one below, or go on without any.")
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(self.toolbar(cx))
+            .children(rows)
+            .children(empty)
+            .child(self.palette(cx))
+            .children(self.problems.iter().filter(|p| p.stage.is_none()).map(|p| {
+                div()
+                    .text_color(theme.state_color(StateTone::Failure))
+                    .child(p.message.clone())
+            }))
+    }
+}

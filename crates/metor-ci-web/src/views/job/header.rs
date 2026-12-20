@@ -3,7 +3,7 @@
 
 use chrono::{DateTime, Utc};
 use gpui::{AnyElement, App, Context, Div, IntoElement, SharedString, Window, div, prelude::*, px};
-use metor_ci_types::{Job, JobFailure, JobId, JobState, Object};
+use metor_ci_types::{Job, JobFailure, JobId, JobState, JobStateKind, Object};
 use metor_gpui::{SelectableText, TooltipText, theme};
 
 use crate::actions;
@@ -31,6 +31,10 @@ impl JobPage {
         let state = &job.spec.state;
 
         let terminal = state.is_terminal();
+        let cancel = match state.kind() {
+            JobStateKind::AwaitingInput => "Decline",
+            _ => "Cancel",
+        };
         let header =
             crate::views::common::page_header(self.breadcrumb(&job, family.as_ref(), cx), cx)
                 .after_title(tone_pill(
@@ -65,12 +69,13 @@ impl JobPage {
                 )
                 // An active job can only be cancelled; re-running is for finished ones (D221).
                 .actions(actions::can_cancel(state).then(|| {
-                    button("job-cancel", "Cancel", cx).on_click(cx.listener(|this, _, _, cx| {
+                    button("job-cancel", cancel, cx).on_click(cx.listener(|this, _, _, cx| {
                         this.confirm_cancel = true;
                         cx.notify();
                     }))
                 }))
                 .actions(self.action_buttons(job.id, cx))
+                .actions(self.gate_buttons(cx))
                 .actions(terminal.then(|| {
                     button("job-rerun", "Re-run", cx)
                         .on_click(cx.listener(|this, _, _, cx| this.rerun(false, cx)))

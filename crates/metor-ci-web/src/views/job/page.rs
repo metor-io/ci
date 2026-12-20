@@ -55,6 +55,14 @@ const TABS: [(&str, JobTab); 5] = [
     ("Tests", JobTab::Tests),
 ];
 
+/// The tab switch's choices for a gate, which has no tasks to show.
+const GATE_TABS: [(&str, JobTab); 4] = [
+    ("Gate", JobTab::Tasks),
+    ("Graph", JobTab::Graph),
+    ("Artifacts", JobTab::Artifacts),
+    ("Tests", JobTab::Tests),
+];
+
 /// The tab switch's choices for a run.
 const RUN_TABS: [(&str, RunTab); 4] = [
     ("Graph", RunTab::Graph),
@@ -187,7 +195,12 @@ pub struct JobPage {
     pub(super) action_jobs: HashMap<ArtifactId, Entity<Store<Job>>>,
     /// The action that made the subject, when an action did, for its header.
     pub(super) made_by: Option<Entity<Store<Artifact>>>,
-    /// The Run dialog of an action, while open.
+    /// The Gate tab, while the subject is a gate.
+    pub(super) gate: Option<super::gate::GateView>,
+    /// Whether the subject has loaded since it became the subject, so an open gate moves the
+    /// reader to its form only once.
+    pub(super) landed: bool,
+    /// The dialog that runs an action or answers a gate, while open.
     pub(super) run_dialog: Option<Entity<crate::views::specs::run_dialog::RunDialog>>,
     pub(super) run_dialog_sub: Option<Subscription>,
     /// What the case table was last filled from, so it is only refilled when that changes.
@@ -311,6 +324,8 @@ impl JobPage {
             cards_expanded: false,
             action_jobs: HashMap::new(),
             made_by: None,
+            gate: None,
+            landed: false,
             run_dialog: None,
             run_dialog_sub: None,
             show_links: true,
@@ -530,6 +545,8 @@ impl JobPage {
         self.gantt = None;
         self.gantt_sub = None;
         self.confirm_cancel = false;
+        self.landed = false;
+        self.gate = None;
         self.auto_opened = false;
         self.sync_outputs(cx);
         self.job_changed(cx);
@@ -674,6 +691,7 @@ impl JobPage {
         self.fetch_id_tokens(&job, cx);
         self.hold(&job, cx);
         self.follow_made_by(&job, cx);
+        self.sync_gate(&job, cx);
         self.ensure_tab(cx);
         let spec = &job.spec;
         if let Some(gantt) = &self.gantt {
@@ -1056,7 +1074,11 @@ impl JobPage {
             .child(match self.route().cloned() {
                 Some(route) => selector(
                     "job-tab",
-                    &TABS,
+                    if self.gate.is_some() {
+                        &GATE_TABS[..]
+                    } else {
+                        &TABS[..]
+                    },
                     route.tab,
                     move |tab, cx| navigate(Route::Job(route.clone().with_tab(tab)), cx),
                     cx,
@@ -1190,6 +1212,7 @@ impl JobPage {
             };
         };
         match tab {
+            JobTab::Tasks if self.gate.is_some() => self.render_gate(cx),
             JobTab::Tasks => self.render_tasks(window, cx).into_any_element(),
             JobTab::Graph => {
                 let family = self.family.clone().into_any_element();

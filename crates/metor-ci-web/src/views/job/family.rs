@@ -2,7 +2,7 @@
 //! task graph inside. Job boxes are linked solid for `depends_on` and dashed from parent to
 //! child.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -10,7 +10,7 @@ use gpui::{
     Context, Entity, EventEmitter, IntoElement, Render, SharedString, Subscription, Task, Window,
     div, prelude::*, px,
 };
-use metor_ci_types::api::{JobFilter, MAX_FAMILY};
+use metor_ci_types::api::{JobFilter, MAX_FAMILY, MAX_FILTER_IDS};
 use metor_ci_types::spec::SpecRunRef;
 use metor_ci_types::{Job, JobId, JobStateKind, Object, TaskKey, TaskStateKind};
 use metor_gpui::graph::{EdgeStyle, GraphEdge, GraphEvent, GraphGroup, GraphModel, GraphView};
@@ -62,6 +62,17 @@ fn expanded_at_first(job: &Object<Job>, anchor: Option<JobId>) -> bool {
         || job.spec.state.kind() == JobStateKind::Failed
 }
 
+/// What a gate's box says in place of a task count.
+fn gate_badge(job: &Job) -> Option<&'static str> {
+    let gate = job.gate.as_ref()?;
+    Some(match (&gate.answer, job.state.kind()) {
+        (Some(_), _) => "answered",
+        (None, JobStateKind::AwaitingInput) if gate.optional => "optional",
+        (None, JobStateKind::AwaitingInput) => "awaiting input",
+        (None, _) => "gate",
+    })
+}
+
 /// The family as a graph: a box per job holding its tasks, and the links between jobs.
 pub fn family_model(
     family: &Family,
@@ -90,9 +101,13 @@ pub fn family_model(
             };
             GraphGroup {
                 state: Some(crate::tone::job_tone(&job.spec)),
-                badge: Some(format!("{done}/{}", job.spec.tasks.len()).into()),
+                badge: Some(match gate_badge(&job.spec) {
+                    Some(badge) => badge.into(),
+                    None => format!("{done}/{}", job.spec.tasks.len()).into(),
+                }),
                 detail: job_duration(&job.spec, now).map(|d| format_duration(d).into()),
-                collapsed: !expanded,
+                // A gate has no tasks to show.
+                collapsed: !expanded || job.spec.gate.is_some(),
                 nodes,
                 edges,
                 ..GraphGroup::new(box_id(job.id), label)
@@ -205,26 +220,64 @@ impl FamilyGraph {
             }),
             cx,
         );
-        self._watching = vec![cx.observe(&store, move |this, store, cx| {
-            let jobs: std::collections::BTreeMap<JobId, Object<Job>> = store
-                .read(cx)
-                .items
-                .iter()
-                .map(|j| (j.id, j.clone()))
-                .collect();
-            let Some(&root) = jobs.keys().next() else {
-                return;
-            };
-            this.family = Some(Family {
-                root,
-                down: jobs.keys().copied().collect(),
-                jobs,
-                truncated: false,
-                run: Some(run),
-            });
-            this.rebuild(cx);
-        })];
+        self._watching = vec![cx.observe(&store, move |this, _, cx| this.sync_run(run, cx))];
         self.watches = vec![store];
+    }
+
+    /// Rebuilds the run's graph from its jobs and the optional gates on them, which are outside
+    /// the run (D288), with the jobs those made.
+    fn sync_run(&mut self, run: SpecRunRef, cx: &mut Context<Self>) {
+        let mut jobs: BTreeMap<JobId, Object<Job>> = self.watches[0]
+            .read(cx)
+            .items
+            .iter()
+            .map(|j| (j.id, j.clone()))
+            .collect();
+        let Some(&root) = jobs.keys().next() else {
+            return;
+        };
+        // Kept from before, so a watch that was just reopened doesn't blank them.
+        if let Some(old) = &self.family {
+            let outside = old.jobs.values().filter(|j| !old.in_run(&j.spec));
+            jobs.extend(outside.map(|j| (j.id, j.clone())));
+        }
+        if let Some(linked) = self.watches.get(1) {
+            let mut linked: Vec<Object<Job>> = linked.read(cx).items.iter().cloned().collect();
+            // Oldest first, so a gate comes before its jobs.
+            linked.sort_by_key(|j| j.id);
+            for job in linked.into_iter().filter(|j| j.spec.spec_run.is_none()) {
+                let of_gate = job.spec.parent.is_some_and(|p| jobs.contains_key(&p));
+                let newer = jobs.get(&job.id).is_none_or(|j| j.version < job.version);
+                if (job.spec.is_optional_gate() || of_gate) && newer {
+                    jobs.insert(job.id, job);
+                }
+            }
+        }
+        let family = Family {
+            root,
+            down: jobs.keys().copied().collect(),
+            jobs,
+            truncated: false,
+            run: Some(run),
+        };
+        let filter = JobFilter {
+            linked_to: Some(family.down.iter().copied().take(MAX_FILTER_IDS).collect()),
+            ..JobFilter::default()
+        };
+        self.family = Some(family);
+        let current = self
+            .watches
+            .get(1)
+            .is_some_and(|s| matches!(s.read(cx).scope(), Scope::All(f) if *f == filter));
+        if !current {
+            let store = Stores::open(Scope::All(filter), cx);
+            self._watching.truncate(1);
+            self._watching
+                .push(cx.observe(&store, move |this, _, cx| this.sync_run(run, cx)));
+            self.watches.truncate(1);
+            self.watches.push(store);
+        }
+        self.rebuild(cx);
     }
 
     /// The job the page opened on, whose box starts expanded.

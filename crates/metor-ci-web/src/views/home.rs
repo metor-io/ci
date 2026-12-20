@@ -51,6 +51,17 @@ enum Entry<'a> {
 }
 
 impl Entry<'_> {
+    /// Whether someone has to answer a gate before it goes on.
+    fn awaits(&self) -> bool {
+        let jobs: &[&Object<Job>] = match self {
+            Self::Run(_, jobs) => jobs,
+            Self::Job(job) => std::slice::from_ref(job),
+            Self::Waiting(..) => &[],
+        };
+        jobs.iter()
+            .any(|j| j.spec.state.kind() == JobStateKind::AwaitingInput)
+    }
+
     /// When the row last started something, for newest-first order.
     fn at(&self) -> DateTime<Utc> {
         match self {
@@ -80,6 +91,8 @@ pub struct HomeData<'a> {
     pub active: &'a [Object<Job>],
     /// Recently finished root jobs.
     pub finished: &'a [Object<Job>],
+    /// Open gates inside other jobs, which the root jobs alone wouldn't show.
+    pub gates: &'a [Object<Job>],
     pub queues: &'a [Object<Queue>],
     /// Runs fetched so far, for their arguments.
     pub runs: &'a HashMap<RunKey, SpecRun>,
@@ -87,11 +100,16 @@ pub struct HomeData<'a> {
 }
 
 impl HomeData<'_> {
-    /// Home's rows: Now, newest first, then Recently finished, newest first.
+    /// Home's rows: Now, with what waits for an answer first and then the newest, then Recently
+    /// finished, newest first. An optional gate shows only once someone answers it.
     pub fn items(&self) -> Vec<Item> {
         // The newest copy of each root job, since one finishing sits in both stores for a moment.
         let mut jobs: BTreeMap<_, &Object<Job>> = BTreeMap::new();
-        for job in self.active.iter().chain(self.finished) {
+        let held = self.active.iter().chain(self.finished).chain(self.gates);
+        let unasked = |j: &&Object<Job>| {
+            j.spec.is_optional_gate() && j.spec.gate.as_ref().is_some_and(|g| g.answer.is_none())
+        };
+        for job in held.filter(|j| !unasked(j)) {
             match jobs.get(&job.id) {
                 Some(held) if held.version >= job.version => {}
                 _ => {
@@ -130,7 +148,7 @@ impl HomeData<'_> {
         for q in self.queues {
             now.extend((0..q.spec.entries.len()).map(|ix| Entry::Waiting(q, ix)));
         }
-        now.sort_by_key(|e| std::cmp::Reverse(e.at()));
+        now.sort_by_key(|e| (!e.awaits(), std::cmp::Reverse(e.at())));
         done.sort_by_key(|e| std::cmp::Reverse(e.finished_at()));
         let mut items: Vec<Item> = Vec::new();
         for (ix, e) in now.iter().enumerate() {
@@ -227,6 +245,12 @@ impl HomeData<'_> {
         if running > 0 {
             subtitle.push_str(&format!(" · {running} running"));
         }
+        if jobs
+            .iter()
+            .any(|j| j.spec.state.kind() == JobStateKind::AwaitingInput)
+        {
+            subtitle.push_str(" · awaiting input");
+        }
         if failed > 0 {
             subtitle.push_str(&format!(" · {failed} failed"));
         }
@@ -311,6 +335,7 @@ impl HomeData<'_> {
 /// The home page.
 pub struct HomePage {
     active: Entity<Store<Job>>,
+    gates: Entity<Store<Job>>,
     finished: Entity<Store<Job>>,
     queues: Entity<Store<Queue>>,
     specs: Entity<Store<JobSpec>>,
@@ -331,6 +356,15 @@ impl HomePage {
             Scope::All(JobFilter {
                 root: Some(true),
                 state: Some(ACTIVE.to_vec()),
+                project: crate::project::here(cx).id(),
+                ..JobFilter::default()
+            }),
+            cx,
+        );
+        let gates = Stores::open(
+            Scope::All(JobFilter {
+                root: Some(false),
+                state: Some(vec![JobStateKind::AwaitingInput]),
                 project: crate::project::here(cx).id(),
                 ..JobFilter::default()
             }),
@@ -369,6 +403,7 @@ impl HomePage {
         });
         let subscriptions = vec![
             cx.observe(&active, |this, _, cx| this.sync(cx)),
+            cx.observe(&gates, |this, _, cx| this.sync(cx)),
             cx.observe(&finished, |this, _, cx| this.sync(cx)),
             cx.observe(&queues, |this, _, cx| this.sync(cx)),
             cx.observe(&specs, |this, _, cx| this.sync(cx)),
@@ -390,6 +425,7 @@ impl HomePage {
         });
         let mut page = Self {
             active,
+            gates,
             finished,
             queues,
             specs,
@@ -413,11 +449,13 @@ impl HomePage {
     fn sync(&mut self, cx: &mut Context<Self>) {
         let active: Vec<Object<Job>> = self.active.read(cx).items.iter().cloned().collect();
         let finished: Vec<Object<Job>> = self.finished.read(cx).items.iter().cloned().collect();
+        let gates: Vec<Object<Job>> = self.gates.read(cx).items.iter().cloned().collect();
         let queues: Vec<Object<Queue>> = self.queues.read(cx).items.iter().cloned().collect();
         let labels = JobLabels::new(self.runners.read(cx), self.specs.read(cx), cx);
         let items = HomeData {
             active: &active,
             finished: &finished,
+            gates: &gates,
             queues: &queues,
             runs: &self.runs,
             labels: &labels,
@@ -583,6 +621,7 @@ mod tests {
         let data = HomeData {
             active: &active,
             finished: &[],
+            gates: &[],
             queues: &[],
             runs: &HashMap::new(),
             labels: &labels,

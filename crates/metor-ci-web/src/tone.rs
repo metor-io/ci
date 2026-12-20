@@ -9,7 +9,7 @@ use metor_gpui::StateTone;
 pub trait Tone: Copy {
     fn tone(self) -> StateTone;
 
-    /// The lowercase wire name, which is also the label.
+    /// The lowercase wire name, in words.
     fn label(self) -> &'static str;
 }
 
@@ -29,7 +29,10 @@ impl Tone for JobStateKind {
     }
 
     fn label(self) -> &'static str {
-        self.as_str()
+        match self {
+            Self::AwaitingInput => "awaiting input",
+            other => other.as_str(),
+        }
     }
 }
 
@@ -60,10 +63,12 @@ pub fn task_tone(task: &Task) -> StateTone {
     }
 }
 
-/// A job's tone, muted when it failed but was allowed to (D216).
+/// A job's tone, muted when it failed but was allowed to (D216), and dimmed while it is an
+/// optional gate nobody has to answer.
 pub fn job_tone(job: &Job) -> StateTone {
     match job.state.kind() {
         JobStateKind::Failed if job.allow_failure => StateTone::Allowed,
+        JobStateKind::AwaitingInput if job.is_optional_gate() => StateTone::Idle,
         kind => kind.tone(),
     }
 }

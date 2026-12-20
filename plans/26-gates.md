@@ -345,5 +345,29 @@ retired, never reused.
   `spec run --preview`. `-a plan=@FILE` reads a plan. `spec run --wait` doesn't wait for optional
   gates, and following a gate prints the command that answers it.
 - **`bad_args` errors** in the CLI now name each wrong argument.
-- **GUI:** only Re-run on a gate, through the new route, and `answer` in the role binding form. Optional
-  gates still show among the active jobs until G4.
+- **GUI:** only Re-run on a gate, through the new route, and `answer` in the role binding form.
+
+### G4 (GUI), as built
+
+- **Modules:** `plan_edit.rs` is the pure reducer, which the canvas will share. `views/form` holds
+  the input form (moved out of the Run dialog) and the stage list. `views/preview.rs` is the
+  preview, and `views/job/gate.rs` the gate on the job page.
+- **One dialog for everything that runs:** specs, actions and gates share `RunDialog`, so a spec with
+  a `stages` input gets the list and the preview too. Actions have no preview.
+- **A gate's page** has a Gate tab where other jobs have Tasks, at the same URL, and no Timeline. Landing
+  on an open gate goes to that tab once. Answering goes to its graph.
+- **Buttons:** a run's header offers all its open gates, and a job's those that depend on it or are its
+  children. Required ones are filled. They open a dialog. An open gate's Cancel reads Decline.
+- **The run graph holds its optional gates** and their jobs, through a second watch, since they carry
+  no `spec_run`. They don't count in the run's state, progress or Jobs tab.
+- **Stage settings open in the row** in the list, instead of a side panel, which wouldn't fit a dialog
+  or a phone. The canvas gets the panel.
+- **Adding a block selects it,** so its settings open and the next block follows it.
+- **Undo** keeps 100 steps. Typing in one stage's settings is one step.
+- **The preview** asks 350 ms after the last edit and then every 30 s, since the line moves. It is
+  empty while a value doesn't pass. Each row in the list shows its stage's first job's place.
+- **Tones:** an open gate uses the queued tone, and an optional one the idle tone, so metor-gpui needed
+  no new one.
+- **Home** lists open gates inside other jobs as their own rows, or under their run. Optional gates
+  appear once answered. The jobs list still shows them all.
+- **An answered plan** is drawn with the existing read-only `GraphView`.

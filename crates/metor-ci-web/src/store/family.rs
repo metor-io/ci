@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use metor_ci_types::api::{JobFamily, JobFilter, MAX_FAMILY};
 use metor_ci_types::spec::SpecRunRef;
-use metor_ci_types::{Job, JobId, Object, TaskCounts};
+use metor_ci_types::{Job, JobId, JobStateKind, Object, TaskCounts};
 
 /// How one job relates to another in a family.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -90,6 +90,23 @@ impl Family {
         links
     }
 
+    /// Whether `job` is one of the run's jobs, when the family is a run. Its optional gates and
+    /// their jobs are members too, but outside it (D288).
+    pub fn in_run(&self, job: &Job) -> bool {
+        self.run.is_none() || job.spec_run.is_some()
+    }
+
+    /// The gates waiting for an answer, the required ones first.
+    pub fn open_gates(&self) -> Vec<&Object<Job>> {
+        let mut gates: Vec<&Object<Job>> = self
+            .jobs
+            .values()
+            .filter(|j| j.spec.state.kind() == JobStateKind::AwaitingInput)
+            .collect();
+        gates.sort_by_key(|j| j.spec.is_optional_gate());
+        gates
+    }
+
     /// The members whose parent is `id`, by id.
     pub fn children(&self, id: JobId) -> impl Iterator<Item = &Object<Job>> {
         self.jobs
@@ -151,6 +168,7 @@ impl Family {
             let tops: Vec<JobId> = self
                 .jobs
                 .values()
+                .filter(|j| self.in_run(&j.spec))
                 .filter(|j| j.spec.parent.is_none_or(|p| !self.jobs.contains_key(&p)))
                 .map(|j| j.id)
                 .collect();
@@ -322,11 +340,18 @@ mod tests {
             ],
             &[1, 2, 3],
         );
-        f.run = Some(SpecRunRef {
+        let run = SpecRunRef {
             spec: metor_ci_types::JobSpecId(7),
             revision: 1,
             number: 1,
-        });
+        };
+        f.run = Some(run);
+        for job in f.jobs.values_mut() {
+            job.spec.spec_run = Some(run);
+        }
+        // An optional gate on the run is a member outside it.
+        f.jobs.insert(JobId(4), job(4, None, &[3], 1));
+        f.down.insert(JobId(4));
         let places: Vec<_> = f
             .places()
             .into_iter()
@@ -337,7 +362,8 @@ mod tests {
             [
                 (1, 0, Group::Tree),
                 (2, 1, Group::Tree),
-                (3, 0, Group::Tree)
+                (3, 0, Group::Tree),
+                (4, 0, Group::Dependents),
             ]
         );
     }

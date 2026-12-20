@@ -498,7 +498,7 @@ async fn specs_run_from_a_dialog_built_from_their_inputs(pool: PgPool) {
                 d.run(cx);
             })
         });
-        let problems = h.cx.read(|cx| dialog.read(cx).problems());
+        let problems = h.cx.read(|cx| dialog.read(cx).problems(cx));
         let names: Vec<&str> = problems.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names, ["shards", "ref"], "{problems:?}");
         h.cx.update(|cx| {
@@ -1690,4 +1690,250 @@ async fn id_tokens_show_on_the_job_and_project_pages(pool: PgPool) {
     )
     .await;
     std::fs::remove_dir_all(&keys).ok();
+}
+
+/// Builds, then asks which benches to test on, then releases and offers a deploy.
+const HIL: &str = r#"
+def flash(bench = choice(["a", "b"], default = "a"), ctx = None):
+    return job("flash " + bench, [task("t", "true")])
+
+def hil(plan = stages([block("Flash", flash)], presets = {"Both": [
+        stage("Flash", id = "one", bench = "a"), stage("Flash", after = ["one"], bench = "b")]})):
+    if len(plan.stages) > 2:
+        fail("at most two stages")
+    return plan.jobs()
+
+def deploy(env = choice(["staging", "prod"])):
+    return job("deploy " + env, [task("t", "true")])
+
+def main():
+    build = job("build", [task("t", "true")])
+    tests = gate("HIL", hil, depends_on = [build])
+    release = job("release", [task("t", "true")], depends_on = [tests])
+    return [build, tests, release, gate("Deploy", deploy, depends_on = [release], optional = True)]
+"#;
+
+/// Gates in the GUI (plan 26 §8): the run offers its open gate, the gate's page opens on its
+/// form, the stage list composes a plan with a live preview, and answering shows its jobs. The
+/// optional gate is a button outside the run's state.
+#[sqlx::test]
+async fn gates_are_answered_from_the_job_page(pool: PgPool) {
+    use metor_ci_types::api::CreateJobSpec;
+
+    Harness::run(pool, None, |h| {
+        let project = h.client.project("default");
+        h.block(project.job_specs().create(&CreateJobSpec {
+            name: "pipeline".into(),
+            description: None,
+            program: HIL.into(),
+        }))
+        .expect("create spec");
+        let spec = metor_ci_types::api::Ref::<metor_ci_types::spec::JobSpec>::parse("pipeline");
+        let run = h
+            .block(project.job_specs().run(spec, Default::default()))
+            .expect("run");
+        let [build, hil, release, deploy] = run.run.jobs[..] else {
+            panic!("four jobs")
+        };
+        let finish = |h: &Harness, id: JobId| {
+            h.start(id);
+            h.succeed(id);
+        };
+        let root = h.open();
+        go(&mut h.cx, "/projects/default/specs/pipeline/runs/1");
+        // The optional gate is in the graph, though it isn't one of the run's jobs.
+        let on_page =
+            |root: &WindowHandle<Root>,
+             cx: &mut TestAppContext,
+             f: &mut dyn FnMut(&crate::views::job::JobPage, &gpui::App) -> bool| {
+                root.update(cx, |root, _, cx| {
+                    root.job_page().is_some_and(|p| f(p.read(cx), cx))
+                })
+                .unwrap_or(false)
+            };
+        h.wait("every job in the graph", |cx| {
+            on_page(&root, cx, &mut |p, cx| p.holds(deploy, cx))
+        });
+        assert!(!on_page(&root, &mut h.cx, &mut |p, cx| {
+            !p.open_gates(cx).is_empty()
+        }));
+        finish(h, build);
+        h.wait("the gate to open", |cx| {
+            on_page(&root, cx, &mut |p, cx| {
+                p.open_gates(cx).iter().map(|g| g.id).collect::<Vec<_>>() == [hil]
+            })
+        });
+
+        // Its page goes to the form.
+        go(&mut h.cx, &format!("/projects/default/jobs/{hil}"));
+        h.wait("the form", |cx| {
+            on_page(&root, cx, &mut |p, _| p.gate_form().is_some())
+        });
+        assert_eq!(
+            root.update(&mut h.cx, |root, _, _| root.location().to_string())
+                .unwrap(),
+            format!("/projects/default/jobs/{hil}/tasks")
+        );
+        let form = root
+            .update(&mut h.cx, |root, _, cx| {
+                root.job_page().unwrap().read(cx).gate_form().cloned()
+            })
+            .unwrap()
+            .unwrap();
+        let list =
+            h.cx.read(|cx| form.read(cx).form().read(cx).stages("plan").cloned())
+                .expect("the stage list");
+        h.cx.update(|cx| {
+            list.update(cx, |l, cx| {
+                for _ in 0..3 {
+                    l.update_plan(|e| drop(e.add("Flash")), cx);
+                }
+            })
+        });
+        // The author's own rule shows in the preview.
+        h.wait("the author's rule", |cx| {
+            // The preview waits for the edits to settle, on the app's clock.
+            cx.executor().advance_clock(Duration::from_millis(400));
+            cx.read(|cx| {
+                let pane = form.read(cx).preview().unwrap().read(cx);
+                matches!(pane.shown(), Some(Err(e)) if e.contains("at most two"))
+            })
+        });
+        h.cx.update(|cx| {
+            list.update(cx, |l, cx| {
+                l.update_plan(|e| e.undo(), cx);
+                let settings = l.settings().cloned();
+                assert!(settings.is_none(), "undoing the selected stage closes it");
+                l.update_plan(|e| e.select(Some("s2")), cx);
+                let settings = l.settings().cloned().unwrap();
+                settings.update(cx, |s, cx| s.pick("bench", "b", cx));
+            })
+        });
+        h.wait("the preview", |cx| {
+            // The preview waits for the edits to settle, on the app's clock.
+            cx.executor().advance_clock(Duration::from_millis(400));
+            cx.read(|cx| {
+                let pane = form.read(cx).preview().unwrap().read(cx);
+                match pane.shown() {
+                    Some(Ok(p)) => {
+                        let names: Vec<&str> = p.jobs.iter().map(|j| j.name.as_str()).collect();
+                        names == ["flash a", "flash b"]
+                            && pane
+                                .stage_places()
+                                .get("s1")
+                                .is_some_and(|p| p.starts_with("next in line"))
+                    }
+                    _ => false,
+                }
+            })
+        });
+        h.cx.update(|cx| form.update(cx, |f, cx| f.run(cx)));
+        h.wait("the answer's jobs in the graph", |cx| {
+            on_page(&root, cx, &mut |p, cx| {
+                let family = p.family().read(cx).family();
+                p.gate_form().is_none() && family.is_some_and(|f| f.children(hil).count() == 2)
+            })
+        });
+        let children: Vec<JobId> = h
+            .block(project.jobs().list(
+                &metor_ci_types::api::JobFilter {
+                    parent: Some(hil),
+                    ..Default::default()
+                },
+                &Default::default(),
+            ))
+            .unwrap()
+            .items
+            .iter()
+            .map(|j| j.id)
+            .collect();
+        let mut children = children;
+        children.sort();
+        for id in children {
+            finish(h, id);
+        }
+        finish(h, release);
+
+        // The run is over. The deploy is offered from it as a dialog.
+        go(&mut h.cx, "/projects/default/specs/pipeline/runs/1");
+        h.wait("the deploy offered", |cx| {
+            on_page(&root, cx, &mut |p, cx| {
+                p.shows_run() && p.open_gates(cx).iter().map(|g| g.id).eq([deploy])
+            })
+        });
+        let dialog = root
+            .update(&mut h.cx, |root, _, cx| {
+                let page = root.job_page().unwrap().clone();
+                page.update(cx, |p, cx| {
+                    let gate = p.open_gates(cx)[0].clone();
+                    p.open_gate(&gate, cx);
+                    p.run_dialog().cloned()
+                })
+            })
+            .unwrap()
+            .unwrap();
+        h.cx.update(|cx| {
+            dialog.update(cx, |d, cx| {
+                d.run(cx);
+                assert_eq!(
+                    d.problems(cx).len(),
+                    1,
+                    "a choice without a default is required"
+                );
+                d.pick("env", "prod", cx);
+                d.run(cx);
+            })
+        });
+        h.wait("the deploy's page", |cx| {
+            on_page(&root, cx, &mut |p, cx| {
+                p.id() == Some(deploy)
+                    && p.family()
+                        .read(cx)
+                        .family()
+                        .is_some_and(|f| f.children(deploy).any(|j| j.name == "deploy prod"))
+            })
+        });
+    })
+    .await;
+}
+
+/// Home lists what waits for an answer first, and leaves out optional gates nobody answered.
+#[sqlx::test]
+async fn home_puts_waiting_gates_first(pool: PgPool) {
+    Harness::run(pool, None, |h| {
+        let gate = |name: &str, parent: Option<JobId>, optional: bool| CreateJob {
+            tasks: Vec::new(),
+            gate: Some(metor_ci_types::api::CreateGate {
+                program: "def main():\n    return []".into(),
+                entry: "main".into(),
+                values: Default::default(),
+                optional,
+                timeout_secs: None,
+            }),
+            ..spec(name, &[], parent)
+        };
+        let root = h.open();
+        let script = h.create_job("script");
+        h.create(gate("Approve", Some(script), false));
+        h.create(gate("Deploy", None, true));
+        h.create_job("newer");
+        go(&mut h.cx, "/projects/default");
+        h.wait("home's rows", |cx| {
+            root.update(cx, |root, _, cx| {
+                let Some(home) = root.home_page() else {
+                    return false;
+                };
+                let list = home.read(cx).list().read(cx);
+                let rows: Vec<String> = list
+                    .delegate()
+                    .items()
+                    .iter()
+                    .map(|i| i.row.title.to_string())
+                    .collect();
+                rows == ["Approve", "newer", "script"]
+            })
+            .unwrap_or(false)
+        });
+    })
+    .await;
 }

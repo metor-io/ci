@@ -27,6 +27,7 @@ impl JobPage {
         family
             .jobs
             .values()
+            .filter(|j| family.in_run(&j.spec))
             .filter(|j| j.spec.parent.is_none_or(|p| !family.jobs.contains_key(&p)))
             .collect()
     }
@@ -43,15 +44,16 @@ impl JobPage {
     /// The task counts of every job of the run.
     pub(super) fn run_counts(&self, cx: &App) -> Option<TaskCounts> {
         let family = self.family.read(cx).family()?;
-        Some(family.jobs.values().map(|j| j.spec.task_counts()).sum())
+        let own = family.jobs.values().filter(|j| family.in_run(&j.spec));
+        Some(own.map(|j| j.spec.task_counts()).sum())
     }
 
     /// Whether any job of the run is unfinished, so Cancel has something to do.
     pub(super) fn run_active(&self, cx: &App) -> bool {
-        self.family
-            .read(cx)
-            .family()
-            .is_some_and(|f| f.jobs.values().any(|j| !j.spec.state.is_terminal()))
+        self.family.read(cx).family().is_some_and(|f| {
+            let mut own = f.jobs.values().filter(|j| f.in_run(&j.spec));
+            own.any(|j| !j.spec.state.is_terminal())
+        })
     }
 
     /// Refreshes the Jobs tab: the run's top-level jobs, each expanding to its tasks.
@@ -195,6 +197,7 @@ impl JobPage {
                     )
                     .children(self.tests_pill(&jobs, cx)),
             )
+            .actions(self.gate_buttons(cx))
             .actions(active.then(|| {
                 button("run-cancel", "Cancel", cx).on_click(cx.listener(|this, _, _, cx| {
                     this.confirm_cancel = true;
