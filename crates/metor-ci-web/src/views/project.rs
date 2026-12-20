@@ -21,7 +21,7 @@ use crate::project::{Here, Projects, here};
 use crate::route::{Route, Within};
 use crate::session::{Session, session};
 use crate::settings::settings;
-use crate::views::common::{button, card, error_message, field, heading, muted, primary_button};
+use crate::views::common::{TEXT, button, card, error_message, field, heading, muted, primary_button};
 use crate::views::input::{Input, InputEvent};
 use crate::views::metadata;
 
@@ -147,11 +147,7 @@ impl Render for ProjectPicker {
             self.watching = Some(cx.observe(&store, |_, _, cx| cx.notify()));
         }
         let theme = theme(cx);
-        let compact = match crate::views::sidebar::Layout::get(cx).sidebar {
-            crate::views::sidebar::SidebarMode::Full => settings(cx).sidebar_collapsed,
-            crate::views::sidebar::SidebarMode::Rail => true,
-            crate::views::sidebar::SidebarMode::Drawer => false,
-        };
+        let compact = crate::views::sidebar::Layout::get(cx).sidebar_compact;
         // Server pages belong to no project; the switcher keeps naming the last one, which
         // the project pages open in (D228).
         let label: SharedString = match here(cx) {
@@ -193,7 +189,7 @@ impl Render for ProjectPicker {
                 } else {
                     t.w_full()
                         .px(px(6.0))
-                        .text_size(px(13.0))
+                        .text_size(px(TEXT))
                         .child(div().flex_1().min_w_0().truncate().child(label))
                         .child(Icon::ChevronDown.svg(10.0, theme.text_secondary))
                 }

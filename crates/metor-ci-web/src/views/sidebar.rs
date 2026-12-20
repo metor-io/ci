@@ -8,6 +8,7 @@ use metor_gpui::{CONTROL_HEIGHT, CONTROL_RADIUS, Icon, TooltipText, side_tab, si
 use crate::app::navigate;
 use crate::route::{AccessTab, Route, Section};
 use crate::settings::Settings;
+use crate::views::common::SMALL;
 use crate::views::project::ProjectPicker;
 
 /// Window width below which the sidebar is an icon rail whatever the setting (D214).
@@ -50,6 +51,9 @@ pub struct Layout {
     pub narrow: bool,
     /// Whether the drawer is open, in [`SidebarMode::Drawer`].
     pub drawer_open: bool,
+    /// Whether the sidebar has finished sliding to its icon rail, so the project picker stays
+    /// in step with the slide animation.
+    pub sidebar_compact: bool,
 }
 
 impl gpui::Global for Layout {}
@@ -142,7 +146,7 @@ pub fn sidebar(
                     .px(px(10.0))
                     .flex()
                     .items_end()
-                    .text_size(px(11.0))
+                    .text_size(px(SMALL))
                     .text_color(theme.text_tertiary)
                     .child("Server"),
             )
@@ -166,7 +170,7 @@ pub fn sidebar(
             Route::Settings,
         ))
         .when(compact && toggle_shown, |tabs| {
-            tabs.child(div().flex().justify_center().pb(px(6.0)).child(toggle()))
+            tabs.child(div().flex().justify_center().pt(px(6.0)).child(toggle()))
         })
 }
 

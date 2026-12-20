@@ -7,7 +7,7 @@ use metor_ci_types::Metadata;
 use metor_ci_types::metadata::{Entry, Tone, well_known};
 use metor_gpui::{Pill, PillKind, StateTone, Theme, TooltipText, theme};
 
-use crate::views::common::muted;
+use crate::views::common::{SMALL, muted};
 
 /// Nerd Font glyphs (Octicons) for the well-known entries.
 mod glyph {
@@ -246,7 +246,7 @@ pub fn card(
             .children(source.map(|s| {
                 div()
                     .flex_none()
-                    .text_size(px(11.0))
+                    .text_size(px(SMALL))
                     .text_color(muted(cx))
                     .child(format!("from {s}"))
             }))
@@ -266,7 +266,7 @@ pub fn card(
                 .gap(px(6.0))
                 .children(
                     tone_color(*tone, &theme)
-                        .map(|c| div().flex_none().size(px(6.0)).rounded_full().bg(c)),
+                        .map(|c| div().flex_none().size(px(6.0)).rounded(px(1.5)).bg(c)),
                 )
                 .child(e.entry.text())
                 .into_any_element(),

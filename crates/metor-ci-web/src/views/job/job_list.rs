@@ -18,7 +18,7 @@ use crate::app::navigate;
 use crate::route::{JobRoute, Route};
 use crate::session::session;
 use crate::store::family::Group;
-use crate::views::common::{format_duration, job_duration, muted, progress_bar};
+use crate::views::common::{SMALL, format_duration, job_duration, muted, progress_bar};
 use crate::views::job::JobPage;
 use crate::views::job::header::job_label;
 use crate::views::menus::{self, Target};
@@ -74,7 +74,7 @@ impl JobPage {
                         .px(px(10.0))
                         .flex()
                         .items_end()
-                        .text_size(px(11.0))
+                        .text_size(px(SMALL))
                         .text_color(theme.text_tertiary)
                         .child(label)
                         .into_any_element(),
@@ -98,7 +98,7 @@ impl JobPage {
                 div()
                     .px(px(10.0))
                     .pt(px(8.0))
-                    .text_size(px(11.0))
+                    .text_size(px(SMALL))
                     .text_color(muted(cx))
                     .child(format!("More jobs not loaded (limit {MAX_FAMILY})"))
             });
@@ -110,7 +110,7 @@ impl JobPage {
                 .flex()
                 .flex_row()
                 .items_center()
-                .text_size(px(11.0))
+                .text_size(px(SMALL))
                 .text_color(theme.text_tertiary)
                 .child(div().flex_1().child("Jobs in this run"))
                 .child(collapse_toggle("job-list-toggle", icon, label, cx).on_click(toggle.clone()))
@@ -290,7 +290,7 @@ fn trailing(counts: &TaskCounts, duration: Option<chrono::Duration>, cx: &App) -
         .flex_row()
         .items_center()
         .gap(px(4.0))
-        .text_size(px(11.0))
+        .text_size(px(SMALL))
         .text_color(muted(cx))
         .children(bar.map(|bar| {
             div()

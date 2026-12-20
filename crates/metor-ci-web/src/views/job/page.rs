@@ -160,6 +160,8 @@ pub struct JobPage {
     closing_panel: Option<Entity<LogView>>,
     pub(super) panel_width: f32,
     dragging: Option<Drag>,
+    /// Live job-list width while its edge is dragged, persisted once on mouse-up.
+    resizing_list: Option<f32>,
     /// How far the job list is expanded from its rail, sliding when it is toggled.
     list_open: Fade,
     /// Whether the job list is expanded. Each page starts with it collapsed.
@@ -293,6 +295,7 @@ impl JobPage {
             closing_panel: None,
             panel_width: 520.0,
             dragging: None,
+            resizing_list: None,
             list_open: Fade::settled(0.0),
             list_expanded: false,
             gantt: None,
@@ -1167,16 +1170,14 @@ impl JobPage {
     fn list_layout(&self, window: &Window, cx: &App) -> (bool, f32) {
         use crate::views::sidebar::{Layout, SidebarMode};
         let s = settings(cx);
+        let list_width = self.resizing_list.unwrap_or(s.job_list_width);
         let sidebar = match Layout::get(cx).sidebar {
             SidebarMode::Drawer => 0.0,
             SidebarMode::Full if !s.sidebar_collapsed => s.sidebar_width,
-            _ => SIDE_RAIL_WIDTH + 1.0,
+            _ => SIDE_RAIL_WIDTH,
         };
         let page = f32::from(window.viewport_size().width) - sidebar;
-        (
-            page < s.job_list_width + MIN_CONTENT_WIDTH,
-            s.job_list_width,
-        )
+        (page < list_width + MIN_CONTENT_WIDTH, list_width)
     }
 
     fn render_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1298,20 +1299,25 @@ impl Render for JobPage {
                     Edge::List => {
                         let width = (drag.from_width + moved)
                             .clamp(*JOB_LIST_WIDTH.start(), *JOB_LIST_WIDTH.end());
-                        Settings::update(cx, |s| s.job_list_width = width);
+                        this.resizing_list = Some(width);
+                        cx.notify();
                     }
                 }
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| this.dragging = None),
+                cx.listener(|this, _, _, cx| {
+                    this.dragging = None;
+                    if let Some(width) = this.resizing_list.take() {
+                        Settings::update(cx, |s| s.job_list_width = width);
+                    }
+                }),
             );
         let theme = theme(cx);
         let (stacked, list_width) = self.list_layout(window, cx);
         let expanded = self.list_expanded;
         let open = self.list_open.opacity(window, cx);
-        // The rail and its right border.
-        let rail = SIDE_RAIL_WIDTH + 1.0;
+        let rail = SIDE_RAIL_WIDTH;
         let shown = rail + (list_width - rail) * open;
         let compact = if stacked {
             !expanded
@@ -1366,6 +1372,7 @@ impl Render for JobPage {
                     .flex()
                     .flex_row()
                     .when(!stacked, |row| {
+                        let inner_width = if compact { rail } else { list_width };
                         row.child(
                             div()
                                 .relative()
@@ -1374,7 +1381,14 @@ impl Render for JobPage {
                                 .h_full()
                                 .border_r_1()
                                 .border_color(theme.border_primary)
-                                .child(self.render_job_list(layout, compact, cx))
+                                .child(
+                                    div().size_full().overflow_hidden().child(
+                                        div()
+                                            .w(px(inner_width))
+                                            .h_full()
+                                            .child(self.render_job_list(layout, compact, cx)),
+                                    ),
+                                )
                                 .when(expanded, |column| {
                                     column.child(
                                         drag_edge("list-edge", Edge::List, list_width, cx)

@@ -12,7 +12,7 @@ use crate::session::session;
 use crate::store::family::Family;
 use crate::tone::Tone;
 use crate::views::common::{
-    TimeStyle, button, format_duration, job_duration, link, muted, tone_pill,
+    H2, TimeStyle, button, format_duration, job_duration, link, muted, tone_pill,
 };
 use crate::views::job::JobPage;
 use crate::views::metadata::{self, Level};
@@ -163,7 +163,7 @@ impl JobPage {
         }
         crumbs.child(
             div()
-                .text_size(px(16.0))
+                .text_size(px(H2))
                 .text_color(theme.text_primary)
                 .child(SelectableText::new("job-title", job_label(job))),
         )

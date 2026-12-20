@@ -14,6 +14,17 @@ use crate::route::Route;
 use crate::settings::settings;
 use crate::tone::Tone;
 
+/// Secondary text: hints, counts, timestamps, headings and pills.
+pub const SMALL: f32 = 11.0;
+/// Body text: rows, table cells, buttons, fields and menus, matching Circular's `TEXT`.
+pub const TEXT: f32 = 12.0;
+/// Section headings and glyph accents.
+pub const HEADING: f32 = 14.0;
+/// Detail page and login titles.
+pub const H2: f32 = 16.0;
+/// Large display titles.
+pub const TITLE: f32 = 20.0;
+
 /// Task counts as a progress bar: finished states first, then running, then waiting (D178).
 /// Allowed failures are hatched and count as done (D216); running tasks pulse when `pulse`
 /// is set (D218).
@@ -87,12 +98,12 @@ pub fn tone_pill(tone: StateTone, label: impl Into<SharedString>, cx: &App) -> D
     )
 }
 
-/// A small dot in `tone`'s color.
+/// A small rounded-square indicator in `tone`'s color.
 pub fn dot(tone: StateTone, cx: &App) -> Div {
     div()
         .size(px(8.0))
         .flex_none()
-        .rounded_full()
+        .rounded(px(2.0))
         .bg(theme(cx).state_color(tone))
 }
 
@@ -114,7 +125,7 @@ pub fn glyph_button(
         .child(
             div()
                 .font_family(metor_gpui::BUNDLED_FAMILY)
-                .text_size(px(14.0))
+                .text_size(px(HEADING))
                 .child(glyph),
         )
         .child(label.into())
@@ -143,7 +154,7 @@ fn still_frame(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
         .border_1()
         .border_color(theme.border_primary)
         .bg(theme.bg_elevated)
-        .text_size(px(12.0))
+        .text_size(px(TEXT))
         .text_color(theme.text_primary)
 }
 
@@ -357,7 +368,7 @@ pub fn message(text: impl Into<SharedString>, cx: &App) -> Div {
         .min_w_0()
         .overflow_hidden()
         .p(px(24.0))
-        .text_size(px(12.0))
+        .text_size(px(TEXT))
         .text_color(theme(cx).text_secondary)
         .child(
             div()
@@ -401,7 +412,7 @@ pub fn card(cx: &App) -> Div {
 /// A small uppercase heading over a block of content.
 pub fn heading(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
-        .text_size(px(11.0))
+        .text_size(px(SMALL))
         .text_color(theme(cx).text_tertiary)
         .child(text.into())
 }

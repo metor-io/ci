@@ -19,11 +19,11 @@ use crate::log::ansi::{self, Color, Style};
 use crate::log::search::Search;
 use crate::settings::{Settings, settings};
 use crate::store::logs::{FeedStatus, LogFeed};
-use crate::views::common::{TimeStyle, button, muted};
+use crate::views::common::{TEXT, TimeStyle, button, muted};
 use crate::views::input::{Input, InputEvent};
 
 /// The log's text size and line height, in pixels.
-const TEXT_SIZE: f32 = 12.0;
+const TEXT_SIZE: f32 = TEXT;
 const LINE_HEIGHT: f32 = 18.0;
 /// The widths of the columns left of the text: the stream marker and the line number gutter,
 /// then the optional timestamps, and the text's right padding.
@@ -347,7 +347,7 @@ impl LogView {
                 .items_center()
                 .justify_center()
                 .gap(px(4.0))
-                .rounded_full()
+                .rounded(px(CONTROL_RADIUS))
                 .border_1()
                 .border_color(theme.border_primary)
                 .bg(theme.bg_elevated)
@@ -357,7 +357,7 @@ impl LogView {
                 .tooltip(|_, cx| metor_gpui::TooltipText::build("Jump to bottom".into(), cx))
                 .children(count.map(|n| {
                     div()
-                        .text_size(px(12.0))
+                        .text_size(px(TEXT))
                         .text_color(theme.text_secondary)
                         .child(match n {
                             1 => "1 new line".to_string(),
