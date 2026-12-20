@@ -1,9 +1,9 @@
 # ID tokens
 
-A running job can ask metor-ci for an OIDC **ID token**: a JWT, signed by the server, that says
-which job is asking. Clouds and secret stores trade it for short-lived credentials, so no
-long-lived secret has to live in metor-ci. The design follows GitHub Actions and Buildkite
-(plan 23).
+A running job can request an OIDC **ID token** from metor-ci: a server-signed JWT that identifies
+the job. Cloud providers and secret stores exchange these tokens for short-lived credentials,
+eliminating the need to store long-lived secrets in metor-ci. The design follows GitHub Actions
+and Buildkite.
 
 ## Setting up the server
 
@@ -26,26 +26,26 @@ The server then serves, without authentication:
 - `https://ci.example.com/.well-known/openid-configuration`
 - `https://ci.example.com/.well-known/jwks`
 
-AWS and Azure fetch these themselves from the issuer URL. If the server isn't reachable from
-the internet, publish them elsewhere and name that place as the issuer: see
-[A private server](#a-private-server). GCP accepts an uploaded key set instead:
-`metor-ci oidc jwks > jwks.json`, or `metor-ci oidc jwks --key oidc.key` without a server.
+AWS and Azure fetch these documents directly from the issuer URL. If the server is not reachable
+from the public internet, host them externally and configure that URL as the issuer (see
+[Private servers](#private-servers)). GCP accepts an uploaded key set instead:
+`metor-ci oidc jwks > jwks.json`, or `metor-ci oidc jwks --key oidc.key` offline.
 
-**Rotating the key:**
+**Rotating the signing key:**
 1. Generate a new key.
-2. Move the old one to `previous_key_paths`, and restart. With a separate issuer, export and
-   upload the files first, so providers know the new key before tokens carry it.
-3. After an hour or so, drop the old key, and export again.
+2. Move the old key to `previous_key_paths` and restart. When using a separate issuer, export and
+   upload the updated files first so relying parties trust the new key before tokens use it.
+3. After all existing tokens expire (an hour by default), remove the old key and export again.
 
-Tokens it signed keep verifying while it is listed.
+Tokens signed by a previous key remain valid while it is listed.
 
-### A private server
+### Private servers
 
-A cloud provider never calls metor-ci: a job hands its token to the provider, which checks the
-signature against the issuer's key set. Only two small files have to be public, and they hold
-nothing but public keys and URLs. So a server on a private network can keep its tokens
-verifiable by naming a public static location as the issuer (D248), such as an S3 bucket or a
-CloudFront distribution in front of one:
+Cloud providers do not call metor-ci directly: a job presents its token to the provider, which
+verifies the signature against the issuer's key set. Only the two discovery documents need to be
+publicly readable, and they contain only public keys and URLs. A server on a private network can
+issue verifiable tokens by configuring a public static URL as the issuer, such as an S3 bucket or
+CloudFront distribution:
 
 ```toml
 [server.oidc]
@@ -53,8 +53,9 @@ key_path = "/etc/metor-ci/oidc.key"
 issuer = "https://my-bucket.s3.us-east-1.amazonaws.com/metor-ci"
 ```
 
-`public_url` isn't needed for ID tokens then. Every token's `iss` is that URL, and its default
-audience is `{issuer}/projects/{project}`. Write the files and upload them under the issuer:
+`public_url` is not required for ID tokens in this setup. Every token's `iss` uses the configured
+issuer URL, and its default audience is `{issuer}/projects/{project}`. Export the files and upload
+them under the issuer URL:
 
 ```sh
 metor-ci oidc export --out issuer/                 # from the running server
@@ -82,16 +83,17 @@ metor-ci oidc token --audience vault --lifetime 15m
 metor-ci oidc token -o json                                     # with the decoded claims
 ```
 
-**Who can mint:**
-- Only a task, with its job's `METOR_CI_TOKEN`, can ask for its job's tokens.
-- The job must be claimed, running or cancelling.
+**Who can request tokens:**
+- Only a task running inside the job, authenticated with its `METOR_CI_TOKEN`, can request tokens
+  for that job.
+- The job must be claimed, running, or cancelling.
 
-**Lifetime:** 5 minutes by default, and at most `max_lifetime_secs`.
+**Lifetime:** 5 minutes by default, up to `max_lifetime_secs`.
 
-**Audience:** without `--audience`, the token is for `{public_url}/projects/{project}`.
+**Audience:** Defaults to `{public_url}/projects/{project}` when `--audience` is omitted.
 
-**Audit:** `metor-ci oidc list --job N` and `metor-ci job get N` list what a job was issued. The
-list never includes the tokens themselves.
+**Audit:** `metor-ci oidc list --job N` and `metor-ci job get N` list the tokens issued to a job.
+Token values themselves are never stored or returned.
 
 ## Claims
 
@@ -115,23 +117,23 @@ list never includes the tokens themselves.
 | Claim | Meaning |
 | --- | --- |
 | `project`, `project_id` | The job's project. |
-| `job_id`, `job_name`, `parent_job_id`, `root_job_id` | The job and its tree. `job_name` is a label anyone can choose. |
-| `trigger`, `trigger_name`, `trigger_id` | How the **root** of the job's tree started: `manual` (the API, CLI or GUI), `webhook` (a verified delivery, with the webhook's name) or `gate` (someone submitted an optional gate, with the gate's name). A child job's code comes from its root's, so it has its root's trigger. A required gate's jobs keep their run's, so a policy that needs an approval should match an optional gate. |
-| `created_by` | Who created the root, or submitted it when `trigger` is `gate`: `token:<role>`, `session:<provider>:<subject>`, `webhook:<id>`, `runner:<id>` or `job:<id>`. |
+| `job_id`, `job_name`, `parent_job_id`, `root_job_id` | The job and its hierarchy. `job_name` is an arbitrary user-supplied label. |
+| `trigger`, `trigger_name`, `trigger_id` | How the **root** of the job's tree started: `manual` (API, CLI, or GUI), `webhook` (a verified delivery, with the webhook name), or `gate` (submission of an optional gate, with the gate name). Child jobs inherit their root's trigger. Jobs created by a required gate keep their run's trigger; policies requiring human approval should match an optional gate. |
+| `created_by` | Principal that created the root job, or submitted the gate when `trigger` is `gate`: `token:<role>`, `session:<provider>:<subject>`, `webhook:<id>`, `runner:<id>`, or `job:<id>`. |
 | `spec`, `spec_id`, `spec_revision`, `run_number` | The spec run the job belongs to, if any. |
-| `run_trigger`, `run_args` | Who started the run and its arguments. A webhook's `args` program computes them from a verified delivery; in a `manual` run a person typed them. |
-| `runner_name`, `runner_id`, `runner_scope` | The runner that owns the job. `runner_scope` is `global` until runners can belong to a project. |
+| `run_trigger`, `run_args` | How the run was triggered and its arguments. Webhook `args` expressions compute values from verified deliveries; in a `manual` run, arguments are user-supplied. |
+| `runner_name`, `runner_id`, `runner_scope` | The runner executing the job. `runner_scope` is currently always `global`. |
 
-Claims that don't apply are left out. Job **metadata is never a claim**, because a job can write
-its own.
+Inapplicable claims are omitted. Job **metadata is never included as a claim** because jobs can
+modify their own metadata.
 
 ### Subjects
 
 The default `sub` is `project:<project>:spec:<spec or none>:trigger:<trigger>[:<name>]`.
 
-A project can build its `sub` from other claims instead, joined as `key:value`, in the order
-given. Any claim above may be used except `run_args`, the times and `jti`; one of the run's args
-may be used as `run_args.<name>`.
+A project can customize its `sub` template from other claims, joined as `key:value` in order. Any
+claim above is supported except `run_args`, timestamps, and `jti`; individual run arguments can be
+referenced as `run_args.<name>`.
 
 ```sh
 metor-ci project update ci --id-token-sub project_id,spec_id,run_trigger,run_args.branch
@@ -139,32 +141,32 @@ metor-ci project update ci --id-token-sub project_id,spec_id,run_trigger,run_arg
 metor-ci project update ci --default-sub
 ```
 
-- A claim the job doesn't have shows as `none`.
-- A `:` inside a value is written `%3A`.
-- Changes apply to tokens minted afterwards.
+- Missing claims render as `none`.
+- Colons (`:`) inside values are percent-encoded as `%3A`.
+- Changes apply to tokens issued afterward.
 
-## What to trust
+## Security guidance
 
-Anyone who can create a job in a project can run any commands there, and can ask for that job's
-token. Trust follows from that:
+Anyone with permission to create a job in a project can run arbitrary commands and request ID
+tokens for that job. Structure your trust policies accordingly:
 
-- **Match on the project and the spec, by id.** Names can be reused after a delete. `project_id`
-  and `spec_id` can't.
-- **Require `trigger` (or `run_trigger`) to be `webhook`** for anything that deploys. Then only
-  a verified delivery can produce a matching token, not a person running the spec by hand.
-- **Pair every `run_args` condition with `run_trigger`.** A `branch` arg means "main" only when
-  a webhook set it.
-- **Pin the runner** (`runner_name`) for roles a compromised shared runner shouldn't reach. A
-  runner can mint tokens for every job it claims.
-- **Always check `aud`.** Every metor-ci server's tokens look alike, and the audience is part of
-  what keeps one relying party's tokens from working at another.
+- **Match project and spec by ID.** Names can be reused after deletion; `project_id` and `spec_id`
+  cannot.
+- **Require `trigger` (or `run_trigger`) to equal `webhook`** for deployment roles so only verified
+  deliveries can obtain credentials, not manual runs.
+- **Pair every `run_args` condition with `run_trigger`.** A `branch` argument is only trustworthy
+  when populated by a webhook.
+- **Pin `runner_name`** for sensitive roles that shared runners should not access. A runner can
+  request tokens for any job it claims.
+- **Always validate `aud`.** Audience checks prevent tokens issued for one relying party from being
+  accepted by another.
 
 ## AWS
 
-AWS conditions see only `aud` and `sub` from a custom issuer. Put everything you want to match
-into the project's subject template, then match it exactly. Below, the issuer is
-`https://ci.example.com`; with [a separate issuer](#a-private-server), use that URL, and its host
-and path (`my-bucket.s3.us-east-1.amazonaws.com/metor-ci`) in place of `ci.example.com`.
+AWS IAM conditions only evaluate `aud` and `sub` for custom OIDC issuers. Include all required
+claims in the project's subject template and match `sub` exactly. In the example below, the issuer
+is `https://ci.example.com`; when using [a separate issuer](#private-servers), substitute its URL
+and host/path (`my-bucket.s3.us-east-1.amazonaws.com/metor-ci`) in place of `ci.example.com`.
 
 ```sh
 aws iam create-open-id-connect-provider --url https://ci.example.com \
@@ -242,6 +244,6 @@ vault write auth/jwt/role/deploy role_type=jwt user_claim=sub bound_audiences=va
 vault write auth/jwt/login role=deploy jwt="$(metor-ci oidc token --audience vault)"
 ```
 
-With [a separate issuer](#a-private-server), a Vault inside the network can skip discovery, which
-checks that the document is served at the issuer, and read the key set from the server:
+With [a separate issuer](#private-servers), a Vault instance inside the private network can bypass
+OIDC discovery and read the key set directly from the server:
 `jwks_url=https://ci.internal/.well-known/jwks bound_issuer=<issuer>`.

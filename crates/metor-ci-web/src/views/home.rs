@@ -398,7 +398,7 @@ impl HomePage {
         let runners = Stores::open(Scope::All(RunnerFilter::default()), cx);
         let list = cx.new(|cx| {
             List::new(
-                Items::new("Nothing running. Run a spec or create a job to see it here."),
+                Items::new("No active or recent jobs. Run a spec or create a job to get started."),
                 cx,
             )
         });
@@ -554,7 +554,7 @@ impl Render for HomePage {
             .flex_col()
             .child(crate::views::common::page_header("Home", cx))
             .child(div().flex_1().min_h_0().child(if loading {
-                message("Loading…", cx).into_any_element()
+                message("Loading", cx).into_any_element()
             } else {
                 self.list.clone().into_any_element()
             }))

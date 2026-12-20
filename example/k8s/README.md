@@ -39,10 +39,10 @@ build `just s3-up` runs.
 example/k8s/setup.sh
 ```
 
-It writes `example/k8s/base/secrets/` (git-ignored): the root key pair, an admin token, a Postgres
-password, and one runner token per pod. Runner tokens are bound to a runner name (D30), and a
-StatefulSet pod's name is its hostname, which is the runner's default name. The secrets in the
-cluster get only the public key and the tokens, never `root.key`.
+It writes `example/k8s/base/secrets/` (git-ignored): the root key pair, an admin token, a
+Postgres password, and one runner token per pod. Runner tokens are bound to a runner name, and
+each StatefulSet pod's hostname matches its pod name, which serves as the runner's default
+name. Only the public key and tokens are deployed to the cluster—never `root.key`.
 
 `base/secrets/runner.env` is empty. Anything you put in it (`NAME=value` lines) becomes environment
 for the runners, which their tasks inherit. `jobs/build-ci.toml` uses `GH_TOKEN` from there to
@@ -103,8 +103,8 @@ Terraform provider.
   Keep `replicas` in `base/runner.yaml` in step, or the next `apply` scales back down.
 - **Config:** `base/config.toml` is a generated ConfigMap. Kustomize renames it when its content
   changes, so `kubectl apply -k` rolls the pods that use it.
-- **Draining:** on SIGTERM a runner finishes its running jobs and claims no more (D40). The
-  grace period is an hour; jobs still running after that are abandoned and fail.
+- **Draining:** on SIGTERM, a runner finishes its active jobs and stops claiming new ones. The
+  grace period is one hour; jobs still running after that are abandoned and marked failed.
 - **Caches:** each runner's `/work` volume keeps failed jobs' work dirs and the build-ci job's
   cargo target dir across restarts. The Nix store is in the container, so a new pod downloads
   its dev shells again.

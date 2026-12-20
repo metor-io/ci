@@ -53,7 +53,7 @@ pub async fn providers(ctx: &Ctx, cmd: IdentityProviderCmd) -> Result<u8> {
             let p = client.identity_providers().create(&body).await?;
             if p.spec.secret_set_at.is_none() {
                 ctx.p.warn(format!(
-                    "set the client secret next: metor-ci identity-provider secret set {}",
+                    "set the client secret with: metor-ci identity-provider secret set {}",
                     p.name
                 ));
             }
@@ -113,7 +113,7 @@ pub async fn providers(ctx: &Ctx, cmd: IdentityProviderCmd) -> Result<u8> {
                 "identity provider",
                 |p| {
                     format!(
-                        "delete identity provider {} (#{})? its sessions end now",
+                        "Delete identity provider {} (#{})? Active sessions will be revoked immediately.",
                         p.name, p.id
                     )
                 },
@@ -126,10 +126,10 @@ pub async fn providers(ctx: &Ctx, cmd: IdentityProviderCmd) -> Result<u8> {
                     .trim_end_matches(['\r', '\n'])
                     .to_string()
             } else if ctx.interactive() {
-                cliclack::password("client secret").mask('•').interact()?
+                cliclack::password("Client secret").mask('•').interact()?
             } else {
                 return Err(CliError::Usage(
-                    "pass --stdin when not on a terminal".into(),
+                    "pass --stdin in non-interactive mode".into(),
                 ));
             };
             let client = ctx.client()?;
@@ -187,7 +187,7 @@ fn check_name(file_name: &str, current: &str) -> Result<()> {
         return Ok(());
     }
     Err(CliError::Usage(format!(
-        "the file names {file_name:?}, not {current:?}; names can't change"
+        "file specifies name {file_name:?}, expected {current:?}; names cannot be changed"
     )))
 }
 
@@ -260,7 +260,7 @@ pub async fn bindings(ctx: &Ctx, cmd: RoleBindingCmd) -> Result<u8> {
                 })
                 .await?;
             ctx.p.warn(
-                "live sessions keep the grant they signed in with; revoke them to apply this now",
+                "active sessions keep their existing grants until revoked or expired",
             );
             show_binding(ctx, &client, b).await
         }
@@ -272,7 +272,7 @@ pub async fn bindings(ctx: &Ctx, cmd: RoleBindingCmd) -> Result<u8> {
                 &bindings,
                 yes,
                 "role binding",
-                |b| format!("delete role binding {} (#{})?", b.name, b.id),
+                |b| format!("Delete role binding {} (#{})?", b.name, b.id),
             )
             .await
         }
@@ -312,10 +312,12 @@ async fn test(ctx: &Ctx, provider: &str, file: Option<&str>, attempt: Option<i64
                 .items
                 .into_iter()
                 .find(|a| a.id.0 == id)
-                .ok_or_else(|| CliError::Usage(format!("no recent attempt {id} for {}", p.name)))?;
+                .ok_or_else(|| {
+                    CliError::Usage(format!("no recent sign-in attempt {id} found for {}", p.name))
+                })?;
             let subject = a.subject.ok_or_else(|| {
                 CliError::Usage(format!(
-                    "attempt {id} failed before the provider named anyone"
+                    "sign-in attempt {id} failed before returning an identity"
                 ))
             })?;
             Identity {
@@ -328,7 +330,7 @@ async fn test(ctx: &Ctx, provider: &str, file: Option<&str>, attempt: Option<i64
         }
         (None, None) => {
             return Err(CliError::Usage(
-                "pass an identity with -f, or --attempt ID".into(),
+                "provide an identity with -f or --attempt ID".into(),
             ));
         }
     };

@@ -1,50 +1,50 @@
 # CI for metor-io/ci on the k8s example
 
-An overlay on [`example/k8s/base`](../README.md) that runs this repository's CI on the local cluster
-(plan 12):
+An overlay on [`example/k8s/base`](../README.md) that runs CI for this repository on the local
+cluster:
 
-- A **Cloudflare Tunnel** (`cloudflared`) serves the server at `https://ci.metor.io`: the GUI,
-  the API it calls, and `/hooks/`. Every API call needs a metor-ci token: people sign in
-  through an identity provider (plan 10) or paste a token.
+- A **Cloudflare Tunnel** (`cloudflared`) exposes the server at `https://ci.metor.io` (the web
+  GUI, API, and `/hooks/`). Every API call requires a metor-ci token; users sign in through an
+  identity provider or paste a token.
 - The **`github` webhook** and **`github` spec** ([`github.star`](terraform/github.star),
-  [`webhook_when.star`](terraform/webhook_when.star), [`webhook_args.star`](terraform/webhook_args.star)), along with
-  optional GitHub OAuth sign-in, are managed declaratively with Terraform in
+  [`webhook_when.star`](terraform/webhook_when.star), [`webhook_args.star`](terraform/webhook_args.star)),
+  along with optional GitHub OAuth sign-in, are managed declaratively with Terraform in
   [`terraform/`](terraform/main.tf) using the `mci` provider
   ([`terraform-provider-mci/`](../../../terraform-provider-mci/README.md)). Each push to a branch
-  of `metor-io/ci` runs the spec's job, which creates [`.ci/main.toml`](../../../.ci/main.toml)
-  from the pushed commit, running `.ci/pipeline.py` to create the build jobs.
-- The **reporter** ([`reporter/`](reporter/reporter.sh)) posts every job's state to the commit as a
-  status, `metor-ci/<job name>`, whose Details link opens the job in the GUI. It also posts the
-  root `github` job as **`metor-ci`**: a parent finishes only after its children, and fails if
-  any of them failed, so that context is the push's whole result. Require it in branch
-  protection rather than the per-job contexts, which a failure upstream can leave unposted. The
-  reporter is its own Deployment and holds the GitHub token; the runners never see it.
-- The pipeline's **`images` job** runs once `build` passes. It builds the server and runner
-  images with Nix and pushes them to Docker Hub as `sphw/metor-ci:server-<short sha>` and
-  `sphw/metor-ci:runner-<short sha>`, using a Docker Hub token in the runner's environment.
-  Then it offers an optional **Deploy** gate for the commit ([`.ci/deploy.star`](../../../.ci/deploy.star)).
-- The **deployer** ([`deployer/`](deployer/deployer.yaml)) is a runner of its own, tagged `deploy`,
-  that runs the job a Deploy gate makes. Pressing Deploy on an `images` job or its run points the server
-  Deployment and the runner StatefulSet at that commit's Docker Hub images and waits for both
-  rollouts. Its ServiceAccount may patch and watch those two workloads and nothing else; the
-  other runners hold no cluster rights.
-- **Artifacts** (plan 20) live in the base's MinIO. The server signs download URLs for
-  `https://ci.metor.io/metor-ci-artifacts/...`, and the tunnel sends that path to MinIO
-  ([`cloudflared/config.yaml`](cloudflared/config.yaml)), so the GUI's downloads and Tests tab stay
-  same-origin. Runners upload in the cluster.
+  of `metor-io/ci` runs the spec job, which creates [`.ci/main.toml`](../../../.ci/main.toml)
+  from the pushed commit and executes `.ci/pipeline.py` to create the build jobs.
+- The **reporter** ([`reporter/`](reporter/reporter.sh)) posts each job's state as a GitHub commit
+  status (`metor-ci/<job name>`) linking directly to the job page. It also posts the root
+  `github` job as **`metor-ci`**: because a parent job completes only after all children finish
+  and fails if any child fails, this single status reflects the overall push result. Require
+  `metor-ci` in branch protection rather than individual per-job statuses. The reporter runs in
+  its own Deployment and holds the GitHub token; runners never see it.
+- The **`images` job** runs after `build` passes. It builds the server and runner OCI images
+  with Nix, pushes them to Docker Hub as `sphw/metor-ci:server-<short sha>` and
+  `sphw/metor-ci:runner-<short sha>`, and creates an optional **Deploy** gate for the commit
+  ([`.ci/deploy.star`](../../../.ci/deploy.star)).
+- The **deployer** ([`deployer/`](deployer/deployer.yaml)) is a dedicated runner tagged `deploy`
+  that executes jobs from the Deploy gate. Submitting Deploy on an `images` job or its run
+  updates the server Deployment and runner StatefulSet to that commit's images and waits for
+  both rollouts. Its ServiceAccount can only patch and watch those two workloads; other runners
+  have no cluster permissions.
+- **Artifacts** are stored in the base MinIO instance. The server signs download URLs for
+  `https://ci.metor.io/metor-ci-artifacts/...`, and the tunnel routes that path to MinIO
+  ([`cloudflared/config.yaml`](cloudflared/config.yaml)) so browser downloads and the Tests tab
+  remain same-origin. Runners upload directly inside the cluster.
 
-| Directory | What it is |
+| Directory | Description |
 | --- | --- |
-| [`server/`](server/) | The server's own config, with sign-in and artifact URLs for ci.metor.io, patched onto the base Deployment. |
-| [`runner/`](runner/) | Docker Hub credentials, patched onto the base runners, for the `images` job. |
-| [`deployer/`](deployer/) | A runner tagged `deploy`, with cluster rights to roll the server and runners. |
-| [`cloudflared/`](cloudflared/) | The tunnel and its routing. |
-| [`reporter/`](reporter/) | The commit status reporter, a shell script in a Deployment. |
-| [`terraform/`](terraform/) | The server's spec, webhook and sign-in, and the namespace that holds their state. CI applies it; the kustomization doesn't. |
-| `secrets/` | Git-ignored files `setup.sh` writes, which the kustomization turns into Secrets. |
+| [`server/`](server/) | Server configuration overrides with sign-in and artifact URLs for `ci.metor.io`, patched onto the base Deployment. |
+| [`runner/`](runner/) | Docker Hub credentials patched onto the base runners for the `images` job. |
+| [`deployer/`](deployer/) | Dedicated runner tagged `deploy` with cluster permissions to roll the server and runners. |
+| [`cloudflared/`](cloudflared/) | Cloudflare Tunnel configuration and routing. |
+| [`reporter/`](reporter/) | Commit status reporter Deployment. |
+| [`terraform/`](terraform/) | Spec, webhook, and sign-in configuration managed by Terraform (applied by CI, not kustomize). |
+| `secrets/` | Git-ignored files generated by `setup.sh` and converted into Kubernetes Secrets by kustomize. |
 
-Only pushes run. The GitHub hook sends push events alone, and the webhook's `when` skips
-anything else, so code from forks never runs here (plan 12 §6).
+Only push events trigger builds. The GitHub webhook is configured for push events only, and the
+webhook's `when` condition skips all other events, so untrusted code from forks never runs.
 
 Run every command from the **repository root**, after the base example's steps 1–3.
 
@@ -256,37 +256,35 @@ python3 .ci/pipeline.py      # outside a job: prints the jobs it would create
 - **Caches are per runner.** Each runner's `/work/cache/target` is shared by the jobs it runs,
   so a job is fast on a runner that has built recently and slow on one that hasn't.
 - **Cold builds load the disk.** The first build on a fresh runner fetches the Nix closure and
-  compiles everything, on the disk Postgres uses. The base example's longer runner timeout and
-  `synchronous_commit = off` keep that from failing jobs as runner lost (plan 12).
+  compiles everything on the same disk Postgres uses. The base example's longer runner timeout
+  and `synchronous_commit = off` prevent builds from timing out as runner lost.
 - **Concurrent test runs on one runner collide.** The test task starts Postgres on port 54329
   in its checkout; two `build` jobs testing at once on the same runner pod contend for it.
-- **Every task sees the Docker Hub token.** Tasks inherit the runner's environment (D38), so
-  the test suite, crate build scripts and any branch's `.ci/` can read `DOCKERHUB_TOKEN`. Only
-  the repository's owner can push here, so the risk left is third-party code in the build.
-  Keep the token's scope at Read & Write and nothing more.
+- **Every task sees the Docker Hub token.** Tasks inherit the runner's environment, so the test
+  suite, crate build scripts, and any branch's `.ci/` can read `DOCKERHUB_TOKEN`. Only the
+  repository owner can push here, so the remaining risk is third-party build code. Keep the
+  token scoped to Read & Write and nothing more.
 - **Images build after tests, every push.** `images` waits for `build`, so it never competes
   with the test suite for the disk, but each push adds a release build of both images. The
-  Nix store lives in the runner container, so the first one after a runner restart is cold.
+  Nix store lives in the runner container, so the first build after a runner restart is cold.
 - **The API is public too.** The GUI calls the API from the same origin, so the tunnel
-  forwards all of it. Tokens guard every route except `/healthz`, `/hooks/` and the GUI's
-  files. Tokens can't be revoked one at a time: a leaked token works from anywhere until it
-  expires or the root key is replaced. Cloudflare Access in front of everything but
-  `/hooks/` would add a second gate.
+  forwards all of it. Tokens guard every route except `/healthz`, `/hooks/`, and the GUI
+  assets. Static tokens cannot be revoked individually: a leaked token remains valid until it
+  expires or the root key is rotated. Placing Cloudflare Access in front of everything except
+  `/hooks/` adds a second layer of authentication.
 - **A deploy lasts until the next `kubectl apply`.** Deploy patches the live workloads, so
-  applying this overlay again puts back the imported `:dev` images (and `imagePullPolicy:
-  Never`). Deploy again afterwards, or import the images as in step 1.
-- **Deploying waits for the runner to drain.** A runner finishes its running job before it
-  stops (D40), so the deploy job waits for any build in progress, up to an hour.
-- **The deployer holds an admin token.** `terraform` needs one to manage identity providers
-  and role bindings, and tasks inherit the runner's environment (D38), so every job on the
-  deployer can read `TF_VAR_token`. Any branch's `.ci/` could select `deploy` and use
-  it, as it could the ServiceAccount: the same trust in whoever can push as the Docker Hub
-  token, with more at stake.
-- **The deployer can push the provider.** Every job on it can read the deploy key file, so a
-  branch's `.ci/` could push to metor-io/terraform-provider-mci, including a `v*` tag that
-  publishes a signed release. The key reaches that repository alone, and it can't read the
-  signing key.
-- **Jobs without a selector can land on the deployer.** A selector matches every runner by
-  default (D10), and the deployer holds its ServiceAccount's token. This repository's jobs all
-  select `nix`, `k8s` or `deploy`; jobs created by hand should too.
+  applying this overlay again restores the `:dev` images (and `imagePullPolicy: Never`). Deploy
+  again afterward, or import the images as in step 1.
+- **Deploying waits for the runner to drain.** A runner finishes its active job before stopping,
+  so the deploy job waits for any build in progress, up to an hour.
+- **The deployer holds an admin token.** Terraform requires an admin token to manage identity
+  providers and role bindings, and tasks inherit the runner's environment, so every job on the
+  deployer can read `TF_VAR_token`. Any branch's `.ci/` could select `deploy` and use it, just
+  like the ServiceAccount.
+- **The deployer can push the provider.** Every job on it can read the deploy key file and push
+  to `metor-io/terraform-provider-mci`, including `v*` tags that publish a signed release. The
+  key is scoped to that repository only and cannot read the signing key.
+- **Jobs without a selector can land on the deployer.** An empty selector matches every runner
+  by default, and the deployer holds its ServiceAccount token. All jobs in this repository
+  select `nix`, `k8s`, or `deploy`; manually created jobs should do the same.
 - **Status links** come from `GUI_URL` in `reporter/reporter.yaml`.

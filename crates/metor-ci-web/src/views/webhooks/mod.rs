@@ -27,7 +27,7 @@ pub(super) fn verify_label(v: &Verify) -> String {
 /// or when it verifies but has no secret (so it rejects everything).
 fn verify_pill(h: &Object<Webhook>, cx: &App) -> Div {
     match (&h.spec.verify, h.spec.secret_set_at) {
-        (Verify::None, _) => tone_pill(StateTone::Failure, "open to anyone", cx),
+        (Verify::None, _) => tone_pill(StateTone::Failure, "unverified", cx),
         (v, None) => tone_pill(
             StateTone::Failure,
             format!("{} · no secret", verify_label(v)),

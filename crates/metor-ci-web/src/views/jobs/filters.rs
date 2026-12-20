@@ -61,10 +61,10 @@ pub fn parse_meta(text: &str) -> std::collections::BTreeMap<String, String> {
 
 impl FilterBar {
     pub fn new(filter: JobsFilter, cx: &mut Context<Self>) -> Self {
-        let name = cx.new(|cx| Input::new("Name (exact)", cx));
-        let runner = cx.new(|cx| Input::new("Runner", cx));
-        let parent = cx.new(|cx| Input::new("Parent #", cx));
-        let meta = cx.new(|cx| Input::new("git.branch=main team=ci", cx));
+        let name = cx.new(|cx| Input::new("Exact job name", cx));
+        let runner = cx.new(|cx| Input::new("Runner name", cx));
+        let parent = cx.new(|cx| Input::new("Parent job ID", cx));
+        let meta = cx.new(|cx| Input::new("e.g. git.branch=main team=ci", cx));
         let on_input =
             |this: &mut Self, _: Entity<Input>, event: &InputEvent, cx: &mut Context<Self>| {
                 if matches!(event, InputEvent::Submitted | InputEvent::ShiftSubmitted) {
@@ -224,7 +224,7 @@ impl Render for FilterBar {
             .child(states)
             .child(menu_heading("Name", cx))
             .child(input(&self.name))
-            .child(menu_heading("Ran by", cx))
+            .child(menu_heading("Runner", cx))
             .child(input(&self.runner))
             .child(menu_heading("Parent", cx))
             .child(input(&self.parent))

@@ -33,7 +33,7 @@ fn place_label(place: &Place) -> String {
             )
         }
         Place::Queue { name, position, .. } => format!("{} in queue {name}", ordinal(*position)),
-        Place::NoRunner => "no online runner fits".into(),
+        Place::NoRunner => "no matching online runner".into(),
     }
 }
 
@@ -71,7 +71,7 @@ impl Render for PreviewOut {
             let place = match &j.place {
                 Some(place) if j.starts_now => place_label(place),
                 Some(place) => p.paint_out(DIM, format!("{} now", place_label(place))),
-                None => p.paint_out(DIM, "waits for a person"),
+                None => p.paint_out(DIM, "awaiting input"),
             };
             t.add_row(vec![
                 format!("[{}]", j.key),

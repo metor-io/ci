@@ -51,13 +51,13 @@ pub enum Error {
     #[error("cannot reach server: {0}")]
     Unreachable(#[source] std::io::Error),
     /// The server's certificate failed verification (D193).
-    #[error("the server's certificate isn't trusted: {0}")]
+    #[error("untrusted server certificate: {0}")]
     UntrustedCert(String),
     /// A CA given to trust isn't a PEM certificate.
     #[error("invalid CA certificate: {0}")]
     BadCa(String),
     /// The artifact store refused an upload or download through a presigned URL.
-    #[error("the artifact store answered {status}: {body}")]
+    #[error("artifact store returned {status}: {body}")]
     Store { status: u16, body: String },
     /// A local file to upload couldn't be read.
     #[error("{path}: {source}")]

@@ -26,7 +26,7 @@ impl SecretForm {
     pub fn new(provider: IdentityProviderId, cx: &mut Context<Self>) -> Self {
         Self {
             provider,
-            secret: cx.new(|cx| Input::new("client secret", cx)),
+            secret: cx.new(|cx| Input::new("Client secret", cx)),
             error: None,
             saving: false,
         }
@@ -72,8 +72,8 @@ impl SecretForm {
 
 impl Render for SecretForm {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let label = if self.saving { "Saving…" } else { "Save" };
-        Modal::new("Set the client secret")
+        let label = if self.saving { "Saving" } else { "Save" };
+        Modal::new("Set client secret")
             .child(
                 div()
                     .w(crate::views::common::dialog_width(420.0, window))
@@ -84,7 +84,7 @@ impl Render for SecretForm {
                     .child(
                         div()
                             .text_color(muted(cx))
-                            .child("It is stored on the server and never shown again."),
+                            .child("The secret is stored on the server and will not be shown again."),
                     )
                     .children(self.error.clone().map(|e| error_message(e, cx).p(px(0.0)))),
             )

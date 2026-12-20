@@ -66,7 +66,7 @@ async fn registration(
     let Some(public_url) = s.cfg.public_url.as_deref().filter(|_| s.signer.is_some()) else {
         return Err(ServerError::api(
             Code::LoginFailed,
-            "sign-in isn't configured on this server",
+            "sign-in is not configured on this server",
         ));
     };
     let provider = s
@@ -161,7 +161,7 @@ pub async fn finish(
     let Some(taken) = taken else {
         return Err(ServerError::api(
             Code::LoginFailed,
-            "this sign-in expired or was already used; start again",
+            "sign-in request expired or was already completed; start again",
         ));
     };
     let return_to = taken
@@ -212,13 +212,12 @@ async fn signed_in(
         let detail = params.error_description.as_deref().unwrap_or(e);
         return Err(ServerError::api(
             Code::LoginFailed,
-            format!("the provider said: {detail}"),
+            format!("identity provider error: {detail}"),
         ));
     }
-    let code = params
-        .code
-        .as_deref()
-        .ok_or_else(|| ServerError::api(Code::LoginFailed, "the callback has no code"))?;
+    let code = params.code.as_deref().ok_or_else(|| {
+        ServerError::api(Code::LoginFailed, "missing authorization code in callback")
+    })?;
     let (provider, secret, redirect_uri) = registration(s, name).await?;
     let reg = Registration {
         provider: &provider,
@@ -262,7 +261,7 @@ async fn signed_in(
         let e = ServerError::api(
             Code::LoginNoAccess,
             format!(
-                "{} signed in with {name}, but no role binding grants them anything",
+                "{} signed in with {name}, but no role binding grants access",
                 identity.name
             ),
         );
@@ -271,11 +270,11 @@ async fn signed_in(
     let signer = s
         .signer
         .as_ref()
-        .ok_or_else(|| ServerError::api(Code::LoginFailed, "sign-in isn't configured"))?;
+        .ok_or_else(|| ServerError::api(Code::LoginFailed, "sign-in is not configured"))?;
     if resolution.grant.role > Some(signer.delegation.max_role) {
         let e = ServerError::api(
             Code::GrantExceedsDelegation,
-            "your bindings grant more than this server may sign; ask an admin",
+            "role bindings exceed the server delegation limit; contact an administrator",
         );
         return Ok(Signed::Refused(
             LoginOutcome::ExceedsDelegation,

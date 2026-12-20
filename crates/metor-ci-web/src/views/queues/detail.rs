@@ -193,8 +193,8 @@ impl QueuePage {
                     Ok(()) => navigate(Route::Queues, cx),
                     Err(e) if e.is(Code::QueueBusy) => {
                         this.error = Some(
-                            "The queue still has waiting entries or active jobs. Remove the \
-                             entries and let its jobs finish first."
+                            "Cannot delete a queue with active jobs or queued entries. Remove \
+                             waiting entries and wait for active jobs to finish first."
                                 .into(),
                         );
                     }
@@ -273,7 +273,7 @@ impl QueuePage {
             .child(
                 div()
                     .text_color(muted(cx))
-                    .child(format!("{concurrency} at a time")),
+                    .child(format!("Concurrency: {concurrency}")),
             )
             .child(
                 button("queue-more", "+", cx).on_click(cx.listener(|this, _, _, cx| {
@@ -311,7 +311,7 @@ impl QueuePage {
         let now = session(cx).now();
         let time = TimeStyle::from_settings(cx);
         if q.spec.entries.is_empty() {
-            return div().text_color(muted(cx)).child("Nothing waiting");
+            return div().text_color(muted(cx)).child("No queued entries.");
         }
         let last = q.spec.entries.len() - 1;
         q.spec.entries.iter().enumerate().fold(
@@ -381,8 +381,8 @@ impl Render for QueuePage {
         let Some(q) = self.queue(cx).cloned() else {
             let status = self.queues.read(cx).status.clone();
             return div().size_full().child(match status {
-                Status::Loading => message("Loading…", cx),
-                _ => error_message(format!("No queue is named {:?}.", self.name), cx),
+                Status::Loading => message("Loading", cx),
+                _ => error_message(format!("Queue {:?} not found.", self.name), cx),
             });
         };
         let admin = session(cx).is_admin();
@@ -391,7 +391,7 @@ impl Render for QueuePage {
                 let active_rows = labels.job_rows(
                     "queue-active",
                     active.read(cx).items.iter(),
-                    "Nothing running",
+                    "No active jobs.",
                     cx,
                 );
                 let recent_store = recent.read(cx);
@@ -400,7 +400,7 @@ impl Render for QueuePage {
                     .job_rows(
                         "queue-recent",
                         recent_store.items.iter(),
-                        "No finished jobs",
+                        "No finished jobs.",
                         cx,
                     )
                     .when(more, |rows| {
@@ -416,7 +416,7 @@ impl Render for QueuePage {
                     });
                 (active_rows, recent_rows)
             }
-            _ => (message("Loading…", cx), message("Loading…", cx)),
+            _ => (message("Loading", cx), message("Loading", cx)),
         };
         let header = self.header(&q, admin, cx);
         let waiting = self.waiting(&q, admin, cx);
@@ -460,7 +460,7 @@ impl Render for QueuePage {
         if self.confirm_delete {
             page = page.child(Modal::confirm(
                 format!("Delete queue {}?", q.name),
-                "Only an empty, idle queue can be deleted. Jobs that ran in it keep their history.",
+                "Only empty, idle queues can be deleted. Completed job history is preserved.",
                 "Delete queue",
                 StateTone::Failure,
                 cx.listener(|this, _, _, cx| this.delete(cx)),

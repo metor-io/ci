@@ -220,7 +220,7 @@ impl SettingsPage {
                         this.token = None;
                         Health::check(cx);
                     }
-                    Err(e) => this.error = Some(format!("Not applied: {e}").into()),
+                    Err(e) => this.error = Some(format!("Failed to apply settings: {e}").into()),
                 }
                 cx.notify();
             })
@@ -264,7 +264,7 @@ impl SettingsPage {
                 {
                     cx.update_global::<Session, _>(|s, _| {
                         s.notice = Some(format!(
-                            "Signed out in this browser, but the server didn't end the session: {e}"
+                            "Signed out locally, but failed to revoke the server session: {e}"
                         ));
                     });
                 }
@@ -300,7 +300,7 @@ impl SettingsPage {
                     format!("{} (in {})", time.absolute(at), format_duration(at - now))
                 }
                 Some(at) => format!("{} (expired)", time.absolute(at)),
-                None => "never".to_string(),
+                None => "Never".to_string(),
             });
         let token_row = match &self.token {
             Some(input) => div()
@@ -322,7 +322,7 @@ impl SettingsPage {
                 .child(token)
                 .child(button("token-replace", "Replace", cx).on_click(cx.listener(
                     |this, _, _, cx| {
-                        let input = cx.new(|cx| Input::new("Paste the new token", cx));
+                        let input = cx.new(|cx| Input::new("Paste new token", cx));
                         let sub = cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
                             if *event == InputEvent::Submitted {
                                 this.apply(cx);
@@ -334,14 +334,14 @@ impl SettingsPage {
                     },
                 )))
                 .child(if self.signing_out {
-                    button("sign-out", "Signing out…", cx)
+                    button("sign-out", "Signing out", cx)
                 } else {
                     button("sign-out", "Sign out", cx)
                         .on_click(cx.listener(|this, _, _, cx| this.sign_out(cx)))
                 }),
         };
         let label = if self.checking {
-            "Checking…"
+            "Applying"
         } else {
             "Apply"
         };
@@ -365,12 +365,12 @@ impl SettingsPage {
             .child(field("Token", token_row, cx))
             .child(field(
                 "Signed in as",
-                caller.unwrap_or_else(|| "…".into()),
+                caller.unwrap_or_else(|| "—".into()),
                 cx,
             ))
             .child(field(
                 "Token expires",
-                expiry.unwrap_or_else(|| "…".into()),
+                expiry.unwrap_or_else(|| "—".into()),
                 cx,
             ))
             .children(self.error.clone().map(|e| error_message(e, cx).p(px(0.0))))
@@ -380,11 +380,11 @@ impl SettingsPage {
         let theme = theme(cx);
         let command = "metor-ci auth mint --role user --private-key <root.key> --ttl 30d";
         card(cx)
-            .child(heading("New tokens", cx))
+            .child(heading("Create a token", cx))
             .child(
                 div()
                     .text_color(muted(cx))
-                    .child("Tokens are minted with the CLI on a machine that holds the root key:"),
+                    .child("Create tokens with the CLI on a machine that has access to the root key:"),
             )
             .child(
                 crate::views::menus::copyable(
@@ -411,13 +411,13 @@ impl SettingsPage {
                 ("Server version", info.server_version.clone()),
                 ("API version", info.api_version.to_string()),
                 (
-                    "Runners go stale after",
+                    "Runner stale timeout",
                     format_duration(chrono::TimeDelta::seconds(
                         info.runner_stale_after_secs as i64,
                     )),
                 ),
                 (
-                    "Events kept for",
+                    "Event retention",
                     format!("{} h", info.event_retention_hours),
                 ),
                 (
@@ -433,12 +433,12 @@ impl SettingsPage {
                     ),
                 ),
             ],
-            None => vec![("Server", "not reached yet".to_string())],
+            None => vec![("Server", "Not connected".to_string())],
         };
         let health = match health {
-            Some(h) if h.watch_stalled => format!("{}; live updates stalled", h.status),
-            Some(h) => format!("{}; live updates ok", h.status),
-            None => "unknown".to_string(),
+            Some(h) if h.watch_stalled => format!("{} (live updates delayed)", h.status),
+            Some(h) => format!("{} (live updates active)", h.status),
+            None => "Unknown".to_string(),
         };
         rows.into_iter()
             .fold(

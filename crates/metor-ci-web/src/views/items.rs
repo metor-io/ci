@@ -308,7 +308,7 @@ impl ListDelegate for Items {
 
     fn footer(&mut self, _window: &mut Window, cx: &mut Context<List<Self>>) -> Option<AnyElement> {
         let more = self.more.clone()?;
-        let label = if more.busy { "Loading…" } else { "Load more" };
+        let label = if more.busy { "Loading" } else { "Load more" };
         Some(
             div()
                 .child(button("items-more", label, cx).on_click(move |_, _, cx| (more.load)(cx)))

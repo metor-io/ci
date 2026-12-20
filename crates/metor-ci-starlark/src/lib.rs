@@ -94,7 +94,7 @@ pub enum Error {
     #[error("{0}")]
     Output(String),
     /// One or more arguments did not match the spec's declared inputs.
-    #[error("the arguments don't match the inputs: {}", problem_list(.0))]
+    #[error("arguments do not match inputs: {}", problem_list(.0))]
     Args(Vec<ArgProblem>),
 }
 
@@ -219,18 +219,14 @@ fn failed(e: starlark::Error, printed: &Printed) -> Error {
         };
     }
     if printed.exceeded.get() {
-        return Error::Limit(format!(
-            "the program ran out of steps, memory or time: {text}"
-        ));
+        return Error::Limit(format!("program exceeded execution limits: {text}"));
     }
     if matches!(e.kind(), starlark::ErrorKind::Fail(_)) {
         return Error::Failed(text);
     }
     let lower = text.to_lowercase();
     if lower.contains("tick") || lower.contains("heap") || lower.contains("cancel") {
-        Error::Limit(format!(
-            "the program ran out of steps, memory or time: {text}"
-        ))
+        Error::Limit(format!("program exceeded execution limits: {text}"))
     } else {
         Error::Failed(text)
     }
@@ -447,7 +443,7 @@ impl Host {
             .any(|d| matches!(d.input.kind, InputKind::Stages { .. }))
         {
             return Err(Error::Invalid(format!(
-                "block {:?} takes stages, which can't be nested",
+                "block {:?} cannot accept stages (nested stages are not supported)",
                 block.name
             )));
         }
@@ -550,7 +546,7 @@ fn with_eval<R>(
 fn entry_point<'v>(module: &Module<'v>, name: &str) -> Result<Value<'v>, Error> {
     module
         .get(name)
-        .ok_or_else(|| Error::Invalid(format!("the program defines no {name}()")))
+        .ok_or_else(|| Error::Invalid(format!("program does not define {name}()")))
 }
 
 /// A checked plan.
@@ -948,7 +944,8 @@ fn renumber(entry: &str, roots: &[JobValue]) -> Result<SpecOutput, Error> {
         let next = u32::try_from(keys.len()).unwrap_or(u32::MAX);
         if keys.insert(job.key, next).is_some() {
             return Err(Error::Output(format!(
-                "job {:?} appears twice in the output; build it once per place it runs",
+                "job {:?} appears more than once in output; construct a separate job() for each \
+                 occurrence",
                 job.job.name.as_deref().unwrap_or("job")
             )));
         }
@@ -962,7 +959,7 @@ fn renumber(entry: &str, roots: &[JobValue]) -> Result<SpecOutput, Error> {
             .map(|k| {
                 keys.get(k).copied().ok_or_else(|| {
                     Error::Output(format!(
-                        "job {name:?} depends on a job that {entry} doesn't return"
+                        "job {name:?} depends on a job not returned by {entry}()"
                     ))
                 })
             })
@@ -1003,7 +1000,7 @@ fn renumber(entry: &str, roots: &[JobValue]) -> Result<SpecOutput, Error> {
     ancestors(&output.jobs, &mut Vec::new(), &mut bad);
     if !bad.is_empty() {
         return Err(Error::Output(
-            "a job depends on its own parent or ancestor, which waits for it".into(),
+            "a job cannot depend on its parent or ancestor".into(),
         ));
     }
     Ok(output)
@@ -1028,7 +1025,7 @@ pub fn eval(expr: &str, vars: &Map<String, Json>) -> Result<Json, Error> {
             .eval_module(ast, globals())
             .map_err(|e| failed(e, &printed))?;
         v.to_json_value()
-            .map_err(|e| Error::Output(format!("the result isn't plain data: {e}")))
+            .map_err(|e| Error::Output(format!("expression result is not JSON-serializable: {e}")))
     })
 }
 
@@ -1053,7 +1050,7 @@ pub fn eval_args(expr: &str, vars: &Map<String, Json>) -> Result<Map<String, Jso
     match eval(expr, vars)? {
         Json::Object(args) => Ok(args),
         other => Err(Error::Output(format!(
-            "args must give a dict of the spec's inputs, not {other}"
+            "args expression must evaluate to a dict, got {other}"
         ))),
     }
 }

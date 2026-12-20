@@ -113,7 +113,9 @@ pub(super) fn binding_rows(
 ) -> Div {
     let theme = theme(cx);
     if bindings.is_empty() {
-        return div().text_color(muted(cx)).child("No role bindings yet");
+        return div()
+            .text_color(muted(cx))
+            .child("No role bindings configured.");
     }
     bindings
         .iter()
@@ -189,7 +191,7 @@ pub(super) fn dialog_element<T: 'static>(
         Dialog::Secret(f) => f.clone().into_any_element(),
         Dialog::DeleteBinding(b) => Modal::confirm(
             format!("Delete role binding {}?", b.name),
-            "People signed in through it keep their access until their session ends.",
+            "Existing sessions will keep their access until they expire or are revoked.",
             "Delete binding",
             StateTone::Failure,
             cx.listener(move |this, _, _, cx| confirm(this, cx)),
@@ -198,8 +200,8 @@ pub(super) fn dialog_element<T: 'static>(
         .into_any_element(),
         Dialog::DeleteProvider(p) => Modal::confirm(
             format!("Delete identity provider {}?", p.name),
-            "Its secret and sign-in history go with it, and everyone signed in through it is \
-             signed out now.",
+            "This deletes the client secret and sign-in history, and immediately revokes all \
+             active sessions for this provider.",
             "Delete provider",
             StateTone::Failure,
             cx.listener(move |this, _, _, cx| confirm(this, cx)),

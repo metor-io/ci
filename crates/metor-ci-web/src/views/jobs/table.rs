@@ -213,9 +213,9 @@ impl JobRows {
         self.rows.clear();
         let list = &self.list;
         let note = match &list.status {
-            Status::Loading if list.jobs.is_empty() => Some("Loading…".into()),
-            Status::Failed(e) => Some(format!("Couldn't load: {e}").into()),
-            Status::Reconnecting => Some("Reconnecting…".into()),
+            Status::Loading if list.jobs.is_empty() => Some("Loading".into()),
+            Status::Failed(e) => Some(format!("Failed to load jobs: {e}").into()),
+            Status::Reconnecting => Some("Reconnecting".into()),
             _ if list.jobs.is_empty() => Some(list.empty.into()),
             _ => None,
         };
@@ -316,7 +316,7 @@ fn push_nodes(
         }
         match &node.children {
             Children::Loading => rows.push(Row::Note {
-                text: "Loading children…".into(),
+                text: "Loading child jobs".into(),
                 depth: depth + 1,
             }),
             Children::Expanded(children) => push_nodes(rows, children, depth + 1, sort, runners),
@@ -453,7 +453,7 @@ impl TableDelegate for JobRows {
                 if col_ix != NAME {
                     return cell().into_any_element();
                 }
-                let label = if *busy { "Loading…" } else { "Load more" };
+                let label = if *busy { "Loading" } else { "Load more" };
                 let page = self.page.clone();
                 cell()
                     .id(("more", row_ix))

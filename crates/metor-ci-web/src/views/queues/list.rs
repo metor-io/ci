@@ -147,7 +147,7 @@ impl QueuesPage {
             })
         });
         let subscriptions = vec![cx.observe(&queues, |this, _, cx| this.sync(cx))];
-        let list = cx.new(|cx| metor_gpui::List::new(Items::new("No queues yet."), cx));
+        let list = cx.new(|cx| metor_gpui::List::new(Items::new("No queues configured."), cx));
         let mut page = Self {
             list,
             queues,
@@ -243,11 +243,11 @@ impl Render for QueuesPage {
         let empty = store.items.is_empty();
         let body = match &store.status {
             Status::Failed(e) => {
-                message(format!("Couldn't load queues: {e}"), cx).into_any_element()
+                message(format!("Failed to load queues: {e}"), cx).into_any_element()
             }
-            Status::Loading => message("Loading…", cx).into_any_element(),
+            Status::Loading => message("Loading", cx).into_any_element(),
             _ if store.items.is_empty() => message(
-                "No queues yet. An admin creates one with `metor-ci queue create NAME`.",
+                "No queues configured. Create one with `metor-ci queue create NAME`.",
                 cx,
             )
             .into_any_element(),

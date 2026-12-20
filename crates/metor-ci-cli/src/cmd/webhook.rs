@@ -100,7 +100,7 @@ pub async fn run(ctx: &Ctx, cmd: WebhookCmd) -> Result<u8> {
             if body {
                 match &d.body {
                     Some(b) => println!("{b}"),
-                    None => ctx.p.warn("this delivery kept no body"),
+                    None => ctx.p.warn("delivery body was not stored"),
                 }
                 return Ok(0);
             }
@@ -142,8 +142,9 @@ fn check_local(ctx: &Ctx, body: &CreateWebhook) -> Result<()> {
     let (name, hook) = body.clone().into_parts();
     validate_webhook_create(&name, &hook)?;
     if hook.verify == Verify::None {
-        ctx.p
-            .warn("verify is none: anyone who can reach the URL can trigger this webhook");
+        ctx.p.warn(
+            "verification is disabled; anyone with the URL can trigger this webhook",
+        );
     }
     for expr in [&hook.when, &hook.args].into_iter().flatten() {
         metor_ci_starlark::check_expr(expr)?;
@@ -167,7 +168,7 @@ async fn update(
         .await?;
     if body.name != current.name {
         return Err(CliError::Usage(format!(
-            "the file names webhook {:?}, not {:?}; names can't change",
+            "file specifies webhook {:?}, expected {:?}; webhook names cannot be changed",
             body.name, current.name
         )));
     }
@@ -200,7 +201,7 @@ async fn delete(ctx: &Ctx, refs: &[String], yes: bool) -> Result<u8> {
         "webhook",
         |h| {
             format!(
-                "delete webhook {} (#{}) with its secret and deliveries?",
+                "Delete webhook {} (#{}) along with its secret and delivery history?",
                 h.name, h.id
             )
         },
@@ -216,10 +217,10 @@ async fn set_secret(ctx: &Ctx, webhook: &str, generate: bool, stdin: bool) -> Re
         std::io::stdin().read_to_string(&mut s)?;
         s.trim_end_matches(['\r', '\n']).to_string()
     } else if ctx.interactive() {
-        cliclack::password("secret").mask('•').interact()?
+        cliclack::password("Webhook secret").mask('•').interact()?
     } else {
         return Err(CliError::Usage(
-            "pass --generate or --stdin when not on a terminal".into(),
+            "pass --generate or --stdin in non-interactive mode".into(),
         ));
     };
     let client = ctx.client()?;
@@ -232,7 +233,7 @@ async fn set_secret(ctx: &Ctx, webhook: &str, generate: bool, stdin: bool) -> Re
         return show(ctx, &client, hook);
     }
     let pretty = format!(
-        " {} secret set on {}; paste it into the sender now, it won't be shown again:\n{secret}",
+        " {} secret set for {}. Copy it now; it will not be shown again:\n{secret}",
         ctx.p.paint_out(OK, "✓"),
         hook.name
     );

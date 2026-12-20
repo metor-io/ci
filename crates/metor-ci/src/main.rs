@@ -99,7 +99,7 @@ async fn cli_main(
     let path = match config::migrate(path.as_deref(), &mut cfg) {
         Ok(Some(written)) => {
             eprintln!(
-                "moved the CLI settings into the context `{}` in {}",
+                "migrated CLI settings to context `{}` in {}",
                 config::MIGRATED_CONTEXT,
                 written.display()
             );

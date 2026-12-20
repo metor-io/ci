@@ -19,7 +19,7 @@ pub async fn run(ctx: &Ctx, cmd: OidcCmd) -> Result<u8> {
         OidcCmd::Token { audience, lifetime } => {
             let job = ctx.ambient_job().ok_or_else(|| {
                 CliError::Usage(
-                    "ID tokens are for jobs: run this inside a task, with its METOR_CI_TOKEN"
+                    "ID tokens can only be requested inside a running task using its METOR_CI_TOKEN"
                         .into(),
                 )
             })?;
@@ -47,7 +47,7 @@ pub async fn run(ctx: &Ctx, cmd: OidcCmd) -> Result<u8> {
             let job = match job {
                 Some(id) => JobId(id),
                 None => ctx.ambient_job().ok_or_else(|| {
-                    CliError::Usage("name a job with --job, or run inside a task".into())
+                    CliError::Usage("specify a job with --job, or run inside a task".into())
                 })?,
             };
             let list = ctx.client()?.jobs().id_tokens(job).await?;

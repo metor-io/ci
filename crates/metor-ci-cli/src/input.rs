@@ -52,7 +52,7 @@ pub fn parse_doc<T: DeserializeOwned>(
         }
         (None, _) => {
             return Err(CliError::JobFileFormat(format!(
-                "cannot tell the format of {name}; use .json/.toml or --format"
+                "cannot detect format of {name}; use a .json/.toml extension or pass --format"
             )));
         }
     };
@@ -204,7 +204,7 @@ impl TryFrom<&JobRunArgs> for CreateJob {
         }
         if tasks.is_empty() {
             return Err(CliError::Usage(
-                "nothing to run: pass `-- CMD...`, -c or --task".into(),
+                "nothing to run: provide `-- CMD...`, -c, or --task".into(),
             ));
         }
         let mut sels = a

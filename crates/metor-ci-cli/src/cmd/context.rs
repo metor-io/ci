@@ -38,7 +38,7 @@ pub async fn run(ctx: &Ctx, cmd: ContextCmd) -> Result<u8> {
         ContextCmd::Show { name } => {
             let name = match name.as_deref().or(current) {
                 Some(name) => name.to_owned(),
-                None => return Err(CliError::Usage("no current context; name one".into())),
+                None => return Err(CliError::Usage("no active context; specify a context name".into())),
             };
             let context = get(&name)?;
             p.print(&out(&name, context, current == Some(name.as_str())))?;

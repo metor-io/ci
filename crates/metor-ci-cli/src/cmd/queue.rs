@@ -181,7 +181,7 @@ async fn delete(ctx: &Ctx, refs: &[String], yes: bool) -> Result<u8> {
         refs,
         yes,
         "queue",
-        |q| format!("delete queue {} (#{})?", q.name, q.id),
+        |q| format!("Delete queue {} (#{})?", q.name, q.id),
     )
     .await
 }

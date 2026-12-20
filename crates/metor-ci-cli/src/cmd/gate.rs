@@ -31,13 +31,13 @@ pub async fn run(ctx: &Ctx, cmd: GateCmd) -> Result<u8> {
             let client = ctx.client()?;
             let job = client.jobs().get(id).await?;
             let Some(gate) = &job.spec.gate else {
-                return Err(CliError::Usage(format!("job #{id} isn't a gate")));
+                return Err(CliError::Usage(format!("job #{id} is not a gate")));
             };
             let base = match &gate.prefill {
                 Some(p) if prefilled => p.args.clone(),
                 None if prefilled => {
                     return Err(CliError::Usage(format!(
-                        "gate #{id} has no earlier submission to start from"
+                        "gate #{id} has no prior submission"
                     )));
                 }
                 _ => Map::new(),
@@ -71,7 +71,7 @@ pub async fn run(ctx: &Ctx, cmd: GateCmd) -> Result<u8> {
         GateCmd::Rerun { id } => {
             let gate = ctx.client()?.jobs().rerun(id).await?;
             let pretty = format!(
-                " {} asked {:?} again as gate {}",
+                " {} re-ran gate {:?} as {}",
                 ctx.p.paint_out(OK, "✓"),
                 gate.name,
                 ctx.p.paint_out(ACCENT, format!("#{}", gate.id))

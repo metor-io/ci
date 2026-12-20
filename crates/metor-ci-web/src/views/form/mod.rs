@@ -384,13 +384,13 @@ impl InputForm {
             InputKind::Integer { min, max } => {
                 let bound = |b: &Option<i64>| b.map(|b| b as f64);
                 number = Some((true, bound(min), bound(max)));
-                "a whole number"
+                "Integer"
             }
             InputKind::Number { min, max } => {
                 number = Some((false, *min, *max));
-                "a number"
+                "Number"
             }
-            InputKind::String { .. } if input.required() => "required",
+            InputKind::String { .. } if input.required() => "Required",
             InputKind::String { .. } => "",
         };
         let text = cx.new(|cx| {
@@ -588,7 +588,7 @@ impl InputForm {
         let name = self.fields[ix].input.name.clone();
         let label = match picked {
             [] if several => div().text_color(muted(cx)).child("None"),
-            [] => div().text_color(muted(cx)).child("Choose…"),
+            [] => div().text_color(muted(cx)).child("Select"),
             picked => div().truncate().child(picked.join(", ")),
         };
         let trigger = menu_button(("choice", ix), None, label, cx).max_w_full();

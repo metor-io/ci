@@ -124,7 +124,7 @@ async fn version(ctx: &Ctx) -> Result<u8> {
         Ok(i) => {
             if i.api_version != metor_ci_types::api::API_VERSION {
                 ctx.p.warn(format!(
-                    "server speaks api v{}, this client v{}",
+                    "API version mismatch: server v{}, client v{}",
                     i.api_version,
                     metor_ci_types::api::API_VERSION
                 ));

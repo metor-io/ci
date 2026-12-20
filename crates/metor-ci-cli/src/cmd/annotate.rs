@@ -28,9 +28,9 @@ impl From<AnnotationStyleArg> for AnnotationStyle {
 pub async fn run(ctx: &Ctx, a: AnnotateArgs) -> Result<u8> {
     let job = match a.job {
         Some(id) => JobId(id),
-        None => ctx
-            .ambient_job()
-            .ok_or_else(|| CliError::Usage("name a job with --job, or run inside a task".into()))?,
+        None => ctx.ambient_job().ok_or_else(|| {
+            CliError::Usage("specify a job with --job, or run inside a task".into())
+        })?,
     };
     let context = a.card.unwrap_or_else(|| DEFAULT_CONTEXT.to_owned());
     let api = ctx.client()?.artifacts();
@@ -64,7 +64,7 @@ pub async fn run(ctx: &Ctx, a: AnnotateArgs) -> Result<u8> {
         Some(b) => b,
         None if std::io::stdin().is_terminal() => {
             return Err(CliError::Usage(
-                "pass the card's markdown, or pipe it in".into(),
+                "provide annotation text as an argument or on stdin".into(),
             ));
         }
         None => {

@@ -204,8 +204,7 @@ impl RunnersPage {
                 }
             }
         });
-        let list =
-            cx.new(|cx| metor_gpui::List::new(Items::new("No runners have registered yet."), cx));
+        let list = cx.new(|cx| metor_gpui::List::new(Items::new("No runners registered."), cx));
         let mut page = Self {
             list,
             runners,
@@ -314,11 +313,11 @@ impl Render for RunnersPage {
         let empty = store.items.is_empty();
         let body = match &store.status {
             Status::Failed(e) => {
-                message(format!("Couldn't load runners: {e}"), cx).into_any_element()
+                message(format!("Failed to load runners: {e}"), cx).into_any_element()
             }
-            Status::Loading => message("Loading…", cx).into_any_element(),
+            Status::Loading => message("Loading", cx).into_any_element(),
             _ if store.items.is_empty() => {
-                message("No runners have registered yet.", cx).into_any_element()
+                message("No runners registered.", cx).into_any_element()
             }
             _ if settings(cx).view("runners") == ListView::Table => {
                 self.table.clone().into_any_element()

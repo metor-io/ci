@@ -377,7 +377,7 @@ impl JobsPage {
                 cx.update(|cx| {
                     metor_gpui::Toasts::push(
                         StateTone::Failure,
-                        format!("Couldn't cancel #{id}: {e}"),
+                        format!("Failed to cancel #{id}: {e}"),
                         cx,
                     );
                 });
@@ -394,7 +394,7 @@ impl JobsPage {
                 cx.update(|cx| {
                     metor_gpui::Toasts::push(
                         StateTone::Failure,
-                        format!("Couldn't re-run #{id}: {e}"),
+                        format!("Failed to re-run #{id}: {e}"),
                         cx,
                     );
                 });
@@ -628,7 +628,7 @@ impl Render for JobsPage {
         if self.unknown_runner {
             page = page.child(message(
                 format!(
-                    "No runner is named {:?}.",
+                    "Runner {:?} not found.",
                     self.filter.runner.as_deref().unwrap_or_default()
                 ),
                 cx,

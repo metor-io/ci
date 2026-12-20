@@ -209,11 +209,11 @@ impl AccessPage {
         let store = self.providers.read(cx);
         let theme = theme(cx);
         let list = match &store.status {
-            Status::Loading => message("Loading…", cx),
-            Status::Failed(e) => error_message(format!("Couldn't load providers: {e}"), cx),
+            Status::Loading => message("Loading", cx),
+            Status::Failed(e) => error_message(format!("Failed to load providers: {e}"), cx),
             _ if store.items.is_empty() => div().text_color(muted(cx)).child(
-                "No identity providers yet. Add one to let people sign in with GitHub, Entra ID \
-                 or any OIDC provider.",
+                "No identity providers configured. Add one to enable sign-in with GitHub, Entra \
+                 ID, or OIDC.",
             ),
             _ => store.items.iter().enumerate().fold(
                 div().flex().flex_col().gap(px(2.0)),
@@ -271,8 +271,8 @@ impl AccessPage {
         let providers = provider_names(self.providers.read(cx));
         let store = self.bindings.read(cx);
         let list = match &store.status {
-            Status::Loading => message("Loading…", cx),
-            Status::Failed(e) => error_message(format!("Couldn't load bindings: {e}"), cx),
+            Status::Loading => message("Loading", cx),
+            Status::Failed(e) => error_message(format!("Failed to load role bindings: {e}"), cx),
             _ => {
                 let items: Vec<Object<RoleBinding>> = store.items.iter().cloned().collect();
                 let refs: Vec<&Object<RoleBinding>> = items.iter().collect();
@@ -294,7 +294,8 @@ impl AccessPage {
                     }),
             )
             .child(div().text_color(muted(cx)).child(
-                "Changes apply when people next sign in; revoke a session to apply one now.",
+                "Changes take effect on next sign-in. Revoke an active session to apply them \
+                 immediately.",
             ))
             .child(list)
     }
@@ -304,11 +305,12 @@ impl AccessPage {
         let time = TimeStyle::from_settings(cx);
         let mine = !session(cx).is_admin();
         let list = match &self.sessions {
-            None => message("Loading…", cx),
+            None => message("Loading", cx),
             Some(list) if list.is_empty() => div().text_color(muted(cx)).child(if mine {
-                "Only people who signed in through a provider have sessions."
+                "No active sessions. Sessions are created when signing in through an identity \
+                 provider."
             } else {
-                "Nobody is signed in through a provider."
+                "No active sessions."
             }),
             Some(list) => list.iter().enumerate().fold(
                 div().flex().flex_col().gap(px(2.0)),

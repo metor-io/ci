@@ -362,7 +362,7 @@ impl JobPage {
                             .child(div().flex_none().text_color(muted(cx)).child(detail))
                             .tooltip(move |_, cx| {
                                 TooltipText::build(
-                                    format!("{sub}\nClick to copy the subject").into(),
+                                    format!("{sub}\nClick to copy subject").into(),
                                     cx,
                                 )
                             })
@@ -464,8 +464,8 @@ fn state_note(job: &Object<Job>, family: Option<&Family>) -> Option<String> {
         JobState::Waiting { failure, .. } => {
             let on = family.map_or_else(|| "child jobs".to_string(), |f| children(waiting_on(f)));
             Some(match failure {
-                None => format!("Waiting on {on}"),
-                Some(_) => format!("A task failed; waiting on {on}"),
+                None => format!("Waiting for {on}"),
+                Some(_) => format!("Task failed; waiting for {on}"),
             })
         }
         JobState::Failed {
@@ -473,7 +473,7 @@ fn state_note(job: &Object<Job>, family: Option<&Family>) -> Option<String> {
             ..
         } => Some(match family.and_then(|f| failed_child(f, job.id)) {
             Some(id) => format!("Child job #{id} failed"),
-            None => "A child job failed".to_string(),
+            None => "Child job failed".to_string(),
         }),
         _ => None,
     }

@@ -92,13 +92,13 @@ impl BindingForm {
             editing: None,
             provider: provider.or_else(|| providers.first().map(|p| p.id)),
             providers,
-            name: cx.new(|cx| Input::new("name, such as platform-team", cx)),
+            name: cx.new(|cx| Input::new("e.g. platform-team", cx)),
             subject_kind: SubjectKind::Group,
-            subject: cx.new(|cx| Input::new("group id, org/team, user, or email", cx)),
-            when: cx.new(|cx| Input::new("optional, such as claims.tid == '…'", cx)),
+            subject: cx.new(|cx| Input::new("Group ID, org/team, username, or email", cx)),
+            when: cx.new(|cx| Input::new("Optional Starlark expression", cx)),
             role: Some(GrantRole::User),
             rights: Vec::new(),
-            description: cx.new(|cx| Input::new("optional", cx)),
+            description: cx.new(|cx| Input::new("Optional", cx)),
             error: None,
             saving: false,
         };
@@ -151,7 +151,7 @@ impl BindingForm {
     }
 
     fn add_right(&mut self, from: Option<&Right>, cx: &mut Context<Self>) {
-        let name = cx.new(|cx| Input::new("all, or a glob like bench-*", cx));
+        let name = cx.new(|cx| Input::new("All, or glob (e.g. bench-*)", cx));
         if let Some(n) = from.and_then(|r| r.name.clone()) {
             name.update(cx, |i, cx| i.set_text(n, cx));
         }
@@ -241,7 +241,7 @@ impl BindingForm {
             return;
         }
         let Some((name, spec)) = self.spec(cx) else {
-            self.error = Some("Pick an identity provider first.".into());
+            self.error = Some("Select an identity provider.".into());
             cx.notify();
             return;
         };
@@ -375,7 +375,7 @@ impl BindingForm {
         );
         list.child(
             div().child(
-                button("right-add", "Add a right", cx)
+                button("right-add", "Add right", cx)
                     .on_click(cx.listener(|this, _, _, cx| this.add_right(None, cx))),
             ),
         )
@@ -421,7 +421,7 @@ impl Render for BindingForm {
             })
             .child(heading("Provider", cx))
             .child(providers)
-            .child(heading("Who", cx))
+            .child(heading("Subject", cx))
             .child(selector(
                 "binding-subject-kind",
                 SUBJECT_KINDS,
@@ -441,12 +441,12 @@ impl Render for BindingForm {
                 self.subject_kind == SubjectKind::User && self.github(),
                 |c| {
                     c.child(div().text_color(muted(cx)).child(
-                        "A GitHub login or numeric user id. The binding keeps the id, so a renamed \
-                     login can't be taken over.",
+                        "Enter a GitHub username or numeric user ID. The numeric ID is stored so \
+                         username changes do not affect access.",
                     ))
                 },
             )
-            .child(heading("Only when", cx))
+            .child(heading("Condition", cx))
             .child(self.when.clone())
             .child(heading("Role", cx))
             .child(selector(
@@ -467,13 +467,13 @@ impl Render for BindingForm {
             .child(
                 div()
                     .text_color(muted(cx))
-                    .child("Rights add to the role, one operation on one kind of object."),
+                    .child("Grant additional permissions for specific operations and resources."),
             )
             .child(self.rights_editor(cx))
             .child(heading("Description", cx))
             .child(self.description.clone())
             .children(self.error.clone().map(|e| error_message(e, cx).p(px(0.0))));
-        let label = if self.saving { "Saving…" } else { "Save" };
+        let label = if self.saving { "Saving" } else { "Save" };
         Modal::new(title)
             .child(body)
             .action(

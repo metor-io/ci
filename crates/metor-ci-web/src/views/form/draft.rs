@@ -161,7 +161,7 @@ impl StageBuilder {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let draft = self.draft.as_ref().filter(|d| d.shown)?;
-        let label = if draft.adding { "Adding…" } else { "Add" };
+        let label = if draft.adding { "Adding" } else { "Add" };
         let room = window.viewport_size();
         let body = div()
             .id("draft-settings")

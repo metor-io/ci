@@ -53,7 +53,7 @@ pub async fn run(ctx: &Ctx, cmd: SpecCmd) -> Result<u8> {
                 &specs,
                 yes,
                 "spec",
-                |s| format!("delete spec {} (#{})?", s.name, s.id),
+                |s| format!("Delete spec {} (#{})?", s.name, s.id),
             )
             .await
         }
@@ -206,7 +206,9 @@ async fn apply(
     description: Option<String>,
 ) -> Result<u8> {
     if file == "-" && name.is_none() {
-        return Err(CliError::Usage("a program from stdin needs --name".into()));
+        return Err(CliError::Usage(
+            "--name is required when reading a spec from stdin".into(),
+        ));
     }
     let program = input::read_source(file)?;
     metor_ci_starlark::Program::new(&program).describe()?;

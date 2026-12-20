@@ -46,7 +46,7 @@ fn verify_label(v: &Verify) -> String {
 
 fn verify_painted(p: &Printer, h: &Object<Webhook>) -> String {
     match (&h.spec.verify, h.spec.secret_set_at) {
-        (Verify::None, _) => p.paint_out(WARN, "none (anyone may trigger it)"),
+        (Verify::None, _) => p.paint_out(WARN, "none (unverified)"),
         (v, None) => format!("{} {}", verify_label(v), p.paint_out(ERR, "· no secret")),
         (v, Some(_)) => verify_label(v),
     }
@@ -116,7 +116,7 @@ impl Render for WebhookView {
         )?;
         p.field(w, 12, "when", h.spec.when.as_deref().unwrap_or("always"))?;
         p.field(w, 12, "version", h.version)?;
-        writeln!(w, "\n  {}", p.paint_out(MUTED, "runs spec"))?;
+        writeln!(w, "\n  {}", p.paint_out(MUTED, "spec"))?;
         writeln!(w, "  {}", h.spec.spec)?;
         if let Some(args) = &h.spec.args {
             writeln!(w, "\n  {}", p.paint_out(MUTED, "args"))?;

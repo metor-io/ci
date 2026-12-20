@@ -269,8 +269,8 @@ impl JobPage {
             .collect();
         let Some(total) = total_counts(&reports) else {
             return page.child(message(
-                "No test reports. Tasks upload JUnit XML that matches their `junit` globs, \
-                 and `metor-ci artifact upload --junit` uploads more.",
+                "No test reports. Configure `junit` patterns on a task, or upload JUnit XML with \
+                 `metor-ci artifact upload --junit`.",
                 cx,
             ));
         };
@@ -309,10 +309,16 @@ impl JobPage {
             let source = self.case_source(r.spec.job, r.spec.task.as_ref(), cx);
             match (r.spec.blob(), self.cases.get(&r.id)) {
                 (Some(BlobState::Expired { .. }), _) => {
-                    problems.push(format!("{}: expired, its cases are gone", r.spec.name()));
+                    problems.push(format!(
+                        "{}: expired (test cases are no longer available)",
+                        r.spec.name()
+                    ));
                 }
                 (_, Some(Cases::Failed(e))) => {
-                    problems.push(format!("{}: couldn't load its cases: {e}", r.spec.name()));
+                    problems.push(format!(
+                        "{}: failed to load test cases: {e}",
+                        r.spec.name()
+                    ));
                 }
                 (_, Some(Cases::Loaded(cases))) => {
                     for (ix, case) in cases.iter().enumerate() {
@@ -338,7 +344,7 @@ impl JobPage {
                     .map(|p| error_message(p, cx).p(px(0.0)).justify_start()),
             )
             .when(loading, |page| {
-                page.child(message("Loading test cases…", cx))
+                page.child(message("Loading test cases", cx))
             });
 
         // Failures first.
@@ -424,7 +430,7 @@ impl JobPage {
                         .child(SelectableText::new(
                             ("failure-output", fx),
                             if text.is_empty() {
-                                "No message or output.".to_string()
+                                "No failure message or output.".to_string()
                             } else {
                                 text
                             },
@@ -436,7 +442,7 @@ impl JobPage {
             page = page.child(
                 div()
                     .text_color(muted(cx))
-                    .child(format!("and {more} more failures in the table below")),
+                    .child(format!("{more} more failures shown in the table below.")),
             );
         }
 

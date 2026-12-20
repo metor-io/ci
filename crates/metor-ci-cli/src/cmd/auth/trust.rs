@@ -41,7 +41,7 @@ pub async fn ensure(
         .unwrap_or("the server")
         .to_owned();
     eprintln!(
-        "{} {} presents a certificate this machine doesn't trust ({reason})",
+        "{} {} presented an untrusted certificate ({reason})",
         p.paint_err(WARN, "!"),
         context.api_url
     );
@@ -54,15 +54,15 @@ pub async fn ensure(
     );
     if let Some(saved) = &context.ca_fingerprint {
         p.warn(format!(
-            "this context trusted a different CA before ({saved}); make sure the server's CA \
-             really changed"
+            "this context previously trusted a different CA ({saved}); verify that the server's \
+             CA changed intentionally"
         ));
     }
     let accepted = match trust_ca {
         Some(given) if tls::fingerprint_matches(given, &fingerprint) => true,
         Some(given) => {
             return Err(CliError::CertNotTrusted(format!(
-                "the CA's fingerprint is {fingerprint}, not {given}"
+                "CA fingerprint mismatch: expected {given}, got {fingerprint}"
             )));
         }
         None if ctx.interactive() => cliclack::confirm(format!("Trust this CA for {host}?"))
@@ -70,14 +70,14 @@ pub async fn ensure(
             .interact()?,
         None => {
             return Err(CliError::CertNotTrusted(format!(
-                "{} isn't trusted; pass --trust-ca {fingerprint} to trust its CA",
+                "{} is not trusted; pass --trust-ca {fingerprint} to trust this CA",
                 context.api_url
             )));
         }
     };
     if !accepted {
         return Err(CliError::CertNotTrusted(format!(
-            "didn't trust the CA of {}",
+            "declined to trust CA for {}",
             context.api_url
         )));
     }

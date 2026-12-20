@@ -37,7 +37,7 @@ use crate::views::side_panel::SidePanel;
 use crate::views::sidebar::Layout;
 
 /// What an empty plan says.
-pub(super) const NO_STAGES: &str = "No stages yet. Add one, or go on without any.";
+pub(super) const NO_STAGES: &str = "No stages. Add a stage or continue without any.";
 /// The least height the builder takes. It grows into the room there is.
 const MIN_HEIGHT: f32 = 380.0;
 /// Height of the bar over the stages.
@@ -445,7 +445,7 @@ impl StageBuilder {
 
     /// The bar over the stages: what adds to the plan, then the two views.
     fn toolbar(&self, cx: &mut Context<Self>) -> Div {
-        let add = icon_only_button("stage-add", Icon::Add, "Add a stage", cx);
+        let add = icon_only_button("stage-add", Icon::Add, "Add stage", cx);
         let add = self
             .menu
             .dropdown(Menu::Add(None), menus, add, |cx| self.add_items(cx), cx);
@@ -527,7 +527,7 @@ impl StageBuilder {
 
     fn preset_items(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let muted = muted(cx);
-        let heading = menu_heading("Replace the plan with", cx).into_any_element();
+        let heading = menu_heading("Apply preset", cx).into_any_element();
         let presets = self.presets.iter().enumerate().map(|(ix, p)| {
             let plan = p.plan.clone();
             let stages = match plan.stages.len() {

@@ -120,7 +120,8 @@ impl RunnerPage {
                     Ok(()) => navigate(Route::Runners, cx),
                     Err(e) if e.is(Code::RunnerBusy) => {
                         this.error = Some(
-                            "The runner owns active jobs; it can be deleted once they finish."
+                            "Cannot delete a runner with active jobs. Wait for them to finish \
+                             first."
                                 .into(),
                         );
                     }
@@ -159,8 +160,8 @@ impl Render for RunnerPage {
         let Some(runner) = self.runner(cx).cloned() else {
             let status = self.runners.read(cx).status.clone();
             return div().size_full().child(match status {
-                Status::Loading => message("Loading…", cx),
-                _ => error_message(format!("No runner is named {:?}.", self.name), cx),
+                Status::Loading => message("Loading", cx),
+                _ => error_message(format!("Runner {:?} not found.", self.name), cx),
             });
         };
         let (tone, state) = if runner.derived.online {
@@ -232,7 +233,7 @@ impl Render for RunnerPage {
                     });
                 (active_rows, recent_rows)
             }
-            _ => (message("Loading…", cx), message("Loading…", cx)),
+            _ => (message("Loading", cx), message("Loading", cx)),
         };
         let content = div()
             .id("runner-page")
@@ -274,7 +275,8 @@ impl Render for RunnerPage {
         if self.confirm_delete {
             page = page.child(Modal::confirm(
                 format!("Delete runner {}?", runner.name),
-                "The runner's object is removed. A running runner registers again on its next start.",
+                "This removes the runner record. If the runner is still active, it will \
+                 re-register on its next start.",
                 "Delete runner",
                 StateTone::Failure,
                 cx.listener(|this, _, _, cx| this.delete(cx)),

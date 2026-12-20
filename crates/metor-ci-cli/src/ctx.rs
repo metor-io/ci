@@ -143,7 +143,7 @@ impl Ctx {
             && config::readable_by_others(path)
         {
             p.warn(format!(
-                "{} holds tokens but others can read it; run `chmod 600 {}`",
+                "{} contains tokens and is readable by others; run `chmod 600 {}`",
                 path.display(),
                 path.display()
             ));
@@ -188,7 +188,7 @@ impl Ctx {
                     let name = config::context_name(url);
                     if self.cfg.contexts.contains_key(&name) {
                         return Err(CliError::Usage(format!(
-                            "the context {name:?} is for another server; name this one with --context"
+                            "context {name:?} is configured for another server; specify a different name with --context"
                         )));
                     }
                     (name, None)

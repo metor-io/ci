@@ -248,8 +248,8 @@ impl RunForm {
     pub fn body(&self, cx: &mut Context<Self>) -> Div {
         let empty = self.form.read(cx).is_empty();
         let nothing = match self.runs {
-            Runs::Gate { .. } => "Approve it to go on, or cancel the job to decline.",
-            _ => "This takes no inputs.",
+            Runs::Gate { .. } => "Approve to continue, or cancel the job to decline.",
+            _ => "No inputs required.",
         };
         let from = match &self.runs {
             Runs::Gate { from, .. } => *from,
@@ -265,7 +265,7 @@ impl RunForm {
                     .flex_row()
                     .gap(px(4.0))
                     .text_color(muted(cx))
-                    .child("Starts from what was submitted to")
+                    .child("Prefilled from")
                     .child(link(
                         "prefilled-from",
                         format!("#{id}"),
@@ -292,10 +292,10 @@ impl RunForm {
     /// What its button says.
     pub fn label(&self, cx: &gpui::App) -> &'static str {
         match (&self.runs, self.running || self.queued) {
-            (Runs::Gate { .. }, true) => "Submitting…",
+            (Runs::Gate { .. }, true) => "Submitting",
             (Runs::Gate { .. }, false) if self.form.read(cx).is_empty() => "Approve",
             (Runs::Gate { .. }, false) => "Submit",
-            (_, true) => "Running…",
+            (_, true) => "Running",
             (_, false) => "Run",
         }
     }

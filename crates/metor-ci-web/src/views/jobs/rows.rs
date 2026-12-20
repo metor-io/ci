@@ -298,7 +298,7 @@ pub fn job_detail(
 ) -> AnyElement {
     let now = labels.now;
     let kids = match children {
-        Children::Loading => Some(div().text_color(muted(cx)).child("Loading child jobs…")),
+        Children::Loading => Some(div().text_color(muted(cx)).child("Loading child jobs")),
         Children::Expanded(nodes) if !nodes.is_empty() => {
             Some(labels.job_rows("child-job", nodes.iter().map(|n| &n.job), "", cx))
         }
@@ -425,7 +425,7 @@ impl ListDelegate for JobListRows {
 
     fn empty(&self) -> Option<SharedString> {
         match self.list.status {
-            crate::store::Status::Loading => Some("Loading…".into()),
+            crate::store::Status::Loading => Some("Loading".into()),
             _ => Some(self.list.empty.into()),
         }
     }
@@ -433,7 +433,7 @@ impl ListDelegate for JobListRows {
     fn footer(&mut self, _window: &mut Window, cx: &mut Context<List<Self>>) -> Option<AnyElement> {
         let busy = self.list.more?;
         let page = self.page.clone();
-        let label = if busy { "Loading…" } else { "Load more" };
+        let label = if busy { "Loading" } else { "Load more" };
         Some(
             div()
                 .child(button("list-more", label, cx).on_click(move |_, _, cx| {

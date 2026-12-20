@@ -100,7 +100,7 @@ impl JobPage {
                     .pt(px(8.0))
                     .text_size(px(SMALL))
                     .text_color(muted(cx))
-                    .child(format!("More jobs not loaded (limit {MAX_FAMILY})"))
+                    .child(format!("Showing first {MAX_FAMILY} jobs"))
             });
         let header = |icon: Icon, label: &'static str, cx: &App| {
             div()

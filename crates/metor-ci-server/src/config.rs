@@ -223,7 +223,7 @@ impl ServerConfig {
         }
         if self.session_key_path.is_some() && self.public_url.is_none() {
             return Err(ServerError::Config(
-                "sign-in needs public_url, which providers redirect back to".into(),
+                "public_url is required when sign-in is enabled".into(),
             ));
         }
         if let Some(oidc) = &mut self.oidc {
