@@ -107,8 +107,7 @@ once. The server creates them all in one transaction, numbered as one run (D130,
 ### Gates
 
 A gate pauses a run until a person answers it, then runs the jobs its function returns (plan 26).
-Nothing can answer a gate yet, only cancel it. `spec check` shows the jobs a spec makes, gates
-included.
+`spec check` shows the jobs a spec makes, gates included.
 
 ```python
 def deploy(env = choice(["staging", "prod"]), ctx = None):
@@ -129,6 +128,29 @@ def main(sha = string(None)):
   - An `optional` gate is outside the run: the run doesn't wait for it. Nothing can depend on it,
     and it can't be a child job.
   - `timeout` cancels the gate that many seconds after it opens.
+
+The jobs the function returns become the gate's children, so whatever depends on the gate waits for
+them too. If it returns none, the gate succeeds. If it fails, such as with `fail("...")`, the person
+sees why and the gate stays open.
+
+An answer is final. Cancelling a gate declines it, which skips the jobs after it. Re-running an
+answered or finished gate asks again in a new optional gate that opens on the old answer, and
+re-running a spec's run prefills its gates from the answers given then.
+
+A gate's `ctx` has `values`, `gate` (`id`, `name` and the ids in `depends_on`) and, unless it is
+optional, the run's `run.number` and `spec`.
+
+```sh
+metor-ci gate list                                        # the gates waiting for someone
+metor-ci gate answer 42 -a env=prod --preview             # the jobs, and each one's place in line
+metor-ci gate answer 42 -a env=prod
+metor-ci job cancel 42                                    # decline
+metor-ci gate create --name Deploy -f deploy.star --optional --value sha=$SHA   # from a task
+```
+
+Users and admins can answer gates. A role binding can allow only some, with the right
+`{op = "answer", resource = "job", name = "Deploy*"}`, which matches the gate's name. Job tokens
+can create gates but never answer them.
 
 ### Stages
 
@@ -156,7 +178,9 @@ def hil(plan = stages(
   optional gates, passes its order on.
 - `plan.stages` lists the stages, with `id`, `block`, `args` and `after`, for rules of your own:
   `fail("...")` shows its message to the person.
-- On the command line, give a plan as JSON or as `preset:NAME`.
+- On the command line, give a plan as `preset:NAME`, as JSON, or as `@plan.json`.
+- A block's spec is pinned to its current revision when the gate is created or the spec with the
+  input is saved. Save or re-run to pick up a newer one.
 - A job in a `queue` can't have dependents, so it can only go in a last stage.
 
 ### Metadata

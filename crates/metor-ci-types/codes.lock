@@ -105,6 +105,7 @@
 3034 artifacts_disabled
 3035 id_tokens_disabled
 3036 id_token_job_inactive
+3037 gate_not_open
 3090 internal
 3091 unavailable
 3095 db_wrong_object_type

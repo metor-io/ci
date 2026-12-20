@@ -92,13 +92,21 @@ pub fn validate_local(spec: &CreateJob) -> Result<()> {
     Ok(validate_job_spec(&name, &job)?)
 }
 
-/// Sets `parent` to the ambient job unless the spec has one or `--no-parent`. Returns the
-/// parent it set.
+/// Sets `parent` to the ambient job unless the spec has one or `--no-parent`. An optional gate is
+/// never a child, so it depends on the ambient job instead, unless it names others (D291).
+/// Returns the job it was tied to.
 pub fn auto_parent(spec: &mut CreateJob, no_parent: bool, ambient: Option<JobId>) -> Option<JobId> {
     if no_parent || spec.parent.is_some() {
         return None;
     }
-    spec.parent = ambient;
+    if spec.gate.as_ref().is_some_and(|g| g.optional) {
+        if !spec.depends_on.is_empty() {
+            return None;
+        }
+        spec.depends_on.extend(ambient);
+    } else {
+        spec.parent = ambient;
+    }
     ambient
 }
 
@@ -430,5 +438,11 @@ timeout_secs = 1800
         assert_eq!(s.parent, Some(JobId(4)));
         assert_eq!(auto_parent(&mut s, false, Some(JobId(5))), None);
         assert_eq!(s.parent, Some(JobId(4)));
+
+        let gate = "tasks = []\n[gate]\nprogram = ''\noptional = true\n";
+        let mut g: CreateJob = parse_doc("g.toml", gate.into(), None).unwrap();
+        assert_eq!(auto_parent(&mut g, false, Some(JobId(4))), Some(JobId(4)));
+        assert_eq!((g.parent, &g.depends_on[..]), (None, &[JobId(4)][..]));
+        assert_eq!(auto_parent(&mut g, false, Some(JobId(5))), None);
     }
 }

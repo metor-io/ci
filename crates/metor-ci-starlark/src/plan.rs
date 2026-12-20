@@ -178,6 +178,7 @@ impl PlanValue {
             })?;
             let mut end = Ends::default();
             for mut job in made {
+                job.stage = Some(stage.id.clone());
                 // Counted before linking: edges multiply where two wide stages meet.
                 job.bytes = job.bytes.saturating_add(waits.bytes());
                 bytes = bytes.saturating_add(job.bytes);

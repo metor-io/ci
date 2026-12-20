@@ -458,8 +458,17 @@ pub async fn run(
         trigger: Some(Trigger::Action { artifact_id: id }),
         created_by: Some(created_by),
         spec_run: None,
+        gate: None,
     };
-    let jobs = super::spec::create_tree(&mut tx, project, &evaluated.output, None, &origin).await?;
+    let jobs = super::spec::create_tree(
+        &mut tx,
+        project,
+        &evaluated.output,
+        None,
+        &origin,
+        Default::default(),
+    )
+    .await?;
     tx.commit().await?;
     Ok(ActionRun {
         jobs,

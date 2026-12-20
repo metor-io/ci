@@ -38,6 +38,21 @@ pub struct Gate {
     pub answer: Option<Answer>,
 }
 
+impl Gate {
+    /// What the next gate that asks the same question opens on, when this one is job `id`: its
+    /// answer, or what it opened on itself if nobody answered it.
+    pub fn next_prefill(&self, id: crate::ids::JobId) -> Option<Prefill> {
+        match &self.answer {
+            Some(a) => Some(Prefill {
+                from: id,
+                args: a.args.clone(),
+            }),
+            None => self.prefill.clone(),
+        }
+        .filter(|p| !p.args.is_empty())
+    }
+}
+
 /// The answer a re-run gate starts from.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Prefill {

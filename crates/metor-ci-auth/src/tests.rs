@@ -463,6 +463,18 @@ fn policy_matrix() {
     for t in [&runner, &job] {
         check(t, action.clone(), deny);
     }
+    // gates (D287): the same, even for a gate of the token's own job.
+    let gate = RequestFacts {
+        object_name: Some("Deploy".into()),
+        object_parent: Some(42),
+        ..req(Answer, Job)
+    };
+    for t in [&user, &admin] {
+        check(t, gate.clone(), ok);
+    }
+    for t in [&runner, &job] {
+        check(t, gate.clone(), deny);
+    }
     // job token without the server-established job_scope fact
     let unscoped = job.authorize(&req(Read, Job));
     assert_eq!(code(unscoped), Code::TokenScopeInvalid);

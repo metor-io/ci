@@ -7,17 +7,18 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use futures_util::{Stream, StreamExt, TryStreamExt, pin_mut};
 use metor_ci_types::api::{
-    ActionRun, CreateArtifact, CreateIdToken, CreateJob, CreateRunner, Delivery, DeliveryList,
-    DownloadLink, Enqueued, HookResponse, IdTokenList, IssuedIdToken, JobFamily, JobFilter,
-    ListResponse, LoginAttemptList, Order, PageParams, Put, Ref, Resource, RunAction, SetSecret,
-    UploadUrl, headers, list, routes,
+    ActionRun, AnswerGate, CreateArtifact, CreateIdToken, CreateJob, CreateRunner, Delivery,
+    DeliveryList, DownloadLink, Enqueued, GateAnswered, HookResponse, IdTokenList, IssuedIdToken,
+    JobFamily, JobFilter, ListResponse, LoginAttemptList, Order, PageParams, Preview, Put, Ref,
+    Resource, RunAction, SetSecret, UploadUrl, headers, list, routes,
 };
 use metor_ci_types::{
     Artifact, ArtifactId, Code, DeliveryId, Event, IdentityProvider, Job, JobId, JobState,
     Metadata, Object, Queue, QueueEntryId, QueueId, Runner, TaskKey, Webhook,
 };
 use reqwest::Method;
-use serde_json::Value;
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value};
 
 use crate::backoff::Backoff;
 use crate::{Client, Result};
@@ -365,6 +366,36 @@ impl Api<Job> {
             }
         }
         Ok(None)
+    }
+
+    /// `POST /jobs/{id}/answer`: answers an open gate with `args`, creating the jobs its function
+    /// returns. Only the first answer counts; a later one fails with `gate_not_open`.
+    pub async fn answer(&self, id: JobId, args: Map<String, Value>) -> Result<GateAnswered> {
+        self.gate_call(id, "answer", args).await
+    }
+
+    /// `POST /jobs/{id}/preview`: the jobs that answering an open gate with `args` would create,
+    /// and where each would stand in line.
+    pub async fn preview(&self, id: JobId, args: Map<String, Value>) -> Result<Preview> {
+        self.gate_call(id, "preview", args).await
+    }
+
+    async fn gate_call<T: DeserializeOwned>(
+        &self,
+        id: JobId,
+        verb: &str,
+        args: Map<String, Value>,
+    ) -> Result<T> {
+        let path = format!("{}/{verb}", routes::item_path::<Job>(&Ref::Id(id)));
+        let req = self.req(Method::POST, &path).json(&AnswerGate { args });
+        self.client.send(req).await
+    }
+
+    /// `POST /jobs/{id}/rerun`: asks a finished or answered gate's question again, in a new
+    /// optional gate that opens on the old answer.
+    pub async fn rerun(&self, id: JobId) -> Result<Object<Job>> {
+        let path = format!("{}/rerun", routes::item_path::<Job>(&Ref::Id(id)));
+        self.client.send(self.req(Method::POST, &path)).await
     }
 
     /// Cancels a job using the right form for its state, retrying on conflict.
@@ -732,6 +763,20 @@ impl Api<metor_ci_types::spec::JobSpec> {
         args: serde_json::Map<String, Value>,
     ) -> Result<metor_ci_types::api::RunCreated> {
         let path = Self::spec_path(&r.into(), "/runs");
+        let body = metor_ci_types::api::RunSpec { args };
+        self.client
+            .send(self.req(Method::POST, &path).json(&body))
+            .await
+    }
+
+    /// `POST /job_specs/{ref}/preview`: the jobs a run with `args` would create, and where each
+    /// would stand in line.
+    pub async fn preview(
+        &self,
+        r: impl Into<Ref<metor_ci_types::spec::JobSpec>>,
+        args: serde_json::Map<String, Value>,
+    ) -> Result<Preview> {
+        let path = Self::spec_path(&r.into(), "/preview");
         let body = metor_ci_types::api::RunSpec { args };
         self.client
             .send(self.req(Method::POST, &path).json(&body))

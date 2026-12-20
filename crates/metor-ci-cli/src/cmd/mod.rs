@@ -6,6 +6,7 @@ mod annotate;
 mod artifact;
 mod auth;
 mod context;
+mod gate;
 mod job;
 mod meta;
 mod oidc;
@@ -38,6 +39,7 @@ pub async fn run(ctx: &Ctx, cmd: Command) -> Result<u8> {
         Command::Meta(c) => meta::run(ctx, c).await,
         Command::Artifact(c) => artifact::run(ctx, c).await,
         Command::Annotate(a) => annotate::run(ctx, a).await,
+        Command::Gate(c) => gate::run(ctx, c).await,
         Command::Action(c) => action::run(ctx, c).await,
         Command::Auth(c) => auth::run(ctx, c).await,
         Command::Oidc(c) => oidc::run(ctx, c).await,

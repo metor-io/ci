@@ -7,6 +7,7 @@ mod access;
 mod artifact;
 mod auth;
 mod context;
+mod gate;
 mod job;
 mod logs;
 mod meta;
@@ -34,6 +35,7 @@ pub use access::{
 pub use artifact::{ArtifactList, ArtifactView};
 pub use auth::{DelegateOut, KeygenOut, MintOut, OidcKeygenOut, TokenOut};
 pub use context::{ContextList, ContextOut};
+pub use gate::PreviewOut;
 pub use job::{JobCreated, JobList, JobView};
 pub use logs::LogPrinter;
 pub use meta::MetaOut;

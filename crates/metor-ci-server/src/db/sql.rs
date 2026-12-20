@@ -241,6 +241,22 @@ pub const REAPER_VICTIMS: &str = "SELECT j.id FROM objects j LEFT JOIN objects r
      AND (r.id IS NULL OR coalesce((r.payload->>'last_seen')::timestamptz, '-infinity') \
      <= now() - make_interval(secs => $1::double precision)) ORDER BY j.id";
 
+/// Open gates whose timeout has passed. Uses `objects_job_state`.
+pub const EXPIRED_GATES: &str = "SELECT id FROM objects WHERE type = 'job' \
+     AND payload->'state'->>'state' = 'awaiting_input' \
+     AND extract(epoch FROM now() - (payload->'state'->>'since')::timestamptz) \
+     >= (payload->'gate'->>'timeout_secs')::double precision ORDER BY id";
+
+/// Every runner, for previews.
+pub const ALL_RUNNERS: &str = "SELECT id, payload FROM objects WHERE type = 'runner'";
+/// How many jobs each runner owns, as `(runner, count)`.
+pub const JOBS_PER_RUNNER: &str = "SELECT (payload->'state'->>'runner_id')::bigint, count(*) \
+     FROM objects WHERE type = 'job' \
+     AND payload->'state'->>'state' IN ('claimed', 'running', 'cancelling') GROUP BY 1";
+/// How many pending jobs have each runner selector, as `(selector, count)`.
+pub const PENDING_BY_SELECTOR: &str = "SELECT payload->'runner_selector', count(*) FROM objects \
+     WHERE type = 'job' AND payload->'state'->>'state' = 'pending' GROUP BY 1";
+
 /// One prune batch: deletes up to 10000 events older than `$1` seconds and advances the
 /// watermark in the same statement. Returns the number of events deleted. Writes nothing (and takes
 /// no xid) when there is nothing to prune.
@@ -392,6 +408,8 @@ pub const SET_SPEC_RUN_METADATA: &str =
     "UPDATE job_spec_runs SET metadata = $3, updated_at = now() WHERE spec_id = $1 AND number = $2";
 pub const INSERT_SPEC_REVISION: &str = "INSERT INTO job_spec_revisions (spec_id, revision, program, saved_by) \
      VALUES ($1, $2, $3, $4)";
+pub const SPEC_REVISION_PROGRAM: &str =
+    "SELECT program FROM job_spec_revisions WHERE spec_id = $1 AND revision = $2";
 pub const SPEC_REVISIONS: &str = "SELECT revision, program, saved_at, saved_by FROM job_spec_revisions \
      WHERE spec_id = $1 ORDER BY revision DESC";
 
@@ -402,7 +420,8 @@ pub const LAST_SPEC_RUN: &str = "SELECT number, created_at, jobs FROM job_spec_r
 /// The state and `allow_failure` of each job among ids `$1`.
 pub const JOB_STATES: &str = "SELECT payload->'state'->>'state', \
      coalesce((payload->>'allow_failure')::boolean, false) FROM objects \
-     WHERE type = 'job' AND id = ANY($1)";
+     WHERE type = 'job' AND id = ANY($1) \
+     AND NOT coalesce((payload->'gate'->>'optional')::boolean, false)";
 
 /// Records an issued ID token: `$1` jti, `$2` job, `$3` task or NULL, `$4` audience, `$5` sub,
 /// `$6` issued at, `$7` expires at.

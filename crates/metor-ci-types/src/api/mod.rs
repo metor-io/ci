@@ -6,6 +6,7 @@ pub mod artifact;
 pub mod error;
 #[cfg(feature = "fixtures")]
 pub mod fixtures;
+pub mod gate;
 pub mod headers;
 pub mod id_token;
 pub mod info;
@@ -28,6 +29,7 @@ pub use artifact::{
     ActionRun, ArtifactFilter, CreateArtifact, DownloadLink, NewArtifact, RunAction, UploadUrl,
 };
 pub use error::ApiError;
+pub use gate::{AnswerGate, GateAnswered, Place, Preview, PreviewJob};
 pub use id_token::{CreateIdToken, IdTokenList, IdTokenRecord, IssuedIdToken};
 pub use info::{CallerInfo, ServerInfo};
 pub use list::{

@@ -77,7 +77,7 @@ pub async fn run(ctx: &Ctx, cmd: ActionCmd) -> Result<u8> {
             let ArtifactKind::Action { label, inputs, .. } = &action.spec.kind else {
                 return Err(CliError::Usage(format!("#{id} isn't an action")));
             };
-            let args = super::spec::collect_args(ctx, inputs, &args)?;
+            let args = super::spec::collect_args(ctx, inputs, Default::default(), &args)?;
             let ran = api.run(action.id, &RunAction { args }).await?;
             for line in &ran.printed {
                 ctx.p.status(line.clone());

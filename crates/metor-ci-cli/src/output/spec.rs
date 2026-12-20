@@ -48,7 +48,7 @@ pub struct SpecCheckOut {
 }
 
 /// An input's kind and rules, such as `choice: staging|prod` or `integer 1..16`.
-fn kind_label(i: &Input) -> String {
+pub(super) fn kind_label(i: &Input) -> String {
     match &i.kind {
         InputKind::String { multiline, pattern } => {
             let mut s = if *multiline { "text" } else { "string" }.to_string();
@@ -80,7 +80,7 @@ fn bounded<T: std::fmt::Display>(kind: &str, min: &Option<T>, max: &Option<T>) -
     }
 }
 
-fn default_label(i: &Input) -> String {
+pub(super) fn default_label(i: &Input) -> String {
     match &i.default {
         _ if i.required() => "required".into(),
         Some(v) => v.to_string(),

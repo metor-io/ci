@@ -152,6 +152,7 @@ pub async fn create_job(
         trigger: None,
         created_by: Some(authed.principal()),
         spec_run: None,
+        gate: None,
     };
     let created = with_retry(&s.pool, |tx| {
         let (req, origin) = (req.clone(), origin.clone());

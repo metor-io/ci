@@ -46,6 +46,16 @@ pub struct Origin {
     pub created_by: Option<Principal>,
     /// The spec run that created it.
     pub spec_run: Option<metor_ci_types::spec::SpecRunRef>,
+    /// What a gate asks, if the caller has read it already.
+    pub gate: Option<GateSetup>,
+}
+
+/// The server-set parts of a new gate.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GateSetup {
+    /// Read from the gate's program by [`gate::describe`](super::gate::describe).
+    pub inputs: Vec<metor_ci_types::spec::Input>,
+    pub prefill: Option<metor_ci_types::gate::Prefill>,
 }
 
 /// [`create_with`] in the `default` project, without an origin: a shorthand for tests and
@@ -78,9 +88,14 @@ pub async fn create_in(
     mut req: CreateJob,
     origin: Origin,
 ) -> Result<Created> {
-    // A job token's parent defaults to its own job, before validation.
+    // A job token's parent defaults to its own job, before validation. An optional gate is a
+    // root, so it depends on the job instead, unless it names others (D291).
     if let (Actor::Job(n), None) = (actor, req.parent) {
-        req.parent = Some(*n);
+        if !req.gate.as_ref().is_some_and(|g| g.optional) {
+            req.parent = Some(*n);
+        } else if req.depends_on.is_empty() {
+            req.depends_on.push(*n);
+        }
     }
     // The spec stores the queue by id. A name is looked up in the project; an id from another
     // project is refused as crossing (D162).
@@ -104,8 +119,22 @@ pub async fn create_in(
     let (name, mut job) = req.clone().into_parts();
     job.trigger = origin.trigger;
     job.created_by = origin.created_by.clone();
-    job.spec_run = origin.spec_run;
+    // An optional gate is outside the run, which it must not hold up or fail (D288).
+    job.spec_run = origin.spec_run.filter(|_| !job.is_optional_gate());
     validate_job_create(&name, &job, actor)?;
+    if let Some(gate) = &mut job.gate {
+        let setup = match origin.gate {
+            Some(setup) => setup,
+            None => GateSetup {
+                inputs: super::gate::describe(tx.conn(), project, &gate.program, &gate.entry)
+                    .await?
+                    .inputs,
+                prefill: None,
+            },
+        };
+        gate.inputs = setup.inputs;
+        gate.prefill = setup.prefill;
+    }
 
     // Referenced jobs are locked FOR SHARE and the queue FOR NO KEY UPDATE, all in ascending
     // id order.
@@ -133,6 +162,15 @@ pub async fn create_in(
                 format!("/depends_on/{i}"),
                 Code::UnknownJobDependency,
                 format!("no job {d}"),
+            ));
+        }
+    }
+    for (i, d) in job.depends_on.iter().enumerate() {
+        if jobs.iter().any(|j| j.id == *d && j.spec.is_optional_gate()) {
+            missing.push(Violation::new(
+                format!("/depends_on/{i}"),
+                Code::BadGate,
+                format!("nothing can wait for the optional gate {d}"),
             ));
         }
     }
@@ -307,13 +345,7 @@ pub async fn merge_metadata(
 /// `DELETE /jobs/{id}`: only terminal jobs without unfinished dependents.
 pub async fn delete(mut tx: Tx, id: JobId, expected: Option<i64>) -> Result<()> {
     let old = tx.lock::<Job>(id, LockMode::Update, expected).await?;
-    let dependents: Vec<JobId> = sqlx::query_scalar::<_, i64>(sql::NONTERMINAL_DEPENDENTS)
-        .bind(id.0)
-        .fetch_all(tx.conn())
-        .await?
-        .into_iter()
-        .map(JobId)
-        .collect();
+    let dependents = drop_open_gates(&mut tx, id).await?;
     if let Err(e) = validate_job_delete(&old, &dependents) {
         let err = match e.code() {
             Code::JobNotTerminal => ApiError::new(Code::JobNotTerminal, e.to_string())
@@ -326,6 +358,34 @@ pub async fn delete(mut tx: Tx, id: JobId, expected: Option<i64>) -> Result<()> 
     super::artifact::delete_for_job(&mut tx, id).await?;
     tx.delete(&old).await?;
     tx.commit().await
+}
+
+/// Deletes the optional gates that wait on finished job `id` and were never answered, and returns
+/// its other unfinished dependents. Such a gate only offers something to do with the job, so it
+/// goes with it instead of keeping it (plan 26 §3).
+async fn drop_open_gates(tx: &mut Tx, id: JobId) -> Result<Vec<JobId>> {
+    loop {
+        // One page at a time; deleting the gates makes room for the next.
+        let ids: Vec<i64> = sqlx::query_scalar(sql::NONTERMINAL_DEPENDENTS)
+            .bind(id.0)
+            .fetch_all(tx.conn())
+            .await?;
+        let dependents = tx
+            .lock_many_unordered::<Job>(&ids, LockMode::Update)
+            .await?;
+        let (gates, others): (Vec<_>, Vec<_>) = dependents.into_iter().partition(|j| {
+            j.spec
+                .gate
+                .as_ref()
+                .is_some_and(|g| g.optional && g.answer.is_none())
+        });
+        if !others.is_empty() || gates.is_empty() {
+            return Ok(others.iter().map(|j| j.id).collect());
+        }
+        for gate in gates {
+            tx.delete(&gate).await?;
+        }
+    }
 }
 
 /// The reaper: fails a job whose runner is gone or stale, re-checked after locking so a heartbeat

@@ -49,7 +49,7 @@ pub fn cancel(id: JobId, cx: &mut App) -> Task<Result<(), SharedString>> {
 /// selector, `allow_failure` and metadata, without `depends_on` or `parent`.
 pub fn rerun_request(job: &Object<Job>) -> CreateJob {
     CreateJob {
-        // Running a gate again is for the server, which fills in its last answer (plan 26, G3).
+        // `rerun` has the server ask a gate again instead.
         gate: None,
         metadata: job.spec.metadata.clone(),
         name: Some(job.name.clone()),
@@ -143,18 +143,20 @@ pub fn rerun(id: JobId, open: bool, cx: &mut App) -> Task<Result<(), SharedStrin
                 return Err(e.to_string().into());
             }
         };
-        // Creating a job takes its project's route, so the copy goes into the same project.
-        let project = job
-            .project
-            .and_then(|p| cx.update(|cx| crate::project::Projects::name(p, cx)));
-        let Some(project) = project else {
-            return Err(format!("job #{id}'s project isn't loaded").into());
+        let created = if job.spec.gate.is_some() {
+            // The server asks again, prefilled with the last answer (D290).
+            client.jobs().rerun(id).await
+        } else {
+            // Creating a job takes its project's route, so the copy goes into the same project.
+            let project = job
+                .project
+                .and_then(|p| cx.update(|cx| crate::project::Projects::name(p, cx)));
+            let Some(project) = project else {
+                return Err(format!("job #{id}'s project isn't loaded").into());
+            };
+            let copy = rerun_request(&job);
+            client.project(&project).jobs().create(&copy).await
         };
-        let created = client
-            .project(&project)
-            .jobs()
-            .create(&rerun_request(&job))
-            .await;
         match created {
             Ok(job) => {
                 if open {

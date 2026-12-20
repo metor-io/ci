@@ -100,7 +100,7 @@ codes! {
     TemplateSyntax = 1024, "template_syntax", 422, "a Starlark `when` or `args` expression doesn't parse; see the path";
     WebhookParent = 1025, "webhook_parent", 422, "webhook jobs are root jobs; remove `parent` from the template";
     BadHeaderName = 1026, "bad_header_name", 422, "verify headers are 1-64 characters of [A-Za-z0-9-]";
-    BadRight = 1027, "bad_right", 422, "rights take an operation, a resource and an optional name glob of [A-Za-z0-9._*?-]; jobs and access objects take no name";
+    BadRight = 1027, "bad_right", 422, "rights take an operation, a resource and an optional name glob of [A-Za-z0-9._*?-]; jobs (except for answer) and access objects take no name";
     BadSubject = 1028, "bad_subject", 422, "subjects name a user id, a verified email or a group id of 1-256 characters";
     BadProvider = 1029, "bad_provider", 422, "check the provider's URLs (https, or http on localhost), tenant, client id and scopes";
     DependsOnAncestor = 1030, "depends_on_ancestor", 422, "a job cannot depend on its parent or another ancestor, which waits for it; depend on a sibling instead";
@@ -184,6 +184,7 @@ codes! {
     ArtifactsDisabled = 3034, "artifacts_disabled", 501, "files and test reports need an S3 store: configure [server.artifacts]";
     IdTokensDisabled = 3035, "id_tokens_disabled", 501, "ID tokens need a signing key and public_url: configure [server.oidc]";
     IdTokenJobInactive = 3036, "id_token_job_inactive", 409, "ID tokens are issued only while the job is claimed, running or cancelling";
+    GateNotOpen = 3037, "gate_not_open", 409, "only an open gate can be answered, once; run it again to answer differently";
     Internal = 3090, "internal", 500, "an internal server error occurred; see the server logs";
     Unavailable = 3091, "unavailable", 503, "the server is temporarily unavailable; retry";
     // 3095–3099: database

@@ -388,6 +388,9 @@ pub struct SpecJob {
     /// Jobs of the same output this one depends on, by key.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub after: Vec<u32>,
+    /// The stage of a plan that made it (plan 26).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
     /// Jobs created as this job's children.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<SpecJob>,

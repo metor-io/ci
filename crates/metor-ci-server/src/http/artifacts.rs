@@ -84,7 +84,10 @@ pub async fn create_artifact(
     let inputs = match &req.kind {
         NewArtifact::Action { program, .. } => {
             validate_artifact_create(&req)?;
-            model::spec::describe(program).await?.inputs
+            let program = metor_ci_starlark::Program::new(program);
+            model::spec::blocking(move || program.describe())
+                .await?
+                .inputs
         }
         _ => Vec::new(),
     };

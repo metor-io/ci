@@ -86,6 +86,19 @@ impl From<CreateGate> for Gate {
     }
 }
 
+/// The request that asks the same question again.
+impl From<&Gate> for CreateGate {
+    fn from(g: &Gate) -> Self {
+        CreateGate {
+            program: g.program.clone(),
+            entry: g.entry.clone(),
+            values: g.values.clone(),
+            optional: g.optional,
+            timeout_secs: g.timeout_secs,
+        }
+    }
+}
+
 /// One task of a [`CreateJob`].
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]

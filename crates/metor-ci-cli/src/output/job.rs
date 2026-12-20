@@ -222,6 +222,9 @@ impl Render for JobView {
         for (key, entry) in j.spec.metadata.entries() {
             p.field(w, 13, key, entry.text())?;
         }
+        if let Some(gate) = &j.spec.gate {
+            return super::gate::write_gate(p, w, gate);
+        }
         writeln!(w)?;
         let mut t = p.table(&["TASK", "STATE", "DURATION", "DEPENDS"]);
         for task in &j.spec.tasks {

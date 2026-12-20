@@ -14,7 +14,7 @@ use crate::ctx::Ctx;
 use crate::error::{CliError, Result};
 use crate::follow::{self, Mode};
 use crate::input::{self, parse_kv};
-use crate::output::{RevisionsOut, RunOut, RunsOut, SpecCheckOut, SpecList, SpecView};
+use crate::output::{PreviewOut, RevisionsOut, RunOut, RunsOut, SpecCheckOut, SpecList, SpecView};
 
 pub async fn run(ctx: &Ctx, cmd: SpecCmd) -> Result<u8> {
     match cmd {
@@ -56,11 +56,21 @@ pub async fn run(ctx: &Ctx, cmd: SpecCmd) -> Result<u8> {
             )
             .await
         }
-        SpecCmd::Run { spec, args, follow } => {
+        SpecCmd::Run {
+            spec,
+            args,
+            preview,
+            follow,
+        } => {
             let client = ctx.client()?;
             let (specs, name) = ctx.locate(&client, &spec);
             let spec = specs.job_specs().get(Ref::parse(name)).await?;
-            let args = collect_args(ctx, &spec.spec.inputs, &args)?;
+            let args = collect_args(ctx, &spec.spec.inputs, Map::new(), &args)?;
+            if preview {
+                let preview = specs.job_specs().preview(spec.id, args).await?;
+                ctx.p.print(&PreviewOut(preview))?;
+                return Ok(0);
+            }
             let created = specs.job_specs().run(spec.id, args).await?;
             finish(ctx, &client, &spec.name, created, follow).await
         }
@@ -143,7 +153,7 @@ pub async fn run(ctx: &Ctx, cmd: SpecCmd) -> Result<u8> {
             let program = input::read_source(&file)?;
             let program = metor_ci_starlark::Program::new(program);
             let inputs = program.describe()?.inputs;
-            let args = collect_args(ctx, &inputs, &args)?;
+            let args = collect_args(ctx, &inputs, Map::new(), &args)?;
             let ctx_value = serde_json::json!({
                 "spec": {"name": spec_name(&file, None), "revision": 0},
                 "run": {"number": 0},
@@ -220,16 +230,24 @@ async fn apply(
     Ok(0)
 }
 
-/// The run's arguments: `-a NAME=VALUE` pairs, checked against the inputs, plus answers
-/// to prompts for required inputs left out, when stdin is a terminal.
+/// The arguments to send: `base`, then `-a NAME=VALUE` pairs, then answers to prompts for
+/// required inputs left out, when stdin is a terminal, all checked against the inputs. A stages
+/// input also takes `@FILE`, a plan as JSON.
 pub(super) fn collect_args(
     ctx: &Ctx,
     inputs: &[Input],
+    base: Map<String, Value>,
     given: &[String],
 ) -> Result<Map<String, Value>> {
-    let mut args = Map::new();
+    let mut args = base;
     for a in given {
-        let (k, v) = parse_kv(a)?;
+        let (k, mut v) = parse_kv(a)?;
+        let is_plan = |i: &Input| i.name == k && matches!(i.kind, InputKind::Stages { .. });
+        if let Some(path) = v.strip_prefix('@')
+            && inputs.iter().any(is_plan)
+        {
+            v = input::read_source(path)?;
+        }
         args.insert(k, Value::String(v));
     }
     if ctx.interactive() {
@@ -306,6 +324,8 @@ async fn finish(
     }
     let roots: Vec<JobId> = jobs
         .iter()
+        // The run doesn't wait for its optional gates (D288), so neither does this.
+        .filter(|j| !j.spec.is_optional_gate())
         .filter(|j| j.spec.parent.is_none_or(|p| !ids.contains(&p)))
         .map(|j| j.id)
         .collect();

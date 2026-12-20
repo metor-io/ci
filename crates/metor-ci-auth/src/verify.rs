@@ -26,6 +26,8 @@ allow if role("user"), resource("queue"), operation("update");
 allow if role("user"), resource("job_spec"), operation("run");
 // actions are artifacts run by label (D189); job tokens can't run them
 allow if role("user"), resource("artifact"), operation("run");
+// gates are jobs answered by name (D287); job tokens can't answer them
+allow if role("user"), resource("job"), operation("answer");
 // runners: read, claim/advance/abandon jobs, append logs (ownership enforced elsewhere)
 allow if role("runner"), operation($op), ["read", "watch", "logs_read"].contains($op);
 allow if role("runner"), resource("job"), operation($op), ["update", "logs_append"].contains($op);
@@ -302,6 +304,11 @@ fn session_claims(authorizer: &mut biscuit_auth::Authorizer) -> Result<SessionCl
             return Err(AuthError::GrantExceedsDelegation(
                 "no session may hold logs_append rights".into(),
             ));
+        }
+        if op == Operation::Answer && kind != Kind::Job {
+            return Err(AuthError::GrantExceedsDelegation(format!(
+                "answer rights apply only to job, not {r}"
+            )));
         }
         if op == Operation::Run && !matches!(kind, Kind::JobSpec | Kind::Artifact) {
             return Err(AuthError::GrantExceedsDelegation(format!(

@@ -577,6 +577,7 @@ fn an_answer_runs_its_functions_and_specs() {
         ])
     );
     assert_eq!(got.output.jobs[0].job.tasks[0].env_vars["SHA"], "abc");
+    assert_eq!(got.output.jobs[0].stage.as_deref(), Some("flash"));
     assert!(got.output.metadata.is_empty(), "a block's run() has no run");
     assert_eq!(got.printed, ["soaking for 8"]);
     assert_eq!(got.args["plan"]["stages"][1]["args"]["hours"], 8);

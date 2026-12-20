@@ -86,21 +86,23 @@ pub enum Error {
     #[error("{0}")]
     Output(String),
     /// One or more arguments did not match the spec's declared inputs.
-    #[error("the arguments don't match the spec's inputs")]
+    #[error("the arguments don't match the inputs: {}", problem_list(.0))]
     Args(Vec<ArgProblem>),
+}
+
+fn problem_list(problems: &[ArgProblem]) -> String {
+    let each: Vec<String> = problems
+        .iter()
+        .map(|p| format!("{} {}", p.input, p.message))
+        .collect();
+    each.join("; ")
 }
 
 impl Error {
     /// The error as one line of text, with the arguments that were wrong.
     fn detail(&self) -> String {
         match self {
-            Error::Args(problems) => {
-                let each: Vec<String> = problems
-                    .iter()
-                    .map(|p| format!("{} {}", p.input, p.message))
-                    .collect();
-                each.join("; ")
-            }
+            Error::Args(problems) => problem_list(problems),
             other => other.to_string(),
         }
     }
@@ -669,6 +671,7 @@ fn renumber(entry: &str, roots: &[JobValue]) -> Result<SpecOutput, Error> {
             key: keys[&job.key],
             job: job.job.clone(),
             after,
+            stage: job.stage.clone(),
             children: job
                 .children
                 .iter()

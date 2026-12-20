@@ -19,11 +19,13 @@ pub enum Operation {
     LogsRead,
     /// Running a JobSpec, which creates the jobs its program returns.
     Run,
+    /// Answering a gate, which is a job (D287).
+    Answer,
 }
 
 impl Operation {
     /// Every operation.
-    pub const ALL: [Operation; 8] = [
+    pub const ALL: [Operation; 9] = [
         Operation::Create,
         Operation::Read,
         Operation::Update,
@@ -32,6 +34,7 @@ impl Operation {
         Operation::LogsAppend,
         Operation::LogsRead,
         Operation::Run,
+        Operation::Answer,
     ];
 
     /// The datalog value, such as `"logs_append"`.
@@ -45,6 +48,7 @@ impl Operation {
             Operation::LogsAppend => "logs_append",
             Operation::LogsRead => "logs_read",
             Operation::Run => "run",
+            Operation::Answer => "answer",
         }
     }
 }

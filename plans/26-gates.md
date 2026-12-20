@@ -285,9 +285,6 @@ retired, never reused.
 - **A PUT may leave `gate` out,** like `created_by`, so minimal bodies stay valid.
 - **`awaiting_input` joins the active states** in the CLI and GUI filters, in the cancel forms, and
   in `CANCELLABLE_RUN_JOBS`, which lists states by name and would have skipped open gates.
-- **Until G3** the server takes a gate without reading its program, and nothing can answer it, only
-  cancel it. Optional gates still count as active jobs until then, and the GUI's Re-run sends a
-  gate without its gate, which is refused as a job with no tasks.
 
 ### G2 (Starlark), as built
 
@@ -315,3 +312,38 @@ retired, never reused.
 - **Queues (D294):** a job in a queue can't have dependents, so for now it only fits a last stage.
 - **Size:** edges multiply where two wide stages meet, so they count toward the 16 MiB job limit
   before they are made.
+
+### G3 (server, client, CLI), as built
+
+- **Routes:** `POST /jobs/{id}/answer`, `/jobs/{id}/preview` and `/jobs/{id}/rerun` need the `answer`
+  right. `POST /job_specs/{ref}/preview` needs `run`, as running does.
+- **The `answer` right** is the one right on `job` that may carry a name. The built-in roles `user` and
+  `admin` have it, and job and runner tokens don't.
+- **An answer is one transaction** with the gate locked, so one of two answers at once gets
+  `gate_not_open` (3037, 409). A program error rolls back and leaves the gate open.
+- **A gate's inputs** are read when it is created. `create_tree` reads each function once, however
+  many gates call it. A block naming a missing spec refuses the gate.
+- **Specs with a `stages` input** pin their blocks when saved and run with those revisions.
+- **A deleted spec** fails only the plans that use its block, when they are answered.
+- **An optional gate made by a task** depends on the task's job unless it names other jobs. The CLI
+  does the same with `METOR_CI_JOB_ID`.
+- **Optional gates carry no `spec_run`,** so they don't count in a run's status and cancelling the run
+  leaves an open one alone.
+- **Re-running a gate** makes an optional one even if the old one was required, since the run it
+  paused has moved on. It keeps the dependencies that still exist. A gate that was itself prefilled
+  and never answered passes its prefill on.
+- **Re-running a run** matches its gates with the old run's by name and function, in order.
+- **Timeouts** are checked in the reaper's sweep, so one can be late by the reaper's interval.
+- **Deleting a job** deletes the unanswered optional gates that wait on it. Any other unfinished
+  dependent still blocks the delete, and then nothing is deleted.
+- **The preview** stores nothing. A job's place counts the pending jobs that some online runner it fits
+  could also take, whatever their project, plus the jobs before it in the same preview. A job that
+  starts later shows where it would stand now. A free queue slot shows the runner's line.
+- **`SpecJob.stage`** (new, optional) names the stage a job came from, so the preview can show jobs
+  under their stages.
+- **CLI:** `gate create`, `list`, `answer` (`--preview`, `--prefilled`, `--follow`) and `rerun`, and
+  `spec run --preview`. `-a plan=@FILE` reads a plan. `spec run --wait` doesn't wait for optional
+  gates, and following a gate prints the command that answers it.
+- **`bad_args` errors** in the CLI now name each wrong argument.
+- **GUI:** only Re-run on a gate, through the new route, and `answer` in the role binding form. Optional
+  gates still show among the active jobs until G4.

@@ -42,6 +42,7 @@ const OPS: &[(&str, Operation)] = &[
     ("watch", Operation::Watch),
     ("logs", Operation::LogsRead),
     ("run", Operation::Run),
+    ("answer", Operation::Answer),
 ];
 const RESOURCES: &[(&str, ResourceKind)] = &[
     ("job", ResourceKind::Job),

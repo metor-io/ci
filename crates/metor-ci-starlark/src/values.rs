@@ -39,6 +39,8 @@ pub struct JobValue {
     /// Keys of jobs of the same program this one depends on.
     pub after: Vec<u64>,
     pub children: Vec<JobValue>,
+    /// The stage of a plan that made it.
+    pub stage: Option<String>,
     /// Total jobs in this subtree (including self).
     pub nodes: usize,
     /// Maximum parent-child depth of this subtree (1 for a leaf).
@@ -61,6 +63,7 @@ impl JobValue {
             job,
             after,
             children,
+            stage: None,
             nodes,
             depth,
             bytes,
