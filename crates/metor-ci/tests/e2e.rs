@@ -1511,6 +1511,42 @@ def hil(plan = stages([block("Flash", flash)], presets = {"Smoke": [stage("Flash
     assert_eq!(env.admin(&["job", "cancel", &again]).await.code(), 0);
     assert_eq!(env.admin(&["-o", "raw", "gate", "list"]).await.ok(), "");
 
+    // A form's other inputs follow from the ones given (D300).
+    let forms = write(
+        "forms.star",
+        "def ask(v):\n    \
+         return {'bench': choice(['a', 'b'], default = 'a'), \
+                 ('volts' if v.bench == 'a' else 'slot'): integer(3)}\n\
+         def main(v = form(ask)):\n    \
+         return job('%s%d' % (v.bench, v.volts if v.bench == 'a' else v.slot), [task('t', 'true')])\n",
+    );
+    let create = ["-o", "raw", "gate", "create", "--name", "F", "-f", &forms];
+    let gate = env.admin(&create).await.ok().trim().to_owned();
+    let submit = async |id: &str, extra: &[&str]| {
+        let args = [&["-o", "raw", "gate", "submit", id], extra].concat();
+        env.admin(&args).await
+    };
+    submit(&gate, &["-a", "bench=b", "-a", "volts=1"])
+        .await
+        .fails(7, "MCI-1032");
+    submit(&gate, &["-a", "volts=5"]).await.ok();
+    let again = env
+        .admin(&["-o", "raw", "gate", "rerun", &gate])
+        .await
+        .ok()
+        .trim()
+        .to_owned();
+    let got = submit(&again, &["--prefilled", "-a", "bench=b", "--preview"])
+        .await
+        .ok();
+    assert!(got.contains("b3"), "the old volts don't apply: {got}");
+    assert_eq!(env.admin(&["job", "cancel", &again]).await.code(), 0);
+    env.admin(&[
+        "spec", "check", "-f", &forms, "-a", "bench=b", "-a", "slot=2",
+    ])
+    .await
+    .ok();
+
     // Waiting for a run doesn't wait for its optional gate, which nobody has submitted.
     let star = write(
         "offer.star",

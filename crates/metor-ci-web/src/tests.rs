@@ -1839,6 +1839,176 @@ async fn gates_are_submitted_from_the_job_page(pool: PgPool) {
     .await;
 }
 
+/// A bench picks which other settings a flash needs (D300).
+const FORMS: &str = r#"
+def flash_form(v):
+    fields = {"bench": choice(["a", "b"], default = "a")}
+    if v.bench == "a":
+        fields["voltage"] = number(3.3, max = 5)
+    else:
+        fields["slot"] = choice(["left", "right"])
+    return fields
+
+def flash(v = form(flash_form)):
+    return job("flash %s %s" % (v.bench, v.voltage if v.bench == "a" else v.slot),
+               [task("t", "true")])
+
+def main(v = form(flash_form)):
+    return flash(v)
+
+def hil(plan = stages([block("Flash", flash)])):
+    return plan.jobs()
+"#;
+
+/// A form asks the server for its fields as the values change: in the Run dialog and in each
+/// stage of a plan. A field that goes away keeps its value for when it comes back, and only the
+/// fields that show are sent.
+#[sqlx::test]
+async fn fields_follow_from_what_is_chosen(pool: PgPool) {
+    use crate::views::form::InputForm;
+    use crate::views::specs::run_dialog::RunDialog;
+    use gpui::{AppContext, Entity};
+    use serde_json::{Value, json};
+
+    fn values(form: &Entity<InputForm>, cx: &gpui::App) -> Value {
+        Value::Object(form.read(cx).values(cx))
+    }
+
+    Harness::run(pool, None, |h| {
+        let project = h.client.project("default");
+        let flash = h
+            .block(
+                project
+                    .job_specs()
+                    .create(&metor_ci_types::api::CreateJobSpec {
+                        name: "flash".into(),
+                        description: None,
+                        program: FORMS.into(),
+                    }),
+            )
+            .expect("create spec");
+        assert!(flash.spec.dynamic);
+        let gate = CreateJob {
+            tasks: Vec::new(),
+            gate: Some(metor_ci_types::api::CreateGate {
+                program: FORMS.into(),
+                entry: "hil".into(),
+                values: Default::default(),
+                optional: false,
+                timeout_secs: None,
+            }),
+            ..spec("HIL", &[], None)
+        };
+        let gate = h.block(project.jobs().create(&gate)).expect("create gate");
+        let _root = h.open();
+        h.wait("the session", |cx| {
+            cx.read(|cx| crate::session::session(cx).client().is_some())
+        });
+
+        let dialog =
+            h.cx.update(|cx| cx.new(|cx| RunDialog::new(flash.clone(), cx)));
+        let form = h.cx.read(|cx| dialog.read(cx).form().clone());
+        let settled = |form: &Entity<InputForm>, cx: &mut TestAppContext| {
+            cx.executor().advance_clock(Duration::from_millis(400));
+            cx.read(|cx| !form.read(cx).is_waiting())
+        };
+        h.wait("the first fields", |cx| settled(&form, cx));
+        h.cx.read(|cx| assert_eq!(values(&form, cx), json!({"bench": "a", "voltage": "3.3"})));
+        h.cx.update(|cx| {
+            form.update(cx, |f, cx| {
+                f.set_text("voltage", "4", cx);
+                f.pick("bench", "b", cx);
+                assert!(!f.passes(cx), "other fields may follow");
+            })
+        });
+        h.wait("bench b's fields", |cx| settled(&form, cx));
+        h.cx.update(|cx| {
+            assert_eq!(values(&form, cx), json!({"bench": "b"}));
+            form.update(cx, |f, cx| {
+                assert_eq!(f.submit(cx), None);
+                assert_eq!(f.problems(), [("slot".into(), "is required".into())]);
+                f.pick("slot", "left", cx);
+                f.pick("bench", "a", cx);
+            })
+        });
+        h.wait("bench a's fields again", |cx| settled(&form, cx));
+        h.cx.read(|cx| {
+            assert_eq!(
+                values(&form, cx),
+                json!({"bench": "a", "voltage": "4"}),
+                "what was typed is still there"
+            )
+        });
+        // Running while the server is asked waits for its reply.
+        let runtime = h.runtime.clone();
+        h.cx.update(|cx| dialog.update(cx, |d, cx| d.set_text("voltage", "4.5", cx)));
+        h.cx.update(|cx| {
+            assert!(form.read(cx).is_waiting());
+            dialog.update(cx, |d, cx| d.run(cx))
+        });
+        h.wait("the run", |cx| {
+            settled(&form, cx);
+            let runs = runtime
+                .block_on(project.job_specs().runs(flash.id, &Default::default()))
+                .unwrap()
+                .items;
+            runs.len() == 1 && runs[0].args["voltage"] == 4.5
+        });
+
+        // Each stage of a plan asks for its own settings.
+        let dialog = h.cx.update(|cx| {
+            let asks = gate.spec.gate.clone().unwrap();
+            cx.new(|cx| RunDialog::for_gate(&gate, &asks, true, cx))
+        });
+        let form = h.cx.read(|cx| dialog.read(cx).form().clone());
+        let list =
+            h.cx.read(|cx| form.read(cx).stages("plan").cloned())
+                .expect("the stage list");
+        h.cx.update(|cx| {
+            list.update(cx, |l, cx| {
+                l.update_plan(|e| drop(e.add("Flash")), cx);
+                l.update_plan(|e| drop(e.add("Flash")), cx);
+            })
+        });
+        h.wait("the stages' settings", |cx| settled(&form, cx));
+        let open = h.cx.read(|cx| list.read(cx).settings().cloned().unwrap());
+        h.cx.update(|cx| {
+            assert_eq!(values(&open, cx), json!({"bench": "a", "voltage": "3.3"}));
+            open.update(cx, |f, cx| {
+                f.set_text("voltage", "9", cx);
+            })
+        });
+        h.wait("the voltage to be checked", |cx| settled(&form, cx));
+        h.cx.update(|cx| {
+            assert!(!form.read(cx).passes(cx));
+            open.update(cx, |f, cx| f.pick("bench", "b", cx))
+        });
+        h.wait("bench b's settings", |cx| settled(&form, cx));
+        h.cx.update(|cx| {
+            let plan = list.read(cx).plan();
+            assert_eq!(
+                Value::Object(plan.stages[1].args.clone()),
+                json!({"bench": "b"}),
+                "the voltage went with its field"
+            );
+            assert!(!form.read(cx).passes(cx), "the slot is required");
+            open.update(cx, |f, cx| f.pick("slot", "right", cx))
+        });
+        h.wait("the preview", |cx| {
+            cx.executor().advance_clock(Duration::from_millis(400));
+            cx.read(|cx| match dialog.read(cx).preview().read(cx).shown() {
+                Some(Ok(p)) => p
+                    .jobs
+                    .iter()
+                    .map(|j| j.name.as_str())
+                    .eq(["flash a 3.3", "flash b right"]),
+                _ => false,
+            })
+        });
+    })
+    .await;
+}
+
 /// Home lists what waits for a submission first, and leaves out optional gates nobody submitted.
 #[sqlx::test]
 async fn home_puts_waiting_gates_first(pool: PgPool) {

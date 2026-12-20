@@ -202,6 +202,14 @@ impl PlanEdit {
         }
     }
 
+    /// Replaces stage `id`'s settings without an undo step of its own, when they follow from an
+    /// edit already made.
+    pub fn amend_args(&mut self, id: &str, args: Map<String, Value>) {
+        if let Some(s) = self.plan.stages.iter_mut().find(|s| s.id == id) {
+            s.args = args;
+        }
+    }
+
     /// Replaces the whole plan, as picking a preset does.
     pub fn load(&mut self, plan: Plan) {
         if self.plan == plan {

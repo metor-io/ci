@@ -142,6 +142,7 @@ fn check_typed(rel: &str, v: &Value) {
         ("write", s) if s.starts_with("create_artifact_") => roundtrip::<CreateArtifact>(rel, v),
         ("write", "submit_gate") => roundtrip::<SubmitGate>(rel, v),
         ("write", "gate_submitted") => roundtrip::<GateSubmitted>(rel, v),
+        ("write", "form") => roundtrip::<metor_ci_types::api::Form>(rel, v),
         ("write", "preview") => roundtrip::<Preview>(rel, v),
         ("write", "upload_url") => roundtrip::<UploadUrl>(rel, v),
         ("write", "download_link") => roundtrip::<DownloadLink>(rel, v),

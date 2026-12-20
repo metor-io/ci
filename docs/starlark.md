@@ -64,6 +64,40 @@ Run dialog, `spec run`'s prompts and the checks on every run's arguments all com
 A `default` of `None` makes an input required, except for a boolean. On the command line,
 pass every value as text with `-a NAME=VALUE`, and choices as `a,b`.
 
+### Inputs that depend on each other
+
+Give `main` one parameter, `form(function)`, when what you need to ask depends on what was chosen:
+
+```python
+def flash_form(v):
+    fields = {"bench": choice(["bench-a", "bench-b"], default = "bench-a")}
+    if v.bench == "bench-a":
+        fields["voltage"] = number(3.3, max = 5)
+    else:
+        fields["slot"] = choice(["left", "right"])
+    return fields
+
+def main(v = form(flash_form), ctx = None):
+    ...  # v.bench, then v.voltage or v.slot
+```
+
+- **The function runs again after every change** and returns the fields to show, as a dict of names to
+  inputs. A choice can add fields, or change another field's options, limits or default.
+- **`v` in the form function** has the current values, with defaults filled in. A field with no valid
+  value yet, or that the form doesn't show, is `None`. Every field is `None` the first time, so write
+  `(v.hours or 0) > 8`, not `v.hours > 8`.
+- **`v` in `main`** has the checked values of exactly the fields that show. Reading another one is an
+  error.
+- **The form function sees nothing else:** no `ctx`, and what it prints is dropped. It must settle: one
+  that hides a field because of that field's own value is refused.
+- **Hidden fields aren't sent.** The GUI remembers what was typed in them. On the command line,
+  `-a` for a field that doesn't show is an error.
+- **`form()` must be the only parameter** besides `ctx`. The form can return every kind of input,
+  `stages()` included.
+- It works the same for a gate's function and a block's. Each stage then has its own form.
+- **Spec blocks** in a form's `stages()` must be offered from the start: only the ones in the form's
+  first fields are pinned, and a stage that uses another fails.
+
 ### Context
 
 When `main` has a `ctx` parameter, it receives:
@@ -124,7 +158,7 @@ The jobs the function returns become the gate's children, so whatever depends on
 them too. If it returns none, the gate succeeds. If it fails, such as with `fail("...")`, the person
 sees why and the gate stays open.
 
-A submission is final. Cancelling a gate declines it, which skips the jobs after it. Re-running an
+A submission is final. Cancelling a gate declines it, which skips the jobs after it. Re-running a
 submitted or finished gate asks again in a new optional gate that opens on the old submission, and
 re-running a spec's run prefills its gates from the submissions given then.
 

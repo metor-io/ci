@@ -12,7 +12,7 @@ fact, and a spec's inputs (D141) are fixed before it starts. This plan adds:
 The motivating case is hardware-in-the-loop (HIL) testing: build once, then choose which benches
 the build goes through, and in what order.
 
-Decisions: D279–D299. **Keep the state space small:** a gate has two settings, `optional` and
+Decisions: D279–D300. **Keep the state space small:** a gate has two settings, `optional` and
 `timeout`, a stage has none, and there is one new job state. §9 says what was left out and why.
 
 ## 1. Writing a gate (D280)
@@ -391,4 +391,27 @@ retired, never reused.
 
 - **A stage's settings slide** open under its row, and shut as another opens.
 - **A single choice is a dropdown** in every form, not the sliding switch (amends D226).
-- **"Submit", not "answer",** in the command, API, right and JSON names too, and wherever people read it; a gate with no inputs reads "approved".
+- **"Submit", not "answer",** in the command, API, right and JSON names too, and wherever people
+  read it. A gate with no inputs reads "approved".
+
+### Forms (D300), as built
+
+- **`form(function)` is the default of a function's one parameter** besides `ctx`, in `main`, a gate's
+  function and a block's. It takes a struct, so a misspelled field fails instead of reading `None`.
+- **Asking settles:** the form function runs with the values of the fields it last returned until they
+  stay the same, at most 20 times. It starts from no values, so each result is a function of the
+  arguments alone. One evaluation of the example takes about 0.1 ms.
+- **On the wire:** `dynamic` on `JobSpec`, `Gate` and `Block`. The stored `inputs` of the first two are
+  the opening form, for lists, and a dynamic block has none.
+- **`POST /jobs/{id}/form` and `/job_specs/{ref}/form`** take the arguments so far and return the
+  inputs, with those of every dynamic stage. They need the right that submitting or running does.
+- **`Plan::check` skips dynamic stages**, as the GUI can't run the program. The evaluator checks them on
+  submit, and checks presets and defaults when the program is saved.
+- **The GUI sends only chosen values**, so an untouched field follows its default as others change.
+  Dropdowns ask at once and typing waits 350 ms. Submitting while a reply is due waits for it, and
+  then goes ahead only if no fields changed.
+- **No `ctx` in a form function,** since a program is described before its `ctx` exists.
+- **Spec blocks are pinned from the opening form only.** Pinning the rest would mean running the form
+  for every choice.
+- **`number()` limits** couldn't be read back by the command line or the native client, because
+  starlark turns on serde_json's `arbitrary_precision`. Fixed here.

@@ -6,7 +6,7 @@ use std::io::{self, Write};
 use metor_ci_types::api::{Place, Preview};
 use metor_ci_types::gate::Gate;
 
-use super::spec::{default_label, kind_label};
+use super::spec::{default_label, kind_label, write_dynamic};
 use super::{Printer, Render, write_table};
 use crate::style::{self, DIM};
 
@@ -121,6 +121,17 @@ pub(super) fn write_gate(p: &Printer, w: &mut dyn Write, gate: &Gate) -> io::Res
         None => ("DEFAULT", earlier),
     };
     let mut t = p.table(&["INPUT", "KIND", heading]);
+    if let Some(submitted) = &gate.submission
+        && gate.dynamic
+    {
+        // Which inputs it asked for depended on these values (D300).
+        for (name, value) in &submitted.args {
+            let input = gate.inputs.iter().find(|i| i.name == *name);
+            let kind = input.map(kind_label).unwrap_or_default();
+            t.add_row(vec![name.clone(), kind, value.to_string()]);
+        }
+        return write_table(w, &t);
+    }
     for i in &gate.inputs {
         let value = match values.and_then(|v| v.get(&i.name)) {
             Some(v) => v.to_string(),
@@ -128,7 +139,8 @@ pub(super) fn write_gate(p: &Printer, w: &mut dyn Write, gate: &Gate) -> io::Res
         };
         t.add_row(vec![i.name.clone(), kind_label(i), value]);
     }
-    write_table(w, &t)
+    write_table(w, &t)?;
+    write_dynamic(p, w, gate.dynamic)
 }
 
 #[cfg(test)]

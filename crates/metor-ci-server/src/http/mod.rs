@@ -55,6 +55,7 @@ pub fn router(state: AppState) -> Router {
         .route("/jobs/{id}/family", get(objects::job_family))
         .route("/jobs/{id}/submit", post(gates::submit))
         .route("/jobs/{id}/preview", post(gates::preview))
+        .route("/jobs/{id}/form", post(gates::form))
         .route("/jobs/{id}/rerun", post(gates::rerun))
         .route(ID_TOKENS, get(id_tokens::list).post(id_tokens::create))
         .route("/jobs/{id}/metadata", patch(metadata::merge_job))
@@ -113,6 +114,7 @@ pub fn router(state: AppState) -> Router {
             get(specs::list_runs).post(specs::run_spec),
         )
         .route("/job_specs/{id}/preview", post(specs::preview_spec))
+        .route("/job_specs/{id}/form", post(specs::form_spec))
         .route("/job_specs/{id}/runs/{n}", get(specs::get_run))
         .route("/job_specs/{id}/runs/{n}/rerun", post(specs::rerun_spec))
         .route("/job_specs/{id}/runs/{n}/cancel", post(specs::cancel_run))

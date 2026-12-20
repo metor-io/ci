@@ -1,6 +1,6 @@
 //! The builtins every program gets: `job()`, `task()`, `run()`, the `runner` selector
 //! helpers, the input builtins `string()`, `integer()`, `number()`, `boolean()`, `choice()`,
-//! `choices()` and `stages()`, and `gate()`, `block()` and `stage()` (plan 26).
+//! `choices()`, `stages()` and `form()`, and `gate()`, `block()` and `stage()` (plan 26).
 
 // Each parameter of a builtin is one of its Starlark keyword arguments, and the module's
 // macro generates the functions, so the allowance is module-wide.
@@ -23,8 +23,10 @@ use starlark::values::list::ListRef;
 use starlark::values::tuple::{TupleRef, UnpackTuple};
 
 use crate::plan::{BlockValue, StageValue};
-use crate::values::{Declared, InputValue, JobValue, RunValue, SelectorValue, TaskValue, job_id};
-use crate::{Host, read_inputs};
+use crate::values::{
+    Declared, FormValue, InputValue, JobValue, RunValue, SelectorValue, TaskValue, job_id,
+};
+use crate::{Asks, Host, read_inputs};
 
 /// A builtin's argument was wrong.
 #[derive(Debug, thiserror::Error)]
@@ -577,6 +579,17 @@ pub fn builtins(builder: &mut GlobalsBuilder) {
         input(InputKind::Choices { options }, Some(default), description)
     }
 
+    /// A whole form as the default of a function's one parameter besides `ctx`, for inputs that
+    /// depend on each other. `function` is a top-level function that takes the current values and
+    /// returns a dict of field names to inputs. It runs again whenever a value changes. The
+    /// parameter receives the values of the fields it returned last.
+    fn form<'v>(
+        function: Value<'v>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<FormValue> {
+        Ok(FormValue(top_level(function, eval)?))
+    }
+
     /// Something a stage can run: a top-level function whose parameters are inputs, or the saved
     /// spec named `spec`. Its inputs are the settings each stage gives it.
     fn block<'v>(
@@ -586,15 +599,19 @@ pub fn builtins(builder: &mut GlobalsBuilder) {
         #[starlark(require = named)] description: Option<&str>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<BlockValue> {
-        let (inputs, function) = match (function.filter(|f| !f.is_none()), spec) {
+        let (inputs, dynamic, function) = match (function.filter(|f| !f.is_none()), spec) {
             (Some(f), None) => {
                 let called = top_level(f, eval)?;
-                let (declared, _) =
+                let signature =
                     read_inputs(&called, f).map_err(|e| bad(format!("block {name:?}: {e}")))?;
-                let inputs = declared.into_iter().map(|d| d.input).collect();
-                (inputs, Some(called))
+                let dynamic = signature.asks.is_form();
+                let inputs = match signature.asks {
+                    Asks::Each(declared) => declared.into_iter().map(|d| d.input).collect(),
+                    Asks::Form { .. } => Vec::new(),
+                };
+                (inputs, dynamic, Some(called))
             }
-            (None, Some(_)) => (Vec::new(), None),
+            (None, Some(_)) => (Vec::new(), false, None),
             _ => {
                 return Err(bad(format!(
                     "block {name:?} takes either a function or spec = \"name\""
@@ -606,6 +623,7 @@ pub fn builtins(builder: &mut GlobalsBuilder) {
                 name: name.to_owned(),
                 description: description.map(str::to_owned),
                 inputs,
+                dynamic,
                 spec: spec.map(|s| BlockSpec {
                     name: s.to_owned(),
                     pin: None,

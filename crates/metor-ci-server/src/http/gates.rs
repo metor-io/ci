@@ -5,7 +5,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use metor_ci_auth::{Operation, ResourceKind};
-use metor_ci_types::api::{GateSubmitted, Preview, SubmitGate};
+use metor_ci_types::api::{Form, GateSubmitted, Preview, SubmitGate};
 use metor_ci_types::{Job, JobId};
 
 use super::extract::{Item, Scope};
@@ -66,6 +66,19 @@ pub async fn preview(
     Ok(Json(
         model::gate::preview(&s.pool, id, body.args, stale).await?,
     ))
+}
+
+/// `POST /jobs/{id}/form`: what the gate asks for with the arguments so far (D300). Needs the
+/// same right as submitting.
+pub async fn form(
+    State(s): State<AppState>,
+    authed: Authed,
+    scope: Scope,
+    Path(Item { id }): Path<Item>,
+    ApiJson(body): ApiJson<SubmitGate>,
+) -> Result<Json<Form>> {
+    let id = submittable(&s, &authed, &scope, &id).await?;
+    Ok(Json(model::gate::form(&s.pool, id, body.args).await?))
 }
 
 /// `POST /jobs/{id}/rerun`: needs the same right as submitting.

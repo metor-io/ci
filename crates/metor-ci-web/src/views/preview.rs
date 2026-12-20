@@ -8,7 +8,7 @@ use gpui::{
     App, Context, EventEmitter, IntoElement, Render, SharedString, Task, Window, div, prelude::*,
     px,
 };
-use metor_ci_types::api::{Place, Preview, PreviewJob};
+use metor_ci_types::api::{Form, Place, Preview, PreviewJob};
 use metor_ci_types::{JobId, JobSpecId};
 use metor_gpui::{StateTone, theme};
 use serde_json::{Map, Value};
@@ -17,7 +17,7 @@ use crate::session::{Session, session};
 use crate::views::common::muted;
 
 /// How long to wait after an edit, so typing asks once.
-const SETTLE: Duration = Duration::from_millis(350);
+pub const SETTLE: Duration = Duration::from_millis(350);
 
 /// How often to ask again while it shows, since the line moves.
 const REFRESH: Duration = Duration::from_secs(30);
@@ -29,7 +29,21 @@ pub enum Source {
     Spec(JobSpecId),
 }
 
-/// Told when a new answer arrived.
+impl Source {
+    /// What it asks for with `args` so far (D300).
+    pub async fn form(
+        self,
+        client: &metor_ci_client::Client,
+        args: Map<String, Value>,
+    ) -> Result<Form, metor_ci_client::Error> {
+        match self {
+            Self::Gate(id) => client.jobs().form(id, args).await,
+            Self::Spec(id) => client.job_specs().form(id, args).await,
+        }
+    }
+}
+
+/// Told when a new preview arrived.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Previewed;
 

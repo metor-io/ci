@@ -9,9 +9,19 @@
 
 BENCHES = ["bench-a", "bench-b"]
 
-def flash(bench = choice(BENCHES, default = "bench-a", description = "The bench to flash"), ctx = None):
-    return job("flash " + bench, [
-        task("flash", "echo flashing %s onto %s; sleep 4" % (ctx.values["sha"], bench)),
+# What `Flash` asks for depends on the bench: it runs again whenever a value changes.
+def flash_form(v):
+    fields = {"bench": choice(BENCHES, default = "bench-a", description = "The bench to flash")}
+    if v.bench == "bench-a":
+        fields["voltage"] = number(3.3, min = 1.8, max = 5, description = "The supply, in volts")
+    else:
+        fields["slot"] = choice(["left", "right"], description = "Where the board sits")
+    return fields
+
+def flash(v = form(flash_form), ctx = None):
+    where = "at %s V" % v.voltage if v.bench == "bench-a" else "in the %s slot" % v.slot
+    return job("flash " + v.bench, [
+        task("flash", "echo flashing %s onto %s %s; sleep 4" % (ctx.values["sha"], v.bench, where)),
     ])
 
 def soak(
@@ -34,7 +44,7 @@ def hil(plan = stages(
             "Smoke": [stage("Flash", id = "flash")],
             "Both benches": [
                 stage("Flash", id = "flash-a", bench = "bench-a"),
-                stage("Flash", id = "flash-b", bench = "bench-b"),
+                stage("Flash", id = "flash-b", bench = "bench-b", slot = "left"),
                 stage("Soak", id = "soak-a", after = ["flash-a"], bench = "bench-a"),
                 stage("Soak", id = "soak-b", after = ["flash-b"], bench = "bench-b", seconds = 30),
                 stage("Report", id = "report", after = ["soak-a", "soak-b"]),

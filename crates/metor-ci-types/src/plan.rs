@@ -25,6 +25,10 @@ pub struct Block {
     /// The settings each stage gives it.
     #[serde(default)]
     pub inputs: Vec<Input>,
+    /// Its function takes a `form()`, so each stage has its own settings, which the server works
+    /// out (D300). `inputs` is then empty.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dynamic: bool,
     /// The saved spec the block runs. `None` for a function of the program that declares it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spec: Option<BlockSpec>,
@@ -114,6 +118,12 @@ impl PlanProblem {
             ..Self::plan(message)
         }
     }
+
+    /// The problems on one line.
+    pub fn list(problems: &[PlanProblem]) -> String {
+        let each: Vec<String> = problems.iter().map(ToString::to_string).collect();
+        each.join("; ")
+    }
 }
 
 impl std::fmt::Display for PlanProblem {
@@ -128,13 +138,45 @@ impl std::fmt::Display for PlanProblem {
     }
 }
 
+impl Stage {
+    /// Checks the stage's arguments against `inputs`, as [`check_args`] does.
+    pub fn check_args(&self, inputs: &[Input]) -> Result<Map<String, Value>, Vec<PlanProblem>> {
+        check_args(inputs, &self.args).map_err(|bad| {
+            bad.into_iter()
+                .map(|p| PlanProblem {
+                    input: Some(p.input),
+                    ..PlanProblem::stage(self, p.message)
+                })
+                .collect()
+        })
+    }
+}
+
 impl Plan {
+    /// Reads the value given for a stages input: a plan, the same as JSON text, or
+    /// `preset:NAME`, as the command line gives them. It isn't checked.
+    pub fn read(value: &Value, presets: &[Preset]) -> Result<Plan, String> {
+        let shape = |e: serde_json::Error| format!("must be a plan of stages: {e}");
+        match value {
+            Value::String(s) => match s.strip_prefix("preset:") {
+                Some(name) => presets
+                    .iter()
+                    .find(|p| p.name == name)
+                    .map(|p| p.plan.clone())
+                    .ok_or_else(|| format!("has no preset {name:?}")),
+                None => serde_json::from_str(s).map_err(shape),
+            },
+            other => Plan::deserialize(other).map_err(shape),
+        }
+    }
+
     /// Checks the plan against the blocks on offer and returns it with every stage's arguments
     /// normalized and defaults filled in. Every problem is reported, not just the first.
     ///
     /// An empty plan passes: it is how someone goes on without running anything.
     ///
-    /// The arguments of a block that isn't [resolved](Block::is_resolved) are left as they are.
+    /// The arguments of a block that is [dynamic](Block::dynamic) or isn't
+    /// [resolved](Block::is_resolved) are left as they are.
     pub fn check(&self, blocks: &[Block]) -> Result<Plan, Vec<PlanProblem>> {
         let mut problems = Vec::new();
         if self.stages.len() > MAX_STAGES {
@@ -164,15 +206,12 @@ impl Plan {
                 ));
                 continue;
             };
-            if !block.is_resolved() {
+            if block.dynamic || !block.is_resolved() {
                 continue;
             }
-            match check_args(&block.inputs, &stage.args) {
+            match stage.check_args(&block.inputs) {
                 Ok(args) => out.args = args,
-                Err(bad) => problems.extend(bad.into_iter().map(|p| PlanProblem {
-                    input: Some(p.input),
-                    ..PlanProblem::stage(stage, p.message)
-                })),
+                Err(bad) => problems.extend(bad),
             }
         }
         if let Err(stuck) = self.topo_order() {
@@ -222,33 +261,16 @@ impl Plan {
     }
 }
 
-/// Reads and checks the value given for a stages input: a plan, the same as JSON text, or
-/// `preset:NAME`, as the command line gives them.
+/// [Reads](Plan::read) and checks the value given for a stages input.
 pub(crate) fn check_value(
     value: &Value,
     blocks: &[Block],
     presets: &[Preset],
 ) -> Result<Value, String> {
-    let shape = |e: serde_json::Error| format!("must be a plan of stages: {e}");
-    let plan: Plan = match value {
-        Value::String(s) => match s.strip_prefix("preset:") {
-            Some(name) => presets
-                .iter()
-                .find(|p| p.name == name)
-                .map(|p| p.plan.clone())
-                .ok_or_else(|| format!("has no preset {name:?}"))?,
-            None => serde_json::from_str(s).map_err(shape)?,
-        },
-        other => Plan::deserialize(other).map_err(shape)?,
-    };
-    let checked = plan.check(blocks).map_err(|problems| {
-        problems
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join("; ")
-    })?;
-    serde_json::to_value(checked).map_err(shape)
+    let checked = Plan::read(value, presets)?
+        .check(blocks)
+        .map_err(|problems| PlanProblem::list(&problems))?;
+    serde_json::to_value(checked).map_err(|e| e.to_string())
 }
 
 /// What is wrong with a stages input as its author declared it, if anything: blocks need unique

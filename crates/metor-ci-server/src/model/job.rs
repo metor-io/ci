@@ -54,7 +54,7 @@ pub struct Origin {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GateSetup {
     /// Read from the gate's program by [`gate::describe`](super::gate::describe).
-    pub inputs: Vec<metor_ci_types::spec::Input>,
+    pub asks: metor_ci_starlark::Described,
     pub prefill: Option<metor_ci_types::gate::Prefill>,
 }
 
@@ -126,13 +126,12 @@ pub async fn create_in(
         let setup = match origin.gate {
             Some(setup) => setup,
             None => GateSetup {
-                inputs: super::gate::describe(tx.conn(), project, &gate.program, &gate.entry)
-                    .await?
-                    .inputs,
+                asks: super::gate::describe(tx.conn(), project, &gate.program, &gate.entry).await?,
                 prefill: None,
             },
         };
-        gate.inputs = setup.inputs;
+        gate.inputs = setup.asks.inputs;
+        gate.dynamic = setup.asks.dynamic;
         gate.prefill = setup.prefill;
     }
 

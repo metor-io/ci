@@ -235,6 +235,65 @@ starlark_simple_value!(InputValue);
 #[starlark_value(type = "input", skip_vtable)]
 impl<'v> StarlarkValue<'v> for InputValue {}
 
+/// The default of a parameter that takes a whole form, built by `form()`: the name of the
+/// function that returns its fields.
+#[derive(Clone, Debug, ProvidesStaticType, Allocative, Serialize)]
+pub struct FormValue(pub String);
+
+impl FormValue {
+    const REPR: &str = "form(";
+
+    /// Reads the function's name back from the value's repr, as [`input_from_repr`] does.
+    pub fn from_repr(repr: &str) -> Option<String> {
+        let json = repr.strip_prefix(Self::REPR)?.strip_suffix(')')?;
+        serde_json::from_str(json).ok()
+    }
+}
+
+impl fmt::Display for FormValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}{})", Self::REPR, Json::from(self.0.as_str()))
+    }
+}
+
+starlark_simple_value!(FormValue);
+
+#[starlark_value(type = "form", skip_vtable)]
+impl<'v> StarlarkValue<'v> for FormValue {}
+
+/// The values a form function reads: those of the fields it returned last. A field without a
+/// value, or that it hasn't returned, reads as `None`.
+#[derive(Clone, Debug, ProvidesStaticType, Allocative, Serialize)]
+pub struct Current(#[allocative(skip)] pub serde_json::Map<String, Json>);
+
+impl fmt::Display for Current {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let json = serde_json::to_string(&self.0).unwrap_or_default();
+        f.write_str(&json)
+    }
+}
+
+starlark_simple_value!(Current);
+
+#[starlark_value(type = "values", skip_vtable)]
+impl<'v> StarlarkValue<'v> for Current {
+    fn get_attr(&self, attribute: &str, heap: Heap<'v>) -> Option<Value<'v>> {
+        Some(
+            self.0
+                .get(attribute)
+                .map_or_else(Value::new_none, |v| to_value(heap, v)),
+        )
+    }
+
+    fn has_attr(&self, _attribute: &str, _heap: Heap<'v>) -> bool {
+        true
+    }
+
+    fn dir_attr(&self) -> Vec<String> {
+        self.0.keys().cloned().collect()
+    }
+}
+
 /// Reads an input descriptor back from its repr.
 pub fn input_from_repr(repr: &str) -> Option<Declared> {
     let json = repr.strip_prefix(INPUT_REPR)?.strip_suffix(')')?;

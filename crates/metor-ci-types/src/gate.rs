@@ -20,6 +20,10 @@ pub struct Gate {
     /// The function's inputs, which the gate's form asks for. Server-owned.
     #[serde(default)]
     pub inputs: Vec<Input>,
+    /// The function takes a `form()`, so `inputs` are only what it asks for first and
+    /// `POST /jobs/{id}/form` says what it asks for next (D300). Server-owned.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dynamic: bool,
     /// What the function reads as `ctx.values`, such as the commit the gate is about.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub values: Map<String, Value>,

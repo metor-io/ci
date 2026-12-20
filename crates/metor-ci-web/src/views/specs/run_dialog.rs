@@ -1,8 +1,8 @@
 //! The Run dialog: a form for the inputs of a spec or a gate, with a preview of the
 //! jobs it would create, checked with the same rules as the server before it is sent.
 //!
-//! The inputs are the stored ones, which the server read from the program, so the GUI never
-//! runs Starlark. An open gate's page shows the same thing in place of a dialog.
+//! The inputs are the ones the server read from the program, stored or, where they depend on each
+//! other, asked for again after each change (D300), so the GUI never runs Starlark. An open gate's page shows the same thing in place of a dialog.
 
 use futures_util::FutureExt;
 use gpui::{
@@ -10,10 +10,10 @@ use gpui::{
     div, prelude::*, px,
 };
 use metor_ci_types::gate::Gate;
-use metor_ci_types::spec::JobSpec;
+use metor_ci_types::spec::{Input, JobSpec};
 use metor_ci_types::{Job, JobId, Object};
 use metor_gpui::{DialogButton, Modal, StateTone};
-use serde_json::Map;
+use serde_json::{Map, Value};
 
 use crate::app::navigate;
 use crate::route::{JobRoute, Route};
@@ -60,6 +60,8 @@ pub struct RunDialog {
     preview: Entity<PreviewPane>,
     error: Option<SharedString>,
     running: bool,
+    /// Whether to run once the server has said that no other fields follow from the values.
+    queued: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -67,8 +69,9 @@ impl EventEmitter<RunEvent> for RunDialog {}
 
 impl RunDialog {
     pub fn new(spec: Object<JobSpec>, cx: &mut Context<Self>) -> Self {
-        let form = cx.new(|cx| InputForm::new(&spec.spec.inputs, &Map::new(), cx));
         let source = Source::Spec(spec.id);
+        let (inputs, dynamic) = (&spec.spec.inputs, spec.spec.dynamic);
+        let form = Self::form_for(inputs, dynamic, &Map::new(), source, cx);
         Self::with_form(Runs::Spec(spec), form, source, cx)
     }
 
@@ -77,14 +80,33 @@ impl RunDialog {
     pub fn for_gate(job: &Object<Job>, gate: &Gate, inline: bool, cx: &mut Context<Self>) -> Self {
         let empty = Map::new();
         let start = gate.prefill.as_ref().map_or(&empty, |p| &p.args);
-        let form = cx.new(|cx| InputForm::new(&gate.inputs, start, cx));
+        let source = Source::Gate(job.id);
+        let form = Self::form_for(&gate.inputs, gate.dynamic, start, source, cx);
         let runs = Runs::Gate {
             id: job.id,
             name: job.name.clone(),
             from: gate.prefill.as_ref().map(|p| p.from),
             inline,
         };
-        Self::with_form(runs, form, Source::Gate(job.id), cx)
+        Self::with_form(runs, form, source, cx)
+    }
+
+    /// The form for `inputs`, starting at `start`. It asks `source` for the rest if they, or the
+    /// settings of a stage, depend on each other.
+    fn form_for(
+        inputs: &[Input],
+        dynamic: bool,
+        start: &Map<String, Value>,
+        source: Source,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputForm> {
+        cx.new(|cx| {
+            let form = InputForm::new(inputs, start, cx);
+            match dynamic || inputs.iter().any(Input::has_dynamic_blocks) {
+                true => form.asking(source, cx),
+                false => form,
+            }
+        })
     }
 
     fn with_form(
@@ -96,8 +118,19 @@ impl RunDialog {
         let preview = cx.new(|_| PreviewPane::new(source));
         let subscriptions = vec![
             cx.subscribe(&form, |this, _, event, cx| match event {
-                FormEvent::Changed => this.ask_preview(cx),
+                FormEvent::Changed | FormEvent::Typed => {
+                    this.queued = false;
+                    this.ask_preview(cx);
+                }
                 FormEvent::Submitted => this.run(cx),
+                FormEvent::Refreshed { changed } => {
+                    this.ask_preview(cx);
+                    // Fields that nobody has seen yet are for them to look at first.
+                    if std::mem::take(&mut this.queued) && !changed {
+                        this.run(cx);
+                    }
+                    cx.notify();
+                }
             }),
             cx.subscribe(&preview, |this, pane, _: &Previewed, cx| {
                 let places = pane.read(cx).stage_places();
@@ -110,6 +143,7 @@ impl RunDialog {
             preview,
             error: None,
             running: false,
+            queued: false,
             _subscriptions: subscriptions,
         };
         this.ask_preview(cx);
@@ -154,6 +188,7 @@ impl RunDialog {
     /// Checks every field and, if they all pass, runs the spec or submits the gate.
     pub fn run(&mut self, cx: &mut Context<Self>) {
         let args = self.form.update(cx, |f, cx| f.submit(cx));
+        self.queued = self.form.read(cx).is_waiting();
         cx.notify();
         let Some(args) = args.filter(|_| !self.running) else {
             return;
@@ -245,7 +280,7 @@ impl RunDialog {
     }
 
     fn label(&self, cx: &gpui::App) -> &'static str {
-        match (&self.runs, self.running) {
+        match (&self.runs, self.running || self.queued) {
             (Runs::Gate { .. }, true) => "Submitting…",
             (Runs::Gate { .. }, false) if self.form.read(cx).is_empty() => "Approve",
             (Runs::Gate { .. }, false) => "Submit",

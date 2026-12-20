@@ -6,8 +6,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use metor_ci_auth::{Operation, ResourceKind};
 use metor_ci_types::api::{
-    CheckSpec, CreateJobSpec, JobSpecFilter, PageParams, Preview, Put, RerunParams, RunCancelled,
-    RunCreated, RunPage, RunSpec, SpecChecked, SpecRevisionList, SpecRunList,
+    CheckSpec, CreateJobSpec, Form, JobSpecFilter, PageParams, Preview, Put, RerunParams,
+    RunCancelled, RunCreated, RunPage, RunSpec, SpecChecked, SpecRevisionList, SpecRunList,
 };
 use metor_ci_types::codes::Code;
 use metor_ci_types::spec::{JobSpec, RunTrigger, SpecRun};
@@ -200,6 +200,20 @@ pub async fn preview_spec(
     Ok(Json(
         model::spec::preview(&s.pool, spec.id, body.args, &origin, stale).await?,
     ))
+}
+
+/// `POST /job_specs/{ref}/form`: what the spec asks for with the arguments so far (D300). Needs
+/// the `run` right, as running does.
+pub async fn form_spec(
+    State(s): State<AppState>,
+    authed: Authed,
+    scope: Scope,
+    Path(Item { id: r }): Path<Item>,
+    ApiJson(body): ApiJson<RunSpec>,
+) -> Result<Json<Form>> {
+    let spec = spec(&s, &scope, &r).await?;
+    authed.authorize(Operation::Run, ResourceKind::JobSpec, Target::named(&spec))?;
+    Ok(Json(model::spec::form(&s.pool, spec.id, body.args).await?))
 }
 
 /// `POST /job_specs/{ref}/runs/{n}/rerun[?latest=true]`.

@@ -472,6 +472,7 @@ fn specs() -> Specs {
         },
         program: SOAK.into(),
         inputs: describe(SOAK).unwrap().inputs,
+        dynamic: false,
     };
     [("hil-soak".to_owned(), source)].into()
 }
@@ -760,4 +761,207 @@ fn a_default_plan_is_used_without_an_argument() {
     assert_eq!(names("[]"), Vec::<String>::new());
     // The spec's own default is filled in once the spec is known.
     assert_eq!(names("[stage('Soak')]"), ["soak 4h by hil-soak@7"]);
+}
+
+// ---------- forms whose fields depend on each other (D300) ----------
+
+/// A bench picks which other settings a flash needs.
+const FORMS: &str = r#"
+def flash_form(v):
+    fields = {"bench": choice(["a", "b"], default = "a")}
+    if v.bench == "a":
+        fields["voltage"] = number(3.3, max = 5)
+    else:
+        fields["slot"] = choice(["left", "right"])
+    return fields
+
+def flash(v = form(flash_form), ctx = None):
+    print("flashing")
+    name = "a at %s" % v.voltage if v.bench == "a" else "b in " + v.slot
+    return job(name, [task("t", "true", env = {"SHA": ctx.values["sha"]})])
+
+def hil(plan = stages([block("Flash", flash), block("Soak", spec = "hil-soak")], presets = {
+        "Both": [stage("Flash", id = "x"), stage("Flash", id = "y", bench = "b", slot = "left")]})):
+    return plan.jobs()
+
+def hil_form(v):
+    fields = {"tests": boolean(False)}
+    if v.tests:
+        fields["plan"] = stages([block("Flash", flash)])
+    return fields
+
+def outer(v = form(hil_form)):
+    return v.plan.jobs() if v.tests else []
+
+def main(v = form(flash_form)):
+    return job("main " + v.bench, [task("t", "true")])
+"#;
+
+fn names(run: &Run) -> Vec<&str> {
+    let jobs = run.output.jobs.iter();
+    jobs.map(|j| j.job.name.as_deref().unwrap()).collect()
+}
+
+/// The fields `entry` of [`FORMS`] asks for, given `args`.
+fn asked(entry: &str, args: Json) -> Vec<String> {
+    let form = Program::new(FORMS).with_entry(entry).form(&obj(args));
+    form.unwrap().inputs.into_iter().map(|i| i.name).collect()
+}
+
+#[test]
+fn a_form_asks_for_what_the_values_call_for() {
+    let d = Program::new(FORMS).describe().unwrap();
+    assert!(d.dynamic);
+    let opening: Vec<&str> = d.inputs.iter().map(|i| i.name.as_str()).collect();
+    assert_eq!(opening, ["bench", "voltage"], "a default counts as a value");
+
+    assert_eq!(asked("flash", json!({"bench": "b"})), ["bench", "slot"]);
+    // What doesn't pass, or belongs to a field that isn't shown, counts as not given.
+    assert_eq!(asked("flash", json!({"bench": "c"})), ["bench", "slot"]);
+    assert_eq!(
+        asked("flash", json!({"slot": "left", "voltage": "x"})),
+        ["bench", "voltage"]
+    );
+
+    assert_eq!(
+        names(&submit(FORMS, "flash", json!({})).unwrap()),
+        ["a at 3.3"]
+    );
+    let b = submit(FORMS, "flash", json!({"bench": "b", "slot": "right"})).unwrap();
+    assert_eq!(names(&b), ["b in right"]);
+    assert_eq!(b.printed, ["flashing"]);
+}
+
+#[test]
+fn a_submission_must_fit_the_form_it_leads_to() {
+    let says = |args: Json, want: &str| {
+        let e = submit(FORMS, "flash", args).unwrap_err().to_string();
+        assert!(e.contains(want), "{e}");
+    };
+    says(json!({"bench": "b"}), "slot is required");
+    says(json!({"voltage": 9}), "voltage must be at most 5");
+    says(json!({"bench": "a", "slot": "left"}), "slot isn't an input");
+}
+
+#[test]
+fn each_stage_of_a_plan_has_its_own_form() {
+    let given = json!({"plan": {"stages": [
+        {"id": "x", "block": "Flash"},
+        {"id": "y", "block": "Flash", "args": {"bench": "b"}},
+        {"id": "z", "block": "Soak"},
+    ]}});
+    let program = Program::new(FORMS).with_entry("hil").with_specs(specs());
+    let d = program.describe().unwrap();
+    assert!(!d.dynamic && d.inputs[0].has_dynamic_blocks());
+    let form = program.form(&obj(given.clone())).unwrap();
+    let stages: Vec<(&str, Vec<&str>)> = form.stages["plan"]
+        .iter()
+        .map(|(id, inputs)| {
+            (
+                id.as_str(),
+                inputs.iter().map(|i| i.name.as_str()).collect(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        stages,
+        [
+            ("x", vec!["bench", "voltage"]),
+            ("y", vec!["bench", "slot"])
+        ]
+    );
+
+    let e = submit(FORMS, "hil", given).unwrap_err().to_string();
+    assert!(e.contains("plan stage \"y\": slot is required"), "{e}");
+    let both = submit(FORMS, "hil", json!({"plan": "preset:Both"})).unwrap();
+    assert_eq!(names(&both), ["a at 3.3", "b in left"]);
+    assert_eq!(
+        both.args["plan"]["stages"][0]["args"],
+        json!({"bench": "a", "voltage": 3.3}),
+        "defaults are filled in"
+    );
+}
+
+#[test]
+fn a_form_can_offer_a_plan() {
+    assert_eq!(asked("outer", json!({})), ["tests"]);
+    let args = json!({"tests": true, "plan": {"stages": [{"id": "x", "block": "Flash"}]}});
+    assert_eq!(asked("outer", args.clone()), ["tests", "plan"]);
+    assert_eq!(names(&submit(FORMS, "outer", args).unwrap()), ["a at 3.3"]);
+    assert!(names(&submit(FORMS, "outer", json!({})).unwrap()).is_empty());
+}
+
+#[test]
+fn a_spec_with_a_form_can_be_a_block() {
+    let program = r#"
+def hil(plan = stages([block("Flash", spec = "flash")])):
+    return plan.jobs()
+"#;
+    let source = SpecSource {
+        pin: SpecPin {
+            spec: metor_ci_types::JobSpecId(4),
+            revision: 1,
+        },
+        program: FORMS.into(),
+        inputs: describe(FORMS).unwrap().inputs,
+        dynamic: true,
+    };
+    let program = Program::new(program)
+        .with_entry("hil")
+        .with_specs([("flash".to_owned(), source)].into());
+    let args = json!({"plan": {"stages": [
+        {"id": "x", "block": "Flash", "args": {"bench": "b", "slot": "left"}}]}});
+    let form = program.form(&obj(args.clone())).unwrap();
+    assert_eq!(form.stages["plan"]["x"][1].name, "slot");
+    let run = program.run(&obj(args), &json!({})).unwrap();
+    assert_eq!(names(&run), ["main b"]);
+}
+
+#[test]
+fn bad_forms_are_refused_when_saved() {
+    let says = |body: &str, main: &str, want: &str| {
+        let program = format!(
+            "def f(v):\n    {body}\ndef main({main}):\n    return []\n\
+             def a(v = form(f)):\n    return []"
+        );
+        let e = describe(&program).unwrap_err().to_string();
+        assert!(e.contains(want), "{e}");
+    };
+    let v = "v = form(f)";
+    says(
+        "return 3",
+        v,
+        "must return a dict of field names to inputs, not int",
+    );
+    says("return {'x': 3}", v, "not a int for \"x\"");
+    says("return {'a b': string()}", v, "must be an identifier");
+    // Nothing has a value the first time.
+    says("return {'n': integer(4)} if v.n > 3 else {}", v, "None");
+    says(
+        "return {} if v.x else {'x': boolean(True)}",
+        v,
+        "never settles",
+    );
+    says("return {}", "v = form(f), x = string()", "other inputs too");
+    says("return {}", "v = form(len)", "top level");
+    let plan = "plan = stages([block('A', a)], presets = {'P': [stage('A', id = 'x', n = 1)]})";
+    let program = format!(
+        "def f(v):\n    return {{}}\ndef a(v = form(f)):\n    return []\n\
+         def main({plan}):\n    return []"
+    );
+    let e = describe(&program).unwrap_err().to_string();
+    assert!(
+        e.contains("preset \"P\": stage \"x\": n isn't an input"),
+        "{e}"
+    );
+}
+
+/// Starlark turns on serde_json's `arbitrary_precision`, so this has to be tested here.
+#[test]
+fn number_bounds_survive_the_wire() {
+    let inputs = describe("def main(n = number(1.5, min = 0.5, max = 5)):\n    return []")
+        .unwrap()
+        .inputs;
+    let text = serde_json::to_string(&inputs).unwrap();
+    assert_eq!(serde_json::from_str::<Vec<Input>>(&text).unwrap(), inputs);
 }

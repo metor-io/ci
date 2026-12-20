@@ -8,7 +8,7 @@ use chrono::{DateTime, Utc};
 use futures_util::{Stream, StreamExt, TryStreamExt, pin_mut};
 use metor_ci_types::api::{
     CreateArtifact, CreateIdToken, CreateJob, CreateRunner, Delivery, DeliveryList, DownloadLink,
-    Enqueued, GateSubmitted, HookResponse, IdTokenList, IssuedIdToken, JobFamily, JobFilter,
+    Enqueued, Form, GateSubmitted, HookResponse, IdTokenList, IssuedIdToken, JobFamily, JobFilter,
     ListResponse, LoginAttemptList, Order, PageParams, Preview, Put, Ref, Resource, SetSecret,
     SubmitGate, UploadUrl, headers, list, routes,
 };
@@ -378,6 +378,12 @@ impl Api<Job> {
     /// and where each would stand in line.
     pub async fn preview(&self, id: JobId, args: Map<String, Value>) -> Result<Preview> {
         self.gate_call(id, "preview", args).await
+    }
+
+    /// `POST /jobs/{id}/form`: what an open gate asks for with `args` so far, which needn't
+    /// pass.
+    pub async fn form(&self, id: JobId, args: Map<String, Value>) -> Result<Form> {
+        self.gate_call(id, "form", args).await
     }
 
     async fn gate_call<T: DeserializeOwned>(
@@ -769,6 +775,20 @@ impl Api<metor_ci_types::spec::JobSpec> {
         args: serde_json::Map<String, Value>,
     ) -> Result<Preview> {
         let path = Self::spec_path(&r.into(), "/preview");
+        let body = metor_ci_types::api::RunSpec { args };
+        self.client
+            .send(self.req(Method::POST, &path).json(&body))
+            .await
+    }
+
+    /// `POST /job_specs/{ref}/form`: what the spec asks for with `args` so far, which needn't
+    /// pass.
+    pub async fn form(
+        &self,
+        r: impl Into<Ref<metor_ci_types::spec::JobSpec>>,
+        args: serde_json::Map<String, Value>,
+    ) -> Result<Form> {
+        let path = Self::spec_path(&r.into(), "/form");
         let body = metor_ci_types::api::RunSpec { args };
         self.client
             .send(self.req(Method::POST, &path).json(&body))

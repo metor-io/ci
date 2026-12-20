@@ -22,6 +22,10 @@ pub struct JobSpec {
     /// Server-owned: read from `main`'s defaults whenever the program is saved.
     #[serde(default)]
     pub inputs: Vec<Input>,
+    /// Server-owned: `main` takes a `form()`, so `inputs` are only what it asks for first and
+    /// `POST /job_specs/{ref}/form` says what it asks for next (D300).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dynamic: bool,
     /// Server-owned: the number of the saved program, from 1.
     #[serde(default)]
     pub revision: u32,
@@ -174,9 +178,17 @@ pub enum InputKind {
         max: Option<i64>,
     },
     Number {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            deserialize_with = "bound",
+            skip_serializing_if = "Option::is_none"
+        )]
         min: Option<f64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            deserialize_with = "bound",
+            skip_serializing_if = "Option::is_none"
+        )]
         max: Option<f64>,
     },
     Boolean,
@@ -196,6 +208,15 @@ pub enum InputKind {
     },
 }
 
+/// Reads a number's bound.
+///
+/// With serde_json's `arbitrary_precision`, which starlark turns on, a decimal in an internally
+/// tagged enum only reads as a [`Number`](serde_json::Number), not as an `f64`.
+fn bound<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+    let n = Option::<serde_json::Number>::deserialize(d)?;
+    Ok(n.and_then(|n| n.as_f64()))
+}
+
 impl InputKind {
     /// The kind's wire name, for messages.
     pub fn as_str(&self) -> &'static str {
@@ -212,6 +233,12 @@ impl InputKind {
 }
 
 impl Input {
+    /// Whether this is a plan with a block whose settings depend on each other, which only the
+    /// server can work out (D300).
+    pub fn has_dynamic_blocks(&self) -> bool {
+        matches!(&self.kind, InputKind::Stages { blocks, .. } if blocks.iter().any(|b| b.dynamic))
+    }
+
     /// Whether a run must give this input.
     pub fn required(&self) -> bool {
         self.default.is_none() && self.kind != InputKind::Boolean

@@ -4,7 +4,6 @@
 use gpui::{AnyElement, App, AppContext, Context, Div, Entity, IntoElement, div, prelude::*, px};
 use metor_ci_types::gate::{Gate, Submission};
 use metor_ci_types::plan::Plan;
-use metor_ci_types::spec::InputKind;
 use metor_ci_types::{Job, JobId, JobStateKind, Object};
 use metor_gpui::graph::{EdgeStyle, GraphEdge, GraphModel, GraphNode, GraphView};
 use metor_gpui::theme;
@@ -78,7 +77,7 @@ impl GateView {
         let plans = gate
             .submission
             .iter()
-            .flat_map(|a| plans(gate, a))
+            .flat_map(plans)
             .map(|(name, plan)| {
                 let graph = cx.new(|cx| GraphView::new(plan_model(&plan), cx));
                 (name, graph)
@@ -102,14 +101,14 @@ impl GateView {
 }
 
 /// The plans in `submission`, by input.
-fn plans(gate: &Gate, submission: &Submission) -> Vec<(String, Plan)> {
-    gate.inputs
+///
+/// Only a stages input's value is an object, so they are told by that. A form may have asked for
+/// inputs that the gate doesn't list (D300).
+fn plans(submission: &Submission) -> Vec<(String, Plan)> {
+    submission
+        .args
         .iter()
-        .filter(|i| matches!(i.kind, InputKind::Stages { .. }))
-        .filter_map(|i| {
-            let plan = submission.args.get(&i.name)?;
-            Some((i.name.clone(), serde_json::from_value(plan.clone()).ok()?))
-        })
+        .filter_map(|(name, v)| Some((name.clone(), serde_json::from_value(v.clone()).ok()?)))
         .collect()
 }
 

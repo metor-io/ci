@@ -538,3 +538,81 @@ async fn db_previews_count_queue_entries(pool: PgPool) {
     ci.finish(made[0], succeeded()).await;
     assert_eq!(ci.state(gate).await, JobStateKind::Waiting);
 }
+
+/// A spec whose other inputs depend on `bench`, and which offers a gate whose stages do too.
+const FORMS: &str = r#"
+def flash_form(v):
+    fields = {"bench": choice(["a", "b"], default = "a")}
+    if v.bench == "b":
+        fields["slot"] = choice(["left", "right"])
+    return fields
+
+def flash(v = form(flash_form)):
+    return job("flash " + v.bench + (v.slot if v.bench == "b" else ""), [task("t", "true")])
+
+def hil(plan = stages([block("Flash", flash), block("Saved", spec = "flash")])):
+    return plan.jobs()
+
+def main(v = form(flash_form)):
+    return [flash(v), gate("HIL", hil), gate("One", flash)]
+"#;
+
+fn input_names(inputs: &Value) -> Vec<&str> {
+    let inputs = inputs.as_array().unwrap().iter();
+    inputs.map(|i| i["name"].as_str().unwrap()).collect()
+}
+
+/// Which inputs a spec, a gate and a stage have follows from the arguments so far (D300).
+#[sqlx::test]
+async fn db_forms_follow_from_their_arguments(pool: PgPool) {
+    let ci = Ci::new(pool).await;
+    let saved = FORMS.split("def hil").next().unwrap();
+    ci.save(
+        "flash",
+        &format!("{saved}def main(v = form(flash_form)):\n    return flash(v)"),
+    )
+    .await;
+    ci.save("forms", FORMS).await;
+
+    let form = async |path: &str, args: Value| {
+        let r = ci
+            .post(&format!("{path}/form"), json!({"args": args}))
+            .await;
+        assert_eq!(r.status, 200, "{}", r.body);
+        r.body
+    };
+    let b = form("job_specs/forms", json!({"bench": "b", "slot": "up"})).await;
+    assert_eq!(input_names(&b["inputs"]), ["bench", "slot"]);
+    let r = ci
+        .post("job_specs/forms/runs", json!({"args": {"bench": "b"}}))
+        .await;
+    assert_eq!(r.code(), "MCI-1032");
+
+    let jobs = ci.run("forms").await;
+    let [_, hil, one] = jobs[..] else { panic!() };
+    let gate = ci.job(one).await.spec.gate.unwrap();
+    assert!(gate.dynamic, "only the first inputs are stored");
+    assert_eq!(gate.inputs.len(), 1);
+    let b = form(&format!("jobs/{one}"), json!({"bench": "b"})).await;
+    assert_eq!(input_names(&b["inputs"]), ["bench", "slot"]);
+    let made = ids(&ci.submit(one, json!({"bench": "b", "slot": "left"})).await);
+    assert_eq!(ci.job(made[0]).await.name, "flash bleft");
+
+    // Each stage has its own, whether its block is a function or a saved spec.
+    let stages = |slot: Value| {
+        json!({"plan": {"stages": [
+            {"id": "x", "block": "Flash"},
+            {"id": "y", "block": "Saved", "args": {"bench": "b", "slot": slot}},
+        ]}})
+    };
+    let f = form(&format!("jobs/{hil}"), stages(Value::Null)).await;
+    assert_eq!(input_names(&f["stages"]["plan"]["x"]), ["bench"]);
+    assert_eq!(input_names(&f["stages"]["plan"]["y"]), ["bench", "slot"]);
+    let r = ci.submit(hil, stages(Value::Null)).await;
+    assert_eq!(r.code(), "MCI-1032", "{}", r.body);
+    assert_eq!(ids(&ci.submit(hil, stages(json!("left"))).await).len(), 2);
+    let r = ci
+        .post(&format!("jobs/{hil}/form"), json!({"args": {}}))
+        .await;
+    assert_eq!(r.code(), "MCI-3037");
+}

@@ -3,9 +3,10 @@
 use std::collections::{BTreeSet, HashMap};
 
 use metor_ci_starlark::{Described, MAIN, Program, SpecSource, Specs};
-use metor_ci_types::api::{CreateGate, CreateJob, GateSubmitted, Preview, Ref};
+use metor_ci_types::api::{CreateGate, CreateJob, Form, GateSubmitted, Preview, Ref};
 use metor_ci_types::codes::Code;
 use metor_ci_types::gate::{Gate, Prefill, Submission};
+use metor_ci_types::plan::{Block, BlockSpec};
 use metor_ci_types::spec::{Input, InputKind, JobSpec, SpecOutput};
 use metor_ci_types::{Actor, Job, JobId, JobState, Object, Principal, ProjectId};
 use serde_json::{Map, Value as Json, json};
@@ -30,7 +31,9 @@ pub async fn describe(
         let program = program.clone();
         blocking(move || program.describe()).await?
     };
-    let names: BTreeSet<String> = spec_blocks(&first.inputs).map(|(n, _)| n).collect();
+    let names: BTreeSet<String> = spec_blocks(&first.inputs)
+        .map(|(s, _)| s.name.clone())
+        .collect();
     if names.is_empty() {
         return Ok(first);
     }
@@ -50,10 +53,8 @@ pub async fn describe(
     blocking(move || program.with_specs(specs).describe()).await
 }
 
-/// The name of every spec a block of `inputs` runs, with the block's inputs and pin.
-fn spec_blocks(
-    inputs: &[Input],
-) -> impl Iterator<Item = (String, Option<(metor_ci_types::SpecPin, Vec<Input>)>)> + '_ {
+/// Every spec a block of `inputs` runs, with the block.
+fn spec_blocks(inputs: &[Input]) -> impl Iterator<Item = (&BlockSpec, &Block)> {
     inputs
         .iter()
         .filter_map(|i| match &i.kind {
@@ -61,18 +62,15 @@ fn spec_blocks(
             _ => None,
         })
         .flatten()
-        .filter_map(|b| {
-            let spec = b.spec.as_ref()?;
-            Some((spec.name.clone(), spec.pin.map(|p| (p, b.inputs.clone()))))
-        })
+        .filter_map(|b| Some((b.spec.as_ref()?, b)))
 }
 
 /// The specs the blocks of stored `inputs` are pinned to. A deleted one is left out, which fails
 /// only the plans that use it.
 pub(super) async fn pinned(conn: &mut PgConnection, inputs: &[Input]) -> Result<Specs> {
     let mut specs = Specs::new();
-    for (name, pinned) in spec_blocks(inputs) {
-        let Some((pin, inputs)) = pinned else {
+    for (spec, block) in spec_blocks(inputs) {
+        let Some(pin) = spec.pin else {
             continue;
         };
         let program: Option<String> = sqlx::query_scalar(sql::SPEC_REVISION_PROGRAM)
@@ -82,11 +80,12 @@ pub(super) async fn pinned(conn: &mut PgConnection, inputs: &[Input]) -> Result<
             .await?;
         if let Some(program) = program {
             specs.insert(
-                name,
+                spec.name.clone(),
                 SpecSource {
                     pin,
                     program,
-                    inputs,
+                    inputs: block.inputs.clone(),
+                    dynamic: block.dynamic,
                 },
             );
         }
@@ -102,21 +101,21 @@ pub(super) async fn setups(
     output: &SpecOutput,
     mut prefills: HashMap<u32, Prefill>,
 ) -> Result<HashMap<u32, GateSetup>> {
-    let mut read: HashMap<(&str, &str), Vec<Input>> = HashMap::new();
+    let mut read: HashMap<(&str, &str), Described> = HashMap::new();
     let mut out = HashMap::new();
     for j in output.walk() {
         let Some(gate) = &j.job.gate else { continue };
         let key = (gate.program.as_str(), gate.entry.as_str());
-        let inputs = match read.get(&key) {
-            Some(inputs) => inputs.clone(),
+        let asks = match read.get(&key) {
+            Some(d) => d.clone(),
             None => {
                 let d = describe(conn, project, key.0, key.1).await?;
-                read.insert(key, d.inputs.clone());
-                d.inputs
+                read.insert(key, d.clone());
+                d
             }
         };
         let prefill = prefills.remove(&j.key);
-        out.insert(j.key, GateSetup { inputs, prefill });
+        out.insert(j.key, GateSetup { asks, prefill });
     }
     Ok(out)
 }
@@ -205,6 +204,13 @@ fn project_of(job: &Object<Job>) -> Result<ProjectId> {
         .ok_or_else(|| ServerError::api(Code::Internal, "the job has no project"))
 }
 
+/// The gate's program, entered at its function, with its spec blocks' pinned specs.
+async fn program(conn: &mut PgConnection, gate: &Gate) -> Result<Program> {
+    Ok(Program::new(&gate.program)
+        .with_entry(&gate.entry)
+        .with_specs(pinned(conn, &gate.inputs).await?))
+}
+
 /// Calls the gate's function with `args`.
 async fn evaluate(
     conn: &mut PgConnection,
@@ -213,9 +219,7 @@ async fn evaluate(
     args: Map<String, Json>,
 ) -> Result<metor_ci_starlark::Run> {
     let ctx = context(conn, job, gate).await?;
-    let program = Program::new(&gate.program)
-        .with_entry(&gate.entry)
-        .with_specs(pinned(conn, &gate.inputs).await?);
+    let program = program(conn, gate).await?;
     blocking(move || program.run(&args, &ctx)).await
 }
 
@@ -296,6 +300,14 @@ pub async fn preview(
     })
 }
 
+/// `POST /jobs/{id}/form`: what the gate asks for with `args` so far (D300).
+pub async fn form(pool: &PgPool, id: JobId, args: Map<String, Json>) -> Result<Form> {
+    let mut conn = pool.acquire().await?;
+    let job = conn.get::<Job>(id).await?;
+    let program = program(&mut conn, open_gate(&job)?).await?;
+    blocking(move || program.form(&args)).await
+}
+
 /// `POST /jobs/{id}/rerun`: asks gate `id`'s question again in a new optional gate, which opens
 /// on the old submission (D290, D291). It reads the program again, so spec blocks are pinned to
 /// their specs' current revisions.
@@ -338,7 +350,7 @@ pub async fn rerun(mut tx: Tx, id: JobId, by: Principal) -> Result<Object<Job>> 
     let origin = Origin {
         created_by: Some(by),
         gate: Some(GateSetup {
-            inputs: described.inputs,
+            asks: described,
             prefill: gate.next_prefill(id),
         }),
         ..Origin::default()
@@ -352,7 +364,7 @@ pub async fn rerun(mut tx: Tx, id: JobId, by: Principal) -> Result<Object<Job>> 
     Ok(*job)
 }
 
-/// Cancels gate `id` if it has been open for its timeout (D289), re-checked after locking so an
+/// Cancels gate `id` if it has been open for its timeout (D289), re-checked after locking so a
 /// submission in between wins. Returns whether it did.
 pub async fn expire(mut tx: Tx, id: JobId) -> Result<bool> {
     let job = tx.lock::<Job>(id, LockMode::NoKeyUpdate, None).await?;

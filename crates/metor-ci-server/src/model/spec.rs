@@ -10,7 +10,9 @@ use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
 use metor_ci_starlark as starlark;
-use metor_ci_types::api::{CreateJobSpec, Preview, Put, RunCancelled, RunCreated, SpecChecked};
+use metor_ci_types::api::{
+    CreateJobSpec, Form, Preview, Put, RunCancelled, RunCreated, SpecChecked,
+};
 use metor_ci_types::codes::Code;
 use metor_ci_types::gate::Prefill;
 use metor_ci_types::spec::{
@@ -73,6 +75,7 @@ pub async fn create(
     let (name, mut spec) = req.into_parts();
     validate_job_spec_create(&name, &spec)?;
     spec.inputs = described.inputs;
+    spec.dynamic = described.dynamic;
     spec.metadata = described.metadata;
     spec.revision = 1;
     let obj = super::insert_named_in(&mut tx, Some(project), "spec", name, &spec).await?;
@@ -116,14 +119,18 @@ pub async fn update(
         return Ok(old);
     }
     let changed = spec.program != old.spec.program;
-    (spec.inputs, spec.metadata) = match (changed, described) {
-        (true, Some(d)) => (d.inputs, d.metadata),
+    let read = match (changed, described) {
+        (true, Some(d)) => d,
         (true, None) => {
-            let d = super::gate::describe_spec(tx.conn(), project_of(&old)?, &spec.program).await?;
-            (d.inputs, d.metadata)
+            super::gate::describe_spec(tx.conn(), project_of(&old)?, &spec.program).await?
         }
-        (false, _) => (old.spec.inputs.clone(), old.spec.metadata.clone()),
+        (false, _) => starlark::Described {
+            inputs: old.spec.inputs.clone(),
+            dynamic: old.spec.dynamic,
+            metadata: old.spec.metadata.clone(),
+        },
     };
+    (spec.inputs, spec.dynamic, spec.metadata) = (read.inputs, read.dynamic, read.metadata);
     spec.revision = old.spec.revision + u32::from(changed);
     spec.last_run = old.spec.last_run;
     let new = tx.update(&old, name, &spec).await?;
@@ -303,6 +310,14 @@ pub async fn preview(
         jobs: super::preview::places(&mut conn, project, &ran.output, stale_after).await?,
         printed: ran.printed,
     })
+}
+
+/// `POST /job_specs/{ref}/form`: what the spec asks for with `args` so far (D300).
+pub async fn form(pool: &PgPool, spec_id: JobSpecId, args: Map<String, Json>) -> Result<Form> {
+    let mut conn = pool.acquire().await?;
+    let spec = conn.get::<JobSpec>(spec_id).await?;
+    let program = program(&mut conn, &spec).await?;
+    blocking(move || program.form(&args)).await
 }
 
 /// Takes the spec's run lock, shares a row lock on the spec, and reads its next run number.
@@ -651,7 +666,8 @@ pub async fn revisions(pool: &PgPool, spec: JobSpecId) -> Result<Vec<SpecRevisio
 pub async fn check(program: String, args: Map<String, Json>) -> Result<SpecChecked> {
     blocking(move || {
         let program = starlark::Program::new(program);
-        let inputs = program.describe()?.inputs;
+        program.describe()?;
+        let inputs = program.form(&args)?.inputs;
         let ctx = json!({"spec": {"name": "check", "revision": 0}, "run": {"number": 0},
                          "trigger": {"kind": "manual"}});
         let run = program.run(&args, &ctx)?;

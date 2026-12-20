@@ -77,6 +77,7 @@ impl From<CreateGate> for Gate {
             program: g.program,
             entry: g.entry,
             inputs: Vec::new(),
+            dynamic: false,
             values: g.values,
             optional: g.optional,
             timeout_secs: g.timeout_secs,

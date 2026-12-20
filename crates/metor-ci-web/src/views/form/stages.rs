@@ -1,13 +1,14 @@
 //! The stage builder as a list (plan 26 §7): a row per stage in the order they run, each opening
 //! to its settings and to the stages it waits for. Every plan can be made from it alone.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use gpui::{
     AnyElement, Context, Div, Entity, EventEmitter, IntoElement, Render, SharedString,
     Subscription, Window, div, prelude::*, px,
 };
 use metor_ci_types::plan::{Block, Plan, PlanProblem, Preset, Stage};
+use metor_ci_types::spec::Input;
 use metor_gpui::{CONTROL_RADIUS, Pill, Reveal, StateTone, Theme, theme};
 use serde_json::{Map, Value};
 
@@ -27,8 +28,11 @@ struct OpenStage {
 pub struct StageList {
     blocks: Vec<Block>,
     presets: Vec<Preset>,
+    /// The settings of each stage whose block is dynamic, by stage id, as the server last said
+    /// (D300).
+    settings: BTreeMap<String, Vec<Input>>,
     edit: PlanEdit,
-    /// What [`Plan::check`] says about the plan now.
+    /// What is wrong with the plan now.
     problems: Vec<PlanProblem>,
     /// The stages whose settings show: the selected one, and any still sliding shut.
     open: Vec<OpenStage>,
@@ -45,15 +49,94 @@ impl StageList {
         plan: Plan,
         _cx: &mut Context<Self>,
     ) -> Self {
-        let problems = plan.check(&blocks).err().unwrap_or_default();
-        Self {
+        let mut this = Self {
             blocks,
             presets,
+            settings: BTreeMap::new(),
             edit: PlanEdit::new(plan),
-            problems,
+            problems: Vec::new(),
             open: Vec::new(),
             places: HashMap::new(),
+        };
+        this.check();
+        this
+    }
+
+    /// Finds what is wrong with the plan. The stages the server has yet to describe pass.
+    fn check(&mut self) {
+        let plan = self.edit.plan();
+        self.problems = plan.check(&self.blocks).err().unwrap_or_default();
+        for stage in &plan.stages {
+            if self.is_dynamic(stage)
+                && let Some(inputs) = self.settings.get(&stage.id)
+            {
+                self.problems
+                    .extend(stage.check_args(inputs).err().unwrap_or_default());
+            }
         }
+    }
+
+    /// What is wrong with the plan, on one line.
+    pub(super) fn problem(&self) -> Option<String> {
+        (!self.problems.is_empty()).then(|| PlanProblem::list(&self.problems))
+    }
+
+    /// The settings of `stage`. Empty for a dynamic one until the server has said.
+    fn inputs(&self, stage: &Stage) -> &[Input] {
+        match self.blocks.iter().find(|b| b.name == stage.block) {
+            Some(b) if b.dynamic => self.settings.get(&stage.id).map_or(&[], Vec::as_slice),
+            Some(b) => &b.inputs,
+            None => &[],
+        }
+    }
+
+    fn is_dynamic(&self, stage: &Stage) -> bool {
+        self.blocks
+            .iter()
+            .any(|b| b.name == stage.block && b.dynamic)
+    }
+
+    /// Replaces the blocks and presets on offer.
+    pub(super) fn set_palette(
+        &mut self,
+        blocks: Vec<Block>,
+        presets: Vec<Preset>,
+        cx: &mut Context<Self>,
+    ) {
+        (self.blocks, self.presets) = (blocks, presets);
+        self.check();
+        cx.notify();
+    }
+
+    /// Takes what the server says each dynamic stage's settings are, and drops the values of
+    /// settings a stage no longer has. Returns whether any settings changed.
+    pub(super) fn set_settings(
+        &mut self,
+        settings: BTreeMap<String, Vec<Input>>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let changed = self.settings != settings;
+        self.settings = settings;
+        for (id, inputs) in &self.settings {
+            let Some(stage) = self.edit.stage(id) else {
+                continue;
+            };
+            let args = match self.open.iter().find(|o| o.id == *id) {
+                Some(open) => open.form.update(cx, |f, cx| {
+                    f.set_inputs(inputs, cx);
+                    f.chosen(cx)
+                }),
+                None => {
+                    let mut args = stage.args.clone();
+                    args.retain(|name, _| inputs.iter().any(|i| i.name == *name));
+                    args
+                }
+            };
+            self.edit.amend_args(id, args);
+        }
+        self.check();
+        cx.notify();
+        changed
     }
 
     pub fn plan(&self) -> &Plan {
@@ -86,21 +169,20 @@ impl StageList {
     pub fn update_plan(&mut self, f: impl FnOnce(&mut PlanEdit), cx: &mut Context<Self>) {
         let before = self.edit.plan().clone();
         f(&mut self.edit);
+        let block = |e: &PlanEdit, id: &str| e.stage(id).map(|s| s.block.clone());
+        let old = PlanEdit::new(before.clone());
+        self.settings
+            .retain(|id, _| block(&self.edit, id) == block(&old, id));
         self.open_settings(cx);
         if *self.edit.plan() != before {
-            self.changed(cx);
+            self.changed(FormEvent::Changed, cx);
         }
         cx.notify();
     }
 
-    fn changed(&mut self, cx: &mut Context<Self>) {
-        self.problems = self
-            .edit
-            .plan()
-            .check(&self.blocks)
-            .err()
-            .unwrap_or_default();
-        cx.emit(FormEvent::Changed);
+    fn changed(&mut self, event: FormEvent, cx: &mut Context<Self>) {
+        self.check();
+        cx.emit(event);
         cx.notify();
     }
 
@@ -114,20 +196,26 @@ impl StageList {
         let Some(stage) = self.edit.selected().and_then(|id| self.edit.stage(id)) else {
             return;
         };
-        let Some(block) = self.blocks.iter().find(|b| b.name == stage.block) else {
+        if !self.blocks.iter().any(|b| b.name == stage.block) {
             return;
-        };
+        }
         let (id, args) = (stage.id.clone(), stage.args.clone());
-        let form = cx.new(|cx| InputForm::new(&block.inputs, &args, cx));
+        let (inputs, dynamic) = (self.inputs(stage).to_vec(), self.is_dynamic(stage));
+        let form = cx.new(|cx| InputForm::new(&inputs, &args, cx));
         let stage_id = id.clone();
         let sub = cx.subscribe(&form, move |this, form, event: &FormEvent, cx| {
             if *event == FormEvent::Submitted {
                 cx.emit(FormEvent::Submitted);
                 return;
             }
-            let args = form.read(cx).values(cx);
+            let form = form.read(cx);
+            // A dynamic stage's other defaults may follow from what was chosen.
+            let args = match dynamic {
+                true => form.chosen(cx),
+                false => form.values(cx),
+            };
             this.edit.set_args(&stage_id, args);
-            this.changed(cx);
+            this.changed(*event, cx);
         });
         match self.open.iter_mut().find(|o| o.id == id) {
             Some(open) => (open.form, open._subscription) = (form, sub),
@@ -214,10 +302,9 @@ impl StageList {
 
     /// `stage`'s settings, with the defaults of those it leaves out.
     fn shown_args(&self, stage: &Stage) -> Map<String, Value> {
-        let block = self.blocks.iter().find(|b| b.name == stage.block);
-        let mut args: Map<String, Value> = block
-            .into_iter()
-            .flat_map(|b| &b.inputs)
+        let mut args: Map<String, Value> = self
+            .inputs(stage)
+            .iter()
             .filter_map(|i| Some((i.name.clone(), i.default.clone()?)))
             .collect();
         args.extend(stage.args.clone());

@@ -68,6 +68,7 @@ fixtures! { ALL;
         SUBMIT_GATE = "submit_gate",
         GATE_SUBMITTED = "gate_submitted",
         PREVIEW = "preview",
+        FORM = "form",
         UPLOAD_URL = "upload_url",
         DOWNLOAD_LINK = "download_link",
         CREATE_ID_TOKEN = "create_id_token",

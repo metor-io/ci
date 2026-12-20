@@ -1,11 +1,14 @@
 //! Submitting gates, and previews of what a submission or a run would create (plan 26).
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::ids::{JobId, QueueId};
+use crate::spec::Input;
 
-/// `POST /jobs/{id}/submit` and `POST /jobs/{id}/preview`: the arguments for the gate's function,
+/// `POST /jobs/{id}/submit`, `/preview` and `/form`: the arguments for the gate's function,
 /// checked against its inputs.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -22,6 +25,17 @@ pub struct GateSubmitted {
     /// What the program printed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub printed: Vec<String>,
+}
+
+/// What a gate or a spec asks for, given the arguments so far (D300). Arguments that don't pass
+/// count as not given yet.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Form {
+    pub inputs: Vec<Input>,
+    /// For each stages input, the settings of every stage whose block is
+    /// [dynamic](crate::plan::Block::dynamic), by stage id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub stages: BTreeMap<String, BTreeMap<String, Vec<Input>>>,
 }
 
 /// The jobs a submission or a spec run would create, without creating them (D295).

@@ -42,7 +42,9 @@ pub async fn run(ctx: &Ctx, cmd: GateCmd) -> Result<u8> {
                 }
                 _ => Map::new(),
             };
-            let args = spec::collect_args(ctx, &gate.inputs, base, &args)?;
+            let api = client.jobs();
+            let asks = spec::Asks::new(&gate.inputs, gate.dynamic, spec::Asker::Gate(&api, id));
+            let args = spec::collect_args(ctx, asks, base, &args).await?;
             if preview {
                 let preview = client.jobs().preview(id, args).await?;
                 ctx.p.print(&PreviewOut(preview))?;
